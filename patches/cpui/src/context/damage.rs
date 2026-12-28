@@ -226,11 +226,26 @@ impl Context {
             }
             return w * h;
         }
-        if let Some(moved) = self.moved_area(renderer) {
+        if self.custom_damage.is_empty() && let Some(moved) = self.moved_area(renderer) {
             return self.declare_moved(renderer, &moved);
         }
 
         let mut area = 0.0;
+        for &(node, mut rect) in &self.custom_damage {
+            let i = node as usize;
+            let bounds = self.tree.nodes[i].rect;
+            rect.x += bounds.x;
+            rect.y += bounds.y;
+            let dirty = if self.tree.transform_of(i).is_identity() {
+                rect.intersect(bounds).intersect(self.clips[i])
+            } else {
+                self.paints[i].ink
+            };
+            if visible(dirty) {
+                renderer.damage_next_frame(dirty);
+                area += dirty.w * dirty.h;
+            }
+        }
         let n = self.paints.len().max(self.painted.len());
         for i in 0..n {
             let (now, before) = (self.paints.get(i), self.painted.get(i));

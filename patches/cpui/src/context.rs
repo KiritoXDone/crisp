@@ -614,6 +614,7 @@ pub struct Context {
     pub(crate) text_requests: Vec<(Id, TextRequest)>,
     /// Canvas nodes declared to fill themselves with an opaque color.
     pub(crate) opaque: Vec<u32>,
+    pub(crate) custom_damage: Vec<(u32, Rect)>,
     pub(crate) cmds: Vec<Cmd>,
     /// The paths of `Cmd::Path`.
     pub(crate) paths: cpui_render::PathList,
@@ -988,6 +989,7 @@ impl Context {
             reveal_offsets: Vec::new(),
             text_requests: Vec::new(),
             opaque: Vec::new(),
+            custom_damage: Vec::new(),
             cmds: Vec::new(),
             paths: cpui_render::PathList::default(),
             replay_path: None,
@@ -1194,6 +1196,9 @@ impl Context {
         });
         if drawn {
             self.keep_paints(renderer.logical_size());
+        } else if !self.custom_damage.is_empty() {
+            // The caller may advance its incremental damage before the retry.
+            renderer.invalidate();
         }
         if let (Some(start), Some(layout), Some(painted)) = (start, layout, painted) {
             if self.timings.len() >= TIMINGS {
@@ -1573,6 +1578,7 @@ impl Context {
         self.snaps.clear();
         self.sticky.clear();
         self.opaque.clear();
+        self.custom_damage.clear();
         self.cmds.clear();
         self.paths.clear();
         self.runs.clear();

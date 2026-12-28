@@ -16,25 +16,38 @@ fn keeps_up_to_three_separate_rects() {
 }
 
 #[test]
-fn fourth_rect_merges_where_area_grows_least() {
+fn seventeenth_rect_merges_where_area_grows_least() {
     let mut region = Region::EMPTY;
     region.add(r(0, 0, 10, 10));
     region.add(r(500, 0, 10, 10));
     region.add(r(0, 500, 10, 10));
+    for i in 3..MAX {
+        region.add(r(500, 500 * i as i32, 10, 10));
+    }
     region.add(r(12, 0, 10, 10));
     let rects: Vec<_> = region.iter().copied().collect();
     assert!(rects.contains(&r(0, 0, 22, 10)), "{rects:?}");
-    assert_eq!(rects.len(), 3);
+    assert_eq!(rects.len(), MAX);
 }
 
 #[test]
-fn overlapping_rects_merge_so_no_pixel_is_painted_twice() {
+fn overlapping_rects_split_so_no_pixel_is_painted_twice() {
     let mut region = Region::EMPTY;
     region.add(r(0, 0, 10, 10));
     region.add(r(100, 0, 10, 10));
     region.add(r(5, 5, 100, 2));
     let rects: Vec<_> = region.iter().copied().collect();
-    assert_eq!(rects, vec![r(0, 0, 110, 10)]);
+    assert_eq!(region.area(), 380);
+    assert!(rects.contains(&r(10, 5, 90, 2)));
+}
+
+#[test]
+fn crossing_borders_stay_under_the_partial_limit() {
+    let mut region = Region::EMPTY;
+    region.add(r(0, 0, 4096, 2));
+    region.add(r(0, 0, 2, 2304));
+    assert_eq!(region.area(), 4096 * 2 + 2304 * 2 - 4);
+    assert!(region.area() * 10 < 5120 * 2880 * 6);
 }
 
 #[test]

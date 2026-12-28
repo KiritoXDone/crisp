@@ -179,6 +179,12 @@ impl Frame<'_> {
         clip.to_pixels_outer(self.scale).translate(self.shift).intersect(self.limit)
     }
 
+    /// Current damage in physical frame pixels, as (x, y, width, height).
+    pub fn damage_rect(&self) -> (i32, i32, usize, usize) {
+        let rect = self.canvas.region;
+        (rect.x0, rect.y0, rect.width(), rect.height())
+    }
+
     /// Whether drawing `rect` could reach any pixel being redrawn: a partial redraw draws each
     /// changed part in turn, and what cannot reach it is skipped rather than drawn and clipped.
     /// Logical pixels, where they are drawn. For `cpui`.

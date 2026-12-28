@@ -108,6 +108,7 @@ pub struct CustomArea {
     height: Sizing,
     opaque: bool,
     revision: Option<u64>,
+    damage: Vec<Rect>,
     focusable: bool,
     /// Taken from the rest of the window while it has focus.
     keys: KeySet,
@@ -127,6 +128,7 @@ impl CustomArea {
             height,
             opaque: false,
             revision: None,
+            damage: Vec::new(),
             focusable: false,
             keys: KeySet::of(&[]),
             ime: false,
@@ -149,6 +151,16 @@ impl Element<'_, '_, CustomArea> {
     /// ```
     pub fn opaque(mut self) -> Self {
         self.spec().opaque = true;
+        self
+    }
+
+    /// Adds local logical dirty rectangles for this frame. The revision represents
+    /// the stable backing (zero by default with this method). Changing it, moving,
+    /// or resizing the canvas still invalidates the whole area.
+    pub fn damage(mut self, rects: &[Rect]) -> Self {
+        let area = self.spec();
+        area.revision.get_or_insert(0);
+        area.damage.extend_from_slice(rects);
         self
     }
 
@@ -321,6 +333,7 @@ impl Widget for CustomArea {
             let caret = Rect::new(0.0, 0.0, size.0, size.1);
             ui.ctx.ime = Some(ImeTarget { id, node, caret });
         }
+        ui.ctx.custom_damage.extend(self.damage.into_iter().map(|rect| (node, rect)));
         if self.opaque {
             ui.ctx.opaque.push(node);
         }

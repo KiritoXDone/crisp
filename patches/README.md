@@ -10,3 +10,13 @@ omitted. Build through the workspace.
 | cpui | 0.4.3 | 1ae45c625a4f63c00e7c4814a406711393dda7bc | 0b3466031864764c2d591821e232f716909dae43a9414613b539726e42946acc |
 | cpui-render | 0.4.3 | 1ae45c625a4f63c00e7c4814a406711393dda7bc | 522fc3fc1aad4958923f488980df9aeb12c99b725cd1add91ab55faf0629104d |
 | winit | 0.30.13 | e9809ef54b18499bb4f2cac945719ecc2a61061b | a6755fa58a9f8350bd1e472d4c3fcc25f824ec358933bba33306d0b63df5978d |
+
+## P1 · Custom damage
+
+`CustomArea::damage` (on its element builder) takes local logical rectangles each
+pass. Use a stable revision for the immutable source. The normal layout/hash
+path still covers moves and replacements. A failed presentation invalidates
+the next frame. The renderer subtracts intersections, joins full edges and
+compacts only at 16 slots. Buffer ages still combine prior changes through
+the same region. `Frame::damage_rect` exposes the actual physical repaint.
+Workspace regression tests exercise the real CPUI paint callbacks.
