@@ -99,14 +99,7 @@ pub(crate) fn flatten(
     input: ExportInput<'_>,
     decoration: Option<&BeautifySpec>,
 ) -> Result<SecureExport, Error> {
-    let mut image = render_frame(doc, input.source, Quality::Full)?;
-    image.bounds.origin = PointI32::default();
-    if let Some(spec) = decoration {
-        if !masks_match(doc, &image) {
-            return Err(Error::Annotation);
-        }
-        image = beautify(&image, spec)?;
-    }
+    let image = flatten_image(doc, input.source, decoration)?;
     let thumbnail = thumbnail(&image)?;
     let ocr = scrub(doc, input.ocr, &image);
     Ok(SecureExport {
@@ -115,6 +108,24 @@ pub(crate) fn flatten(
         ocr,
         audited_revision: decoration.map(|_| doc.scene_revision()),
     })
+}
+
+// Pixel-only formats can share the exact security boundary without
+// constructing a thumbnail or copying any OCR text into the export path.
+pub(crate) fn flatten_image(
+    doc: &AnnotationDocument,
+    source: Snapshot<'_>,
+    decoration: Option<&BeautifySpec>,
+) -> Result<Image, Error> {
+    let mut image = render_frame(doc, source, Quality::Full)?;
+    image.bounds.origin = PointI32::default();
+    if let Some(spec) = decoration {
+        if !masks_match(doc, &image) {
+            return Err(Error::Annotation);
+        }
+        image = beautify(&image, spec)?;
+    }
+    Ok(image)
 }
 
 fn scrub(doc: &AnnotationDocument, spans: &[OcrSpan], image: &Image) -> Vec<OcrSpan> {

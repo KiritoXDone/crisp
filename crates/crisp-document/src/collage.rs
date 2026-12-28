@@ -314,7 +314,7 @@ pub enum SplitMode {
 }
 
 impl SplitMode {
-    fn regions(
+    pub(crate) fn regions(
         self,
         size: SizeU32,
     ) -> Result<impl ExactSizeIterator<Item = RectI32> + Clone, Error> {

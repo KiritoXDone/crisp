@@ -6,6 +6,7 @@ rust-version.workspace = true
 
 [dependencies]
 crisp-core.workspace = true
+flate2 = "1"
 lru = { version = "0.19", default-features = false }
 memmap2.workspace = true
 png = "0.18"
