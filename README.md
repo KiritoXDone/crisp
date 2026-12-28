@@ -149,6 +149,15 @@ crisp split strip.png 2 vertical slices
 
 The shelf stages history items by ID. Bare `collage` opens the studio. A collage made from history thumbnails uses preview resolution. Supply original PNGs for full resolution. Layouts include horizontal and vertical strips (`h` and `v`), a two-column grid and a left-hand hero in `bento`. Backdrops include `Transparent`, `Sunset`, `Ocean`, `Slate`, `Emerald`, `CleanLight` and `CleanDark`. Total decoded input is limited to 128 MiB. Vertical cuts divide width and horizontal cuts divide height. Numbered outputs start at `slice-0001.png`. Choose new filenames for exports.
 
+### PDF export
+
+```sh
+crisp pdf report.pdf --page a4 first.png second.png
+crisp pdf scroll.pdf --split-height 1800 tall.png
+```
+
+The agent writes an image-only PDF 1.4 in input order. Use `--page fit` (the default, 144 dpi), `a4` or `letter`. With one PNG, `--split-height N` starts a new page every N pixels and keeps the final partial page. Supply up to 256 static PNGs totaling at most 128 MiB decoded. Transparent pixels are composited over white. Choose a new file in an existing directory. The agent publishes the finished PDF atomically and refuses existing files and links.
+
 ## MCP over stdio
 
 Configure an MCP client to launch `crisp` with argument `mcp` and the same runtime directory as the running agent. The adapter accepts newline-delimited JSON-RPC 2.0 with `initialize`, `tools/list` and `tools/call`. The agent checks the tool name on every call. Only `crisp_status` is available by default. A denied tool returns `PermissionDenied` (JSON-RPC code `-32001`).

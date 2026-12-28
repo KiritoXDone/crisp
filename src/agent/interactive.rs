@@ -623,7 +623,9 @@ impl Agent {
                     self.desktop.send(id, Message::Error(code))?;
                 }
             }
-            Message::CollageExport { .. } | Message::SplitImageRequest { .. } => {
+            Message::CollageExport { .. }
+            | Message::ExportPdfRequest { .. }
+            | Message::SplitImageRequest { .. } => {
                 self.desktop.send(
                     id,
                     super::studio::export(&frame.message).unwrap_or_else(failure),

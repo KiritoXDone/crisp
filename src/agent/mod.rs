@@ -290,9 +290,9 @@ impl Agent {
             | Message::FullScreenDrawClose
             | Message::CollageOpen(_)
             | Message::SettingsOpen => self.open_view(message).unwrap_or_else(failure),
-            Message::CollageExport { .. } | Message::SplitImageRequest { .. } => {
-                studio::export(message).unwrap_or_else(failure)
-            }
+            Message::CollageExport { .. }
+            | Message::ExportPdfRequest { .. }
+            | Message::SplitImageRequest { .. } => studio::export(message).unwrap_or_else(failure),
             #[cfg(feature = "sync")]
             Message::SyncControlRequest(_) => {
                 self.sync_cli(client);

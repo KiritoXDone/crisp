@@ -6,7 +6,7 @@ use crisp_document::{
     self as doc, Align, BeautifyPreset as Preset, CollageLayout as Layout, CollageOptions,
     SplitMode,
 };
-use crisp_ipc::{Message, OverlayResultDto};
+use crisp_ipc::{Message, OverlayResultDto, PdfPageSizeDto};
 use std::{io, path::Path};
 
 fn options(layout: &str) -> io::Result<CollageOptions> {
@@ -82,9 +82,57 @@ fn decode(path: &str, budget: &mut usize) -> io::Result<doc::Image> {
     doc::render_frame(&document, input, doc::Quality::Full).map_err(io::Error::other)
 }
 
+fn publish(
+    output: &str,
+    write: impl FnOnce(&mut std::fs::File) -> Result<(), doc::Error>,
+) -> io::Result<()> {
+    let parent = Path::new(output)
+        .parent()
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    if !parent.symlink_metadata()?.is_dir() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    write(tmp.as_file_mut()).map_err(io::Error::other)?;
+    tmp.persist_noclobber(output).map_err(|e| e.error)?;
+    Ok(())
+}
+
 pub fn export(message: &Message) -> io::Result<Message> {
     let mut budget = 128 << 20;
     let (saved, message) = match message {
+        Message::ExportPdfRequest {
+            inputs,
+            output,
+            page_size,
+            split_tall_height,
+        } => {
+            if split_tall_height.is_some() && inputs.len() != 1 {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            let options = doc::PdfOptions {
+                page_size: match page_size {
+                    PdfPageSizeDto::FitImage => doc::PdfPageSize::FitImage,
+                    PdfPageSizeDto::A4 => doc::PdfPageSize::A4,
+                    PdfPageSizeDto::Letter => doc::PdfPageSize::Letter,
+                },
+                ..Default::default()
+            };
+            let images = inputs
+                .iter()
+                .map(|path| decode(path, &mut budget))
+                .collect::<io::Result<Vec<_>>>()?;
+            publish(output, |file| match *split_tall_height {
+                Some(height) => doc::export_split_pdf(
+                    &images[0],
+                    SplitMode::FixedTileHeight { height, overlap: 0 },
+                    options,
+                    file,
+                ),
+                None => doc::export_pdf(&images.iter().collect::<Vec<_>>(), options, file),
+            })?;
+            (output, format!("Saved {output}"))
+        }
         Message::CollageExport {
             paths,
             layout,
@@ -97,13 +145,7 @@ pub fn export(message: &Message) -> io::Result<Message> {
                 .collect::<io::Result<Vec<_>>>()?;
             let result = doc::compose_collage(&images.iter().collect::<Vec<_>>(), &opts)
                 .map_err(io::Error::other)?;
-            let mut tmp = tempfile::NamedTempFile::new_in(
-                Path::new(output)
-                    .parent()
-                    .ok_or(io::ErrorKind::InvalidInput)?,
-            )?;
-            result.write_png(&mut tmp).map_err(io::Error::other)?;
-            tmp.persist_noclobber(output).map_err(|e| e.error)?;
+            publish(output, |file| result.write_png(file))?;
             (output, format!("Saved {output}"))
         }
         Message::SplitImageRequest {

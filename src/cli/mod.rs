@@ -3,6 +3,7 @@
 pub mod clip;
 pub mod mcp;
 pub mod media;
+pub mod studio;
 use crisp_core::SessionId;
 use crisp_ipc::{self as ipc, Frame, Message};
 use std::{

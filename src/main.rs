@@ -31,6 +31,7 @@ const USAGE: &str = "Usage: crisp [COMMAND]
   sync status|peers|enable|disable|pair ADDR|accept|confirm ADDR yes|no|unpair ID
   settings | shelf [add ID|remove ID|clear] | draw [close]
   collage [h|v|horizontal|vertical|grid|bento OUTPUT.png INPUT.png ...]
+  pdf OUTPUT.pdf [--page fit|a4|letter] [--split-height N] INPUT.png ...
   split INPUT.png SLICES vertical|horizontal OUTPUT_DIR
   pin workspace list|save NAME|restore NAME
   pin INPUT.png | pin --text TEXT | pin --close ID
@@ -158,6 +159,7 @@ fn dispatch(args: &[&str]) -> io::Result<()> {
         ["shelf", "clear"] => cli::run(Message::ShelfClear),
         ["draw"] => cli::run(Message::FullScreenDrawOpen),
         ["draw", "close"] => cli::run(Message::FullScreenDrawClose),
+        ["pdf", output, args @ ..] => cli::run(cli::studio::pdf(output, args)?),
         ["collage"] => cli::run(Message::CollageOpen(vec![])),
         ["collage", layout, output, paths @ ..] => cli::run(Message::CollageExport {
             layout: (*layout).into(),

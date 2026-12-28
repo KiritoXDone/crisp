@@ -126,11 +126,17 @@ impl Drop for Agent {
 }
 
 fn png(path: &std::path::Path) {
+    png_size(path, 320, 240);
+}
+
+fn png_size(path: &std::path::Path, width: u32, height: u32) {
     let file = std::fs::File::create(path).unwrap();
-    let mut encoder = png::Encoder::new(file, 320, 240);
+    let mut encoder = png::Encoder::new(file, width, height);
     encoder.set_color(png::ColorType::Rgba);
     let mut writer = encoder.write_header().unwrap();
-    writer.write_image_data(&vec![255; 320 * 240 * 4]).unwrap();
+    writer
+        .write_image_data(&vec![255; (width * height * 4) as usize])
+        .unwrap();
     writer.finish().unwrap();
 }
 
@@ -391,6 +397,106 @@ fn dimensions(path: &std::path::Path) -> (u32, u32) {
         .read_info()
         .unwrap();
     (reader.info().width, reader.info().height)
+}
+
+fn check_pdf(path: &std::path::Path, pages: usize) -> String {
+    let bytes = std::fs::read(path).unwrap();
+    assert!(bytes.starts_with(b"%PDF-1.4\n"));
+    assert!(bytes.ends_with(b"%%EOF\n"));
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains(&format!("/Count {pages} ")));
+    assert_eq!(text.matches("/Type /Page ").count(), pages);
+    let offset: usize = text.lines().rev().nth(1).unwrap().parse().unwrap();
+    let xref = std::str::from_utf8(&bytes[offset..]).unwrap();
+    assert!(xref.starts_with("xref\n"));
+    for (i, line) in xref
+        .lines()
+        .skip(3)
+        .take_while(|line| line.ends_with(" n "))
+        .enumerate()
+    {
+        let start: usize = line[..10].parse().unwrap();
+        assert!(bytes[start..].starts_with(format!("{} 0 obj\n", i + 1).as_bytes()));
+    }
+    text.into_owned()
+}
+
+#[test]
+fn pdf_merges_or_splits_pngs_without_replacing_files() {
+    use std::{fs, os::unix::fs::symlink};
+    let a = Agent::start();
+    let root = a.dir.path();
+    let first = root.join("one.png");
+    let tall = root.join("tall.png");
+    png(&first);
+    png_size(&tall, 80, 501);
+    let (first, tall) = (first.to_str().unwrap(), tall.to_str().unwrap());
+    let merged = root.join("merged.pdf");
+    let output = merged.to_str().unwrap();
+    let args = ["pdf", output, "--page", "a4", first, tall];
+    assert_eq!(a.json(&args)["saved_path"], output);
+    let pdf = check_pdf(&merged, 2);
+    assert_eq!(
+        pdf.matches("/MediaBox [0 0 595.280000 841.890000]").count(),
+        2
+    );
+    assert!(
+        pdf.find("/Width 320 /Height 240").unwrap() < pdf.find("/Width 80 /Height 501").unwrap()
+    );
+    let split = root.join("split.pdf");
+    let path = split.to_str().unwrap();
+    a.run(&[
+        "pdf",
+        path,
+        "--split-height",
+        "200",
+        "--page",
+        "letter",
+        tall,
+    ]);
+    let pdf = check_pdf(&split, 3);
+    assert_eq!(pdf.matches("/Height 200 ").count(), 2);
+    assert!(pdf.contains("/Height 101 "));
+    assert_eq!(
+        pdf.matches("/MediaBox [0 0 612.000000 792.000000]").count(),
+        3
+    );
+
+    let original = fs::read(&merged).unwrap();
+    assert!(
+        !a.command(&["pdf", output, first])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert_eq!(fs::read(&merged).unwrap(), original);
+    let trap = root.join("trap.pdf");
+    let missing = root.join("must-stay-missing");
+    symlink(&missing, &trap).unwrap();
+    assert!(
+        !a.command(&["pdf", trap.to_str().unwrap(), first])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(trap.is_symlink() && !missing.exists());
+    fs::remove_file(&trap).unwrap();
+    for invalid in [
+        vec!["--split-height", "10", first, tall],
+        vec![first, output],
+    ] {
+        assert!(
+            !a.command(&["pdf", trap.to_str().unwrap()])
+                .args(invalid)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        assert!(!trap.exists());
+    }
 }
 
 #[test]
