@@ -37,6 +37,11 @@ pub struct Organization {
 }
 
 impl Organization {
+    pub(super) fn popping(&self) -> bool {
+        self.pending
+            .iter()
+            .any(|(_, r)| matches!(r, Request::QueuePopNext))
+    }
     pub(super) fn clear_details(&mut self) {
         self.formats.clear();
         self.timeline.clear();
@@ -115,13 +120,7 @@ impl HistoryView {
             self.notice = "Waiting for history requests…".into();
             return Ok(());
         }
-        if matches!(request, Request::QueuePopNext)
-            && (self.action.is_some()
-                || self
-                    .org
-                    .pending
-                    .iter()
-                    .any(|(_, r)| matches!(r, Request::QueuePopNext)))
+        if matches!(request, Request::QueuePopNext) && (self.action.is_some() || self.org.popping())
         {
             return Ok(());
         }
@@ -255,7 +254,7 @@ impl HistoryView {
             if ui
                 .button("Paste next")
                 .small()
-                .disabled(self.action.is_some())
+                .disabled(self.action.is_some() || self.org.popping())
                 .clicked()
             {
                 request = Some(QueuePopNext);

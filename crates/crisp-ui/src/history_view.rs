@@ -200,7 +200,7 @@ impl HistoryView {
     }
 
     pub fn act(&mut self, action: Action) -> io::Result<()> {
-        if self.action.is_none() {
+        if self.action.is_none() && !self.org.popping() {
             self.action = Some((self.send(Message::HistoryAction(action))?, action));
         }
         Ok(())
