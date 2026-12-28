@@ -95,7 +95,8 @@ Only Crisp ran in this suite. The other entries reproduce project estimates from
 
 | Product | Scope | Reference |
 | --- | --- | --- |
-| Crisp | Measured here, macOS headless cold agent | 2.2816 MiB footprint |
+| Crisp | macOS, Windows and Linux architecture with 5K tiled rendering, CJK FTS5, secure redaction, smart terminal paste, permission-scoped MCP and optional Tailscale/LAN sync | Measured macOS cold headless tree (agent only), 2.2816 MiB / 8.2344 MiB footprint / RSS |
+| [SnowAir 轻雪 (CM-idea/SnowAir)](https://github.com/CM-idea/SnowAir#readme) | Windows-only C++ Lite edition, demo whiteboard, PDF/PPT merge and optional SnowAir Rack | Project estimates of ~5 MB for a single executable and ~5 MB idle RAM (~10 MB with Rack) |
 | SnowShot | Documented Tauri and WebView estimate | ~150–400 MiB RAM |
 | Ditto | Documented Windows MFC implementation | No comparable numeric baseline |
 | MSnip | Documented macOS launch and post-use estimates | 15 MB at launch, 51–62 MB after use |

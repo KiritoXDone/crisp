@@ -8,11 +8,14 @@ This document captures the converged engineering architecture from two rounds of
 
 ## 1. Competitive Landscape & Design Thesis
 
-| Product | Strengths | Structural Weaknesses | How Crisp Beats It |
+| Product | Documented strengths | Platform and resource context | Crisp design |
 |---|---|---|---|
 | **SnowShot** | Rich screenshot, annotation, pinning, offline OCR, scrolling capture, recording, stitch/split, MCP | Tauri + WebView (~150–400 MiB RAM), slow cold WebView startup, no Linux support, weak clipboard manager | Pure native Rust + CPUI (zero WebView/GPU context), ≤12–16 MiB cold idle, full Ditto-class clipboard, Linux X11 + Wayland support |
+| **[SnowAir 轻雪 (CM-idea/SnowAir)](https://github.com/CM-idea/SnowAir#readme)** | Demo whiteboard, PDF/PPT merge, capture recall, file pins and optional SnowAir Rack staging shelf | Windows-only C++ Lite edition. The project reports a single ~5 MB executable and ~5 MB idle RAM (~10 MB with Rack). | Rust + CPUI architecture for macOS, Windows and Linux, disposable 5K tiled renderer, CJK FTS5 history, secure redaction, smart terminal paste, permission-scoped MCP and optional encrypted Tailscale/LAN sync. Crisp exports PNGs to PDF 1.4 and has no PPT exporter. |
 | **Ditto** | Best-in-class Windows clipboard format fidelity, SQLite persistence, tree groups, plain-text paste, LAN sync, low native footprint | Windows-only MFC UI, no screenshot/annotation/pinning/OCR workflow, no cross-platform sync | Cross-platform native UI, unified screenshot + clipboard history, OCR-indexed search inside screenshots, cross-OS encrypted LAN sync |
 | **MSnip** | ~3 MB Swift binary, 15 MB launch footprint, ephemeral OCR worker, smart terminal path paste, 1-click redaction, Live Text pins, LZ4 GIF recording, Top Shelf | macOS-only, single-process AppKit/malloc ratchet climbs to 51–62 MB after full feature use, no Ditto-grade clipboard history | Cross-platform (macOS/Win/Linux), disposable UI process snaps back to ≤12–16 MiB after cooldown, full Ditto clipboard + MSnip workflows combined |
+
+The [published macOS release run](../benchmarks/REPORT.md) measured **2.28 MiB** `phys_footprint` and **8.23 MiB** RSS for the entire cold headless Crisp process tree (agent only, Apple M5 Pro, Mac17,9, 24 GiB, default stripped release). The SnowAir figures are project estimates for Windows. Different OS counters, workloads and enabled components prevent a direct memory ranking. Platform capabilities also vary by backend.
 
 ### Core Thesis: Four Non-Negotiable Engineering Pillars
 1. **True Memory Reclamation as a First-Class Feature:** Never let UI heaps, font caches, or 5K surfaces permanently ratchet resident memory. Measure the **entire process tree**.
@@ -157,6 +160,8 @@ struct SnapshotDesc {
   - **Windows:** Unnamed `CreateFileMappingW`, read-only handle duplicated into authenticated child process.
   - **Linux:** Sealed `memfd_create` passed via `SCM_RIGHTS`. *(Future optimization: DMA-BUF where supported.)*
 - **Lifecycle Safety:** `Hello → Negotiated`, `CaptureRequest → SnapshotReady(handle, desc) → SnapshotMapped → SnapshotReleased`, `Cancel | Error | WorkerExited`. Every handle lease is auto-released on process death; stale generations and unchecked strides/lengths are rejected.
+- **Interactive captures:** The agent sends `OverlayOpen`, then the optional `CaptureRecall` or `QuickTranslateCapture` intent, then one `SnapshotReady` and handle per display. All share the overlay request ID. Each lease has its own increasing generation. Recall reads one unexpired capture PNG in creation order. Quick translation sends only the selected crop to OCR and keeps the preview out of history.
+- **Appearance and files:** After negotiation the agent sends `UiPreferencesState` to the interactive host. Preferences load on demand from `ui_prefs.json`, independently of SQLite. A file pin uses its request ID until close and carries only path, name and size. PDF and batch exports send only paths and options to the agent.
 - **Media Recording Path:** Recording bypasses single-snapshot shm and uses a bounded ring buffer / native GPU surface directly inside `crisp worker media` + LZ4 disk-streaming chunks for long GIF/APNG/WebP.
 
 ---
