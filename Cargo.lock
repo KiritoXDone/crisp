@@ -845,6 +845,9 @@ dependencies = [
 [[package]]
 name = "crisp-vision"
 version = "0.1.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "crossbeam-utils"
