@@ -920,6 +920,7 @@ dependencies = [
  "memmap2",
  "rustix 1.1.7",
  "smithay-client-toolkit",
+ "tempfile",
  "wayland-client",
  "windows-sys 0.61.2",
  "x11rb",

@@ -1,4 +1,5 @@
 mod capture;
+pub(super) mod xdnd;
 use super::*;
 pub(super) use capture::source;
 use crisp_core::{PointI32, SizeU32};

@@ -1,4 +1,8 @@
 //! Native platform adapters. Pressure notification is process-scoped.
+mod drag;
+#[cfg(any(target_os = "macos", windows))]
+pub use drag::{DragOutHandler, set_drag_out_handler};
+pub use drag::{DragOutRequest, drag_out_availability, start_drag_out};
 mod focus;
 pub use focus::{
     accessibility_availability, restore_focus, send_paste_keystroke,
