@@ -22,7 +22,7 @@ use super::event::{
     code_to_key, code_to_location, create_key_event, event_mods, lalt_pressed, ralt_pressed,
     scancode_to_physicalkey, KeyEventExtra,
 };
-use super::window::WindowIdentity;
+use super::WindowId;
 use objc2_app_kit::NSWindow;
 use super::DEVICE_ID;
 use crate::dpi::{LogicalPosition, LogicalSize};
@@ -111,6 +111,7 @@ fn get_left_modifier_code(key: &Key) -> KeyCode {
 
 #[derive(Debug)]
 pub struct ViewState {
+    id: WindowId,
     /// Strong reference to the global application state.
     app_delegate: Retained<ApplicationDelegate>,
 
@@ -205,8 +206,8 @@ declare_class!(
             trace_scope!("drawRect:");
 
             // It's a workaround for https://github.com/rust-windowing/winit/issues/2640, don't replace with `self.window_id()`.
-            if let Some(window) = self.ivars()._ns_window.load() {
-                self.ivars().app_delegate.handle_redraw(window.id());
+            if let Some(_window) = self.ivars()._ns_window.load() {
+                self.ivars().app_delegate.handle_redraw(self.ivars().id);
             }
 
             // This is a direct subclass of NSView, no need to call superclass' drawRect:
@@ -786,6 +787,7 @@ declare_class!(
 
 impl WinitView {
     pub(super) fn new(
+        id: WindowId,
         app_delegate: &ApplicationDelegate,
         window: &NSWindow,
         accepts_first_mouse: bool,
@@ -793,6 +795,7 @@ impl WinitView {
     ) -> Retained<Self> {
         let mtm = MainThreadMarker::from(window);
         let this = mtm.alloc().set_ivars(ViewState {
+            id,
             app_delegate: app_delegate.retain(),
             cursor_state: Default::default(),
             ime_position: Default::default(),
@@ -837,7 +840,7 @@ impl WinitView {
     }
 
     fn queue_event(&self, event: WindowEvent) {
-        self.ivars().app_delegate.maybe_queue_window_event(self.window().id(), event);
+        self.ivars().app_delegate.maybe_queue_window_event(self.ivars().id, event);
     }
 
     fn scale_factor(&self) -> f64 {

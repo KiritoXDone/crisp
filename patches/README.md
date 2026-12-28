@@ -36,7 +36,9 @@ Use the signed bundle cycle probe below to check both live and post-close memory
 Opt into `Options::nonactivating()` on startup and per window. macOS skips
 both startup activation calls, uses accessory policy and constructs an NSPanel
 with NonactivatingPanel, CanJoinAllSpaces and FullScreenAuxiliary. Delegate and
-view retain the common NSWindow base. Win32 stores the policy in WindowFlags,
+view retain the common NSWindow base. They share a monotonic window ID so a
+queued Destroyed event from a closed overlay cannot target a new pin at the
+same AppKit address. Win32 stores the policy in WindowFlags,
 regenerates NOACTIVATE and TOOLWINDOW and shows without activating.
 The CPUI app error type accepts I/O failures so a host can propagate platform
 or transport errors through the existing run entry point.

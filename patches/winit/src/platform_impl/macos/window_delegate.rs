@@ -31,7 +31,7 @@ use super::cursor::cursor_from_icon;
 use super::monitor::{self, flip_window_screen_coordinates, get_display_id};
 use super::observer::RunLoop;
 use super::view::WinitView;
-use super::window::{WindowIdentity, WinitWindow};
+use super::window::WinitWindow;
 use objc2_app_kit::{NSPanel, NSWindow, NSWindowAnimationBehavior, NSWindowCollectionBehavior};
 use super::{ffi, Fullscreen, MonitorHandle, OsError, WindowId};
 use crate::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, Position, Size};
@@ -83,6 +83,7 @@ impl Default for PlatformSpecificWindowAttributes {
 
 #[derive(Debug)]
 pub(crate) struct State {
+    id: WindowId,
     /// Strong reference to the global application state.
     app_delegate: Retained<ApplicationDelegate>,
 
@@ -494,6 +495,7 @@ impl Drop for WindowDelegate {
 }
 
 fn new_window(
+    id: WindowId,
     app_delegate: &ApplicationDelegate,
     attrs: &WindowAttributes,
     mtm: MainThreadMarker,
@@ -656,6 +658,7 @@ fn new_window(
         }
 
         let view = WinitView::new(
+            id,
             app_delegate,
             &window,
             attrs.platform_specific.accepts_first_mouse,
@@ -703,7 +706,12 @@ impl WindowDelegate {
         attrs: WindowAttributes,
         mtm: MainThreadMarker,
     ) -> Result<Retained<Self>, RootOsError> {
-        let window = new_window(app_delegate, &attrs, mtm)
+        // An NSWindow address can be reused while Destroyed is still queued.
+        // Keep the same unique identity in the delegate and the view from creation.
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(1);
+        let id = WindowId(NEXT.fetch_add(1, Ordering::Relaxed));
+        let window = new_window(id, app_delegate, &attrs, mtm)
             .ok_or_else(|| os_error!(OsError::CreationError("couldn't create `NSWindow`")))?;
 
         #[cfg(feature = "rwh_06")]
@@ -743,6 +751,7 @@ impl WindowDelegate {
         }
 
         let delegate = mtm.alloc().set_ivars(State {
+            id,
             app_delegate: app_delegate.retain(),
             window: window.retain(),
             previous_position: Cell::new(flip_window_screen_coordinates(window.frame())),
@@ -838,11 +847,11 @@ impl WindowDelegate {
 
     #[track_caller]
     pub(crate) fn id(&self) -> WindowId {
-        self.window().id()
+        self.ivars().id
     }
 
     pub(crate) fn queue_event(&self, event: WindowEvent) {
-        self.ivars().app_delegate.maybe_queue_window_event(self.window().id(), event);
+        self.ivars().app_delegate.maybe_queue_window_event(self.ivars().id, event);
     }
 
     fn handle_scale_factor_changed(&self, scale_factor: CGFloat) {
@@ -854,7 +863,7 @@ impl WindowDelegate {
 
         let suggested_size = content_size.to_physical(scale_factor);
         let new_inner_size = Arc::new(Mutex::new(suggested_size));
-        app_delegate.handle_window_event(window.id(), WindowEvent::ScaleFactorChanged {
+        app_delegate.handle_window_event(self.id(), WindowEvent::ScaleFactorChanged {
             scale_factor,
             inner_size_writer: InnerSizeWriter::new(Arc::downgrade(&new_inner_size)),
         });
@@ -866,7 +875,7 @@ impl WindowDelegate {
             let size = NSSize::new(logical_size.width, logical_size.height);
             window.setContentSize(size);
         }
-        app_delegate.handle_window_event(window.id(), WindowEvent::Resized(physical_size));
+        app_delegate.handle_window_event(self.id(), WindowEvent::Resized(physical_size));
     }
 
     fn emit_move_event(&self) {
@@ -940,7 +949,7 @@ impl WindowDelegate {
     }
 
     pub fn request_redraw(&self) {
-        self.ivars().app_delegate.queue_redraw(self.window().id());
+        self.ivars().app_delegate.queue_redraw(self.ivars().id);
     }
 
     #[inline]
