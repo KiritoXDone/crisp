@@ -1,0 +1,100 @@
+#import <AppKit/AppKit.h>
+#import <ApplicationServices/ApplicationServices.h>
+#import <Carbon/Carbon.h>
+#import <signal.h>
+
+void *crisp_watch_foreground(void (^notify)(uint32_t, const char *, const char *)) {
+    @autoreleasepool {
+        NSNotificationCenter *center = NSWorkspace.sharedWorkspace.notificationCenter;
+        id token = [center addObserverForName:NSWorkspaceDidActivateApplicationNotification
+            object:nil queue:nil usingBlock:^(NSNotification *note) {
+                @autoreleasepool {
+                    NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
+                    NSString *identity = app.bundleIdentifier ?: app.executableURL.path;
+                    // Unknown identity must clear any previous terminal projection.
+                    notify(MAX(0, app.processIdentifier), identity.UTF8String ?: "",
+                           app.localizedName.UTF8String ?: "");
+                }
+            }];
+        return (__bridge_retained void *)token;
+    }
+}
+
+void crisp_unwatch_foreground(void *token) {
+    @autoreleasepool {
+        [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:CFBridgingRelease(token)];
+    }
+}
+
+// Retain just the last explicit snapshot. Workspace notifications never
+// replace it. isEqual: distinguishes launches even if macOS recycles a PID.
+static NSRunningApplication *previousApp;
+static NSString *previousIdentity;
+
+int crisp_frontmost(char *bundle, char *title, size_t capacity) {
+    @autoreleasepool {
+        NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
+        NSString *identity = app.bundleIdentifier ?: app.executableURL.path;
+        NSString *name = app.localizedName ?: @"";
+        pid_t pid = app.processIdentifier;
+        bool valid = pid > 0 && identity.length &&
+            [identity getCString:bundle maxLength:capacity encoding:NSUTF8StringEncoding] &&
+            [name getCString:title maxLength:capacity encoding:NSUTF8StringEncoding];
+        @synchronized (NSRunningApplication.class) {
+            previousApp = valid ? app : nil;
+            previousIdentity = valid ? [identity copy] : nil;
+        }
+        return valid ? pid : (app ? -1 : 0);
+    }
+}
+
+int crisp_restore_focus(pid_t pid) {
+    @autoreleasepool {
+        if (pid <= 0 || kill(pid, 0) != 0) return 0;
+        NSRunningApplication *target =
+            [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        NSString *identity = target.bundleIdentifier ?: target.executableURL.path;
+        @synchronized (NSRunningApplication.class) {
+            if (!target || target.terminated || target.processIdentifier != pid ||
+                ![target isEqual:previousApp] || ![identity isEqualToString:previousIdentity])
+                return 0;
+        }
+        if ([target isEqual:NSWorkspace.sharedWorkspace.frontmostApplication]) return 1;
+        return [target activateWithOptions:0] ? 1 : -1;
+    }
+}
+
+bool crisp_ax_trusted(void) {
+    return AXIsProcessTrusted();
+}
+
+static bool canPaste(pid_t pid) {
+    if (pid <= 0 || !AXIsProcessTrusted()) return false;
+    NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
+    return app && !app.terminated && app.processIdentifier == pid && kill(pid, 0) == 0;
+}
+
+int crisp_send_paste(pid_t pid) {
+    @autoreleasepool {
+        if (!canPaste(pid)) return 0;
+        CGEventRef down = CGEventCreateKeyboardEvent(NULL, kVK_ANSI_V, true);
+        CGEventRef up = CGEventCreateKeyboardEvent(NULL, kVK_ANSI_V, false);
+        if (!down || !up) {
+            if (down) CFRelease(down);
+            if (up) CFRelease(up);
+            return -1;
+        }
+        CGEventSetFlags(down, kCGEventFlagMaskCommand);
+        CGEventSetFlags(up, kCGEventFlagMaskCommand);
+        // Check again after allocation. Address both events to the same PID,
+        // so a focus change cannot redirect either event to a different app.
+        bool ready = canPaste(pid);
+        if (ready) {
+            CGEventPostToPid(pid, down);
+            CGEventPostToPid(pid, up);
+        }
+        CFRelease(down);
+        CFRelease(up);
+        return ready ? 1 : 0;
+    }
+}

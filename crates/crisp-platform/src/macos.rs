@@ -1,3 +1,4 @@
+mod window;
 use super::*;
 use crisp_core::{PointI32, SizeU32};
 use std::ffi::CStr;
@@ -9,6 +10,7 @@ struct Display {
     width: u32,
     height: u32,
     points: u32,
+    height_points: u32,
     x: i32,
     y: i32,
     hz: f64,
@@ -69,10 +71,29 @@ fn preflight() -> Availability {
     }
 }
 
+fn quartz_displays() -> io::Result<Vec<Display>> {
+    let mut displays = vec![Display::default(); 8];
+    loop {
+        // SAFETY: Exact capacity of exclusive, repr(C) records. Larger results only request a retry.
+        let count = unsafe { crisp_displays(displays.as_mut_ptr(), displays.len() as u32) };
+        if count <= 0 {
+            return Err(io::Error::other("Quartz display enumeration failed"));
+        }
+        if count as usize <= displays.len() {
+            displays.truncate(count as usize);
+            break;
+        }
+        displays.resize(count as usize, Display::default());
+    }
+    Ok(displays)
+}
+
 impl Platform for Native {
     fn capabilities(&self) -> PlatformCapabilities {
         PlatformCapabilities {
             screen_capture: preflight(),
+            global_hotkeys: Availability::Available,
+            smart_terminal_paste: Availability::Available,
             fullscreen_overlay: if self.displays().is_ok() {
                 Availability::Available
             } else {
@@ -82,20 +103,7 @@ impl Platform for Native {
         }
     }
     fn displays(&self) -> io::Result<Vec<DisplayInfo>> {
-        let mut displays = vec![Display::default(); 8];
-        loop {
-            // SAFETY: Exact capacity of exclusive, repr(C) records. Larger results only request a retry.
-            let count = unsafe { crisp_displays(displays.as_mut_ptr(), displays.len() as u32) };
-            if count <= 0 {
-                return Err(io::Error::other("Quartz display enumeration failed"));
-            }
-            if count as usize <= displays.len() {
-                displays.truncate(count as usize);
-                break;
-            }
-            displays.resize(count as usize, Display::default());
-        }
-        displays
+        quartz_displays()?
             .into_iter()
             .map(|d| {
                 let scale = Rational::new(d.width, d.points)
@@ -130,6 +138,9 @@ impl Platform for Native {
                 Ok(info)
             })
             .collect()
+    }
+    fn windows(&self) -> io::Result<Vec<WindowInfo>> {
+        window::enumerate(&quartz_displays()?)
     }
     fn frontmost(&self) -> io::Result<Option<FrontmostApp>> {
         let (mut identity, mut title) = ([0i8; 4096], [0i8; 4096]);

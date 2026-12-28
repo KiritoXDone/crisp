@@ -1,3 +1,5 @@
+pub(crate) mod events;
+mod window;
 use super::*;
 use crisp_core::{PointI32, SizeU32};
 use windows_sys::Win32::{
@@ -53,35 +55,53 @@ unsafe extern "system" fn collect(monitor: HMONITOR, _: HDC, _: *mut RECT, data:
 
 impl Platform for Native {
     fn capabilities(&self) -> PlatformCapabilities {
-        let mut caps = PlatformCapabilities::default();
+        let mut caps = PlatformCapabilities {
+            global_hotkeys: Availability::Available,
+            smart_terminal_paste: Availability::Available,
+            ..Default::default()
+        };
         if self.displays().is_ok_and(|d| !d.is_empty()) {
             caps.fullscreen_overlay = Availability::Available;
         }
         caps
     }
     fn displays(&self) -> io::Result<Vec<DisplayInfo>> {
-        let mut displays = Vec::new();
-        // SAFETY: The callback borrows displays only during this synchronous
-        // enumeration. Restore the calling thread's DPI context even on error.
-        unsafe {
-            let previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-            if previous.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            let ok = EnumDisplayMonitors(
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                Some(collect),
-                std::ptr::from_mut(&mut displays) as LPARAM,
-            );
-            SetThreadDpiAwarenessContext(previous);
+        with_physical_pixels(|| {
+            let mut displays = Vec::new();
+            // SAFETY: The callback borrows displays only during this synchronous enumeration.
+            let ok = unsafe {
+                EnumDisplayMonitors(
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    Some(collect),
+                    std::ptr::from_mut(&mut displays) as LPARAM,
+                )
+            };
             if ok == 0 {
                 return Err(io::Error::other("monitor enumeration failed"));
             }
-        }
-        Ok(displays)
+            Ok(displays)
+        })
+    }
+    fn windows(&self) -> io::Result<Vec<WindowInfo>> {
+        with_physical_pixels(window::enumerate)
     }
     fn frontmost(&self) -> io::Result<Option<FrontmostApp>> {
-        Err(io::Error::from(io::ErrorKind::Unsupported))
+        Ok(window::frontmost())
+    }
+}
+
+// Both GetWindowRect and GDI virtualize coordinates for DPI-unaware callers.
+fn with_physical_pixels<T>(query: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    // SAFETY: Change only this thread's context and restore its previous value
+    // after the synchronous query, including when the query returns an error.
+    unsafe {
+        let previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        if previous.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let result = query();
+        SetThreadDpiAwarenessContext(previous);
+        result
     }
 }

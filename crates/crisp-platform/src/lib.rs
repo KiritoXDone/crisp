@@ -1,6 +1,21 @@
 //! Native platform adapters. Pressure notification is process-scoped.
+mod focus;
+pub use focus::{
+    accessibility_availability, restore_focus, send_paste_keystroke,
+    send_paste_keystroke as paste_to_frontmost,
+};
+mod foreground;
+pub use foreground::{ForegroundWatcher, watch_foreground};
+mod hotkey;
+pub use hotkey::{
+    HotkeyAction, HotkeyEvent, HotkeyHandle, HotkeyKey, HotkeySpec, Modifiers, register_hotkeys,
+};
 mod pressure;
 pub use pressure::watch_pressure;
+mod tray;
+pub use tray::{
+    TrayAction, TrayController, TrayEvent, TrayHandle, TrayMenuState, TraySpec, start_tray_loop,
+};
 pub mod hdr;
 
 #[cfg(target_os = "macos")]
@@ -63,11 +78,29 @@ pub struct FrontmostApp {
     pub title: String,
 }
 
+/// A visible candidate for smart selection, in physical desktop pixels.
+/// Window titles may be absent by OS policy, even when bounds are available.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowInfo {
+    pub id: u64,
+    pub pid: u32,
+    pub owner_name: String,
+    pub title: String,
+    pub bounds: RectI32,
+    pub layer: i32,
+    pub is_on_screen: bool,
+}
+
 /// Availability describes the current session. Never request access in a probe.
 pub trait Platform {
     fn capabilities(&self) -> PlatformCapabilities;
     fn displays(&self) -> io::Result<Vec<DisplayInfo>>;
+    /// On macOS, also remember this exact application for `restore_focus`.
     fn frontmost(&self) -> io::Result<Option<FrontmostApp>>;
+    /// Front to back, without requesting screen recording permission.
+    fn windows(&self) -> io::Result<Vec<WindowInfo>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
     fn capture(
         &self,
         display: &DisplayInfo,
