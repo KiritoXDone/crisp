@@ -15,7 +15,7 @@ use crate::{
     history_view::HistoryView,
     managed,
     overlay::Overlay,
-    pin::PinWindowState,
+    pin::{PinCommand, PinWindowState},
 };
 use cpui::{App, AppControl, Frame, Options, Rect, Ui, Waker, Window};
 use crisp_core::SessionId;
@@ -181,6 +181,7 @@ struct Host {
     leases: Vec<Lease>,
     editors: Vec<Panel<EditorOverlay>>,
     pins: Vec<Panel<PinWindowState>>,
+    editing_pin: bool,
     pending_pins: Vec<(u64, PinOpenDto)>,
     history: Option<Panel<HistoryView>>,
     encoding: Option<Encoding>,
@@ -288,6 +289,21 @@ impl Host {
                 self.pending_pins.retain(|(_, p)| p.pin_id != id);
                 if let Some(pin) = self.pins.iter().find(|pin| pin.view.id() == id) {
                     app.close_window(pin.window());
+                }
+            }
+            Message::TranslateResponse { blocks, .. } => {
+                if let Some(pin) = self.pins.iter_mut().find(|p| p.request == request) {
+                    pin.view.set_translation(blocks);
+                }
+            }
+            Message::PinWorkspaceResponse(response) => {
+                if let Some(pin) = self.pins.iter_mut().find(|p| p.request == request) {
+                    pin.view.workspace_response(response);
+                }
+            }
+            Message::Error(code) if self.pins.iter().any(|p| p.request == request) => {
+                if let Some(pin) = self.pins.iter_mut().find(|p| p.request == request) {
+                    pin.view.notice = format!("Pin request failed ({code:?})");
                 }
             }
             Message::HistoryOpen => {
@@ -465,13 +481,16 @@ impl Host {
         if let Some((id, job)) = self.vision.take() {
             self.send(id, Message::VisionCancel(job))?;
         }
-        if cancel {
+        if cancel && !self.editing_pin {
             self.send(request, Message::OverlayCancel)?;
         }
         for editor in self.editors.drain(..) {
             app.close_window(editor.window());
         }
         self.release_unused()?;
+        if std::mem::take(&mut self.editing_pin) {
+            return Ok(());
+        }
         self.send(request, Message::OverlayClosed)
     }
 
@@ -500,6 +519,29 @@ impl Host {
             app.close_window(history.window());
             self.send(history.request, Message::HistoryClose)?;
         }
+        for i in 0..self.pins.len() {
+            let request = self.pins[i].request;
+            match self.pins[i].view.take_command() {
+                Some(PinCommand::Send(message)) => {
+                    if let Err(e) = self.send(request, message) {
+                        self.pins[i].view.notice = e.to_string();
+                    }
+                }
+                Some(PinCommand::Reannotate) => {
+                    if !self.editors.is_empty() || self.batch.is_some() || self.encoding.is_some() {
+                        self.pins[i].view.notice = "Finish the current edit first".into();
+                        continue;
+                    }
+                    let editor = self.pins[i].view.editor()?;
+                    let mut options = editor.options();
+                    options = options.centered();
+                    let panel = self.open(app, request, editor, options);
+                    self.editing_pin = true;
+                    self.editors.push(panel);
+                }
+                None => {}
+            }
+        }
         for i in 0..self.editors.len() {
             let Some(outcome) = self.editors[i].view.take_outcome() else {
                 continue;
@@ -509,6 +551,10 @@ impl Host {
                 EditorOutcome::Cancel => return self.close_overlay(app, true),
                 _ if self.vision.is_some() => {
                     self.editors[i].view.notice = "Waiting for PII detection…".into()
+                }
+                EditorOutcome::AutoRedactPii if self.editing_pin => {
+                    self.editors[i].view.notice =
+                        "Use Redact to mask sensitive text on a pin".into();
                 }
                 EditorOutcome::AutoRedactPii => {
                     let desc = self.editors[i].view.descriptor();
@@ -548,7 +594,8 @@ impl Host {
                                 prepared,
                                 result,
                                 cancelled: false,
-                                import: self.editors[i].view.beautify.preset.is_some(),
+                                import: self.editing_pin
+                                    || self.editors[i].view.beautify.preset.is_some(),
                             });
                             for editor in &mut self.editors {
                                 editor.view.exporting = true;
@@ -733,6 +780,7 @@ pub(crate) fn run(
         leases: vec![],
         editors: vec![],
         pins: vec![],
+        editing_pin: false,
         pending_pins: vec![],
         history: None,
         encoding: None,

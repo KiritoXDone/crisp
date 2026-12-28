@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 mod client;
+mod drag;
 pub mod editor;
 pub mod history_view;
 mod host;
@@ -73,10 +74,10 @@ pub fn run() -> Result<(), cpui::Error> {
     let app = CrispApp::default();
     let action = Rc::clone(&app.action);
     cpui::run(options, app)?;
-    if let Some(message) = action.take() {
-        if !matches!(client::request(message)?, Message::StatusResponse(_)) {
-            return Err(std::io::Error::other("agent rejected request").into());
-        }
+    if let Some(message) = action.take()
+        && !matches!(client::request(message)?, Message::StatusResponse(_))
+    {
+        return Err(std::io::Error::other("agent rejected request").into());
     }
     Ok(())
 }
