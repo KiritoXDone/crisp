@@ -639,8 +639,6 @@ dependencies = [
 [[package]]
 name = "cpui"
 version = "0.4.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b3466031864764c2d591821e232f716909dae43a9414613b539726e42946acc"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -678,9 +676,8 @@ checksum = "6d51f0c7bf121307a9761bd66107007fc58ffd8332cd782adc6ea844f892b99c"
 [[package]]
 name = "cpui-render"
 version = "0.4.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "522fc3fc1aad4958923f488980df9aeb12c99b725cd1add91ab55faf0629104d"
 dependencies = [
+ "bytemuck",
  "fontconfig",
  "harfrust",
  "libc",
@@ -819,9 +816,15 @@ name = "crisp-platform"
 version = "0.1.0"
 dependencies = [
  "block2 0.6.2",
+ "cc",
+ "crisp-core",
+ "crisp-ipc",
  "dispatch2",
  "rustix 1.1.7",
+ "smithay-client-toolkit",
+ "wayland-client",
  "windows-sys 0.61.2",
+ "x11rb",
 ]
 
 [[package]]
@@ -835,6 +838,8 @@ dependencies = [
  "cpui",
  "crisp-core",
  "crisp-ipc",
+ "crisp-platform",
+ "memmap2",
 ]
 
 [[package]]
@@ -3265,8 +3270,6 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "winit"
 version = "0.30.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a6755fa58a9f8350bd1e472d4c3fcc25f824ec358933bba33306d0b63df5978d"
 dependencies = [
  "ahash",
  "android-activity",

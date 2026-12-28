@@ -1,0 +1,69 @@
+# Pinned renderer sources
+
+The base import contains the normalized crates.io manifests, source trees,
+build script, readmes and license notices from the versions locked in
+b0380ed. Examples, standalone tests, package caches and nested lockfiles are
+omitted. Build through the workspace.
+
+| Crate | Version | Upstream commit | crates.io SHA-256 |
+| --- | --- | --- | --- |
+| cpui | 0.4.3 | 1ae45c625a4f63c00e7c4814a406711393dda7bc | 0b3466031864764c2d591821e232f716909dae43a9414613b539726e42946acc |
+| cpui-render | 0.4.3 | 1ae45c625a4f63c00e7c4814a406711393dda7bc | 522fc3fc1aad4958923f488980df9aeb12c99b725cd1add91ab55faf0629104d |
+| winit | 0.30.13 | e9809ef54b18499bb4f2cac945719ecc2a61061b | a6755fa58a9f8350bd1e472d4c3fcc25f824ec358933bba33306d0b63df5978d |
+
+## P1 · Custom damage
+
+`CustomArea::damage` (on its element builder) takes local logical rectangles each
+pass. Use a stable revision for the immutable source. The normal layout/hash
+path still covers moves and replacements. A failed presentation invalidates
+the next frame. The renderer subtracts intersections, joins full edges and
+compacts only at 16 slots. Buffer ages still combine prior changes through
+the same region. `Frame::damage_rect` exposes the actual physical repaint.
+Workspace regression tests exercise the real CPUI paint callbacks.
+
+## P2 · Surface lifetime
+
+CPUI's Surface owns the occlusion transition, including failed opens, suspend,
+native Destroyed, programmatic close and loop exit. Dropping the Apple presenter
+clears CALayer contents, detaches it with animations disabled and releases the
+IOSurface pool. Nonactivating panels also disable the AppKit window animation.
+With a sleeping monitor, closing animations otherwise kept WindowServer backing
+stores and display link threads alive across rapid open/close cycles. The other native presenters already drop their owned mappings.
+Use the signed bundle cycle probe below to check both live and post-close memory.
+
+## P3 · Host policies
+
+Opt into `Options::nonactivating()` on startup and per window. macOS skips
+both startup activation calls, uses accessory policy and constructs an NSPanel
+with NonactivatingPanel, CanJoinAllSpaces and FullScreenAuxiliary. Delegate and
+view retain the common NSWindow base. Win32 stores the policy in WindowFlags,
+regenerates NOACTIVATE and TOOLWINDOW and shows without activating.
+The CPUI app error type accepts I/O failures so a host can propagate platform
+or transport errors through the existing run entry point.
+
+On Wayland check `ActiveEventLoopExtWayland::supports_layer_shell`.
+`Options::layer_overlay(output)` requests a separate SCTK layer role on an
+optional native output, never a second role on an xdg surface. It is anchored
+to all edges, ignores exclusive zones and takes no keyboard. SCTK acknowledges
+configure. Unsupported requests return a creation error. Omit this option
+for ordinary xdg windows (including a portal crop editor).
+
+## P4 · Source encoding and row copies
+
+`Frame::bgra_opaque` takes physical dimensions, byte stride and already opaque
+BGRA8. Clipping, pending glyphs and partial repaint apply before copying rows.
+Set `Options::color_space` before first paint and use `SurfaceColorSpace::ui_color`
+for sRGB controls. Samples from the source keep their encoding. Apple tags
+every new IOSurface with the corresponding named color space and retires the
+old pool on a change. Other presenters remain SDR sRGB. The FP16 scRGB
+conversion is independent of the renderer and lives in crisp-platform.
+
+## Reproducing damage measurements
+
+The test-only use of `MappedOffscreen` rotates page-backed mappings through
+the same CPUI renderer, buffer ages and layout as a window. It reports actual
+pixels without retaining a heap screenshot. Tracked custom areas also receive
+primary drag samples in arrival order, cleared when input is consumed.
+
+See the [reproduction commands and host measurements](../benchmarks/spike345.md)
+for the 5K rendering oracle, signed native teardown checks and release gates.

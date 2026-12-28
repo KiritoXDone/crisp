@@ -1,3 +1,148 @@
 //! Native platform adapters. Pressure notification is process-scoped.
 mod pressure;
 pub use pressure::watch_pressure;
+pub mod hdr;
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::{HostStatus, host_status};
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(windows)]
+mod windows;
+
+use crisp_core::{
+    Availability, ColorSpaceRef, Generation, PixelFormat, PlatformCapabilities, Rational, RectI32,
+    SnapshotId,
+};
+use crisp_ipc::{Snapshot, SnapshotDesc};
+use std::io;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DisplayInfo {
+    pub id: u64,
+    pub bounds: RectI32,
+    pub scale: Rational,
+    /// Color space requested from the acquisition backend (SDR).
+    pub color_space: ColorSpaceRef,
+    /// Variable-rate and unknown timings have no fixed refresh.
+    pub refresh_hz: Option<f64>,
+    pub is_primary: bool,
+}
+
+impl DisplayInfo {
+    pub fn descriptor(&self, generation: Generation) -> io::Result<SnapshotDesc> {
+        let width = self.bounds.size.width;
+        let height = self.bounds.size.height;
+        let stride = width
+            .checked_mul(4)
+            .ok_or_else(|| io::Error::other("stride overflow"))?;
+        let desc = SnapshotDesc {
+            id: SnapshotId(self.id),
+            generation,
+            width,
+            height,
+            stride,
+            byte_len: u64::from(stride) * u64::from(height),
+            format: PixelFormat::Bgra8,
+            color_space: self.color_space,
+            physical_origin: self.bounds.origin,
+            scale: self.scale,
+            handle_slot: 0,
+        };
+        desc.validate()?;
+        Ok(desc)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrontmostApp {
+    pub pid: u32,
+    pub bundle_id_or_exe: String,
+    pub title: String,
+}
+
+/// Availability describes the current session. Never request access in a probe.
+pub trait Platform {
+    fn capabilities(&self) -> PlatformCapabilities;
+    fn displays(&self) -> io::Result<Vec<DisplayInfo>>;
+    fn frontmost(&self) -> io::Result<Option<FrontmostApp>>;
+    fn capture(
+        &self,
+        display: &DisplayInfo,
+        generation: Generation,
+    ) -> Result<Snapshot, CaptureError> {
+        let _ = (display, generation);
+        Err(CaptureError::Unavailable(
+            self.capabilities().screen_capture,
+        ))
+    }
+}
+
+#[derive(Debug)]
+pub enum CaptureError {
+    Unavailable(Availability),
+    Acquisition(io::Error),
+}
+
+impl From<io::Error> for CaptureError {
+    fn from(value: io::Error) -> Self {
+        Self::Acquisition(value)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Native;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crisp_core::{PointI32, SizeU32};
+
+    #[test]
+    fn mixed_scale_descriptors_keep_negative_origins() {
+        let mut display = DisplayInfo {
+            id: 9,
+            bounds: RectI32 {
+                origin: PointI32 { x: -5120, y: -180 },
+                size: SizeU32 {
+                    width: 5120,
+                    height: 2880,
+                },
+            },
+            scale: Rational::new(2, 1).unwrap(),
+            color_space: ColorSpaceRef::DisplayP3,
+            refresh_hz: Some(120.),
+            is_primary: false,
+        };
+        for scale in [Rational::ONE, Rational::new(3, 2).unwrap(), display.scale] {
+            display.scale = scale;
+            let d = display.descriptor(Generation(1)).unwrap();
+            assert_eq!(d.physical_origin, display.bounds.origin);
+            assert_eq!(d.scale, scale);
+            assert_eq!((d.stride, d.byte_len), (20480, 58982400));
+            assert_eq!(d.color_space, ColorSpaceRef::DisplayP3);
+        }
+        display.bounds.size.width = u32::MAX;
+        assert!(display.descriptor(Generation(1)).is_err());
+    }
+
+    #[test]
+    fn unavailable_capture_never_falls_back_to_synthetic_pixels() {
+        if Native.capabilities().screen_capture != Availability::Available {
+            let display = DisplayInfo {
+                id: 0,
+                bounds: RectI32::default(),
+                scale: Rational::ONE,
+                color_space: ColorSpaceRef::Srgb,
+                refresh_hz: None,
+                is_primary: false,
+            };
+            assert!(matches!(
+                Native.capture(&display, Generation(1)),
+                Err(CaptureError::Unavailable(_))
+            ));
+        }
+    }
+}

@@ -49,3 +49,8 @@ opt-level = 2
 
 [dev-dependencies]
 tempfile = "3"
+
+[patch.crates-io]
+cpui = { path = "patches/cpui" }
+cpui-render = { path = "patches/cpui-render" }
+winit = { path = "patches/winit" }

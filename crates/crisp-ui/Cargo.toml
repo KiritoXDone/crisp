@@ -8,3 +8,9 @@ rust-version.workspace = true
 crisp-core.workspace = true
 cpui = "=0.4.3"
 crisp-ipc.workspace = true
+crisp-platform.workspace = true
+memmap2.workspace = true
+
+[[example]]
+name = "spike345"
+path = "../../benchmarks/spike345.rs"
