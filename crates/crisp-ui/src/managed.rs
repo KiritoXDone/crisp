@@ -4,7 +4,7 @@ use crisp_core::SessionId;
 use crisp_ipc::{self as ipc, Frame, Generations, Message, ReadOnlySnapshot, probe};
 use std::{io, process, time::Duration};
 
-pub fn run() -> io::Result<()> {
+pub(crate) fn negotiate() -> io::Result<(ipc::Channel, SessionId, Duration)> {
     let mut channel = ipc::inherited()?;
     ipc::set_timeout(&channel, Some(Duration::from_secs(5)))?;
     Frame {
@@ -24,8 +24,13 @@ pub fn run() -> io::Result<()> {
     if session_id.0 == 0 || ttl_ms == 0 {
         return Err(io::Error::other("invalid UI session or idle timeout"));
     }
+    Ok((channel, session_id, Duration::from_millis(ttl_ms.into())))
+}
+
+pub fn run() -> io::Result<()> {
+    let (mut channel, session_id, ttl) = negotiate()?;
     let mut generations = Generations::default();
-    ipc::set_timeout(&channel, Some(Duration::from_millis(ttl_ms.into())))?;
+    ipc::set_timeout(&channel, Some(ttl))?;
     loop {
         let frame = match Frame::read(&mut channel) {
             Ok(frame) if frame.session_id == session_id => frame,
@@ -53,6 +58,10 @@ pub fn run() -> io::Result<()> {
                 frame
                     .reply(Message::SnapshotReleased(desc.key()))
                     .write(&mut channel)?;
+            }
+            Message::OverlayOpen { .. } | Message::HistoryOpen | Message::PinOpen(_) => {
+                return crate::interactive::run(channel, session_id, ttl, generations, Some(frame))
+                    .map_err(io::Error::other);
             }
             Message::Activate => continue,
             Message::MemoryPressure | Message::Shutdown => return Ok(()),

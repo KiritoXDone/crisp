@@ -1,0 +1,679 @@
+//! Event-driven CPUI host. SnapshotReady is followed by a native handle, not
+//! another control header. Pause the reader until the UI thread receives it.
+//! This also keeps Windows section views confined to their owning thread.
+//!
+//! Send OverlayOpen before its display_count snapshots when promoting the
+//! managed child. Each mapping ack/release echoes its SnapshotReady request.
+//! OverlayCommit and OverlayClosed echo OverlayOpen. The agent must consume
+//! the private file before replying OverlayResult on that same request.
+//! For PII detection the agent forwards the existing lease to vision and
+//! echoes the snapshot request ID and generation (job ID) on the response.
+//! A pin may borrow a live lease by exact descriptor. Pin OCR/QR updates use
+//! VisionResponse with the PinOpen request and snapshot generation.
+use crate::{
+    editor::{EditorOutcome, EditorOverlay, PreparedCommit},
+    history_view::HistoryView,
+    managed,
+    overlay::Overlay,
+    pin::PinWindowState,
+};
+use cpui::{App, AppControl, Frame, Options, Rect, Ui, Waker, Window};
+use crisp_core::SessionId;
+use crisp_ipc::{
+    self as ipc, CaptureMode, Channel, Frame as Control, Generations, Message, PinOpenDto,
+    ReadOnlySnapshot, VisionJobKind, WindowCandidateDto,
+};
+use std::{
+    cell::RefCell,
+    io,
+    rc::Rc,
+    sync::mpsc::{self, Receiver, Sender},
+    thread,
+    time::{Duration, Instant},
+};
+
+pub fn run_interactive_host() -> Result<(), cpui::Error> {
+    let (channel, session, ttl) = managed::negotiate()?;
+    run(channel, session, ttl, Generations::default(), None)
+}
+
+#[derive(Default, Debug)]
+pub struct WarmIdle {
+    since: Option<Instant>,
+}
+
+impl WarmIdle {
+    /// Return the absolute deadline. Repaints and old timer wakes never extend it.
+    pub fn deadline(
+        &mut self,
+        now: Instant,
+        ttl: Duration,
+        overlays: usize,
+        pins: usize,
+        history: bool,
+    ) -> Option<Instant> {
+        if overlays != 0 || pins != 0 || history {
+            self.since = None;
+            None
+        } else {
+            self.since.get_or_insert(now).checked_add(ttl)
+        }
+    }
+}
+
+struct Incoming {
+    frame: Control,
+    resume: Option<Sender<()>>,
+}
+
+fn listen(mut reader: Channel, waker: Waker) -> io::Result<Receiver<io::Result<Incoming>>> {
+    let (tx, rx) = mpsc::sync_channel(16);
+    thread::Builder::new()
+        .name("crisp-ui-reader".into())
+        .spawn(move || {
+            loop {
+                let frame = match Control::read(&mut reader) {
+                    Ok(frame) => frame,
+                    Err(e) => {
+                        let _ = tx.send(Err(e));
+                        waker.wake();
+                        break;
+                    }
+                };
+                let barrier =
+                    matches!(frame.message, Message::SnapshotReady(_)).then(mpsc::channel);
+                let (resume, wait) = barrier.unzip();
+                if tx.send(Ok(Incoming { frame, resume })).is_err() {
+                    break;
+                }
+                waker.wake();
+                if let Some(wait) = wait
+                    && wait.recv().is_err()
+                {
+                    break;
+                }
+            }
+        })?;
+    Ok(rx)
+}
+
+struct Lease {
+    request: u64,
+    source: Overlay,
+    claimed: bool,
+}
+
+struct Batch {
+    request: u64,
+    count: usize,
+    mode: CaptureMode,
+    windows: Vec<WindowCandidateDto>,
+}
+
+struct Panel<T> {
+    tag: u32,
+    request: u64,
+    view: T,
+}
+
+impl<T> Panel<T> {
+    fn window(&self) -> Window {
+        Window::named(("crisp", self.tag))
+    }
+}
+
+struct Encoding {
+    request: u64,
+    prepared: PreparedCommit,
+    result: Receiver<io::Result<()>>,
+    cancelled: bool,
+}
+
+struct Host {
+    channel: Channel,
+    session: SessionId,
+    generations: Generations,
+    reader: Option<Receiver<io::Result<Incoming>>>,
+    initial: Option<Control>,
+    error: Rc<RefCell<Option<io::Error>>>,
+    next_tag: u32,
+    batch: Option<Batch>,
+    leases: Vec<Lease>,
+    editors: Vec<Panel<EditorOverlay>>,
+    pins: Vec<Panel<PinWindowState>>,
+    pending_pins: Vec<(u64, PinOpenDto)>,
+    history: Option<Panel<HistoryView>>,
+    encoding: Option<Encoding>,
+    exports: Vec<(u64, PreparedCommit)>,
+    vision: Option<(u64, u64)>,
+    ttl: Duration,
+    idle: WarmIdle,
+    timer: Option<Sender<()>>,
+}
+
+impl Host {
+    fn send(&self, request_id: u64, message: Message) -> io::Result<()> {
+        Control {
+            request_id,
+            session_id: self.session,
+            message,
+        }
+        .write(&self.channel)
+    }
+
+    fn open<T>(
+        &mut self,
+        app: &mut AppControl<'_>,
+        request: u64,
+        view: T,
+        options: Options,
+    ) -> Panel<T> {
+        self.next_tag = self.next_tag.wrapping_add(1);
+        let panel = Panel {
+            tag: self.next_tag,
+            request,
+            view,
+        };
+        app.open_window(panel.window(), options);
+        panel
+    }
+
+    fn receive(&mut self, app: &mut AppControl<'_>, frame: Control) -> io::Result<()> {
+        if frame.session_id != self.session {
+            return Err(io::Error::other("wrong UI session"));
+        }
+        let request = frame.request_id;
+        match frame.message {
+            Message::SnapshotReady(desc) => {
+                self.generations.accept(&desc)?;
+                if self.leases.iter().any(|l| l.source.desc().id == desc.id) {
+                    return Err(io::Error::other("duplicate live display lease"));
+                }
+                let image = ReadOnlySnapshot::receive(&self.channel, &desc)?;
+                let source = Overlay::new(desc, image)?;
+                self.leases.push(Lease {
+                    request,
+                    source,
+                    claimed: false,
+                });
+                self.send(request, Message::SnapshotMapped(desc.key()))?;
+                self.open_ready(app)?;
+            }
+            Message::OverlayOpen {
+                display_count,
+                mode,
+                windows,
+            } => {
+                if self.batch.is_some()
+                    || !self.editors.is_empty()
+                    || self.encoding.is_some()
+                    || self.exports.iter().any(|(id, _)| *id == request)
+                {
+                    return self.send(request, Message::Error(ipc::ErrorCode::Busy));
+                }
+                self.batch = Some(Batch {
+                    request,
+                    count: display_count.into(),
+                    mode,
+                    windows,
+                });
+                self.open_ready(app)?;
+            }
+            Message::OverlayCancel | Message::Cancel => self.close_overlay(app, false)?,
+            Message::OverlayResult(_) => self.exports.retain(|(id, _)| *id != request),
+            Message::PinOpen(dto) => {
+                if self.pins.iter().any(|pin| pin.view.id() == dto.pin_id)
+                    || self
+                        .pending_pins
+                        .iter()
+                        .any(|(_, p)| p.pin_id == dto.pin_id)
+                {
+                    return self.send(request, Message::Error(ipc::ErrorCode::Busy));
+                }
+                self.pending_pins.push((request, dto));
+                self.open_ready(app)?;
+            }
+            Message::PinClose(id) => {
+                self.pending_pins.retain(|(_, p)| p.pin_id != id);
+                if let Some(pin) = self.pins.iter().find(|pin| pin.view.id() == id) {
+                    app.close_window(pin.window());
+                }
+            }
+            Message::HistoryOpen => {
+                if let Some(history) = &self.history {
+                    app.focus_window(history.window());
+                } else {
+                    let view = HistoryView::new(&self.channel, self.session)?;
+                    self.history = Some(self.open(app, request, view, HistoryView::options()));
+                }
+            }
+            Message::HistoryClose => {
+                if let Some(h) = &self.history {
+                    app.close_window(h.window());
+                }
+            }
+            Message::VisionResponse(response) => {
+                if self.vision == Some((request, response.job_id)) {
+                    self.vision = None;
+                    if let Some(editor) = self
+                        .editors
+                        .iter_mut()
+                        .find(|p| p.view.descriptor().generation.0 == response.job_id)
+                    {
+                        editor
+                            .view
+                            .auto_redact(&response.pii_boxes)
+                            .map_err(io::Error::other)?;
+                        editor.view.notice = format!(
+                            "{} PII boxes added. Review before copying.",
+                            response.pii_boxes.len()
+                        );
+                    }
+                } else {
+                    for pin in &mut self.pins {
+                        if pin.request == request
+                            && pin
+                                .view
+                                .descriptor()
+                                .is_some_and(|d| d.generation.0 == response.job_id)
+                        {
+                            pin.view.set_highlights(response.spans);
+                            if !response.qrs.is_empty() {
+                                pin.view.set_qrs(response.qrs);
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            Message::VisionError { job_id, code } => {
+                if self.vision == Some((request, job_id)) {
+                    self.vision_failed(code);
+                }
+            }
+            Message::Error(code) if self.vision.is_some_and(|(id, _)| id == request) => {
+                self.vision_failed(code)
+            }
+            Message::Error(_) if self.exports.iter().any(|(id, _)| *id == request) => {
+                self.exports.retain(|(id, _)| *id != request);
+            }
+            Message::HistorySearchResults(_)
+            | Message::HistoryActionResult(_)
+            | Message::ClipboardStatusResponse(_)
+            | Message::HistoryChanged
+            | Message::Error(_) => {
+                if let Some(h) = &mut self.history {
+                    h.view.handle(frame)?;
+                }
+            }
+            Message::Activate => {
+                for pin in &mut self.pins {
+                    pin.view.set_click_through(false);
+                }
+            }
+            Message::Ping => self.send(request, Message::Pong)?,
+            _ => return Err(io::Error::other("unexpected interactive message")),
+        }
+        Ok(())
+    }
+
+    fn vision_failed(&mut self, code: ipc::ErrorCode) {
+        self.vision = None;
+        for editor in &mut self.editors {
+            editor.view.notice =
+                format!("PII detection failed ({code:?}). Review and redact manually.");
+        }
+    }
+
+    fn open_ready(&mut self, app: &mut AppControl<'_>) -> io::Result<()> {
+        for (request, dto) in std::mem::take(&mut self.pending_pins) {
+            let source = if let Some(d) = dto.snapshot_desc {
+                let Some(lease) = self.leases.iter_mut().find(|l| l.source.desc() == d) else {
+                    self.pending_pins.push((request, dto));
+                    continue;
+                };
+                lease.claimed = true;
+                Some(lease.source.clone())
+            } else {
+                None
+            };
+            let view = PinWindowState::from_overlay(dto, source)?;
+            let options = view.options();
+            let panel = self.open(app, request, view, options);
+            self.pins.push(panel);
+        }
+        let Some(batch) = &self.batch else {
+            return Ok(());
+        };
+        if self.leases.iter().filter(|l| !l.claimed).count() < batch.count {
+            return Ok(());
+        }
+        // Freeze all monitors before making any of the panels visible.
+        let batch = self.batch.take().unwrap();
+        let mut scenes = Vec::with_capacity(batch.count);
+        for lease in self
+            .leases
+            .iter_mut()
+            .filter(|l| !l.claimed)
+            .take(batch.count)
+        {
+            lease.claimed = true;
+            let mut scene =
+                EditorOverlay::from_overlay(lease.source.clone(), batch.windows.clone())?;
+            if matches!(
+                batch.mode,
+                CaptureMode::FullMonitor | CaptureMode::AllMonitors
+            ) {
+                scene.select_monitor();
+            }
+            scenes.push(scene);
+        }
+        for scene in scenes {
+            let options = scene.options();
+            let panel = self.open(app, batch.request, scene, options);
+            self.editors.push(panel);
+        }
+        Ok(())
+    }
+
+    fn release_unused(&mut self) -> io::Result<()> {
+        for index in (0..self.leases.len()).rev() {
+            let lease = &self.leases[index];
+            let d = lease.source.desc();
+            if !lease.claimed
+                || self
+                    .encoding
+                    .as_ref()
+                    .is_some_and(|job| job.prepared.dto.display_id == d.id)
+                || self.editors.iter().any(|p| p.view.descriptor() == d)
+                || self.pins.iter().any(|p| p.view.descriptor() == Some(d))
+            {
+                continue;
+            }
+            let request = lease.request;
+            drop(self.leases.remove(index));
+            self.send(request, Message::SnapshotReleased(d.key()))?;
+        }
+        Ok(())
+    }
+
+    fn close_overlay(&mut self, app: &mut AppControl<'_>, cancel: bool) -> io::Result<()> {
+        let request = if let Some(batch) = self.batch.take() {
+            for l in &mut self.leases {
+                l.claimed = true;
+            }
+            batch.request
+        } else if let Some(editor) = self.editors.first() {
+            editor.request
+        } else {
+            return Ok(());
+        };
+        if let Some(encoding) = &mut self.encoding {
+            encoding.cancelled = true;
+        }
+        if let Some((id, job)) = self.vision.take() {
+            self.send(id, Message::VisionCancel(job))?;
+        }
+        if cancel {
+            self.send(request, Message::OverlayCancel)?;
+        }
+        for editor in self.editors.drain(..) {
+            app.close_window(editor.window());
+        }
+        self.release_unused()?;
+        self.send(request, Message::OverlayClosed)
+    }
+
+    fn outcomes(&mut self, app: &mut AppControl<'_>) -> io::Result<()> {
+        if self
+            .editors
+            .iter()
+            .any(|p| !app.windows().contains(&p.window()))
+        {
+            self.close_overlay(app, true)?;
+        }
+        for i in (0..self.pins.len()).rev() {
+            if !app.windows().contains(&self.pins[i].window()) {
+                let mut pin = self.pins.remove(i);
+                if let Some(message) = pin.view.close() {
+                    self.send(pin.request, message)?;
+                }
+            }
+        }
+        self.release_unused()?;
+        if let Some(h) = &self.history
+            && (!app.windows().contains(&h.window()) || h.view.closed())
+        {
+            let mut history = self.history.take().unwrap();
+            history.view.close()?;
+            app.close_window(history.window());
+            self.send(history.request, Message::HistoryClose)?;
+        }
+        for i in 0..self.editors.len() {
+            let Some(outcome) = self.editors[i].view.take_outcome() else {
+                continue;
+            };
+            let request = self.editors[i].request;
+            match outcome {
+                EditorOutcome::Cancel => return self.close_overlay(app, true),
+                _ if self.vision.is_some() => {
+                    self.editors[i].view.notice = "Waiting for PII detection…".into()
+                }
+                EditorOutcome::AutoRedactPii => {
+                    let desc = self.editors[i].view.descriptor();
+                    let lease = self
+                        .leases
+                        .iter()
+                        .find(|l| l.source.desc() == desc)
+                        .unwrap();
+                    // Reuse the snapshot request and generation so the agent
+                    // can route the job to the worker without re-sending pixels.
+                    let job_id = desc.generation.0;
+                    self.vision = Some((lease.request, job_id));
+                    self.send(
+                        lease.request,
+                        Message::VisionRequest {
+                            job_id,
+                            kind: VisionJobKind::OcrAndPii,
+                            languages: vec![],
+                        },
+                    )?;
+                    self.editors[i].view.notice = "Scanning for PII…".into();
+                }
+                _ if self.encoding.is_some() => {}
+                EditorOutcome::Commit(action) => {
+                    match self.editors[i].view.prepare_export(action) {
+                        Ok((prepared, write)) => {
+                            let (tx, result) = mpsc::channel();
+                            let waker = app.waker();
+                            thread::Builder::new()
+                                .name("crisp-ui-export".into())
+                                .spawn(move || {
+                                    let _ = tx.send(write());
+                                    waker.wake();
+                                })?;
+                            self.encoding = Some(Encoding {
+                                request,
+                                prepared,
+                                result,
+                                cancelled: false,
+                            });
+                            for editor in &mut self.editors {
+                                editor.view.exporting = true;
+                                editor.view.notice = "Preparing PNG…".into();
+                            }
+                        }
+                        Err(e) => self.editors[i].view.notice = format!("Export failed ({e})"),
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn finish_export(&mut self, app: &mut AppControl<'_>) -> io::Result<()> {
+        let Some(job) = self.encoding.as_ref() else {
+            return Ok(());
+        };
+        let result = match job.result.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return Ok(()),
+            Err(mpsc::TryRecvError::Disconnected) => Err(io::Error::other("encoder disconnected")),
+        };
+        let job = self.encoding.take().unwrap();
+        if job.cancelled {
+            return self.release_unused();
+        }
+        if let Err(e) = result {
+            for editor in &mut self.editors {
+                editor.view.exporting = false;
+                editor.view.notice = format!("Export failed ({e})");
+            }
+            return Ok(());
+        }
+        self.send(
+            job.request,
+            Message::OverlayCommit(job.prepared.dto.clone()),
+        )?;
+        self.exports.push((job.request, job.prepared));
+        self.close_overlay(app, false)
+    }
+
+    fn update_host(&mut self, app: &mut AppControl<'_>) -> io::Result<()> {
+        self.outcomes(app)?;
+        if self.reader.is_none() {
+            self.reader = Some(listen(ipc::reply_reader(&self.channel)?, app.waker())?);
+            if let Some(frame) = self.initial.take() {
+                self.receive(app, frame)?;
+            }
+        }
+        while let Ok(incoming) = self.reader.as_ref().unwrap().try_recv() {
+            let Incoming { frame, resume } = incoming?;
+            if frame.session_id == self.session
+                && matches!(frame.message, Message::MemoryPressure | Message::Shutdown)
+            {
+                app.quit();
+                return Ok(());
+            }
+            self.receive(app, frame)?;
+            if let Some(resume) = resume {
+                let _ = resume.send(());
+            }
+        }
+        self.finish_export(app)?;
+        let now = Instant::now();
+        let deadline = self.idle.deadline(
+            now,
+            self.ttl,
+            self.editors.len(),
+            self.pins.len(),
+            self.history.is_some(),
+        );
+        match deadline {
+            None => {
+                self.timer = None;
+            }
+            Some(deadline) if now >= deadline => app.quit(),
+            Some(deadline) if self.timer.is_none() => {
+                let waker = app.waker();
+                let (cancel, timer) = mpsc::channel();
+                thread::Builder::new()
+                    .name("crisp-ui-idle".into())
+                    .spawn(move || {
+                        if matches!(
+                            timer.recv_timeout(deadline.saturating_duration_since(Instant::now())),
+                            Err(mpsc::RecvTimeoutError::Timeout)
+                        ) {
+                            waker.wake();
+                        }
+                    })?;
+                self.timer = Some(cancel);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl App for Host {
+    fn update(&mut self, app: &mut AppControl<'_>) {
+        if let Err(e) = self.update_host(app) {
+            self.error.replace(Some(e));
+            app.quit();
+        }
+    }
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        let window = ui.window();
+        if let Some(p) = self.editors.iter_mut().find(|p| p.window() == window) {
+            p.view.declare(ui, p.tag);
+            if p.view.has_outcome() {
+                ui.waker().wake();
+            }
+        } else if let Some(pin) = self.pins.iter_mut().find(|p| p.window() == window) {
+            pin.view.declare(ui, pin.tag);
+        } else if let Some(h) = &mut self.history
+            && h.window() == window
+        {
+            if let Err(e) = h.view.show(ui) {
+                self.error.replace(Some(e));
+                ui.quit();
+            }
+            if h.view.closed() {
+                ui.close_window();
+            }
+        }
+    }
+
+    fn paint(&mut self, tag: u32, frame: &mut Frame<'_>, rect: Rect) {
+        if let Some(editor) = self.editors.iter_mut().find(|p| p.tag == tag) {
+            editor.view.draw(frame, rect);
+        } else if let Some(pin) = self.pins.iter().find(|p| p.tag == tag) {
+            pin.view.draw(frame, rect);
+        }
+    }
+}
+
+pub(crate) fn run(
+    channel: Channel,
+    session: SessionId,
+    ttl: Duration,
+    generations: Generations,
+    initial: Option<Control>,
+) -> Result<(), cpui::Error> {
+    let error = Rc::new(RefCell::new(None));
+    let host = Host {
+        channel,
+        session,
+        generations,
+        initial,
+        reader: None,
+        error: error.clone(),
+        next_tag: 0,
+        batch: None,
+        leases: vec![],
+        editors: vec![],
+        pins: vec![],
+        pending_pins: vec![],
+        history: None,
+        encoding: None,
+        exports: vec![],
+        vision: None,
+        ttl,
+        idle: WarmIdle::default(),
+        timer: None,
+    };
+    cpui::run_in_background(Options::default().nonactivating(), host)?;
+    // A disconnect may surface on the reader, or on the last release
+    // notification when CPUI tears down an already-open native window.
+    if let Some(e) = error.take()
+        && !matches!(
+            e.kind(),
+            io::ErrorKind::UnexpectedEof
+                | io::ErrorKind::BrokenPipe
+                | io::ErrorKind::ConnectionReset
+        )
+    {
+        return Err(e.into());
+    }
+    Ok(())
+}

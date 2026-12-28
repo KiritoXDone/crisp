@@ -1,9 +1,14 @@
 #![forbid(unsafe_code)]
+pub mod editor;
+pub mod history_view;
 mod host;
+pub mod interactive;
 mod managed;
 pub mod overlay;
+pub mod pin;
 #[cfg(target_os = "macos")]
 mod probe;
+pub use interactive::run_interactive_host;
 pub use managed::run as run_managed;
 
 use cpui::{App, Options, Ui};

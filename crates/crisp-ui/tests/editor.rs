@@ -1,0 +1,436 @@
+#![forbid(unsafe_code)]
+use cpui::{Context, MappedOffscreen, Shortcut, Theme};
+use crisp_capture::{Detection, Direction};
+use crisp_core::{Generation, PointI32, RectI32, SizeU32};
+use crisp_document::Primitive;
+use crisp_ipc::{CaptureCommitAction, PiiBoxDto, WindowCandidateDto};
+use crisp_ui::{
+    editor::{ColorFormat, EditorOverlay, Tool, hsl, oklch},
+    overlay::Overlay,
+};
+use std::{fs, io::Cursor, path::Path};
+
+fn p(x: i32, y: i32) -> PointI32 {
+    PointI32 { x, y }
+}
+fn rect(x: i32, y: i32, width: u32, height: u32) -> RectI32 {
+    RectI32 {
+        origin: p(x, y),
+        size: SizeU32 { width, height },
+    }
+}
+
+fn editor() -> EditorOverlay {
+    let mut d = crisp_ipc::probe::descriptor(Generation(1));
+    d.physical_origin = p(-100, -40);
+    d.width = 320;
+    d.height = 240;
+    d.stride = 4 * d.width + 16;
+    d.byte_len = u64::from(d.stride * d.height);
+    let mut bytes = memmap2::MmapMut::map_anon(d.validate().unwrap()).unwrap();
+    for (y, row) in bytes.chunks_exact_mut(d.stride as usize).enumerate() {
+        for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            pixel.copy_from_slice(if (100..120).contains(&x) && (40..60).contains(&y) {
+                &[12, 34, 251, 255]
+            } else {
+                &[230, 231, 232, 255]
+            });
+        }
+    }
+    let overlay = Overlay::from_mapping(d, bytes.make_read_only().unwrap()).unwrap();
+    EditorOverlay::from_overlay(
+        overlay,
+        vec![WindowCandidateDto {
+            id: 1,
+            title: "Window".into(),
+            bounds: rect(-90, -30, 200, 180),
+        }],
+    )
+    .unwrap()
+}
+
+fn gesture(e: &mut EditorOverlay, tool: Tool, a: PointI32, b: PointI32) {
+    e.set_tool(tool);
+    e.pointer_down(a);
+    e.pointer_move(b);
+    e.pointer_up(b).unwrap();
+}
+
+#[test]
+fn smart_hover_click_lock_eight_handles_and_nudge() {
+    let mut e = editor();
+    assert_eq!(e.hover(p(180, 170)).unwrap().source, Detection::Display);
+    assert_eq!(e.hover(p(-50, 10)).unwrap().source, Detection::Window);
+    let edge = e.hover(p(10, 10)).unwrap();
+    assert_eq!(edge.source, Detection::ImageEdge);
+    assert_eq!(edge.bounds, rect(0, 0, 20, 20));
+    e.pointer_down(p(10, 10));
+    assert!(e.hover(p(-50, 10)).is_none());
+    e.pointer_up(p(10, 10)).unwrap();
+    assert_eq!(e.selection(), Some(edge.bounds));
+    assert!(e.hover(p(-50, 10)).is_none());
+    gesture(&mut e, Tool::Select, p(70, 90), p(-70, -10));
+    assert_eq!(e.selection(), Some(rect(-70, -10, 141, 101)));
+    assert_eq!(e.nudge(Direction::Left, false).unwrap().origin, p(-71, -10));
+    assert_eq!(e.nudge(Direction::Down, true).unwrap().origin, p(-71, 0));
+    for x in [-70, 0, 71] {
+        for y in [-10, 40, 91] {
+            if (x, y) == (0, 40) {
+                continue;
+            }
+            let mut e = editor();
+            gesture(&mut e, Tool::Select, p(-70, -10), p(70, 90));
+            gesture(&mut e, Tool::Select, p(x, y), p(x + 3, y + 7));
+            let r = e.selection().unwrap();
+            assert_eq!(
+                r.origin,
+                p(
+                    if x == -70 { -67 } else { -70 },
+                    if y == -10 { -3 } else { -10 }
+                )
+            );
+            assert_eq!(
+                r.size.width,
+                match x {
+                    -70 => 138,
+                    0 => 141,
+                    _ => 144,
+                }
+            );
+            assert_eq!(
+                r.size.height,
+                match y {
+                    -10 => 94,
+                    40 => 101,
+                    _ => 108,
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn every_tool_creates_one_reversible_layer_and_preserves_pointer_samples() {
+    use Tool::*;
+    let mut e = editor();
+    e.select_monitor();
+    e.set_color([45, 23, 89]);
+    e.set_stroke_width(4);
+    for tool in [
+        Rect,
+        Ellipse,
+        Line,
+        Arrow,
+        CurvedArrow,
+        FreehandPen,
+        Highlighter,
+        Text,
+        NumberedStep,
+        Mosaic,
+        GaussianBlur,
+        Spotlight,
+        RedactBox,
+    ] {
+        e.set_tool(tool);
+        e.pointer_down(p(4, 6));
+        if tool == Text {
+            e.text_buffer().push_str("截图 · 한글 · A");
+            e.commit_text().unwrap();
+        } else {
+            e.pointer_move(p(80, 28));
+            e.pointer_move(p(12, 44));
+            e.pointer_up(p(30, 40)).unwrap();
+        }
+        let node = e.document().layers().last().unwrap();
+        assert_eq!(
+            node.style.stroke_width,
+            if tool == Highlighter { 12 } else { 4 }
+        );
+        match (tool, &node.primitive) {
+            (Rect, Primitive::Rect) => assert_eq!(node.style.color, [89, 23, 45, 255]),
+            (Ellipse, Primitive::Ellipse)
+            | (Line, Primitive::Line { .. })
+            | (Arrow, Primitive::Arrow { .. })
+            | (CurvedArrow, Primitive::CurvedArrow { .. })
+            | (NumberedStep, Primitive::NumberedStep(1))
+            | (Mosaic, Primitive::Mosaic { .. })
+            | (GaussianBlur, Primitive::GaussianBlur { .. })
+            | (Spotlight, Primitive::Spotlight)
+            | (RedactBox, Primitive::RedactBox { enabled: true, .. }) => {}
+            (FreehandPen, Primitive::FreehandPen(s)) | (Highlighter, Primitive::Highlighter(s)) => {
+                assert_eq!(
+                    s.iter().map(|v| v.position).collect::<Vec<_>>(),
+                    [p(4, 6), p(80, 28), p(12, 44), p(30, 40)]
+                );
+            }
+            (Text, Primitive::Text { text, .. }) => assert_eq!(text.as_ref(), "截图 · 한글 · A"),
+            _ => panic!("wrong layer {node:?}"),
+        }
+    }
+    assert_eq!(e.document().undo_len(), 13);
+    for _ in 0..13 {
+        e.undo()
+    }
+    assert!(e.document().layers().is_empty());
+    for _ in 0..13 {
+        e.redo()
+    }
+    assert_eq!(e.document().layers().len(), 13);
+    e.export(CaptureCommitAction::SavePng(None)).unwrap();
+    for _ in 0..110 {
+        gesture(&mut e, NumberedStep, p(5, 4), p(5, 4));
+    }
+    assert_eq!(
+        e.document().layers().last().unwrap().primitive,
+        Primitive::NumberedStep(111)
+    );
+    assert_eq!(e.document().undo_len(), 123);
+}
+
+#[test]
+fn picker_reference_primaries_neutrals_and_padded_bgra() {
+    let red = [255, 0, 0];
+    assert_eq!(ColorFormat::Hex.format(red), "#FF0000");
+    assert_eq!(ColorFormat::Rgb.format(red), "rgb(255, 0, 0)");
+    assert_eq!(hsl(red), [0., 100., 50.]);
+    assert_eq!(hsl([0, 255, 0]), [120., 100., 50.]);
+    assert_eq!(hsl([0, 0, 255]), [240., 100., 50.]);
+    assert_eq!(hsl([255; 3]), [0., 0., 100.]);
+    for (input, expected) in [
+        (red, [0.627955, 0.257683, 29.2339]),
+        ([0, 0, 255], [0.452014, 0.313214, 264.052]),
+        ([255; 3], [1., 0., 0.]),
+        ([0; 3], [0.; 3]),
+    ] {
+        for (v, want) in oklch(input).into_iter().zip(expected) {
+            assert!((v - want).abs() < 0.001);
+        }
+    }
+    let mut e = editor();
+    e.hover(p(0, 0));
+    for prefix in ["#FB220C", "rgb(", "hsl(", "oklch(", "#FB220C"] {
+        assert!(e.picked_color().starts_with(prefix));
+        e.cycle_color();
+    }
+}
+
+#[test]
+fn secure_crop_masks_before_filtering_and_cleans_up_after_ack() {
+    let mut e = editor();
+    gesture(&mut e, Tool::Select, p(-5, -5), p(24, 24));
+    gesture(&mut e, Tool::GaussianBlur, p(-5, -5), p(24, 24));
+    gesture(&mut e, Tool::RedactBox, p(0, 0), p(19, 19));
+    e.undo();
+    assert_eq!(e.document().layers().len(), 1);
+    e.redo();
+    let commit = e.export(CaptureCommitAction::CopyImage).unwrap();
+    assert_eq!(commit.dto.crop, rect(-5, -5, 30, 30));
+    let path = Path::new(commit.dto.sanitized_png_path.as_ref().unwrap()).to_owned();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(path.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+    }
+    let bytes = fs::read(&path).unwrap();
+    let mut chunks = &bytes[8..];
+    while !chunks.is_empty() {
+        let len = u32::from_be_bytes(chunks[..4].try_into().unwrap()) as usize;
+        assert!(matches!(&chunks[4..8], b"IHDR" | b"IDAT" | b"IEND"));
+        chunks = &chunks[12 + len..];
+    }
+    let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info().unwrap();
+    let mut data = [0; 30 * 30 * 4];
+    let info = reader.next_frame(&mut data).unwrap();
+    assert_eq!((info.width, info.height), (30, 30));
+    for (i, rgba) in data.as_chunks::<4>().0.iter().enumerate() {
+        assert!(
+            rgba[0] <= 232 && rgba[0].abs_diff(rgba[2]) <= 3,
+            "secret color escaped through the blur halo"
+        );
+        if (5..25).contains(&(i % 30)) && (5..25).contains(&(i / 30)) {
+            assert_eq!(*rgba, [0, 0, 0, 255]);
+        }
+    }
+    e.pointer_move(p(4, 4));
+    assert_eq!(e.picked_color(), "#FB220C");
+    assert_eq!(e.document().undo_len(), 2);
+    drop(commit);
+    assert!(!path.exists());
+    e.auto_redact(&[PiiBoxDto {
+        kind: "secret".into(),
+        preserved_label: None,
+        x: 0.125,
+        y: 0.125,
+        w: 0.125,
+        h: 0.125,
+    }])
+    .unwrap();
+    assert_eq!(
+        e.document().layers().last().unwrap().bounds,
+        rect(-60, -10, 40, 30)
+    );
+}
+
+#[test]
+fn partial_editor_draws_match_full_frames_through_three_buffers() {
+    let base = Overlay::fixture().unwrap();
+    let mut a = EditorOverlay::from_overlay(base.clone(), vec![]).unwrap();
+    let mut b = EditorOverlay::from_overlay(base, vec![]).unwrap();
+    let mut partial = MappedOffscreen::new(5120, 2880, 3).unwrap();
+    let mut full = MappedOffscreen::new(5120, 2880, 1).unwrap();
+    let mut ca = Context::new(Theme::dark());
+    let mut cb = Context::new(Theme::dark());
+    for n in 0..16 {
+        for e in [&mut a, &mut b] {
+            match n {
+                0 => gesture(e, Tool::Select, p(128, 96), p(4223, 2399)),
+                1 => e.pointer_down(p(4224, 2400)),
+                2..=6 => e.pointer_move(p(4224 + n * 3, 2400 + n * 2)),
+                7 => e.pointer_up(p(4245, 2414)).unwrap(),
+                8 => gesture(e, Tool::Rect, p(233, 192), p(355, 440)),
+                9 => gesture(e, Tool::RedactBox, p(245, 209), p(332, 265)),
+                12 => gesture(e, Tool::Rect, p(32, 42), p(4820, 2590)),
+                13 => gesture(e, Tool::Arrow, p(100, 103), p(4822, 2620)),
+                14 => e.undo(),
+                15 => e.undo(),
+                _ => {}
+            }
+        }
+        if (10..=11).contains(&n) {
+            let key = if n == 10 {
+                Shortcut::command('z')
+            } else {
+                Shortcut::command('z').shift()
+            };
+            ca.input.push_shortcut(key);
+            cb.input.push_shortcut(key);
+        }
+        full.invalidate();
+        assert!(partial.frame(&mut ca, &mut a).drawn, "frame {n}");
+        full.frame(&mut cb, &mut b);
+        if let Some(i) = partial
+            .pixels()
+            .iter()
+            .zip(full.pixels())
+            .position(|(x, y)| x != y)
+        {
+            panic!(
+                "frame {n} ({},{}) {:08x} vs {:08x} len {} {}",
+                i % 5120,
+                i / 5120,
+                partial.pixels()[i],
+                full.pixels()[i],
+                a.document().layers().len(),
+                b.document().layers().len()
+            );
+        }
+        if (10..=11).contains(&n) {
+            assert_eq!(a.document().layers().len(), (n - 9) as usize);
+        }
+    }
+    assert_eq!(a.full_draws(), 3);
+}
+
+#[test]
+fn cpui_composition_color_copy_and_action_bar_use_one_window() {
+    use crisp_ui::editor::EditorOutcome;
+    let mut e = editor();
+    e.select_monitor();
+    let mut ctx = Context::new(Theme::dark());
+    let mut screen = cpui::Offscreen::new(320., 240., 1.).unwrap();
+    ctx.frame(&mut screen, &mut e);
+    ctx.input.push_shortcut(Shortcut::new('c'));
+    assert_eq!(
+        ctx.frame(&mut screen, &mut e).clipboard.as_deref(),
+        Some("#E8E7E6")
+    );
+    assert!(e.picked_color().starts_with("rgb("));
+    e.set_tool(Tool::Text);
+    ctx.input.pointer = Some((24., 28.));
+    ctx.input.pressed = true;
+    ctx.input.released = true;
+    let output = ctx.frame(&mut screen, &mut e);
+    assert!(
+        output.ime && output.ime_area.is_some(),
+        "ime {} area {:?} focus {}",
+        output.ime,
+        output.ime_area,
+        output.focus_window
+    );
+    ctx.input.preedit = "截图".into();
+    ctx.frame(&mut screen, &mut e);
+    assert!(e.text_buffer().is_empty());
+    ctx.input.preedit.clear();
+    ctx.input.text.push_str("截图");
+    ctx.frame(&mut screen, &mut e);
+    ctx.input.push_key(cpui::Key::Enter);
+    ctx.frame(&mut screen, &mut e);
+    assert!(
+        matches!(&e.document().layers()[0].primitive,Primitive::Text{text,..} if &**text=="截图")
+    );
+    assert_eq!(e.take_outcome(), None);
+    for (i, action) in [
+        EditorOutcome::Commit(CaptureCommitAction::CopyImage),
+        EditorOutcome::Commit(CaptureCommitAction::CopyPath),
+        EditorOutcome::Commit(CaptureCommitAction::SavePng(None)),
+        EditorOutcome::Commit(CaptureCommitAction::Pin),
+        EditorOutcome::Commit(CaptureCommitAction::RunOcr),
+        EditorOutcome::AutoRedactPii,
+        EditorOutcome::Cancel,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        ctx.input.pointer = Some(((i as f32 + 0.5) * 320. / 7., 210.));
+        ctx.input.pressed = true;
+        ctx.input.released = true;
+        ctx.frame(&mut screen, &mut e);
+        assert_eq!(e.take_outcome(), Some(action));
+    }
+}
+
+#[test]
+fn filter_drags_respect_masks_across_preview_settle_and_undo() {
+    let mut e = editor();
+    e.select_monitor();
+    gesture(&mut e, Tool::RedactBox, p(0, 0), p(19, 19));
+    let mut ctx = Context::new(Theme::dark());
+    let mut target = cpui::Offscreen::new(320., 240., 1.).unwrap();
+    ctx.frame(&mut target, &mut e);
+    for tool in [Tool::Mosaic, Tool::GaussianBlur] {
+        e.set_tool(tool);
+        e.pointer_down(p(-20, -20));
+        for end in [p(48, 36), p(28, 26)] {
+            e.pointer_move(end);
+            let out = ctx.frame(&mut target, &mut e);
+            assert!(out.drawn);
+            assert_eq!(e.document().undo_len(), 1);
+            assert!(e.export(CaptureCommitAction::CopyImage).is_err());
+            for y in 40..60 {
+                assert!(
+                    target.snapshot().pixels[y * 320 + 100..y * 320 + 120]
+                        .iter()
+                        .all(|&v| v == 0xff000000)
+                );
+            }
+        }
+        e.pointer_up(p(28, 26)).unwrap();
+        ctx.frame(&mut target, &mut e);
+        assert_eq!(e.document().undo_len(), 2);
+        e.undo();
+        ctx.frame(&mut target, &mut e);
+        assert_eq!(target.snapshot().pixels[50 * 320 + 110], 0xff000000);
+        assert_eq!(target.snapshot().pixels[50 * 320 + 121], 0xffe8e7e6);
+    }
+}
