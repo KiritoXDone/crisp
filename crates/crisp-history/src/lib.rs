@@ -17,6 +17,7 @@ mod blobs;
 mod model;
 mod organization;
 mod search;
+mod semantic;
 mod storage;
 mod timeline;
 
@@ -93,12 +94,16 @@ impl History {
             return Err(Error::Invalid("WAL unavailable"));
         }
         match db.query_row("PRAGMA user_version", [], |r| r.get(0))? {
-            0 => {
+            version @ (0 | 1) => {
                 let tx = db.transaction()?;
-                tx.execute_batch(include_str!("schema.sql"))?;
+                if version == 0 {
+                    tx.execute_batch(include_str!("schema.sql"))?;
+                }
+                tx.execute_batch(include_str!("v2.sql"))?;
+                semantic::backfill(&tx)?;
                 tx.commit()?;
             }
-            1 => (),
+            2 => (),
             other => return Err(Error::Schema(other)),
         }
         Ok(Self {
