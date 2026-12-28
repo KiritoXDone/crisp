@@ -294,6 +294,32 @@ fn owned_path_never_reprojects_and_foreign_copy_revokes_it() {
     assert_eq!(v.as_object().unwrap().len(), 1);
     let path = std::path::Path::new(v["path"].as_str().unwrap());
     assert!(path.is_absolute() && path.is_file() && path.starts_with(a.dir.path()));
+    // Exercise the actual extension and child CLI when Node is installed.
+    let provider = Command::new("node")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args([
+            "-e",
+            r#"
+            const { CliPathProvider } = require("./extensions/vscode/extension.js");
+            new CliPathProvider(process.argv[1]).providePath().then(path => {
+                if (!path) process.exitCode = 1;
+                else process.stdout.write(path);
+            });
+        "#,
+            BIN,
+        ])
+        .env("CRISP_RUNTIME_DIR", a.dir.path())
+        .env_remove("CRISP_DATA_DIR")
+        .env("CRISP_PASTEBOARD_NAME", a.board.name())
+        .output();
+    match provider {
+        Ok(out) => {
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(out.stdout, path.as_os_str().as_encoded_bytes());
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => eprintln!("Node unavailable"),
+        Err(e) => panic!("extension launch failed: {e}"),
+    }
     assert_eq!(a.board.change_count().unwrap(), before);
     assert_eq!(
         std::fs::read(path).unwrap(),
