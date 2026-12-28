@@ -736,18 +736,7 @@ impl PinWindowState {
                     continue;
                 }
                 frame.rect(r, Color::hex(0xfffefa));
-                let text = b.translated.replace('\n', " ");
-                let width = frame.measure(Font::ui(16.), &text);
-                let font = (16. * (r.w - 4.) / width.max(1.))
-                    .min(0.82 * r.h)
-                    .clamp(5., 24.);
-                frame.text(
-                    Font::ui(font),
-                    (r.x + 2., r.y + (r.h + font * 0.68) * 0.5),
-                    &text,
-                    Color::hex(0x101c36),
-                    r,
-                );
+                draw_translation(frame, r, b.translated.trim());
             }
         }
         for qr in &self.qrs {
@@ -826,6 +815,68 @@ fn pill(rect: Rect, qr: &QrDto) -> Rect {
     let x = (rect.x + rect.w * qr.x as f32).min(rect.right() - width);
     let y = (rect.y + rect.h * (qr.y + qr.h) as f32).min(rect.bottom() - height);
     Rect::new(x, y, width, height)
+}
+
+// Measure once at a reference size. Keep explicit line breaks and prefer
+// whitespace when wrapping. For unspaced text, break only before a new
+// shaping cluster so combining marks stay with their base glyph.
+fn draw_translation(frame: &mut Frame<'_>, rect: Rect, text: &str) {
+    let inner = rect.inset(2., 1.);
+    if inner.w <= 0. || inner.h <= 0. {
+        return;
+    }
+    let font = Font::ui(16.);
+    let advances = frame.advances_in(font, text, 0..text.len());
+    let mut size = (inner.h / 1.2).clamp(5., 24.);
+    let mut lines = Vec::new();
+    loop {
+        let limit = inner.w * 16. / size;
+        let mut start = 0;
+        let mut space = None;
+        let mut width = 0.;
+        lines.clear();
+        for ((index, c), advance) in text.char_indices().zip(&advances) {
+            if c == '\n' {
+                lines.push(text[start..index].trim());
+                start = index + 1;
+                space = None;
+                width = 0.;
+                continue;
+            }
+            if c.is_whitespace() {
+                space = Some((index + c.len_utf8(), width + advance));
+            } else if *advance > 0. && width + advance > limit && index > start {
+                let (end, used) = space
+                    .take()
+                    .filter(|&(_, used)| width - used + advance <= limit)
+                    .unwrap_or((index, width));
+                lines.push(text[start..end].trim());
+                start = end;
+                width -= used;
+            }
+            width += advance;
+        }
+        lines.push(text[start..].trim());
+        let height = size * 1.2 * lines.len() as f32;
+        if height <= inner.h || size <= 5. {
+            let mut y = inner.y + ((inner.h - height) * 0.5).max(0.) + size * 0.94;
+            for line in lines {
+                frame.text(
+                    Font::ui(size),
+                    (inner.x, y),
+                    line,
+                    Color::hex(0x101c36),
+                    rect,
+                );
+                y += size * 1.2;
+                if y - size > rect.bottom() {
+                    break;
+                }
+            }
+            return;
+        }
+        size = (size * 0.85).max(5.);
+    }
 }
 
 impl App for PinWindowState {

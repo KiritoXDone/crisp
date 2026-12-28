@@ -138,6 +138,45 @@ fn pin_selection_translation_edit_and_file_lifetime() {
     assert!(!drag.file_path.exists());
 }
 
+#[test]
+fn comparison_wraps_translations_only_on_the_second_image() {
+    let mut pin = pin();
+    let mut ctx = cpui::Context::new(cpui::Theme::dark());
+    let mut screen = cpui::Offscreen::new_transparent(600., 360., 1.).unwrap();
+    for translated in [
+        "First line\nSecond line",
+        "A long translation that needs multiple lines",
+    ] {
+        pin.set_translation(vec![TranslatedBlockDto {
+            source: "source".into(),
+            translated: translated.into(),
+            x: 0.1,
+            y: 0.1,
+            w: 0.7,
+            h: 0.8,
+        }]);
+        pin.set_preview(Preview::SideBySide);
+        ctx.frame(&mut screen, &mut pin);
+        let snapshot = screen.snapshot();
+        let rows: Vec<_> = snapshot
+            .pixels
+            .as_chunks::<600>()
+            .0
+            .iter()
+            .filter(|row| row[220..360].contains(&0xfffffefa))
+            .collect();
+        assert_eq!(rows.len(), 80);
+        let has_ink =
+            |row: &&[u32; 600]| row[220..360].iter().any(|px| px & 0x00ffffff < 0x00808080);
+        assert!(rows[..rows.len() / 2].iter().any(has_ink));
+        assert!(rows[rows.len() / 2..].iter().any(has_ink));
+        assert!(
+            rows.iter()
+                .all(|row| row[20..160].iter().all(|&px| px == 0xff33d37d))
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn pin_workspaces_roundtrip() {
