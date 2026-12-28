@@ -54,6 +54,25 @@ fn overlapping_strips_do_not_trigger_the_sixty_percent_fallback() {
 }
 
 #[test]
+fn five_k_crossing_borders_only_paint_the_union() {
+    let mut ctx = Context::new(Theme::dark());
+    let mut target = cpui::MappedOffscreen::new(5120, 2880, 1).unwrap();
+    let mut app = Borders::default();
+    assert!(target.frame(&mut ctx, &mut app).drawn);
+    app.drawn.clear();
+    app.damage = vec![
+        Rect::new(128., 96., 4096., 2.),
+        Rect::new(128., 96., 2., 2304.),
+    ];
+    assert!(target.frame(&mut ctx, &mut app).drawn);
+    assert_eq!(app.drawn.len(), 2);
+    assert_eq!(
+        app.drawn.iter().map(|r| r.w * r.h).sum::<f32>(),
+        4096. * 2. + 2. * 2304. - 4.
+    );
+}
+
+#[test]
 fn native_overlay_policy_is_explicit() {
     let normal = cpui::Options::new("Normal");
     assert!(normal.focused && !normal.nonactivating && normal.layer_overlay.is_none());
