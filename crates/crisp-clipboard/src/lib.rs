@@ -39,4 +39,4 @@ pub use projection::{
     ClipboardOwnershipToken, PasteOutcome, PathStyle, Screenshot, SmartPasteCoordinator,
 };
 pub use store::{PNG_TTL, TempPngStore};
-pub use transform::{Transform, transform};
+pub use transform::{TextTransform, Transform, apply_transform, transform};

@@ -109,3 +109,59 @@ pub(crate) fn plain_text(html: &str) -> String {
     }
     text
 }
+
+/// One portable action, in the same order as the IPC transform kinds.
+/// Keep the original pipeline enum (including StripHtml) source-compatible.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextTransform {
+    Trim,
+    PlainText,
+    JsonPretty,
+    JsonMinify,
+    UrlEncode,
+    UrlDecode,
+    Base64Encode,
+    Base64Decode,
+    Uppercase,
+    Lowercase,
+    TitleCase,
+}
+
+pub fn apply_transform(input: &str, kind: TextTransform) -> io::Result<String> {
+    let step = match kind {
+        TextTransform::Trim => Transform::Trim,
+        TextTransform::PlainText => Transform::StripHtml,
+        TextTransform::JsonPretty => Transform::JsonPretty,
+        TextTransform::JsonMinify => Transform::JsonMinify,
+        TextTransform::UrlEncode => Transform::UrlEncode,
+        TextTransform::UrlDecode => Transform::UrlDecode,
+        TextTransform::Base64Encode => Transform::Base64Encode,
+        TextTransform::Base64Decode => Transform::Base64Decode,
+        TextTransform::Uppercase => Transform::Uppercase,
+        TextTransform::Lowercase => Transform::Lowercase,
+        TextTransform::TitleCase => return Ok(title_case(input)),
+    };
+    transform(input, &[step])
+}
+
+fn title_case(input: &str) -> String {
+    let mut result = String::with_capacity(input.len());
+    let mut initial = true;
+    for c in input.chars() {
+        if c.is_alphabetic() {
+            if initial {
+                result.extend(c.to_uppercase());
+            } else {
+                result.extend(c.to_lowercase());
+            }
+            initial = false;
+        } else {
+            result.push(c);
+            // Apostrophes inside contractions are not word boundaries.
+            if !c.is_numeric() && !matches!(c, '\'' | '’') {
+                initial = true;
+            }
+        }
+    }
+    result
+}
