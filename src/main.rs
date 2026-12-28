@@ -19,8 +19,8 @@ const USAGE: &str = "Usage: crisp [COMMAND]
   capture --file INPUT.png --action copy|path|pin|ocr|save
   history
   clip status|pause|resume|prune
-  clip list [--limit N]
-  clip search QUERY [--substring] [--favorites] [--limit N]
+  clip list | clip search QUERY [--substring] [--favorites] [--limit N]
+    Both accept --folder ID and --tag TAG
   clip paste ID [--plain]
   clip path|fav|pin|delete ID | clip path --json
   clip folders [create NAME [PARENT]|delete ID|move ID FOLDER|-]
@@ -39,7 +39,10 @@ const USAGE: &str = "Usage: crisp [COMMAND]
   media gif|apng|webp|h264|hevc OUTPUT FRAME_MS INPUT.png ... [--trim START_MS END_MS]
   record start FORMAT OUTPUT FPS X Y W H | record status|stop [--trim START_MS END_MS]
   scroll start X Y W H [--auto] | scroll status|stop
-  worker vision [--idle-ms N] | worker media | worker sync
+  worker vision [--idle-ms N] | worker media [FORMAT OUTPUT FRAME_MS INPUT.png ...]
+  worker sync
+  Vault uses CRISP_VAULT_PASSPHRASE or CRISP_VAULT_PASSPHRASE_FILE
+  Sync requires --features sync and MP4 requires --features hardware-mp4
   mcp [grant|revoke capture|history|ocr]
   ping | status | pressure | shutdown";
 

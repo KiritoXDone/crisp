@@ -36,7 +36,7 @@ pub fn query(text: &str, mut options: &[&str]) -> io::Result<HistorySearchDto> {
             }
             _ => {
                 return Err(io::Error::other(
-                    "expected --favorites, --substring or --limit N",
+                    "expected --favorites, --substring, --folder ID, --tag TAG or --limit N",
                 ));
             }
         }
