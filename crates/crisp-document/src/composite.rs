@@ -6,7 +6,7 @@ use crisp_core::{RectI32, SizeU32};
 use crate::{BackdropSpec, Error, Image, ShadowSpec, damage::rect};
 
 pub(crate) const MAX_EDGE: u32 = 65_536;
-const MAX_PIXELS: u64 = 1 << 28;
+pub(crate) const MAX_PIXELS: u64 = 1 << 28;
 
 type Pixel = [u8; 4];
 

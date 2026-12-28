@@ -181,33 +181,7 @@ impl SecureExport {
     /// Emit only IHDR, IDAT and IEND. PNG stores straight RGBA. Conversion and
     /// compression stream one row at a time without a second full-frame copy.
     pub fn write_png(&self, output: impl Write) -> Result<(), Error> {
-        let size = self.image.bounds.size;
-        let mut encoder = png::Encoder::new(output, size.width, size.height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder.set_compression(png::Compression::Fastest);
-        let mut writer = encoder.write_header()?;
-        let mut stream = writer.stream_writer()?;
-        let mut row = vec![0; self.image.stride];
-        for y in 0..size.height {
-            for (out, &[b, g, r, a]) in row.as_chunks_mut::<4>().0.iter_mut().zip(self.image.row(y))
-            {
-                *out = match a {
-                    255 => [r, g, b, 255],
-                    0 => [0; 4],
-                    _ => {
-                        let alpha = u32::from(a);
-                        let straight =
-                            |v: u8| ((u32::from(v) * 255 + alpha / 2) / alpha).min(255) as u8;
-                        [straight(r), straight(g), straight(b), a]
-                    }
-                };
-            }
-            stream.write_all(&row)?;
-        }
-        stream.finish()?;
-        writer.finish()?;
-        Ok(())
+        self.image.write_png(output)
     }
 
     /// Check mask fills (last enabled mask wins), derived data and the exact
@@ -236,6 +210,48 @@ impl SecureExport {
         };
         self.write_png(&mut compare)?;
         Ok(compare.matches && compare.remaining.is_empty())
+    }
+}
+
+impl Image {
+    /// Stream this flattened image as an untagged, metadata-free RGBA PNG.
+    /// For annotated content obtain the image from [`export_secure`] first.
+    pub fn write_png(&self, output: impl Write) -> Result<(), Error> {
+        let size = self.bounds.size;
+        self.write_png_region(rect(0, 0, size.width, size.height), output)
+    }
+
+    pub(crate) fn write_png_region(&self, area: RectI32, output: impl Write) -> Result<(), Error> {
+        let size = area.size;
+        let mut encoder = png::Encoder::new(output, size.width, size.height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::Fastest);
+        let mut writer = encoder.write_header()?;
+        let mut stream = writer.stream_writer()?;
+        // Keep conversion scratch bounded even for very wide stitches.
+        let mut rgba = [[0u8; 4]; 4096];
+        for src in self.local_rows(area) {
+            for part in src.chunks(rgba.len()) {
+                let row = &mut rgba[..part.len()];
+                for (out, &[b, g, r, a]) in row.iter_mut().zip(part) {
+                    *out = match a {
+                        255 => [r, g, b, 255],
+                        0 => [0; 4],
+                        _ => {
+                            let alpha = u32::from(a);
+                            let straight =
+                                |v: u8| ((u32::from(v) * 255 + alpha / 2) / alpha).min(255) as u8;
+                            [straight(r), straight(g), straight(b), a]
+                        }
+                    };
+                }
+                stream.write_all(row.as_flattened())?;
+            }
+        }
+        stream.finish()?;
+        writer.finish()?;
+        Ok(())
     }
 }
 

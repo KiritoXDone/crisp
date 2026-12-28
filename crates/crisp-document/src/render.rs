@@ -111,6 +111,15 @@ impl Image {
             .0
     }
 
+    /// Padding-free rows of a local, origin-zero subrectangle, independent
+    /// of the source's desktop origin and any tile stride.
+    pub(crate) fn local_rows(&self, area: RectI32) -> impl Iterator<Item = &[[u8; 4]]> {
+        let x = area.origin.x as usize;
+        let y = area.origin.y as u32;
+        let end = x + area.size.width as usize;
+        (0..area.size.height).map(move |dy| &self.row(y + dy)[x..end])
+    }
+
     pub fn pixel(&self, p: PointI32) -> Option<[u8; 4]> {
         let origin = self.bounds.origin;
         self.bounds

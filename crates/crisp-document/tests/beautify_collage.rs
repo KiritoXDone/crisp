@@ -626,3 +626,240 @@ fn collage_rejects_invalid_and_overflowing_layouts() {
         ));
     }
 }
+
+fn pattern(x: u32, y: u32) -> [u8; 4] {
+    [x as u8, y as u8, (x * 13 + y) as u8, 255]
+}
+
+#[test]
+fn uneven_equal_slices_stitch_back_to_the_exact_source_on_both_axes() {
+    let src = image(11, 7, pattern);
+    for (mode, layout, sizes) in [
+        (
+            SplitMode::EqualHorizontal(3),
+            CollageLayout::VerticalStrip {
+                align: Align::Start,
+            },
+            [(11, 3), (11, 2), (11, 2)],
+        ),
+        (
+            SplitMode::EqualVertical(3),
+            CollageLayout::HorizontalStrip {
+                align: Align::Start,
+            },
+            [(4, 7), (4, 7), (3, 7)],
+        ),
+    ] {
+        let slices = split_image(&src, mode).unwrap();
+        assert_eq!(slices.len(), sizes.len());
+        for (slice, (w, h)) in slices.iter().zip(sizes) {
+            assert_eq!(slice.bounds(), rect(0, 0, w, h));
+            assert_eq!(slice.stride(), w as usize * 4);
+        }
+        let out = compose_collage(
+            &slices.iter().collect::<Vec<_>>(),
+            &CollageOptions {
+                layout,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(src.bytes(), out.bytes());
+    }
+}
+
+#[test]
+fn overlapping_tiles_keep_the_exact_intersection_and_no_redundant_tail() {
+    let src = image(9, 11, pattern);
+    let rows = split_image(
+        &src,
+        SplitMode::FixedTileHeight {
+            height: 5,
+            overlap: 2,
+        },
+    )
+    .unwrap();
+    assert_eq!(rows.len(), 3);
+    for (i, tile) in rows.iter().enumerate() {
+        assert_eq!(tile.bounds(), rect(0, 0, 9, 5));
+        for y in 0..5 {
+            assert_eq!(tile.row(y), src.row(i as u32 * 3 + y));
+        }
+    }
+    let rebuilt: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .flat_map(|(i, tile)| {
+            let first = if i == 0 { 0 } else { 2 };
+            (first..5).flat_map(|y| tile.row(y).as_flattened().iter().copied())
+        })
+        .collect();
+    assert_eq!(rebuilt, src.bytes());
+
+    let columns = split_image(
+        &src,
+        SplitMode::FixedTileWidth {
+            width: 4,
+            overlap: 1,
+        },
+    )
+    .unwrap();
+    assert_eq!(columns.len(), 3);
+    for (i, tile) in columns.iter().enumerate() {
+        let width = [4, 4, 3][i];
+        assert_eq!(tile.bounds(), rect(0, 0, width as u32, 11));
+        for y in 0..11 {
+            assert_eq!(tile.row(y), &src.row(y)[i * 3..i * 3 + width]);
+        }
+    }
+    let whole = split_image(
+        &src,
+        SplitMode::FixedTileWidth {
+            width: u32::MAX,
+            overlap: u32::MAX - 1,
+        },
+    )
+    .unwrap();
+    assert_eq!(whole.len(), 1);
+    assert_eq!(whole[0].bytes(), src.bytes());
+}
+
+#[test]
+fn streaming_slices_encode_only_visible_rows_of_padded_tiles_in_straight_rgba() {
+    let canvas = rect(-300, 28, 265, 7);
+    let mut data = MmapMut::map_anon(265 * 7 * 4).unwrap();
+    for (i, p) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        *p = match i % 3 {
+            0 => [0; 4],
+            1 => [64, 32, 128, 128],
+            _ => pattern(i as u32 % 265, i as u32 / 265),
+        };
+    }
+    let mut cache = VisibleTileCache::new(TILE_BYTES).unwrap();
+    let tile = cache
+        .render_tile(
+            &AnnotationDocument::new(canvas).unwrap(),
+            snapshot(canvas, &data, 1),
+            1,
+            0,
+            Quality::Full,
+        )
+        .unwrap();
+    assert_eq!(tile.bounds(), rect(-44, 28, 9, 7));
+    assert_eq!(tile.stride(), TILE_SIZE as usize * 4);
+    for mode in [
+        SplitMode::EqualHorizontal(2),
+        SplitMode::EqualVertical(3),
+        SplitMode::FixedTileWidth {
+            width: 5,
+            overlap: 2,
+        },
+        SplitMode::FixedTileHeight {
+            height: 4,
+            overlap: 2,
+        },
+    ] {
+        let slices = split_image(tile, mode).unwrap();
+        let mut pngs = vec![vec![]; slices.len()];
+        let mut sinks = pngs.iter_mut().enumerate();
+        let written = write_split_pngs(tile, mode, |index| {
+            let (i, sink) = sinks.next().unwrap();
+            assert_eq!(i, index);
+            Ok(sink)
+        })
+        .unwrap();
+        assert_eq!(written, slices.len());
+        for (png, slice) in pngs.iter().zip(slices) {
+            assert!(is_flat_png(png, slice.bounds().size));
+            let mut direct = vec![];
+            slice.write_png(&mut direct).unwrap();
+            assert_eq!(&direct, png);
+            let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+                .read_info()
+                .unwrap();
+            for y in 0..slice.bounds().size.height {
+                let row = reader.next_row().unwrap().unwrap();
+                for (rgba, bgra) in row.data().as_chunks::<4>().0.iter().zip(slice.row(y)) {
+                    let expected = match *bgra {
+                        [0, 0, 0, 0] => [0; 4],
+                        [64, 32, 128, 128] => [255, 64, 128, 128],
+                        [b, g, r, 255] => [r, g, b, 255],
+                        _ => panic!("unexpected pixel {bgra:?}"),
+                    };
+                    assert_eq!(*rgba, expected);
+                }
+            }
+            assert!(reader.next_row().unwrap().is_none());
+        }
+    }
+}
+
+#[test]
+fn invalid_splits_and_excessive_overlap_fail_before_writing_or_mapping_outputs() {
+    let src = solid(7, 4, RED);
+    for mode in [
+        SplitMode::EqualHorizontal(0),
+        SplitMode::EqualHorizontal(5),
+        SplitMode::EqualVertical(8),
+        SplitMode::EqualVertical(u32::MAX),
+        SplitMode::FixedTileHeight {
+            height: 0,
+            overlap: 0,
+        },
+        SplitMode::FixedTileHeight {
+            height: 3,
+            overlap: 3,
+        },
+        SplitMode::FixedTileWidth {
+            width: 3,
+            overlap: 4,
+        },
+    ] {
+        assert!(matches!(split_image(&src, mode), Err(Error::Geometry)));
+        assert!(matches!(
+            write_split_pngs::<std::io::Sink>(&src, mode, |_| panic!("opened invalid output")),
+            Err(Error::Geometry)
+        ));
+    }
+    let excessive = SplitMode::FixedTileHeight {
+        height: 1100,
+        overlap: 1099,
+    };
+    assert!(matches!(
+        split_image(&solid(257, 2200, BLUE), excessive),
+        Err(Error::Geometry)
+    ));
+
+    let mut indices = Vec::new();
+    let result = write_split_pngs(&src, SplitMode::EqualVertical(4), |i| {
+        indices.push(i);
+        if i == 1 {
+            return Err(std::io::Error::other("output unavailable"));
+        }
+        Ok(std::io::sink())
+    });
+    assert!(matches!(result, Err(Error::Io(_))));
+    assert_eq!(indices, [0, 1]);
+}
+
+#[test]
+fn streamed_rows_cover_the_last_pixel_beyond_the_conversion_buffer() {
+    let src = image(5121, 2, pattern);
+    let mut png = Vec::new();
+    let mut sink = Some(&mut png);
+    write_split_pngs(&src, SplitMode::EqualHorizontal(1), |_| {
+        Ok(sink.take().unwrap())
+    })
+    .unwrap();
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+        .read_info()
+        .unwrap();
+    for y in 0..2 {
+        let row = reader.next_row().unwrap().unwrap();
+        assert_eq!(row.data().len(), 5121 * 4);
+        for (x, rgba) in row.data().as_chunks::<4>().0.iter().enumerate() {
+            let [b, g, r, a] = pattern(x as u32, y);
+            assert_eq!(*rgba, [r, g, b, a]);
+        }
+    }
+}

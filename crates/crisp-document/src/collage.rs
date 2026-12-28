@@ -1,11 +1,13 @@
 //! Layout and render already flattened images in local physical pixels.
 //! Feed [`crate::SecureExport::image`] here for documents with redactions.
 
+use std::io::{self, Write};
+
 use crisp_core::{RectI32, SizeU32};
 
 use crate::{
     BackdropSpec, Error, Image, ShadowSpec,
-    composite::{MAX_EDGE, canvas, draw_rounded, draw_shadow},
+    composite::{MAX_EDGE, MAX_PIXELS, canvas, draw_rounded, draw_shadow},
     damage::rect,
 };
 
@@ -298,4 +300,114 @@ fn area_sample(src: &Image, size: SizeU32, x: u32, y: u32) -> [u8; 4] {
         }
     }
     sum.map(|v| (v / (w * h) as f64).round() as u8)
+}
+
+/// Horizontal cuts produce full-width bands from top to bottom. Vertical
+/// cuts produce full-height bands from left to right. For equal splits, the
+/// first bands receive one extra pixel each when division is uneven.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SplitMode {
+    EqualHorizontal(u32),
+    EqualVertical(u32),
+    FixedTileHeight { height: u32, overlap: u32 },
+    FixedTileWidth { width: u32, overlap: u32 },
+}
+
+impl SplitMode {
+    fn regions(
+        self,
+        size: SizeU32,
+    ) -> Result<impl ExactSizeIterator<Item = RectI32> + Clone, Error> {
+        let horizontal = matches!(
+            self,
+            Self::EqualHorizontal(_) | Self::FixedTileHeight { .. }
+        );
+        let length = if horizontal { size.height } else { size.width };
+        let (count, step, remainder, overlap) = match self {
+            Self::EqualHorizontal(count) | Self::EqualVertical(count) => {
+                if count == 0 || count > length {
+                    return Err(Error::Geometry);
+                }
+                (count, length / count, length % count, 0)
+            }
+            Self::FixedTileHeight {
+                height: tile,
+                overlap,
+            }
+            | Self::FixedTileWidth {
+                width: tile,
+                overlap,
+            } => {
+                if overlap >= tile {
+                    return Err(Error::Geometry);
+                }
+                let step = tile - overlap;
+                // Stop as soon as a tile reaches the edge. A trailing tile
+                // containing only the previous overlap would be redundant.
+                let count = 1 + length.saturating_sub(tile).div_ceil(step);
+                (count, step, 0, overlap)
+            }
+        };
+        Ok((0..count).map(move |i| {
+            // By construction every start is below length (at most i32::MAX).
+            let start = i * step + i.min(remainder);
+            let len = (step + overlap + u32::from(i < remainder)).min(length - start);
+            if horizontal {
+                rect(0, start as i32, size.width, len)
+            } else {
+                rect(start as i32, 0, len, size.height)
+            }
+        }))
+    }
+}
+
+/// Return independent, tightly packed page-backed slices. To bound memory
+/// amplification with large overlaps, at most 65,536 mappings and 2^28 total
+/// pixels can be materialized. Use [`write_split_pngs`] for larger batches.
+pub fn split_image(image: &Image, mode: SplitMode) -> Result<Vec<Image>, Error> {
+    let areas = mode.regions(image.bounds.size)?;
+    if areas.len() > MAX_EDGE as usize {
+        return Err(Error::Geometry);
+    }
+    areas.clone().try_fold(MAX_PIXELS, |remaining, area| {
+        remaining
+            .checked_sub(u64::from(area.size.width) * u64::from(area.size.height))
+            .ok_or(Error::Geometry)
+    })?;
+    areas
+        .map(|area| {
+            let bounds = rect(0, 0, area.size.width, area.size.height);
+            let mut out = Image::new(bounds, false)?;
+            for (dst, src) in out.rows_mut(bounds).zip(image.local_rows(area)) {
+                dst.copy_from_slice(src);
+            }
+            Ok(out)
+        })
+        .collect()
+}
+
+/// Stream one clean PNG per slice directly from the source rows. The writer
+/// factory receives a zero-based index and is called only after the preceding
+/// PNG has finished. Returns the number written, stopping at the first error.
+///
+/// ```no_run
+/// # use crisp_document::{Error, Image, SplitMode, write_split_pngs};
+/// # fn save(image: &Image) -> Result<(), Error> {
+/// write_split_pngs(image, SplitMode::EqualHorizontal(3), |i| {
+///     std::fs::File::create(format!("slice-{i}.png"))
+/// })?;
+/// # Ok(())
+/// # }
+/// ```
+pub fn write_split_pngs<W: Write>(
+    image: &Image,
+    mode: SplitMode,
+    mut open: impl FnMut(usize) -> io::Result<W>,
+) -> Result<usize, Error> {
+    let areas = mode.regions(image.bounds.size)?;
+    let count = areas.len();
+    for (index, area) in areas.enumerate() {
+        image.write_png_region(area, open(index)?)?;
+    }
+    Ok(count)
 }
