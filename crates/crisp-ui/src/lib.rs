@@ -3,6 +3,7 @@ pub mod editor;
 mod host;
 mod managed;
 pub mod overlay;
+pub mod pin;
 #[cfg(target_os = "macos")]
 mod probe;
 pub use managed::run as run_managed;
