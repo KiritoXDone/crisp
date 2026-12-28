@@ -62,6 +62,9 @@ pub fn run() -> io::Result<()> {
             Message::OverlayOpen { .. }
             | Message::HistoryOpen
             | Message::PinOpen(_)
+            | Message::RecordStatus { .. }
+            | Message::ScrollCaptureStatus { .. }
+            | Message::FullScreenDrawOpen
             | Message::ShelfOpen
             | Message::ShelfState(_)
             | Message::SettingsOpen => {

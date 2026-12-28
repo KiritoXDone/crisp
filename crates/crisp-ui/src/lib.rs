@@ -1,9 +1,11 @@
 #![forbid(unsafe_code)]
 mod client;
 mod drag;
+pub mod draw_canvas;
 pub mod editor;
 pub mod history_view;
 mod host;
+pub mod hud;
 pub mod interactive;
 mod managed;
 pub mod overlay;

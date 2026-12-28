@@ -336,6 +336,7 @@ impl HistoryView {
                     }
                     for (title, message) in [
                         ("Shelf", Message::ShelfOpen),
+                        ("Draw", Message::FullScreenDrawOpen),
                         ("Settings", Message::SettingsOpen),
                     ] {
                         if ui.button(title).small().clicked() {

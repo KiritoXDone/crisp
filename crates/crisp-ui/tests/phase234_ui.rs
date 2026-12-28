@@ -434,6 +434,14 @@ fn every_open_window_resets_the_idle_interval() {
             ..Default::default()
         },
         WindowActivity {
+            draw: true,
+            ..Default::default()
+        },
+        WindowActivity {
+            hud: true,
+            ..Default::default()
+        },
+        WindowActivity {
             settings: true,
             ..Default::default()
         },
@@ -495,4 +503,88 @@ fn settings_report_capabilities_and_only_confirmed_sync_state() {
     };
     view.handle(Message::SyncControlResponse(status.clone()));
     assert_eq!(view.status, Some(status));
+}
+
+use crisp_ui::{
+    draw_canvas::{DrawCanvas, FADE, TOOLS},
+    hud::Hud,
+};
+
+#[test]
+fn live_ink_history_click_through_fade_and_snapshot() {
+    let mut draw = DrawCanvas::default();
+    let options = DrawCanvas::options(cpui::Rect::new(-800., 0., 800., 600.));
+    assert!(options.nonactivating && options.transparent && options.always_on_top);
+    assert_eq!(options.position, Some((-800., 0.)));
+    for (tool, _) in TOOLS {
+        draw.tool = tool;
+        draw.begin((10., 20.));
+        draw.extend((100., 60.));
+        draw.end();
+    }
+    assert_eq!(draw.stroke_count(), 8);
+    draw.undo();
+    assert_eq!(draw.stroke_count(), 7);
+    draw.redo();
+    assert_eq!(draw.stroke_count(), 8);
+    draw.set_click_through(true);
+    draw.begin((5., 5.));
+    draw.end();
+    assert_eq!(draw.stroke_count(), 8);
+    draw.tick(Instant::now() + Duration::from_secs(16));
+    assert!(!draw.click_through());
+    draw.clear();
+    draw.redo();
+    assert_eq!(draw.stroke_count(), 0);
+    draw.fade = true;
+    draw.begin((5., 5.));
+    draw.end();
+    draw.tick(Instant::now() + FADE);
+    assert_eq!(draw.stroke_count(), 0);
+    draw.quick_snapshot();
+    assert_eq!(
+        draw.tick(Instant::now() + Duration::from_secs(1)),
+        Some(Message::CaptureWithMode(
+            crisp_ipc::CaptureMode::FullMonitor
+        ))
+    );
+}
+
+#[test]
+fn hud_status_ink_validation_and_single_stop() {
+    let status = |active| Message::RecordStatus {
+        active,
+        frames: 240,
+        duration_ms: 4000,
+        output_path: None,
+    };
+    let mut hud = Hud::new(&status(true)).unwrap();
+    assert!(hud.options().nonactivating);
+    for (tool, _) in TOOLS {
+        hud.toggle_ink(tool);
+        assert_eq!(hud.ink, Some(tool));
+        hud.toggle_ink(tool);
+        assert!(hud.ink.is_none());
+    }
+    assert!(hud.stop(Some(300), Some(200)).is_none());
+    assert!(hud.stop(None, Some(4001)).is_none());
+    assert_eq!(
+        hud.stop(Some(100), Some(3500)),
+        Some(Message::RecordStop {
+            trim_start_ms: Some(100),
+            trim_end_ms: Some(3500)
+        })
+    );
+    assert!(hud.stop(None, None).is_none());
+    hud.update(&status(false));
+    assert!(!hud.active && !hud.stopping);
+    let mut scroll = Hud::new(&Message::ScrollCaptureStatus {
+        active: true,
+        frames: 5,
+        height: 2800,
+        output_path: None,
+    })
+    .unwrap();
+    assert_eq!(scroll.stop(None, None), Some(Message::ScrollCaptureStop));
+    assert!(scroll.stop(None, None).is_none());
 }

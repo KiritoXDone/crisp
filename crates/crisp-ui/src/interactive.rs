@@ -314,6 +314,10 @@ impl Host {
                 }
             }
             Message::SettingsOpen
+            | Message::RecordStatus { .. }
+            | Message::ScrollCaptureStatus { .. }
+            | Message::FullScreenDrawClose
+            | Message::FullScreenDrawOpen
             | Message::ShelfOpen
             | Message::ShelfState(_)
             | Message::SettingsResponse(_)
@@ -389,6 +393,9 @@ impl Host {
                 }
             }
             Message::Activate => {
+                if let Some(p) = &mut self.views.draw {
+                    p.view.set_click_through(false);
+                }
                 for pin in &mut self.pins {
                     pin.view.set_click_through(false);
                 }
@@ -447,6 +454,18 @@ impl Host {
                 CaptureMode::FullMonitor | CaptureMode::AllMonitors
             ) {
                 scene.select_monitor();
+            }
+            // A snapshot requested by the draw window must echo its request ID.
+            // Never auto-copy an unrelated capture, even on the same display.
+            if batch.mode == CaptureMode::FullMonitor
+                && batch.count == 1
+                && let Some(p) = &mut self.views.draw
+                && p.request == batch.request
+                && p.view.snapshot_pending
+            {
+                p.view.snapshot_pending = false;
+                scene.commit_import(ipc::CaptureCommitAction::CopyImage);
+                app.waker().wake();
             }
             scenes.push(scene);
         }
@@ -777,6 +796,10 @@ impl App for Host {
             && h.tag == tag
         {
             h.view.draw_preview(frame, rect);
+        } else if let Some(draw) = &mut self.views.draw
+            && draw.tag == tag
+        {
+            draw.view.draw(frame, rect);
         }
     }
 }
