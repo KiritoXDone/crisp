@@ -50,6 +50,9 @@ pub fn call(message: Message) -> io::Result<Message> {
 
 pub fn run(message: Message) -> io::Result<()> {
     match call(message)? {
+        Message::OwnedImagePath(path) => println!("{}", serde_json::json!({"path":path})),
+        Message::SettingsResponse(s) => println!("{}", serde_json::to_string(&s)?),
+        Message::HistoryOrgResponse(s) => println!("{}", serde_json::to_string(&s)?),
         Message::VisionResponse(s) => println!("{}", serde_json::to_string(&s)?),
         Message::ClipboardStatusResponse(s) => println!("{}", serde_json::to_string(&s)?),
         Message::HistorySearchResults(s) => println!("{}", serde_json::to_string(&s)?),

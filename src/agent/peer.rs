@@ -22,7 +22,9 @@ impl Peer {
     pub fn spawn(args: [&str; 2]) -> io::Result<Self> {
         let session = ipc::new_session()?;
         let mut cmd = Command::new(env::current_exe()?);
-        cmd.args(args);
+        cmd.args(args)
+            .env_remove("CRISP_VAULT_PASSPHRASE")
+            .env_remove("CRISP_VAULT_PASSPHRASE_FILE");
         let exports = if args == ["ui", "--interactive"] {
             let mut builder = tempfile::Builder::new();
             #[cfg(unix)]

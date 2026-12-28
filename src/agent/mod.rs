@@ -4,7 +4,9 @@ mod clipboard;
 mod history;
 mod interactive;
 mod mcp;
+mod organization;
 mod peer;
+mod rules;
 mod tray;
 mod vision;
 use clipboard::Clipboard;
@@ -257,7 +259,14 @@ impl Agent {
                     Message::Error(ErrorCode::CaptureFailed)
                 }
             },
-            Message::ClipboardStatusRequest
+            Message::OwnedImagePathRequest => self
+                .clipboard()
+                .and_then(Clipboard::path)
+                .map(Message::OwnedImagePath)
+                .unwrap_or_else(failure),
+            Message::HistoryOrgRequest(_)
+            | Message::SettingsRequest(_)
+            | Message::ClipboardStatusRequest
             | Message::HistoryAction(_)
             | Message::HistorySearch(_) => self.history_request(message).unwrap_or_else(failure),
             Message::HistoryOpen => self.open_history().unwrap_or_else(failure),
@@ -504,6 +513,7 @@ fn data_dir() -> io::Result<PathBuf> {
 }
 
 pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
+    let mut vault = false;
     let mut with_tray = false;
     let mut idle = None;
     let mut directory = None;
@@ -512,6 +522,10 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
             || env::var("CRISP_PASTEBOARD_NAME").is_ok_and(|v| !v.is_empty()));
     while !args.is_empty() {
         match args {
+            ["--vault", rest @ ..] => {
+                vault = true;
+                args = rest
+            }
             ["--tray", rest @ ..] => {
                 with_tray = true;
                 args = rest
@@ -532,6 +546,26 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
         }
     }
     let data = directory.map_or_else(data_dir, Ok)?;
+    let db = if vault {
+        let password = match (
+            env::var("CRISP_VAULT_PASSPHRASE"),
+            env::var_os("CRISP_VAULT_PASSPHRASE_FILE"),
+        ) {
+            (Ok(s), None) => s,
+            (Err(env::VarError::NotPresent), Some(file)) => std::fs::read_to_string(file)?,
+            _ => return Err(io::Error::other("set exactly one vault passphrase source")),
+        };
+        let password = password.trim_end_matches(['\r', '\n']);
+        if password.is_empty() {
+            return Err(io::Error::other("empty vault passphrase"));
+        }
+        Some(
+            crisp_history::History::open_vault(data.join("vault"), password)
+                .map_err(io::Error::other)?,
+        )
+    } else {
+        None
+    };
     let config = crate::config(idle)?;
     let (events, receiver) = mpsc::sync_channel(32);
     let menu = events.clone();
@@ -562,7 +596,7 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
             config,
             events,
             data,
-            db: None,
+            db,
             paused: false,
             grants: Default::default(),
             desktop: Default::default(),
@@ -579,6 +613,9 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
                 ..Status::default()
             },
         };
+        if agent.clipboard.is_some() && (vault || agent.data.join("history.sqlite3").is_file()) {
+            agent.refresh_rules()?;
+        }
         let result = agent.serve(receiver);
         agent.stop_all(Message::Shutdown);
         result

@@ -44,6 +44,18 @@ impl History {
         })
     }
 
+    /// Acknowledge a successful paste without consuming a different event
+    /// if the original head expired while the OS was publishing it.
+    pub fn consume_next(&mut self, expected: EventId) -> Result<bool> {
+        Ok(self.execute(
+            "DELETE FROM paste_queue WHERE event_id=? AND position=(
+            SELECT position FROM paste_queue JOIN events USING(event_id)
+            WHERE expiry_ms IS NULL OR expiry_ms>unixepoch('subsec')*1000
+            ORDER BY position LIMIT 1)",
+            [expected.0],
+        )? != 0)
+    }
+
     pub fn peek_all(&self) -> Result<Vec<EventId>> {
         self.ordered_events("paste_queue")
     }

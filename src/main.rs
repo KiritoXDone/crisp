@@ -10,7 +10,7 @@ use crisp_ipc::{CaptureCommitAction as Action, CaptureMode as Mode, ControlListe
 use std::{env, io, process::ExitCode, time::Duration};
 
 const USAGE: &str = "Usage: crisp [COMMAND]
-  agent [--tray] [--warm-idle-ms N] [--data-dir PATH] [--no-clipboard]
+  agent [--vault] [--tray] [--warm-idle-ms N] [--data-dir PATH] [--no-clipboard]
   ui [--managed|--interactive]
   capture                         Synthetic 5K transport probe
   capture --live [--mode region|monitor|all|delay-ms N]
@@ -20,7 +20,12 @@ const USAGE: &str = "Usage: crisp [COMMAND]
   clip list [--limit N]
   clip search QUERY [--substring] [--favorites] [--limit N]
   clip paste ID [--plain]
-  clip path|fav|pin|delete ID
+  clip path|fav|pin|delete ID | clip path --json
+  clip folders [create NAME [PARENT]|delete ID|move ID FOLDER|-]
+  clip tags add|remove ID TAG | clip snippets [set ID KEY|remove ID]
+  clip queue [enqueue ID|pop|clear|status] | clip semantic QUERY [--limit N]
+  clip transform ID KIND | clip timeline|formats ID
+  clip rules [set ID TRIGGER PATTERN ACTION [off]|remove ID]
   pin INPUT.png | pin --text TEXT | pin --close ID
   ocr INPUT.png
   media apng OUTPUT.png FRAME_MS INPUT.png ...

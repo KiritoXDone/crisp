@@ -289,6 +289,24 @@ impl<B: ClipboardBackend> SmartPasteCoordinator<B> {
         {
             return Ok(None);
         }
+        self.owned_image_path(token)
+    }
+
+    pub fn matches_png(&self, png: &[u8]) -> bool {
+        self.owned
+            .as_ref()
+            .is_some_and(|owned| owned.screenshot.png.as_ref() == png)
+    }
+
+    /// Materialize a private file for an explicit local CLI gesture. Never
+    /// project the path onto the pasteboard or weaken the IDE focus check.
+    pub fn owned_image_path(
+        &mut self,
+        token: ClipboardOwnershipToken,
+    ) -> io::Result<Option<String>> {
+        if self.ownership()? != Some(token) {
+            return Ok(None);
+        }
         let owned = self.owned.as_mut().expect("verified ownership");
         let path = self
             .store

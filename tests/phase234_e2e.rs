@@ -1,0 +1,295 @@
+#![forbid(unsafe_code)]
+#![cfg(target_os = "macos")]
+
+use crisp_clipboard::{
+    Bytes, ClipboardBackend, ClipboardSnapshot, NativeRepresentation, Platform,
+    macos::MacPasteboard,
+};
+use serde_json::Value;
+use std::{
+    os::unix::fs::PermissionsExt,
+    process::{Child, Command},
+    thread,
+    time::{Duration, Instant},
+};
+
+const BIN: &str = env!("CARGO_BIN_EXE_crisp");
+
+#[track_caller]
+fn until(mut condition: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !condition() {
+        assert!(start.elapsed() < Duration::from_secs(10), "timed out");
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+struct Agent {
+    child: Child,
+    board: MacPasteboard,
+    dir: tempfile::TempDir,
+}
+
+impl Agent {
+    fn start() -> Self {
+        Self::with_options(&[])
+    }
+    fn with_options(options: &[&str]) -> Self {
+        let dir = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp")
+            .unwrap();
+        let board = MacPasteboard::unique();
+        let child = Command::new(BIN)
+            .args(["agent", "--warm-idle-ms", "1800"])
+            .args(options)
+            .env("CRISP_VAULT_PASSPHRASE", "temporary test credential")
+            .env_remove("CRISP_VAULT_PASSPHRASE_FILE")
+            .env("CRISP_SYNC_BIND", "127.0.0.1:0")
+            .env("PATH", "/usr/bin:/bin")
+            .env("CRISP_RUNTIME_DIR", dir.path())
+            .env_remove("CRISP_DATA_DIR")
+            .env_remove("CRISP_NO_CLIPBOARD")
+            .env("CRISP_PASTEBOARD_NAME", board.name())
+            .spawn()
+            .unwrap();
+        let mut me = Self { child, board, dir };
+        until(|| {
+            assert!(me.child.try_wait().unwrap().is_none());
+            me.command(&["ping"]).output().unwrap().status.success()
+        });
+        assert!(!me.dir.path().join("data/history.sqlite3").exists());
+        me
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(BIN);
+        cmd.args(args)
+            .env("CRISP_RUNTIME_DIR", self.dir.path())
+            .env_remove("CRISP_DATA_DIR")
+            .env("CRISP_PASTEBOARD_NAME", self.board.name());
+        cmd
+    }
+
+    fn run(&self, args: &[&str]) -> String {
+        let out = self.command(args).output().unwrap();
+        assert!(out.status.success(), "{args:?} {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        serde_json::from_str(&self.run(args)).unwrap()
+    }
+
+    fn copy(&mut self, text: &str, concealed: bool) {
+        let rep = |name: &str, data: &str| {
+            NativeRepresentation::new(
+                Platform::MacOs,
+                0,
+                name,
+                Bytes::copy_from_slice(data.as_bytes()),
+            )
+        };
+        let mut native = vec![
+            rep("public.utf8-plain-text", text),
+            rep("public.html", &format!("<b>{text}</b>")),
+        ];
+        if concealed {
+            native.push(rep("org.nspasteboard.ConcealedType", "1"))
+        }
+        assert!(
+            self.board
+                .write(&ClipboardSnapshot { native }, None)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    fn seed(&mut self) {
+        self.copy("微信截图 RustExample", false);
+        until(|| self.json(&["clip", "status"])["total_events"] == 1);
+    }
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        let _ = self.command(&["shutdown"]).output();
+        for _ in 0..100 {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn png(path: &std::path::Path) {
+    let file = std::fs::File::create(path).unwrap();
+    let mut encoder = png::Encoder::new(file, 320, 240);
+    encoder.set_color(png::ColorType::Rgba);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&vec![255; 320 * 240 * 4]).unwrap();
+    writer.finish().unwrap();
+}
+
+#[test]
+fn organization_rules_and_queue_over_ipc() {
+    let mut a = Agent::start();
+    a.json(&[
+        "clip",
+        "rules",
+        "set",
+        "note",
+        "copy",
+        "*截图*",
+        "tag:notes|folder:Shots",
+    ]);
+    a.copy("微信截图 secret", true);
+    thread::sleep(Duration::from_millis(240));
+    assert_eq!(a.json(&["clip", "status"])["total_events"], 0);
+    a.seed();
+    assert_eq!(a.json(&["clip", "folders"])["Folders"][0]["name"], "Shots");
+    assert_eq!(
+        a.json(&["clip", "folders", "create", "sub", "1"])["Folders"][1]["parent_id"],
+        1
+    );
+    a.run(&["clip", "folders", "move", "1", "2"]);
+    a.run(&["clip", "tags", "add", "1", "test"]);
+    assert_eq!(
+        a.json(&["clip", "list", "--folder", "2", "--tag", "test"])["hits"][0]["event_id"],
+        1
+    );
+    a.run(&["clip", "tags", "remove", "1", "test"]);
+    assert_eq!(
+        a.json(&["clip", "list", "--tag", "test"])["hits"],
+        serde_json::json!([])
+    );
+    assert_eq!(
+        a.json(&["clip", "list", "--tag", "notes"])["hits"][0]["event_id"],
+        1
+    );
+    a.run(&["clip", "folders", "delete", "2"]);
+    assert_eq!(
+        a.json(&["clip", "snippets", "set", "1", "wx"])["Snippets"][0]["shortcut"],
+        "wx"
+    );
+    assert_eq!(a.json(&["clip", "snippets"])["Snippets"][0]["event_id"], 1);
+    a.run(&["clip", "snippets", "remove", "1"]);
+    assert_eq!(
+        a.json(&["clip", "semantic", "微信截图 RustExample"])["SemanticHits"][0]["event_id"],
+        1
+    );
+    assert_eq!(
+        a.json(&["clip", "timeline", "1"])["Timeline"][0]["origin"],
+        "Clipboard"
+    );
+    assert_eq!(
+        a.json(&["clip", "formats", "1"])["Formats"][1]["format_name"],
+        "public.html"
+    );
+    a.copy("second", false);
+    until(|| a.json(&["clip", "status"])["total_events"] == 2);
+    for id in ["1", "2", "1"] {
+        a.run(&["clip", "queue", "enqueue", id]);
+    }
+    assert_eq!(
+        a.json(&["clip", "queue"])["Queue"],
+        serde_json::json!([1, 2, 1])
+    );
+    assert_eq!(a.json(&["clip", "queue", "pop"])["QueueNext"], 1);
+    assert_eq!(a.board.read().unwrap().native.len(), 2);
+    a.run(&["clip", "rules", "set", "caps", "paste", "*", "uppercase"]);
+    assert_eq!(a.json(&["clip", "queue", "next"])["QueueNext"], 2);
+    assert_eq!(
+        a.board.read().unwrap().plain_text(&[]).unwrap().unwrap(),
+        "SECOND"
+    );
+    a.run(&["clip", "rules", "remove", "caps"]);
+    assert_eq!(
+        a.json(&["clip", "rules"])["ActionRules"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    a.run(&["clip", "queue", "clear"]);
+    assert!(a.json(&["clip", "queue", "pop"])["QueueNext"].is_null());
+}
+
+#[test]
+fn every_transform_preserves_the_source() {
+    let mut a = Agent::start();
+    for (index, (kind, input, expected)) in [
+        ("trim", "  Hello  ", "Hello"),
+        ("plain-text", "<b>Hi</b>", "Hi"),
+        ("json-pretty", r#"{"a":1}"#, "{\n  \"a\": 1\n}"),
+        ("json-minify", "[ 1 ]", "[1]"),
+        ("url-encode", "a b", "a%20b"),
+        ("url-decode", "a%20b", "a b"),
+        ("base64-encode", "abc", "YWJj"),
+        ("base64-decode", "YWJj", "abc"),
+        ("uppercase", "aB", "AB"),
+        ("lowercase", "aB", "ab"),
+        ("title-case", "hEllO you", "Hello You"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        a.copy(input, false);
+        until(|| a.json(&["clip", "status"])["total_events"] == index + 1);
+        assert_eq!(
+            a.json(&["clip", "transform", &(index + 1).to_string(), kind])["Transformed"]["preview"],
+            expected
+        );
+        assert_eq!(
+            a.board.read().unwrap().plain_text(&[]).unwrap().unwrap(),
+            input
+        );
+    }
+}
+
+#[test]
+fn owned_path_never_reprojects_and_foreign_copy_revokes_it() {
+    let mut a = Agent::start();
+    let args = ["clip", "path", "--json"];
+    assert!(!a.command(&args).output().unwrap().status.success());
+    let file = a.dir.path().join("image.png");
+    png(&file);
+    a.run(&[
+        "capture",
+        "--file",
+        file.to_str().unwrap(),
+        "--action",
+        "copy",
+    ]);
+    let before = a.board.change_count().unwrap();
+    let v = a.json(&args);
+    assert_eq!(v.as_object().unwrap().len(), 1);
+    let path = std::path::Path::new(v["path"].as_str().unwrap());
+    assert!(path.is_absolute() && path.is_file() && path.starts_with(a.dir.path()));
+    assert_eq!(a.board.change_count().unwrap(), before);
+    assert_eq!(
+        std::fs::read(path).unwrap(),
+        a.board.read().unwrap().native[0].bytes
+    );
+    a.copy("foreign", false);
+    let out = a.command(&args).output().unwrap();
+    assert!(!out.status.success() && out.stdout.is_empty());
+}
+
+#[test]
+fn vault_uses_a_separate_encrypted_directory() {
+    let mut a = Agent::with_options(&["--vault"]);
+    let text = "private phrase ".repeat(1600);
+    a.copy(&text, false);
+    until(|| a.json(&["clip", "status"])["total_events"] == 1);
+    a.run(&["clip", "paste", "1"]);
+    assert_eq!(
+        a.board.read().unwrap().plain_text(&[]).unwrap().unwrap(),
+        text
+    );
+    assert!(a.dir.path().join("data/vault/vault.meta").exists());
+    assert!(!a.dir.path().join("data/history.sqlite3").exists());
+}

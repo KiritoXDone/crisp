@@ -161,6 +161,12 @@ impl BlobBytes {
     }
 }
 
+impl AsRef<[u8]> for BlobBytes {
+    fn as_ref(&self) -> &[u8] {
+        self
+    }
+}
+
 impl Deref for BlobBytes {
     type Target = [u8];
     fn deref(&self) -> &[u8] {

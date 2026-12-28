@@ -32,6 +32,7 @@ pub(super) struct Desktop {
     pub host: Option<Peer>,
     overlay: Option<Overlay>,
     pins: HashSet<u64>,
+    pub(super) queue_next: Option<crisp_core::EventId>,
     pii_scan: Option<u64>,
 }
 
@@ -499,10 +500,26 @@ impl Agent {
                 self.desktop.host.as_mut().unwrap().leases.release(key)?;
                 self.stats.released += 1;
             }
-            Message::HistorySearch(_)
+            Message::HistoryOrgRequest(ref request) => {
+                // The history UI follows QueueNext with an explicit paste.
+                let reply = self.organize(request, true).unwrap_or_else(failure);
+                self.desktop.send(id, reply)?;
+            }
+            Message::SettingsRequest(_)
+            | Message::HistorySearch(_)
             | Message::HistoryAction(_)
             | Message::ClipboardStatusRequest => {
-                let reply = self.history_request(&frame.message).unwrap_or_else(failure);
+                let mut reply = self.history_request(&frame.message).unwrap_or_else(failure);
+                if let Message::HistoryAction(ipc::HistoryActionDto::Paste { event_id, .. }) =
+                    frame.message
+                    && self.desktop.queue_next.take() == Some(event_id)
+                    && matches!(reply, Message::HistoryActionResult(_))
+                    && let Err(e) = self
+                        .history()
+                        .and_then(|db| db.consume_next(event_id).map_err(io::Error::other))
+                {
+                    reply = failure(e);
+                }
                 self.desktop.send(id, reply)?;
             }
             Message::OverlayCommit(dto) => self.commit(session, id, dto)?,
