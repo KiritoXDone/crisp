@@ -1,0 +1,96 @@
+use crate::{EventId, Folder, History, Result};
+use rusqlite::{OptionalExtension, params};
+
+impl History {
+    pub fn create_folder(&mut self, parent_id: Option<i64>, name: &str) -> Result<i64> {
+        Ok(self
+            .db
+            .prepare_cached("INSERT INTO folders(parent_id,name) VALUES (?,?)")?
+            .insert(params![parent_id, name])?)
+    }
+
+    pub fn folders(&self) -> Result<Vec<Folder>> {
+        Ok(self
+            .db
+            .prepare("SELECT id,parent_id,name FROM folders ORDER BY id")?
+            .query_map([], |r| {
+                Ok(Folder {
+                    id: r.get(0)?,
+                    parent_id: r.get(1)?,
+                    name: r.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Remove a subtree. Its events become unfiled.
+    pub fn delete_folder(&mut self, id: i64) -> Result<bool> {
+        Ok(self.db.execute("DELETE FROM folders WHERE id=?1", [id])? != 0)
+    }
+
+    pub fn file_in(&mut self, event: EventId, folder: Option<i64>) -> Result<bool> {
+        Ok(self.db.execute(
+            "UPDATE events SET folder_id=?2 WHERE event_id=?1",
+            params![event.0, folder],
+        )? != 0)
+    }
+
+    pub fn set_tags(&mut self, event: EventId, names: &[&str]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM tags WHERE event_id=?1", [event.0])?;
+        for name in names {
+            tx.prepare_cached(
+                "INSERT INTO tags(event_id,name) VALUES (?,?) ON CONFLICT DO NOTHING",
+            )?
+            .execute(params![event.0, name.trim()])?;
+        }
+        Ok(tx.commit()?)
+    }
+
+    pub fn set_favorite(&mut self, event: EventId, favorite: bool) -> Result<bool> {
+        Ok(self.db.execute(
+            "UPDATE events SET favorite=?2 WHERE event_id=?1",
+            params![event.0, favorite],
+        )? != 0)
+    }
+
+    pub fn set_pinned(&mut self, event: EventId, pinned: bool) -> Result<bool> {
+        Ok(self.db.execute(
+            "UPDATE events SET pinned=?2 WHERE event_id=?1",
+            params![event.0, pinned],
+        )? != 0)
+    }
+
+    pub fn set_snippet(&mut self, event: EventId, shortcut: Option<&str>) -> Result<()> {
+        if let Some(name) = shortcut {
+            self.db.execute(
+                "INSERT INTO snippets(event_id,shortcut) VALUES (?,?)
+                 ON CONFLICT(event_id) DO UPDATE SET shortcut=excluded.shortcut",
+                params![event.0, name],
+            )?;
+        } else {
+            self.db
+                .execute("DELETE FROM snippets WHERE event_id=?1", [event.0])?;
+        }
+        Ok(())
+    }
+
+    pub fn snippet(&self, shortcut: &str) -> Result<Option<EventId>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT event_id FROM snippets JOIN events USING(event_id) WHERE shortcut=?1
+             AND (expiry_ms IS NULL OR expiry_ms > unixepoch('subsec') * 1000)",
+                [shortcut],
+                |r| Ok(EventId(r.get(0)?)),
+            )
+            .optional()?)
+    }
+
+    pub fn record_use(&mut self, event: EventId, when_ms: i64) -> Result<bool> {
+        Ok(self.db.execute(
+            "UPDATE events SET use_count=use_count+1, last_used_ms=?2 WHERE event_id=?1",
+            params![event.0, when_ms],
+        )? != 0)
+    }
+}
