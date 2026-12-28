@@ -1,0 +1,12 @@
+# Pinned renderer sources
+
+The base import contains the normalized crates.io manifests, source trees,
+build script, readmes and license notices from the versions locked in
+b0380ed. Examples, standalone tests, package caches and nested lockfiles are
+omitted. Build through the workspace.
+
+| Crate | Version | Upstream commit | crates.io SHA-256 |
+| --- | --- | --- | --- |
+| cpui | 0.4.3 | 1ae45c625a4f63c00e7c4814a406711393dda7bc | 0b3466031864764c2d591821e232f716909dae43a9414613b539726e42946acc |
+| cpui-render | 0.4.3 | 1ae45c625a4f63c00e7c4814a406711393dda7bc | 522fc3fc1aad4958923f488980df9aeb12c99b725cd1add91ab55faf0629104d |
+| winit | 0.30.13 | e9809ef54b18499bb4f2cac945719ecc2a61061b | a6755fa58a9f8350bd1e472d4c3fcc25f824ec358933bba33306d0b63df5978d |
