@@ -288,6 +288,17 @@ impl PinFileDto {
     }
 }
 
+impl UiPreferencesDto {
+    /// Apply the same limits to saved JSON and control frames.
+    pub fn validate(&self) -> io::Result<()> {
+        require(
+            self.hidden_tools.len() <= MAX_HIDDEN_TOOLS
+                && self.hidden_tools.iter().all(|tool| name(tool)),
+            "invalid hidden tools",
+        )
+    }
+}
+
 impl Message {
     /// Apply identical constraints to locally constructed and decoded messages.
     pub(crate) fn validate(&self) -> io::Result<()> {
@@ -332,11 +343,9 @@ impl Message {
                     ),
                 "invalid batch PNG export",
             )?,
-            Self::UpdateUiPreferences(prefs) | Self::UiPreferencesState(prefs) => require(
-                prefs.hidden_tools.len() <= MAX_HIDDEN_TOOLS
-                    && prefs.hidden_tools.iter().all(|tool| name(tool)),
-                "invalid hidden tools",
-            )?,
+            Self::UpdateUiPreferences(prefs) | Self::UiPreferencesState(prefs) => {
+                prefs.validate()?
+            }
             Self::SyncManifest(metadata) => {
                 require(metadata.len() <= 128 * 1024, "oversized sync manifest")?
             }
@@ -575,6 +584,7 @@ impl Message {
             }
             // Unit messages admit only the empty payload checked by decode_payload.
             Self::QuickTranslateCapture
+            | Self::UiPreferencesRequest
             | Self::ShelfOpen
             | Self::ShelfClear
             | Self::FullScreenDrawOpen

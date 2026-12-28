@@ -31,6 +31,7 @@ const USAGE: &str = "Usage: crisp [COMMAND]
   clip rules [set ID TRIGGER PATTERN ACTION [off]|remove ID]
   sync status|peers|enable|disable|pair ADDR|accept|confirm ADDR yes|no|unpair ID
   settings | shelf [add ID|remove ID|clear] | draw [close]
+  prefs [--theme system|light|dark] [--cards|--list] [--hide-tool NAME]
   collage [h|v|horizontal|vertical|grid|bento OUTPUT.png INPUT.png ...]
   pdf OUTPUT.pdf [--page fit|a4|letter] [--split-height N] INPUT.png ...
   batch-export OUTPUT_DIR [--scale-percent N | --max-dim N] INPUT.png ...
@@ -156,6 +157,7 @@ fn dispatch(args: &[&str]) -> io::Result<()> {
             }))
         }
         ["settings"] => cli::run(Message::SettingsOpen),
+        ["prefs", args @ ..] => cli::run(cli::preferences(args)?),
         ["shelf"] => cli::run(Message::ShelfOpen),
         ["shelf", "add", n] => cli::run(Message::ShelfAdd(crisp_core::EventId(
             n.parse().map_err(io::Error::other)?,

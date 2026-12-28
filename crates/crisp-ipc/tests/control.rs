@@ -1321,6 +1321,7 @@ fn file_pin() -> PinFileDto {
 
 #[test]
 fn snowair_wire_tags_and_inner_discriminants() {
+    golden(96, Message::UiPreferencesRequest, &[]);
     golden(89, Message::CaptureRecall { offset: 255 }, &[255, 1]);
     golden(90, Message::QuickTranslateCapture, &[]);
     for (index, page_size) in [

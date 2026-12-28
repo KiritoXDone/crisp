@@ -7,6 +7,7 @@ mod live;
 mod mcp;
 mod organization;
 mod peer;
+mod preferences;
 mod rules;
 mod studio;
 #[cfg(feature = "sync")]
@@ -238,6 +239,16 @@ impl Agent {
         let response = match message {
             Message::StatusRequest => self.status(),
             Message::Ping => Message::Pong,
+            Message::UiPreferencesRequest => self.preferences().unwrap_or_else(failure),
+            Message::UpdateUiPreferences(prefs) => match self.save_preferences(prefs) {
+                Ok(reply) => {
+                    if let Some(host) = &self.desktop.host {
+                        let _ = host.send(0, reply.clone());
+                    }
+                    reply
+                }
+                Err(err) => failure(err),
+            },
             Message::MemoryPressure | Message::Shutdown => {
                 self.stop_all(message.clone());
                 self.status()

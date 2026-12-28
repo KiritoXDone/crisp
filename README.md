@@ -76,6 +76,18 @@ The editor offers regions and window selection, annotation layers, filters, crop
 
 `crisp ui` opens the standalone CPUI launcher. The agent starts `ui --interactive` for overlays, pins and history. Plain `crisp capture` runs a synthetic 5120 × 2880 BGRA8 transport probe with the headless `ui --managed` child. Neither internal child mode needs to be started manually.
 
+### Appearance and editor tools
+
+```sh
+crisp prefs
+crisp prefs --theme dark --cards --hide-tool pen --hide-tool blur
+crisp prefs --theme system --list
+```
+
+`prefs` prints the current settings as JSON. Set the theme to `system`, `light` or `dark`, and use `--cards` or `--list` for history. Repeat `--hide-tool NAME` with toolbar labels such as `arrow`, `pen` and `blur`. Select stays visible. Use `crisp settings` to show a hidden tool again.
+
+The agent loads `ui_prefs.json` from the data directory when an interactive UI starts or a client requests preferences. Updates apply to open windows and persist across restarts. Reading or changing preferences alone starts no UI and opens no history database. Appearance settings remain outside the vault.
+
 ## Clipboard and history
 
 ```sh

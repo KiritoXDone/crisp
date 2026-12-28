@@ -60,6 +60,56 @@ pub fn absolute(path: &str) -> io::Result<String> {
     Ok(std::path::absolute(path)?.to_string_lossy().into_owned())
 }
 
+pub fn preferences(mut args: &[&str]) -> io::Result<Message> {
+    if args.is_empty() {
+        return Ok(Message::UiPreferencesRequest);
+    }
+    let mut prefs = match call(Message::UiPreferencesRequest)? {
+        Message::UiPreferencesState(prefs) => prefs,
+        Message::Error(code) => {
+            return Err(io::Error::other(format!(
+                "Cannot load preferences ({code:?})"
+            )));
+        }
+        _ => return Err(io::Error::other("unexpected preferences response")),
+    };
+    while !args.is_empty() {
+        args = match args {
+            ["--theme", name, rest @ ..] => {
+                prefs.theme = match *name {
+                    "system" => ipc::UiThemeDto::System,
+                    "light" => ipc::UiThemeDto::Light,
+                    "dark" => ipc::UiThemeDto::Dark,
+                    _ => return Err(io::Error::other("expected --theme system|light|dark")),
+                };
+                rest
+            }
+            [layout @ ("--list" | "--cards"), rest @ ..] => {
+                prefs.history_card_layout = *layout == "--cards";
+                rest
+            }
+            ["--hide-tool", tool, rest @ ..] => {
+                if !crisp_ui::editor::TOOLS
+                    .iter()
+                    .any(|(_, label)| *label != "Select" && label.eq_ignore_ascii_case(tool))
+                {
+                    return Err(io::Error::other("expected a hideable toolbar label"));
+                }
+                if !prefs
+                    .hidden_tools
+                    .iter()
+                    .any(|item| item.eq_ignore_ascii_case(tool))
+                {
+                    prefs.hidden_tools.push(tool.to_ascii_lowercase());
+                }
+                rest
+            }
+            _ => return Err(io::Error::other(crate::USAGE)),
+        };
+    }
+    Ok(Message::UpdateUiPreferences(prefs))
+}
+
 pub fn lines(text: &str) -> io::Result<Vec<ipc::OcrHighlightDto>> {
     let count = text.lines().count();
     if !(1..=ipc::MAX_SPANS).contains(&count) {
@@ -132,6 +182,7 @@ pub fn run(message: Message) -> io::Result<()> {
         Message::PinWorkspaceResponse(s) => println!("{}", serde_json::to_string(&s)?),
         Message::SyncControlResponse(s) => println!("{}", serde_json::to_string(&s)?),
         Message::SettingsResponse(s) => println!("{}", serde_json::to_string(&s)?),
+        Message::UiPreferencesState(s) => println!("{}", serde_json::to_string(&s)?),
         Message::HistoryOrgResponse(s) => println!("{}", serde_json::to_string(&s)?),
         Message::VisionResponse(s) => println!("{}", serde_json::to_string(&s)?),
         Message::ClipboardStatusResponse(s) => println!("{}", serde_json::to_string(&s)?),

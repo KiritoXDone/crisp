@@ -146,7 +146,19 @@ impl Agent {
         }
         if self.desktop.host.is_none() {
             let mut host = Peer::spawn(["ui", "--interactive"])?;
-            if let Err(e) = host.negotiate(self.config, self.events.clone()) {
+            let ready = host
+                .negotiate(self.config, self.events.clone())
+                .and_then(|()| {
+                    match self.preferences() {
+                        Ok(state) => host.send(0, state),
+                        Err(e) => {
+                            // Without a state push, the UI advertises session-only changes.
+                            eprintln!("Cannot load UI preferences: {e}");
+                            Ok(())
+                        }
+                    }
+                });
+            if let Err(e) = ready {
                 host.reap(Some(Message::Shutdown), self.config.pressure_eviction);
                 return Err(e);
             }
@@ -631,6 +643,10 @@ impl Agent {
                     leases.release(key)?;
                     self.stats.released += 1;
                 }
+            }
+            Message::UpdateUiPreferences(prefs) => {
+                let reply = self.save_preferences(&prefs).unwrap_or_else(failure);
+                self.desktop.send(id, reply)?;
             }
             Message::HistoryOrgRequest(ref request) => {
                 // The history UI follows QueueNext with an explicit paste.

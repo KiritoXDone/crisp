@@ -399,6 +399,8 @@ messages! {
         output_dir: String,
         scale: BatchScaleDto,
     },
+    /// Read current settings without launching an interactive host.
+    96 => UiPreferencesRequest,
 
 }
 

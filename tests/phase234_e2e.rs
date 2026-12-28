@@ -71,6 +71,21 @@ impl Agent {
         cmd
     }
 
+    fn restart(&mut self, options: &[&str]) {
+        self.run(&["shutdown"]);
+        assert!(self.child.wait().unwrap().success());
+        self.child = self
+            .command(&["agent"])
+            .args(options)
+            .env_remove("CRISP_NO_CLIPBOARD")
+            .spawn()
+            .unwrap();
+        until(|| {
+            assert!(self.child.try_wait().unwrap().is_none());
+            self.command(&["ping"]).output().unwrap().status.success()
+        });
+    }
+
     fn run(&self, args: &[&str]) -> String {
         let out = self.command(args).output().unwrap();
         assert!(out.status.success(), "{args:?} {out:?}");
@@ -155,17 +170,7 @@ fn agent_start_does_not_open_existing_history() {
     let mut a = Agent::start();
     let database = a.dir.path().join("data/history.sqlite3");
     std::fs::write(&database, b"unreadable history fixture").unwrap();
-    a.run(&["shutdown"]);
-    assert!(a.child.wait().unwrap().success());
-    a.child = a
-        .command(&["agent"])
-        .env_remove("CRISP_NO_CLIPBOARD")
-        .spawn()
-        .unwrap();
-    until(|| {
-        assert!(a.child.try_wait().unwrap().is_none());
-        a.command(&["ping"]).output().unwrap().status.success()
-    });
+    a.restart(&[]);
     assert!(
         !a.command(&["clip", "list"])
             .output()
@@ -173,6 +178,63 @@ fn agent_start_does_not_open_existing_history() {
             .status
             .success()
     );
+}
+
+#[test]
+fn preferences_survive_restart_without_starting_ui_or_history() {
+    use std::fs;
+    let options = ["--no-clipboard"];
+    let mut a = Agent::with_options(&options);
+    let data = a.dir.path().join("data");
+    let path = data.join("ui_prefs.json");
+    assert!(!path.exists());
+    assert_eq!(a.json(&["prefs"])["theme"], "System");
+    assert!(!path.exists());
+    let prefs = a.json(&["prefs", "--theme", "dark", "--cards", "--hide-tool", "Pen"]);
+    assert_eq!(
+        prefs,
+        serde_json::json!({
+            "theme": "Dark", "history_card_layout": true, "hidden_tools": ["pen"]
+        })
+    );
+    let saved = fs::read(&path).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&saved).unwrap(), prefs);
+    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+    assert!(a.run(&["status"]).contains("ui_pid=0"));
+    a.restart(&options);
+    assert_eq!(a.json(&["prefs"]), prefs);
+    let changed = a.json(&[
+        "prefs",
+        "--list",
+        "--hide-tool",
+        "pen",
+        "--hide-tool",
+        "Blur",
+    ]);
+    assert_eq!(
+        changed,
+        serde_json::json!({
+            "theme": "Dark", "history_card_layout": false, "hidden_tools": ["pen", "blur"]
+        })
+    );
+    a.fails(&["prefs", "--theme", "neon"]);
+    a.fails(&["prefs", "--hide-tool", "Select"]);
+    assert_eq!(a.json(&["prefs"]), changed);
+    fs::write(&path, b"invalid JSON at boot").unwrap();
+    a.restart(&options);
+    assert!(a.run(&["status"]).contains("ui_pid=0"));
+    fs::write(&path, saved).unwrap();
+    assert_eq!(a.json(&["prefs"]), prefs);
+    assert!(!data.join("history.sqlite3").exists());
+    assert!(!data.join("writer.lock").exists());
+    let opened = a.run(&["pin", "--file", path.to_str().unwrap()]);
+    assert_eq!(a.json(&["prefs", "--theme", "light"])["theme"], "Light");
+    a.run(&[
+        "pin",
+        "--close",
+        opened.trim().strip_prefix("pin_id=").unwrap(),
+    ]);
+    assert!(!data.join("history.sqlite3").exists());
 }
 
 #[test]
