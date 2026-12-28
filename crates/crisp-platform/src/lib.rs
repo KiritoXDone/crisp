@@ -6,7 +6,7 @@ pub mod hdr;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::host_status;
+pub use macos::{HostStatus, host_status};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(windows)]

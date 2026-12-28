@@ -6,7 +6,14 @@ fn main() {
             .flag("-fobjc-arc")
             .flag("-fblocks")
             .compile("crisp_capture");
-        for name in ["AppKit", "CoreGraphics", "CoreMedia", "CoreVideo"] {
+        for name in [
+            "AppKit",
+            "CoreGraphics",
+            "CoreMedia",
+            "CoreVideo",
+            "IOSurface",
+            "QuartzCore",
+        ] {
             println!("cargo:rustc-link-lib=framework={name}");
         }
         println!("cargo:rustc-link-lib=framework=ScreenCaptureKit");

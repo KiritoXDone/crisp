@@ -32,15 +32,31 @@ unsafe extern "C" {
     fn pthread_main_np() -> i32;
 }
 
-/// Accessory policy and a visible non-key NSPanel with both required space flags.
-pub fn host_status() -> Option<(bool, bool)> {
+/// AppKit and display state used by the signed bundle probe.
+#[derive(Debug, Copy, Clone)]
+pub struct HostStatus {
+    pub accessory: bool,
+    pub panel: bool,
+    pub asleep: bool,
+    pub encoding: Option<ColorSpaceRef>,
+}
+pub fn host_status() -> Option<HostStatus> {
     // SAFETY: pthread_main_np has no preconditions. Inspect AppKit windows only on main.
     unsafe {
         if pthread_main_np() == 0 {
             return None;
         }
         let flags = crisp_host_status();
-        Some((flags & 1 != 0, flags & 2 != 0))
+        Some(HostStatus {
+            accessory: flags & 1 != 0,
+            panel: flags & 2 != 0,
+            asleep: flags & 4 != 0,
+            encoding: match flags & 24 {
+                8 => Some(ColorSpaceRef::DisplayP3),
+                16 => Some(ColorSpaceRef::Srgb),
+                _ => None,
+            },
+        })
     }
 }
 

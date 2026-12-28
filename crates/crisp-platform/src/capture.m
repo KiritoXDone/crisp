@@ -2,6 +2,8 @@
 #import <AppKit/AppKit.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <CoreMedia/CoreMedia.h>
+#import <QuartzCore/QuartzCore.h>
+#import <IOSurface/IOSurface.h>
 
 typedef struct {
     uint32_t id, width, height, points;
@@ -20,16 +22,20 @@ int crisp_preflight(void) {
 
 int crisp_displays(Display *out, uint32_t capacity) {
     uint32_t count = 0;
-    if (CGGetActiveDisplayList(0, NULL, &count) != kCGErrorSuccess || !count) return -1;
+    // Sleeping displays remain addressable in the WindowServer desktop. They
+    // disappear from the active list even while NSScreen still reports them.
+    if (CGGetOnlineDisplayList(0, NULL, &count) != kCGErrorSuccess || !count) return -1;
     if (count > capacity) return count;
     CGDirectDisplayID *ids = calloc(count, sizeof(*ids));
     if (!ids) return -1;
-    if (CGGetActiveDisplayList(count, ids, &count) != kCGErrorSuccess) {
+    if (CGGetOnlineDisplayList(count, ids, &count) != kCGErrorSuccess) {
         free(ids);
         return -1;
     }
+    uint32_t used = 0;
     for (uint32_t i = 0; i < count; ++i) {
         CGDirectDisplayID id = ids[i];
+        if (CGDisplayMirrorsDisplay(id) != kCGNullDirectDisplay) continue;
         CGRect bounds = CGDisplayBounds(id);
         CGDisplayModeRef mode = CGDisplayCopyDisplayMode(id);
         if (!mode || bounds.size.width <= 0) {
@@ -44,14 +50,14 @@ int crisp_displays(Display *out, uint32_t capacity) {
             size_t temp = w; w = h; h = temp;
         }
         CGColorSpaceRef color = CGDisplayCopyColorSpace(id);
-        out[i] = (Display){id, w, h, bounds.size.width, bounds.origin.x, bounds.origin.y,
+        out[used++] = (Display){id, w, h, bounds.size.width, bounds.origin.x, bounds.origin.y,
                            CGDisplayModeGetRefreshRate(mode), CGDisplayIsMain(id),
                            color && CGColorSpaceIsWideGamutRGB(color)};
         if (color) CGColorSpaceRelease(color);
         CGDisplayModeRelease(mode);
     }
     free(ids);
-    return count;
+    return used;
 }
 
 int crisp_frontmost(char *bundle, char *title, size_t capacity) {
@@ -68,7 +74,7 @@ int crisp_frontmost(char *bundle, char *title, size_t capacity) {
 
 // Used on the main thread by the signed host smoke test. No activation.
 int crisp_host_status(void) {
-    int flags = 0;
+    int flags = CGDisplayIsAsleep(CGMainDisplayID()) ? 4 : 0;
     if (NSRunningApplication.currentApplication.activationPolicy == NSApplicationActivationPolicyAccessory) flags |= 1;
     for (NSWindow *window in NSApp.windows) {
         if (![window isKindOfClass:NSPanel.class] || !window.visible) continue;
@@ -76,6 +82,16 @@ int crisp_host_status(void) {
                                               NSWindowCollectionBehaviorFullScreenAuxiliary;
         if ((window.styleMask & NSWindowStyleMaskNonactivatingPanel) &&
             (window.collectionBehavior & required) == required && !window.keyWindow) flags |= 2;
+        for (CALayer *layer in window.contentView.layer.sublayers) {
+            if (![layer.contents isKindOfClass:IOSurface.class]) continue;
+            IOSurfaceRef surface = (__bridge IOSurfaceRef)layer.contents;
+            CFTypeRef name = IOSurfaceCopyValue(surface, kIOSurfaceColorSpace);
+            if (name) {
+                if (CFEqual(name, kCGColorSpaceDisplayP3)) flags |= 8;
+                if (CFEqual(name, kCGColorSpaceSRGB)) flags |= 16;
+                CFRelease(name);
+            }
+        }
     }
     return flags;
 }
