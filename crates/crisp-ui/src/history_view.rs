@@ -45,6 +45,7 @@ pub struct HistoryView {
     status: Option<u64>,
     search: Option<(u64, bool)>,
     action: Option<(u64, Action)>,
+    recall: Option<std::sync::mpsc::Receiver<io::Result<Message>>>,
     notice: String,
     closed: bool,
 }
@@ -69,6 +70,7 @@ impl HistoryView {
             status: None,
             search: None,
             action: None,
+            recall: None,
             notice: String::new(),
             closed: false,
         };
@@ -310,6 +312,21 @@ impl HistoryView {
         if ui.input().keys.contains(&Key::Escape) {
             return self.close();
         }
+        if let Some(pending) = &self.recall {
+            match pending.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                reply => {
+                    self.recall = None;
+                    self.notice = match reply {
+                        Ok(Ok(Message::StatusResponse(_) | Message::Pong)) => String::new(),
+                        Ok(Ok(Message::Error(code))) => {
+                            format!("Capture recall unavailable ({code:?})")
+                        }
+                        _ => "Could not recall the latest capture".into(),
+                    };
+                }
+            }
+        }
         if let Some([path]) = ui.file_dialog_result("pin-file") {
             match crate::pin::file_metadata(path) {
                 Ok(file) => self.open_view = Some((Self::next_id(), Message::PinOpenFile(file))),
@@ -343,6 +360,19 @@ impl HistoryView {
                         .clicked()
                     {
                         self.toggle_card_layout();
+                    }
+                    if ui
+                        .button("Recall latest")
+                        .disabled(self.recall.is_some())
+                        .clicked()
+                    {
+                        match crate::client::request_async(
+                            Message::CaptureRecall { offset: 0 },
+                            ui.waker(),
+                        ) {
+                            Ok(pending) => self.recall = Some(pending),
+                            Err(e) => self.notice = e.to_string(),
+                        }
                     }
                     if ui.button("Pin file…").clicked() {
                         ui.show_file_dialog("pin-file", cpui::FileDialog::open_file());

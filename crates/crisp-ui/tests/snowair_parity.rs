@@ -284,3 +284,22 @@ fn preferences_roundtrip_and_hit_testing_follows_the_visible_toolbar() {
     assert!(settings.toggle_tool(Tool::Select).is_none());
     assert!(settings.preferences.hidden_tools.is_empty());
 }
+
+#[test]
+fn recalled_capture_opens_selected_and_editable_without_auto_export() {
+    use crisp_core::PointI32;
+    use crisp_ui::editor::{CaptureIntent, Tool};
+    for offset in [0, 255] {
+        let mut view = editor();
+        view.set_capture_intent(CaptureIntent::Recall { offset });
+        assert_eq!(view.selection(), Some(view.document().canvas()));
+        assert!(view.options().centered);
+        assert!(!view.has_outcome());
+        view.set_tool(Tool::Rect);
+        view.pointer_down(PointI32 { x: 20, y: 35 });
+        view.pointer_up(PointI32 { x: 80, y: 100 }).unwrap();
+        assert_eq!(view.document().layers().len(), 1);
+        view.undo();
+        assert!(view.document().layers().is_empty());
+    }
+}

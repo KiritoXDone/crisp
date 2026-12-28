@@ -12,7 +12,7 @@
 //! VisionResponse with the PinOpen request and snapshot generation.
 mod views;
 use crate::{
-    editor::{EditorOutcome, EditorOverlay, PreparedCommit},
+    editor::{CaptureIntent, EditorOutcome, EditorOverlay, PreparedCommit},
     history_view::HistoryView,
     managed,
     overlay::Overlay,
@@ -180,6 +180,7 @@ struct Host {
     error: Rc<RefCell<Option<io::Error>>>,
     next_tag: u32,
     batch: Option<Batch>,
+    intent: Option<(u64, CaptureIntent)>,
     leases: Vec<Lease>,
     editors: Vec<Panel<EditorOverlay>>,
     pins: Vec<Panel<PinWindowState>>,
@@ -249,6 +250,9 @@ impl Host {
                 });
                 self.send(request, Message::SnapshotMapped(desc.key()))?;
                 self.open_ready(app)?;
+            }
+            Message::CaptureRecall { offset } => {
+                self.capture_intent(request, CaptureIntent::Recall { offset })?;
             }
             Message::OverlayOpen {
                 display_count,
@@ -407,6 +411,26 @@ impl Host {
         Ok(())
     }
 
+    // An intent may precede OverlayOpen or arrive just after the lease. The
+    // history lookup and the choice of pixels stay with the agent.
+    fn capture_intent(&mut self, request: u64, intent: CaptureIntent) -> io::Result<()> {
+        if self.editing_pin
+            || self.encoding.is_some()
+            || self.batch.as_ref().is_some_and(|b| b.request != request)
+            || self.editors.iter().any(|e| e.request != request)
+        {
+            return self.send(request, Message::Error(ipc::ErrorCode::Busy));
+        }
+        if self.editors.is_empty() {
+            self.intent = Some((request, intent));
+        } else {
+            for editor in &mut self.editors {
+                editor.view.set_capture_intent(intent);
+            }
+        }
+        Ok(())
+    }
+
     fn vision_failed(&mut self, code: ipc::ErrorCode) {
         self.vision = None;
         for editor in &mut self.editors {
@@ -478,6 +502,12 @@ impl Host {
         }
         // Freeze all monitors before making any of the panels visible.
         let batch = self.batch.take().unwrap();
+        let intent = self
+            .intent
+            .take()
+            .filter(|(id, _)| *id == batch.request)
+            .map(|(_, intent)| intent)
+            .unwrap_or_default();
         let mut scenes = Vec::with_capacity(batch.count);
         for lease in self
             .leases
@@ -489,15 +519,19 @@ impl Host {
             let mut scene =
                 EditorOverlay::from_overlay(lease.source.clone(), batch.windows.clone())?;
             scene.apply_preferences(&self.preferences);
-            if matches!(
-                batch.mode,
-                CaptureMode::FullMonitor | CaptureMode::AllMonitors
-            ) {
+            scene.set_capture_intent(intent);
+            if intent == CaptureIntent::Standard
+                && matches!(
+                    batch.mode,
+                    CaptureMode::FullMonitor | CaptureMode::AllMonitors
+                )
+            {
                 scene.select_monitor();
             }
             // A snapshot requested by the draw window must echo its request ID.
             // Never auto-copy an unrelated capture, even on the same display.
-            if batch.mode == CaptureMode::FullMonitor
+            if intent == CaptureIntent::Standard
+                && batch.mode == CaptureMode::FullMonitor
                 && batch.count == 1
                 && let Some(p) = &mut self.views.draw
                 && p.request == batch.request
@@ -539,6 +573,7 @@ impl Host {
     }
 
     fn close_overlay(&mut self, app: &mut AppControl<'_>, cancel: bool) -> io::Result<()> {
+        self.intent = None;
         let request = if let Some(batch) = self.batch.take() {
             for l in &mut self.leases {
                 l.claimed = true;
@@ -889,6 +924,7 @@ pub(crate) fn run(
         error: error.clone(),
         next_tag: 0,
         batch: None,
+        intent: None,
         leases: vec![],
         editors: vec![],
         pins: vec![],

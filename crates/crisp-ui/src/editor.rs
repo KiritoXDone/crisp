@@ -77,7 +77,18 @@ struct TextEntry {
     value: String,
 }
 
+/// Agent-selected behavior for the matching leased overlay only.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum CaptureIntent {
+    #[default]
+    Standard,
+    Recall {
+        offset: u16,
+    },
+}
+
 pub struct EditorOverlay {
+    intent: CaptureIntent,
     pub beautify: BeautifyBar,
     source: Overlay,
     session: CaptureSession,
@@ -149,6 +160,7 @@ impl EditorOverlay {
         let session = CaptureSession::new(vec![monitor], Duration::from_millis(60))
             .ok_or_else(|| io::Error::other("invalid display"))?;
         let mut editor = Self {
+            intent: CaptureIntent::Standard,
             beautify: BeautifyBar::default(),
             source,
             session,
@@ -176,8 +188,28 @@ impl EditorOverlay {
         Ok(editor)
     }
 
+    pub fn set_capture_intent(&mut self, intent: CaptureIntent) {
+        self.intent = intent;
+        match intent {
+            CaptureIntent::Standard => {}
+            CaptureIntent::Recall { offset } => {
+                self.select_monitor();
+                self.notice = if offset == 0 {
+                    "Latest capture · ready to edit".into()
+                } else {
+                    format!("Recent capture #{} · ready to edit", u32::from(offset) + 1)
+                };
+            }
+        }
+    }
+
     pub fn options(&self) -> Options {
-        self.source.options()
+        let options = self.source.options();
+        if matches!(self.intent, CaptureIntent::Recall { .. }) {
+            options.centered()
+        } else {
+            options
+        }
     }
     pub fn descriptor(&self) -> SnapshotDesc {
         self.source.desc()

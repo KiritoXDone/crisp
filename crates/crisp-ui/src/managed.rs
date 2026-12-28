@@ -60,6 +60,7 @@ pub fn run() -> io::Result<()> {
                     .write(&mut channel)?;
             }
             Message::OverlayOpen { .. }
+            | Message::CaptureRecall { .. }
             | Message::HistoryOpen
             | Message::PinOpen(_)
             | Message::PinOpenFile(_)
