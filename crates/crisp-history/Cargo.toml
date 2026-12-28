@@ -3,3 +3,11 @@ name = "crisp-history"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+
+[dependencies]
+crisp-core.workspace = true
+blake3 = "1"
+# Bundled SQLite enables FTS5. Hooks allow cancelling a running query.
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache", "fallible_uint", "hooks"] }
+tempfile = "3"
+thiserror = "2"
