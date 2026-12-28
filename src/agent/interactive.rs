@@ -157,6 +157,16 @@ impl Agent {
         image: Option<&Image>,
         event: Option<crisp_core::EventId>,
     ) -> io::Result<Message> {
+        self.open_pin(text, image, event, None)
+    }
+
+    pub(super) fn open_pin(
+        &mut self,
+        text: Option<String>,
+        image: Option<&Image>,
+        event: Option<crisp_core::EventId>,
+        restored: Option<crisp_history::SavedPin>,
+    ) -> io::Result<Message> {
         let id = self.next()?.0;
         let snapshot = image.map(|i| i.snapshot(self.next()?)).transpose()?;
         let pin = event.map(|event_id| crisp_history::SavedPin {
@@ -164,8 +174,8 @@ impl Agent {
             title: "Crisp".into(),
             x: 0,
             y: 0,
-            width: image.map_or(320, |i| i.size.width),
-            height: image.map_or(160, |i| i.size.height),
+            width: image.map_or(460, |i| i.size.width.clamp(460, 960)),
+            height: image.map_or(240, |i| i.size.height.clamp(240, 720)),
             zoom: 1.,
             opacity: 1.,
             click_through: false,
@@ -179,14 +189,32 @@ impl Agent {
             qr_payloads: vec![],
         };
         let peer = self.interactive()?;
-        peer.send(id, Message::PinOpen(dto))?;
+        let message = match &restored {
+            Some(p) => Message::PinRestore {
+                pin: Box::new(dto),
+                layout: ipc::PinLayoutDto {
+                    bounds: RectI32 {
+                        origin: crisp_core::PointI32 { x: p.x, y: p.y },
+                        size: SizeU32 {
+                            width: p.width,
+                            height: p.height,
+                        },
+                    },
+                    zoom: p.zoom,
+                    opacity: p.opacity,
+                    click_through: p.click_through,
+                },
+            },
+            None => Message::PinOpen(dto),
+        };
+        peer.send(id, message)?;
         if let Some(image) = snapshot
             && let Err(e) = peer.snapshot(image)
         {
             self.stop_desktop(Some(Message::Shutdown));
             return Err(e);
         }
-        self.desktop.pins.insert(id, pin);
+        self.desktop.pins.insert(id, restored.or(pin));
         Ok(Message::PinOpened(id))
     }
 
@@ -618,6 +646,17 @@ impl Agent {
                     .ok_or(io::ErrorKind::InvalidData)?;
                 if let Some(client) = overlay.importer {
                     client.reply(Message::Error(ErrorCode::Cancelled));
+                }
+            }
+            Message::PinLayout(layout) => {
+                if let Some(Some(pin)) = self.desktop.pins.get_mut(&id) {
+                    pin.x = layout.bounds.origin.x;
+                    pin.y = layout.bounds.origin.y;
+                    pin.width = layout.bounds.size.width;
+                    pin.height = layout.bounds.size.height;
+                    pin.zoom = layout.zoom;
+                    pin.opacity = layout.opacity;
+                    pin.click_through = layout.click_through;
                 }
             }
             Message::PinClose(pin) if pin == id => {

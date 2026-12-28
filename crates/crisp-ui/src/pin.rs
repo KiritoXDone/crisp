@@ -9,7 +9,7 @@ use cpui::{App, Color, Font, Frame, Key, Options, Rect, Ui};
 use crisp_core::SizeU32;
 use crisp_document::Image;
 use crisp_ipc::{Message, OcrHighlightDto, PinOpenDto, QrDto, ReadOnlySnapshot, SnapshotDesc};
-use crisp_ipc::{PinWorkspaceRequest, PinWorkspaceResponse, TranslatedBlockDto};
+use crisp_ipc::{PinLayoutDto, PinWorkspaceRequest, PinWorkspaceResponse, TranslatedBlockDto};
 use crisp_platform::DragOutRequest;
 use std::{
     io,
@@ -72,6 +72,8 @@ pub struct PinWindowState {
     id: u64,
     title: String,
     content: Option<Content>,
+    layout: Option<PinLayoutDto>,
+    layout_changed: bool,
     zoom: f32,
     opacity: f32,
     click_through: bool,
@@ -117,6 +119,8 @@ impl PinWindowState {
             id,
             title,
             content: Some(content),
+            layout: None,
+            layout_changed: false,
             zoom: 1.,
             opacity: 1.,
             click_through: false,
@@ -537,6 +541,26 @@ impl PinWindowState {
         rect
     }
 
+    pub(crate) fn take_layout(&mut self) -> Option<PinLayoutDto> {
+        std::mem::take(&mut self.layout_changed)
+            .then_some(self.layout)
+            .flatten()
+    }
+
+    pub(crate) fn restore_options(&mut self, layout: PinLayoutDto) -> Options {
+        self.set_zoom(layout.zoom);
+        self.set_opacity(layout.opacity);
+        self.set_click_through(layout.click_through);
+        if layout.click_through {
+            self.restore_at = Some(Instant::now() + Duration::from_secs(15));
+        }
+        let origin = layout.bounds.origin;
+        let size = layout.bounds.size;
+        self.options()
+            .position(origin.x, origin.y)
+            .size(size.width as f32, size.height as f32)
+    }
+
     pub fn options(&self) -> Options {
         let mut size = (460., 240.);
         let mut opts = Options::new(&self.title)
@@ -694,7 +718,33 @@ impl PinWindowState {
                 }
             }
         });
-        if self.command.is_some() {
+        if tag != 0 && !close {
+            let (x, y) = ui.window_position().unwrap_or_default();
+            let (w, h) = ui.window_size();
+            let layout = PinLayoutDto {
+                bounds: crisp_core::RectI32 {
+                    origin: crisp_core::PointI32 {
+                        x: x.round() as i32,
+                        y: y.round() as i32,
+                    },
+                    size: SizeU32 {
+                        width: w.round() as u32,
+                        height: h.round() as u32,
+                    },
+                },
+                zoom: self.zoom,
+                opacity: self.opacity,
+                click_through: self.click_through,
+            };
+            if (1.0..=16384.).contains(&w)
+                && (1.0..=16384.).contains(&h)
+                && self.layout != Some(layout)
+            {
+                self.layout = Some(layout);
+                self.layout_changed = true;
+            }
+        }
+        if self.command.is_some() || self.layout_changed {
             ui.waker().wake();
         }
         ui.set_click_through(self.click_through);

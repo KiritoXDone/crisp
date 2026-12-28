@@ -1282,3 +1282,31 @@ fn forged_counts_and_aggregate_oversize_are_rejected() {
     );
     assert!(output.is_empty());
 }
+
+#[test]
+fn pin_layout_preserves_negative_origins_and_checks_geometry() {
+    let mut layout = PinLayoutDto {
+        bounds: RectI32 {
+            origin: PointI32 { x: -800, y: 50 },
+            size: SizeU32 {
+                width: 480,
+                height: 320,
+            },
+        },
+        zoom: 1.25,
+        opacity: 0.75,
+        click_through: false,
+    };
+    roundtrip(Message::PinLayout(layout));
+    roundtrip(Message::PinRestore {
+        pin: Box::new(pin()),
+        layout,
+    });
+    layout.zoom = f32::NAN;
+    reject(87, layout, Message::PinLayout);
+    layout.zoom = 1.;
+    layout.bounds.origin.y = i32::MAX;
+    reject(88, (Box::new(pin()), layout), |(pin, layout)| {
+        Message::PinRestore { pin, layout }
+    });
+}

@@ -57,7 +57,8 @@ impl Agent {
                     .load_workspace(name)
                     .map_err(io::Error::other)?
                     .ok_or(io::ErrorKind::NotFound)?;
-                for pin in &pins {
+                let count = pins.len();
+                for pin in pins {
                     let image = if pin.text_snippet.is_none() {
                         let db = self.history()?;
                         let event = db
@@ -81,9 +82,9 @@ impl Agent {
                     } else {
                         None
                     };
-                    self.pin_event(pin.text_snippet.clone(), image.as_ref(), Some(pin.event_id))?;
+                    self.open_pin(pin.text_snippet.clone(), image.as_ref(), None, Some(pin))?;
                 }
-                Response::Ack(format!("Restored {} pins", pins.len()))
+                Response::Ack(format!("Restored {count} pins"))
             }
         };
         Ok(Message::PinWorkspaceResponse(response))
