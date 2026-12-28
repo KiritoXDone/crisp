@@ -362,6 +362,18 @@ messages! {
     78 => SettingsResponse(SettingsResponse),
     79 => SyncControlRequest(SyncControlRequest),
     80 => SyncControlResponse(SyncControlResponse),
+
+    // Additive commands preserve tags 1–80 and the APNG-only client contract.
+    81 => OwnedImagePathRequest,
+    82 => OwnedImagePath(String),
+    83 => ExportMedia {
+        format: RecordFormat, output: String, frame_ms: u16,
+        #[serde(deserialize_with="bounded_vec::<_, _, 4096>")]
+        frames: Vec<String>,
+        trim_start_ms: Option<u64>, trim_end_ms: Option<u64>,
+    },
+    84 => MathSvgRequest(#[serde(deserialize_with="bounded_vec::<_, _, MAX_SPANS>")] Vec<OcrHighlightDto>),
+    85 => MathSvgResponse(#[serde(deserialize_with="bounded_vec::<_, _, MAX_SPANS>")] Vec<(MathExprDto, String)>),
 }
 
 #[derive(Debug, Clone, PartialEq)]

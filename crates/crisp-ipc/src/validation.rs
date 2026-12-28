@@ -248,6 +248,39 @@ impl Message {
     /// Apply identical constraints to locally constructed and decoded messages.
     pub(crate) fn validate(&self) -> io::Result<()> {
         match self {
+            Self::OwnedImagePath(value) => require(
+                path(value) && std::path::Path::new(value).is_absolute(),
+                "invalid owned path",
+            )?,
+            Self::ExportMedia {
+                frames,
+                output,
+                frame_ms,
+                trim_start_ms,
+                trim_end_ms,
+                ..
+            } => {
+                let duration = u64::from(*frame_ms) * frames.len() as u64;
+                let end = trim_end_ms.unwrap_or(duration);
+                require(
+                    (1..=4096).contains(&frames.len())
+                        && frames.iter().all(|p| path(p))
+                        && path(output)
+                        && trim_start_ms.unwrap_or(0) < end
+                        && end <= duration,
+                    "invalid media job",
+                )?;
+            }
+            Self::MathSvgRequest(spans) => validate_highlights(spans)?,
+            Self::MathSvgResponse(items) => require(
+                items.len() <= MAX_SPANS
+                    && items.iter().all(|(e, svg)| {
+                        normalized(e.x, e.y, e.w, e.h)
+                            && e.latex.len() <= MAX_PREVIEW_BYTES
+                            && svg.len() <= MAX_TEXT_BYTES
+                    }),
+                "invalid SVG result",
+            )?,
             Self::ExportApng {
                 frames,
                 frame_ms,
