@@ -56,6 +56,7 @@ unsafe extern "system" fn collect(monitor: HMONITOR, _: HDC, _: *mut RECT, data:
 impl Platform for Native {
     fn capabilities(&self) -> PlatformCapabilities {
         let mut caps = PlatformCapabilities {
+            global_hotkeys: Availability::Available,
             smart_terminal_paste: Availability::Available,
             ..Default::default()
         };

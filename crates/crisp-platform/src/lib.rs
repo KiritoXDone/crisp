@@ -1,6 +1,10 @@
 //! Native platform adapters. Pressure notification is process-scoped.
 mod foreground;
 pub use foreground::{ForegroundWatcher, watch_foreground};
+mod hotkey;
+pub use hotkey::{
+    HotkeyAction, HotkeyEvent, HotkeyHandle, HotkeyKey, HotkeySpec, Modifiers, register_hotkeys,
+};
 mod pressure;
 pub use pressure::watch_pressure;
 pub mod hdr;

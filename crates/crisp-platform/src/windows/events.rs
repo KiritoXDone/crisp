@@ -152,3 +152,53 @@ pub(crate) fn foreground(
         },
     )
 }
+
+struct Registered(i32);
+
+impl Drop for Registered {
+    fn drop(&mut self) {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey;
+        for id in 1..=self.0 {
+            // SAFETY: Only successfully registered thread-local IDs are counted.
+            unsafe { UnregisterHotKey(null_mut(), id) };
+        }
+    }
+}
+
+pub(crate) fn hotkeys(
+    keys: Vec<crate::hotkey::Encoded>,
+    notify: impl Fn(crate::HotkeyEvent) + Send + Sync + 'static,
+) -> io::Result<MessageThread> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_NOREPEAT, RegisterHotKey};
+    // RegisterHotKey reserves IDs above 0xbfff. Map our full u32 IDs to slots.
+    let ids: Vec<_> = keys.iter().map(|key| key.id).collect();
+    MessageThread::start(
+        "hotkeys",
+        move || {
+            let mut registered = Registered(0);
+            for key in keys {
+                // SAFETY: A null HWND registers to this thread's existing queue.
+                if unsafe {
+                    RegisterHotKey(
+                        null_mut(),
+                        registered.0 + 1,
+                        key.modifiers | MOD_NOREPEAT,
+                        key.key,
+                    )
+                } == 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                registered.0 += 1;
+            }
+            Ok(registered)
+        },
+        move |msg| {
+            if msg.message == WM_HOTKEY
+                && let Some(&id) = ids.get(msg.wParam.wrapping_sub(1))
+            {
+                notify(crate::HotkeyEvent { id });
+            }
+        },
+    )
+}

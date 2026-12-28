@@ -1,13 +1,17 @@
 fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "macos" {
-        println!("cargo:rerun-if-changed=src/capture.m");
-        cc::Build::new()
-            .file("src/capture.m")
+        let mut native = cc::Build::new();
+        for source in ["src/capture.m", "src/hotkey.m"] {
+            println!("cargo:rerun-if-changed={source}");
+            native.file(source);
+        }
+        native
             .flag("-fobjc-arc")
             .flag("-fblocks")
             .compile("crisp_capture");
         for name in [
             "AppKit",
+            "Carbon",
             "CoreGraphics",
             "CoreMedia",
             "CoreVideo",
