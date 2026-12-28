@@ -293,3 +293,43 @@ fn vault_uses_a_separate_encrypted_directory() {
     assert!(a.dir.path().join("data/vault/vault.meta").exists());
     assert!(!a.dir.path().join("data/history.sqlite3").exists());
 }
+
+#[cfg(feature = "vision")]
+#[test]
+fn worker_translates_prose_and_preserves_code_and_renders_svg() {
+    let a = Agent::start();
+    let text = "Hello screenshot\n~~~rust\nlet hello = 1;\n~~~\nSave my_file";
+    let result = a.json(&["translate", "zh", text, "--side-by-side"]);
+    let markdown = result["markdown"].as_str().unwrap();
+    assert!(
+        markdown.contains("你好 截图")
+            && markdown.contains("let hello = 1;")
+            && markdown.contains("保存 my_file"),
+        "{result}"
+    );
+    assert_eq!(
+        a.json(&["translate", "en", "复制"])["blocks"][0]["translated"],
+        "copy"
+    );
+    let math = a.json(&["math", "x² + y² = z²", "--svg"]);
+    assert!(
+        math["expressions"][0]["latex"]
+            .as_str()
+            .unwrap()
+            .contains("x^2 + y^2 = z^2")
+    );
+    assert!(math["svg"][0].as_str().unwrap().starts_with("<svg "));
+    assert_eq!(
+        a.json(&["math", "x² + y² = z²"])["expressions"],
+        math["expressions"]
+    );
+    assert!(a.run(&["status"]).contains("leases=0"));
+    assert!(
+        a.command(&["translate", "fr", "hello"])
+            .output()
+            .unwrap()
+            .status
+            .code()
+            != Some(0)
+    );
+}

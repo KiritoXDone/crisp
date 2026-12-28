@@ -316,6 +316,15 @@ impl Agent {
                 }
                 Err(e) => failure(e),
             },
+            Message::TranslateRequest { .. }
+            | Message::MathRequest { .. }
+            | Message::MathSvgRequest(_) => {
+                self.vision_text(
+                    message.clone(),
+                    Box::new(move |_, reply| client.reply(reply)),
+                );
+                return true;
+            }
             Message::OcrFile(path) => {
                 let path = path.clone();
                 self.ocr_file(path.as_ref(), Box::new(move |_, reply| client.reply(reply)));

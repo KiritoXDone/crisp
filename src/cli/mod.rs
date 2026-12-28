@@ -48,8 +48,41 @@ pub fn call(message: Message) -> io::Result<Message> {
     Ok(response.message)
 }
 
+pub fn lines(text: &str) -> io::Result<Vec<ipc::OcrHighlightDto>> {
+    let count = text.lines().count();
+    if !(1..=ipc::MAX_SPANS).contains(&count) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(text
+        .lines()
+        .enumerate()
+        .map(|(i, line)| ipc::OcrHighlightDto {
+            text: line.into(),
+            x: 0.,
+            y: i as f64 / count as f64,
+            w: 1.,
+            h: 0.8 / count as f64,
+            confidence: 1.,
+        })
+        .collect())
+}
+
 pub fn run(message: Message) -> io::Result<()> {
     match call(message)? {
+        Message::TranslateResponse { blocks, markdown } => println!(
+            "{}",
+            serde_json::json!({"blocks":blocks,"markdown":markdown})
+        ),
+        Message::MathResponse { expressions } => {
+            println!("{}", serde_json::json!({"expressions":expressions}))
+        }
+        Message::MathSvgResponse(items) => {
+            let (expressions, svg): (Vec<_>, Vec<_>) = items.into_iter().unzip();
+            println!(
+                "{}",
+                serde_json::json!({"expressions":expressions,"svg":svg})
+            );
+        }
         Message::OwnedImagePath(path) => println!("{}", serde_json::json!({"path":path})),
         Message::SettingsResponse(s) => println!("{}", serde_json::to_string(&s)?),
         Message::HistoryOrgResponse(s) => println!("{}", serde_json::to_string(&s)?),

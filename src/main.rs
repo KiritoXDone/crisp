@@ -27,6 +27,7 @@ const USAGE: &str = "Usage: crisp [COMMAND]
   clip transform ID KIND | clip timeline|formats ID
   clip rules [set ID TRIGGER PATTERN ACTION [off]|remove ID]
   pin INPUT.png | pin --text TEXT | pin --close ID
+  translate en|zh TEXT [--side-by-side] | math TEXT [--svg]
   ocr INPUT.png
   media apng OUTPUT.png FRAME_MS INPUT.png ...
   worker vision [--idle-ms N] | worker media | worker sync
@@ -80,6 +81,17 @@ fn dispatch(args: &[&str]) -> io::Result<()> {
                 frames: frames.iter().map(absolute).collect::<io::Result<_>>()?,
             })
         }
+        ["translate", target, text] | ["translate", target, text, "--side-by-side"] => {
+            cli::run(Message::TranslateRequest {
+                spans: cli::lines(text)?,
+                target_lang: (*target).into(),
+                side_by_side: args.len() == 4,
+            })
+        }
+        ["math", text] => cli::run(Message::MathRequest {
+            spans: cli::lines(text)?,
+        }),
+        ["math", text, "--svg"] => cli::run(Message::MathSvgRequest(cli::lines(text)?)),
         ["ocr", path] => cli::run(Message::OcrFile(
             std::path::absolute(path)?.to_string_lossy().into_owned(),
         )),

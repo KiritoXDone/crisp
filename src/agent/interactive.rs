@@ -537,6 +537,18 @@ impl Agent {
             Message::PinClose(pin) if pin == id => {
                 self.desktop.pins.remove(&pin);
             }
+            Message::TranslateRequest { .. }
+            | Message::MathRequest { .. }
+            | Message::MathSvgRequest(_) => {
+                self.vision_text(
+                    frame.message,
+                    Box::new(move |agent, reply| {
+                        if agent.desktop.session() == Some(session) {
+                            let _ = agent.desktop.send(id, reply);
+                        }
+                    }),
+                );
+            }
             Message::VisionRequest {
                 job_id,
                 kind,
