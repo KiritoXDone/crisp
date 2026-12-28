@@ -2,7 +2,8 @@
 
 use crisp_vision::{
     BlockKind, FnProvider, OcrSpan, OfflineGlossaryProvider, SideBySideTranslation,
-    TranslationProvider, extract_math, segment_paragraphs, translate_blocks, translate_paragraphs,
+    TranslationProvider, extract_math, render_latex_svg, segment_paragraphs, translate_blocks,
+    translate_paragraphs,
 };
 use std::{cell::RefCell, io};
 
@@ -319,4 +320,89 @@ fn prose_code_unrelated_boxes_and_invalid_geometry_are_not_formulas() {
     ];
     assert!(extract_math(&disconnected).is_empty());
     assert!(extract_math(&[]).is_empty());
+}
+
+fn attribute(tag: &str, key: &str) -> f64 {
+    let (_, value) = tag.split_once(&format!(r#"{key}=""#)).unwrap();
+    value.split_once('"').unwrap().0.parse().unwrap()
+}
+
+fn glyph(svg: &str, value: &str) -> (f64, f64, f64) {
+    let tag = svg
+        .split("<text ")
+        .skip(1)
+        .find(|part| part.contains(&format!(">{value}</text>")))
+        .unwrap_or_else(|| panic!("missing {value:?} in {svg}"));
+    (
+        attribute(tag, "x"),
+        attribute(tag, "y"),
+        attribute(tag, "font-size"),
+    )
+}
+
+#[test]
+fn svg_fraction_and_radical_enclose_nested_content() {
+    let svg = render_latex_svg(r"\sqrt{\frac{a+b}{c}}");
+    assert!(svg.starts_with(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 "#));
+    assert!(svg.ends_with("</svg>"));
+    assert_eq!(svg.matches("<line ").count(), 1);
+    assert_eq!(svg.matches("<path d=\"M").count(), 1);
+    assert_eq!(
+        svg.matches("<text ").count(),
+        svg.matches("</text>").count()
+    );
+    let bar = svg.split_once("<line ").unwrap().1;
+    let axis = attribute(bar, "y1");
+    near(axis, attribute(bar, "y2"));
+    let (ax, ay, _) = glyph(&svg, "a");
+    let (bx, by, _) = glyph(&svg, "b");
+    let (cx, cy, _) = glyph(&svg, "c");
+    assert!(attribute(bar, "x1") < ax && ax < cx && cx < bx && bx < attribute(bar, "x2"));
+    near(ay, by);
+    assert!(ay < axis && axis < cy);
+    assert!(svg.contains(r#"stroke="currentColor""#));
+}
+
+#[test]
+fn svg_scripts_share_a_column_and_operator_limits_straddle_the_base() {
+    for latex in ["x_i^2", "x^{2}_{i}"] {
+        let svg = render_latex_svg(latex);
+        let (x, base, size) = glyph(&svg, "x");
+        let (sx, sup, sup_size) = glyph(&svg, "2");
+        let (ix, sub, sub_size) = glyph(&svg, "i");
+        assert!(sup < base && base < sub && sx > x);
+        near(ix, sx);
+        assert!(sup_size < size && sub_size < size);
+    }
+    let svg =
+        render_latex_svg(r"\sum_{i=1}^{n} \alpha_i + \prod_{k=1}^{m} \beta_k + \int_0^\infty x dx");
+    let (_, base, _) = glyph(&svg, "∑");
+    assert!(glyph(&svg, "n").1 < base && base < glyph(&svg, "i").1);
+    for ch in ["α", "β", "∏", "∫", "∞"] {
+        assert!(svg.contains(&format!(">{ch}</text>")), "{svg}");
+    }
+}
+
+#[test]
+fn svg_escapes_raw_input_text_commands_and_malformed_groups() {
+    let attack = r#"</text><script>alert("x"&'y')</script><svg onload="boom">"#;
+    let hostile = format!(r"\text{{{attack}}}");
+    for input in [attack, &hostile, &format!(r"\frac{{{attack}")] {
+        let svg = render_latex_svg(input);
+        for entity in ["&lt;", "&gt;", "&amp;", "&quot;", "&apos;"] {
+            assert!(svg.contains(entity), "{svg}");
+        }
+        assert!(!svg.contains("<script"));
+        assert_eq!(svg.matches("<svg").count(), 1);
+        assert_eq!(
+            svg.matches("<text ").count(),
+            svg.matches("</text>").count()
+        );
+        assert!(svg.ends_with("</svg>"));
+    }
+    let deep = r"\sqrt{".repeat(10_000) + "<x>\0\u{b}\u{fffe}";
+    let svg = render_latex_svg(&deep);
+    assert!(svg.contains("&lt;x&gt;���"));
+    assert!(!svg.contains(['\0', '\u{b}', '\u{fffe}']));
+    assert!(render_latex_svg("").ends_with("</svg>"));
 }

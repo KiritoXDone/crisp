@@ -16,7 +16,7 @@ mod table;
 pub mod translate;
 
 pub use crisp_core::Availability;
-pub use math::{MathExpression, extract_math};
+pub use math::{MathExpression, extract_math, render_latex_svg};
 pub use model::{BgraImageRef, OcrSpan, VisionCapabilities, capabilities};
 pub use pii::{PiiDetection, PiiKind, detect_pii};
 pub use qr::{BarcodeKind, QrContent, QrPayload};

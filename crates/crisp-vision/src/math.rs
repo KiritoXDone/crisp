@@ -3,6 +3,9 @@
 #![forbid(unsafe_code)]
 
 mod notation;
+mod svg;
+
+pub use svg::render_latex_svg;
 
 use crate::{
     OcrSpan,
