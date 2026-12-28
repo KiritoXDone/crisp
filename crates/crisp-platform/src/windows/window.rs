@@ -54,9 +54,19 @@ fn app(hwnd: HWND) -> Option<FrontmostApp> {
 pub(super) fn frontmost() -> Option<FrontmostApp> {
     // SAFETY: Neither foreground query takes arguments or transfers ownership.
     let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.is_null() {
+        return None;
+    }
     let current = app(hwnd)?;
-    // SAFETY: Reject a stale identity if the foreground changed during lookup.
-    (hwnd == unsafe { GetForegroundWindow() }).then_some(current)
+    let mut pid = 0;
+    // SAFETY: Revalidate both the HWND and owning PID after querying the
+    // process. The foreground may have changed or recycled its window.
+    let still_current = unsafe {
+        GetWindowThreadProcessId(hwnd, &mut pid) != 0
+            && pid == current.pid
+            && GetForegroundWindow() == hwnd
+    };
+    still_current.then_some(current)
 }
 
 unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> i32 {
