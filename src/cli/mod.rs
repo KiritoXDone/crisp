@@ -28,7 +28,13 @@ pub fn call(message: Message) -> io::Result<Message> {
             result => break result?,
         }
     };
-    ipc::set_timeout(&stream, Some(Duration::from_secs(60)))?;
+    let delay = match &message {
+        Message::CaptureWithMode(ipc::CaptureMode::DelayedMs(ms)) => {
+            Duration::from_millis((*ms).into())
+        }
+        _ => Duration::ZERO,
+    };
+    ipc::set_timeout(&stream, Some(Duration::from_secs(60) + delay))?;
     let request = Frame {
         request_id: 1,
         session_id: SessionId(0),

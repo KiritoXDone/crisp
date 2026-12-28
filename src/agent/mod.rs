@@ -264,8 +264,6 @@ impl Agent {
             Message::CaptureWithMode(ipc::CaptureMode::DelayedMs(ms)) => {
                 if self.delayed.is_some() {
                     Message::Error(ErrorCode::Busy)
-                } else if *ms > 55000 {
-                    Message::Error(ErrorCode::InvalidRequest)
                 } else {
                     self.delayed =
                         Some((Instant::now() + Duration::from_millis((*ms).into()), client));

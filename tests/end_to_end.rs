@@ -508,3 +508,33 @@ fn worker_death_reclaims_an_outstanding_lease_and_allows_retry() {
             .contains("leases=0 mapped=2 released=2")
     );
 }
+
+#[test]
+fn delayed_capture_remains_cancellable_without_screen_access() {
+    let agent = Agent::start();
+    let mut pending = agent
+        .command(&["capture", "--live", "--mode", "delay-ms", "120000"])
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Both jobs have a two-minute delay. Whichever arrives second must see Busy.
+    let mut other = agent
+        .command(&["capture", "--live", "--mode", "delay-ms", "120000"])
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    until(|| pending.try_wait().unwrap().is_some() || other.try_wait().unwrap().is_some());
+    agent.run(&["pressure"]);
+    let mut errors = [pending, other]
+        .map(|child| String::from_utf8(child.wait_with_output().unwrap().stderr).unwrap());
+    errors.sort();
+    assert!(
+        errors[0].contains("Busy") && errors[1].contains("Cancelled"),
+        "{errors:?}"
+    );
+    assert!(
+        agent
+            .run(&["status"])
+            .contains("ui_pid=0 leases=0 mapped=0")
+    );
+}
