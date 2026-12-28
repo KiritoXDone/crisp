@@ -235,6 +235,32 @@ impl LiveInkCanvas {
     }
 }
 
+pub(crate) fn overlay(
+    frame: &mut [u8],
+    size: crisp_core::SizeU32,
+    now: u64,
+    ink: Option<&LiveInkCanvas>,
+    cursor: Option<CursorHighlight>,
+) -> Result<()> {
+    let mut target = Target {
+        frame,
+        width: size.width,
+        height: size.height,
+        stride: size.width * 4,
+    };
+    if let Some(ink) = ink {
+        ink.draw(now, &mut target)?;
+    }
+    if let Some(cursor) = cursor {
+        target.fill(
+            &circle(cursor.center, cursor.radius as f32)?,
+            cursor.color_bgra,
+            false,
+        );
+    }
+    Ok(())
+}
+
 fn point(p: PointI32) -> (f32, f32) {
     (p.x as f32 + 0.5, p.y as f32 + 0.5)
 }

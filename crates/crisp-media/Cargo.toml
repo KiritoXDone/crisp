@@ -5,9 +5,13 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+color_quant = "1"
 crisp-core.workspace = true
+gif = { version = "0.14", default-features = false, features = ["std", "raii_no_panic"] }
+image-webp = "0.2"
 lz4_flex = { version = "0.13", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
 memmap2.workspace = true
+png = "0.18"
 tempfile = "3"
 thiserror = "2"
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }

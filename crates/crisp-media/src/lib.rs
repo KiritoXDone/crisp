@@ -1,10 +1,23 @@
 //! Recording primitives for the disposable media worker. Pixels are straight-alpha
 //! BGRA8 in physical coordinates. Timestamps are milliseconds on one recording clock.
+//!
+//! ```
+//! use crisp_media::{FrameSpool, TrimRange, export_apng};
+//! # fn main() -> Result<(), crisp_media::Error> {
+//! let mut spool = FrameSpool::new(2, 1)?;
+//! spool.push(0, &[0, 0, 255, 255, 0, 255, 0, 255], 8)?;
+//! spool.push(40, &[255; 8], 8)?;
+//! let mut clip = spool.trim(TrimRange { start_ms: 0, end_ms: 60 })?;
+//! export_apng(&mut clip, std::io::sink(), Default::default())?;
+//! # Ok(()) }
+//! ```
 #![forbid(unsafe_code)]
 
+mod export;
 mod ink;
 mod spool;
 
+pub use export::*;
 pub use ink::*;
 pub use spool::*;
 
@@ -24,6 +37,12 @@ pub enum Error {
     Ink,
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Png(#[from] png::EncodingError),
+    #[error(transparent)]
+    Gif(#[from] gif::EncodingError),
+    #[error(transparent)]
+    WebP(#[from] image_webp::EncodingError),
 }
 
 type Result<T> = std::result::Result<T, Error>;
