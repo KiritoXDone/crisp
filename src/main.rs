@@ -17,6 +17,7 @@ const USAGE: &str = "Usage: crisp [COMMAND]
   capture                         Synthetic 5K transport probe
   capture --live [--mode region|monitor|all|delay-ms N]
   capture --file INPUT.png --action copy|path|pin|ocr|save
+  recall [OFFSET]                 Reopen a capture (0 = latest)
   history
   clip status|pause|resume|prune
   clip list | clip search QUERY [--substring] [--favorites] [--limit N]
@@ -103,6 +104,10 @@ fn dispatch(args: &[&str]) -> io::Result<()> {
             std::path::absolute(path)?.to_string_lossy().into_owned(),
         )),
         ["capture"] => cli::run(Message::CaptureRequest),
+        ["recall"] => cli::run(Message::CaptureRecall { offset: 0 }),
+        ["recall", n] => cli::run(Message::CaptureRecall {
+            offset: n.parse().map_err(io::Error::other)?,
+        }),
         ["capture", "--live"] | ["capture", "--live", "--mode", "region"] => {
             cli::run(Message::CaptureWithMode(Mode::Region))
         }

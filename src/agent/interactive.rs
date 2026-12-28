@@ -27,6 +27,13 @@ struct Overlay {
     importer: Option<Client>,
 }
 
+enum OverlayIntent {
+    Select,
+    Draw(u64),
+    Import(Action),
+    Recall(u16),
+}
+
 #[derive(Default)]
 pub(super) struct Desktop {
     pub host: Option<Peer>,
@@ -227,12 +234,12 @@ impl Agent {
     }
 
     pub fn capture_live(&mut self, mode: CaptureMode) -> Result<Message, ErrorCode> {
-        self.capture_for(mode, None)
+        self.capture_for(mode, OverlayIntent::Select)
     }
     fn capture_for(
         &mut self,
         mode: CaptureMode,
-        request: Option<u64>,
+        intent: OverlayIntent,
     ) -> Result<Message, ErrorCode> {
         if self.desktop.overlay.is_some() {
             return Err(ErrorCode::Busy);
@@ -304,8 +311,28 @@ impl Agent {
                 })?;
             Ok((frames, windows))
         })?;
-        self.open_overlay(source, mode, windows, frames, None, request)
+        self.open_overlay(source, mode, windows, frames, intent)
             .map_err(|_| ErrorCode::UiDisconnected)?;
+        Ok(self.status())
+    }
+
+    pub(super) fn recall(&mut self, offset: u16) -> io::Result<Message> {
+        if self.desktop.overlay.is_some() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let event = self
+            .history()?
+            .capture_at(offset)
+            .map_err(io::Error::other)?
+            .ok_or(io::ErrorKind::NotFound)?;
+        let frame = self.history_image(event)?.snapshot(self.next()?)?;
+        self.open_overlay(
+            Default::default(),
+            CaptureMode::FullMonitor,
+            vec![],
+            vec![frame],
+            OverlayIntent::Recall(offset),
+        )?;
         Ok(self.status())
     }
 
@@ -320,8 +347,7 @@ impl Agent {
             CaptureMode::FullMonitor,
             vec![],
             vec![frame],
-            Some(action),
-            None,
+            OverlayIntent::Import(action),
         )
     }
 
@@ -335,12 +361,12 @@ impl Agent {
         mode: CaptureMode,
         windows: Vec<ipc::WindowCandidateDto>,
         frames: Vec<Snapshot>,
-        action: Option<Action>,
-        request: Option<u64>,
+        intent: OverlayIntent,
     ) -> io::Result<()> {
-        let id = match request {
-            Some(id) => id,
-            None => self.next()?.0,
+        let id = match intent {
+            OverlayIntent::Draw(id) => id,
+            OverlayIntent::Recall(_) => frames[0].desc().generation.0,
+            _ => self.next()?.0,
         };
         let displays = frames.iter().map(Snapshot::desc).collect::<Vec<_>>();
         let display_count = frames.len().try_into().map_err(io::Error::other)?;
@@ -354,10 +380,13 @@ impl Agent {
                     windows,
                 },
             )?;
+            if let OverlayIntent::Recall(offset) = intent {
+                peer.send(id, Message::CaptureRecall { offset })?;
+            }
             for frame in frames {
                 peer.snapshot(frame)?;
             }
-            if let Some(action) = action {
+            if let OverlayIntent::Import(action) = intent {
                 peer.send(id, Message::OverlayExport(action))?;
             }
             Ok(())
@@ -619,7 +648,9 @@ impl Agent {
             }
             Message::FullScreenDrawClose | Message::Pong => {}
             Message::CaptureWithMode(CaptureMode::FullMonitor) => {
-                if let Err(code) = self.capture_for(CaptureMode::FullMonitor, Some(id)) {
+                if let Err(code) =
+                    self.capture_for(CaptureMode::FullMonitor, OverlayIntent::Draw(id))
+                {
                     self.desktop.send(id, Message::Error(code))?;
                 }
             }

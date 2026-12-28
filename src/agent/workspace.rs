@@ -1,7 +1,7 @@
 use super::Agent;
 use crate::image::Image;
 use crisp_clipboard::{Bytes, ClipboardSnapshot, NativeRepresentation, Platform};
-use crisp_history::{Origin, Payload, SavedPin};
+use crisp_history::{Origin, SavedPin};
 use crisp_ipc::{
     self as ipc, Message, PinWorkspaceRequest as Request, PinWorkspaceResponse as Response,
 };
@@ -60,25 +60,7 @@ impl Agent {
                 let count = pins.len();
                 for pin in pins {
                     let image = if pin.text_snippet.is_none() {
-                        let db = self.history()?;
-                        let event = db
-                            .get(pin.event_id)
-                            .map_err(io::Error::other)?
-                            .ok_or(io::ErrorKind::NotFound)?;
-                        let png = event
-                            .native
-                            .into_iter()
-                            .find(|n| {
-                                matches!(n.format_name.as_str(), "public.png" | "image/png" | "PNG")
-                            })
-                            .ok_or(io::ErrorKind::Unsupported)?;
-                        let bytes = match png.payload {
-                            Payload::Inline(bytes) => Bytes::from(bytes),
-                            Payload::Blob { hash, .. } => {
-                                Bytes::from_owner(db.read_blob(hash).map_err(io::Error::other)?)
-                            }
-                        };
-                        Some(Image::decode(io::Cursor::new(bytes))?)
+                        Some(self.history_image(pin.event_id)?)
                     } else {
                         None
                     };

@@ -80,6 +80,7 @@ pub fn lines(text: &str) -> io::Result<Vec<ipc::OcrHighlightDto>> {
 }
 
 pub fn run(message: Message) -> io::Result<()> {
+    let recall = matches!(message, Message::CaptureRecall { .. });
     let live = matches!(
         message,
         Message::ScrollCaptureStart { .. } | Message::RecordStart { .. }
@@ -165,6 +166,9 @@ pub fn run(message: Message) -> io::Result<()> {
                 io::ErrorKind::Unsupported,
                 "Unsupported capture or wheel input. Retry without --auto to scroll manually.",
             ));
+        }
+        Message::Error(ipc::ErrorCode::InvalidRequest) if recall => {
+            return Err(io::Error::other("No readable capture at this offset"));
         }
         Message::Error(code) => {
             return Err(io::Error::other(format!("{code:?}")));

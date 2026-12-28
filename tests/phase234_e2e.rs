@@ -585,6 +585,43 @@ fn studio_layouts_and_split_match_physical_dimensions() {
 }
 
 #[test]
+fn recall_maps_the_saved_capture_without_reopening_export_files() {
+    let a = Agent::start();
+    assert!(a.fails(&["recall"]).contains("No readable capture"));
+    assert!(a.run(&["status"]).contains("ui_pid=0"));
+    let path = a.dir.path().join("source.png");
+    let mut encoder = png::Encoder::new(std::fs::File::create(&path).unwrap(), 320, 240);
+    encoder.set_color(png::ColorType::Rgb);
+    let mut writer = encoder.write_header().unwrap();
+    let mut state = 42_u32;
+    let pixels = (0..320 * 240 * 3)
+        .map(|_| {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            (state >> 24) as u8
+        })
+        .collect::<Vec<_>>();
+    writer.write_image_data(&pixels).unwrap();
+    writer.finish().unwrap();
+    let input = path.to_str().unwrap();
+    let result = a.json(&["capture", "--file", input, "--action", "save"]);
+    let saved = result["saved_path"].as_str().unwrap();
+    assert!(std::fs::metadata(saved).unwrap().len() > 16 * 1024);
+    std::fs::remove_file(saved).unwrap();
+    a.run(&["pin", input]);
+    until(|| a.run(&["status"]).contains("leases=1 mapped=2 "));
+    std::fs::remove_file(path).unwrap();
+    a.run(&["pressure"]);
+    a.fails(&["recall", "1"]);
+    a.fails(&["recall", "256"]);
+    let status = a.run(&["recall", "0"]);
+    assert!(status.contains("leases=1") && !status.contains("ui_pid=0"));
+    until(|| a.run(&["status"]).contains("leases=1 mapped=3 "));
+    assert!(a.fails(&["recall"]).contains("Busy"));
+    assert_eq!(a.json(&["clip", "status"])["total_events"], 2);
+    assert!(a.run(&["pressure"]).contains("ui_pid=0 leases=0"));
+}
+
+#[test]
 fn shelf_and_workspace_survive_host_eviction() {
     let a = Agent::start();
     a.run(&["pin", "--text", "memo"]);
