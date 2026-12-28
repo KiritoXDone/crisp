@@ -169,7 +169,7 @@ fn extent(n: u64) -> Result<u32, Error> {
     Ok(n as u32)
 }
 
-fn scaled(value: u32, numerator: u32, denominator: u32) -> u32 {
+pub(crate) fn scaled(value: u32, numerator: u32, denominator: u32) -> u32 {
     ((u64::from(value) * u64::from(numerator) + u64::from(denominator / 2))
         / u64::from(denominator)) as u32
 }
@@ -279,7 +279,7 @@ fn bento(sizes: &mut [SizeU32], gap: u32) -> Result<(SizeU32, Vec<RectI32>), Err
 /// Integrate the exact source footprint of each output pixel. In units of
 /// 1/destination_extent, all overlap lengths are integral, even for odd
 /// ratios. Weight premultiplied channels together to avoid color fringes.
-fn area_sample(src: &Image, size: SizeU32, x: u32, y: u32) -> [u8; 4] {
+pub(crate) fn area_sample(src: &Image, size: SizeU32, x: u32, y: u32) -> [u8; 4] {
     let w = u64::from(src.bounds.size.width);
     let h = u64::from(src.bounds.size.height);
     let dx = u64::from(size.width);

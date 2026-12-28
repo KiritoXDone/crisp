@@ -407,3 +407,133 @@ fn pdf_propagates_output_failures_including_final_flush() {
         Err(Error::Io(_))
     ));
 }
+
+#[test]
+fn unchanged_scales_copy_only_visible_pixels_to_an_independent_mapping() {
+    let src = image(259, 7, pattern);
+    let canvas = src.bounds();
+    let mut cache = VisibleTileCache::new(TILE_BYTES).unwrap();
+    let tile = cache
+        .render_tile(
+            &AnnotationDocument::new(canvas).unwrap(),
+            snapshot(canvas, src.bytes(), 2),
+            1,
+            0,
+            Quality::Full,
+        )
+        .unwrap();
+    assert_eq!(tile.stride(), TILE_SIZE as usize * 4);
+    for scale in [
+        BatchScale::Original,
+        BatchScale::Percent(100),
+        BatchScale::MaxDimension(u32::MAX),
+    ] {
+        let copy = scale_image(tile, scale).unwrap();
+        assert_ne!(copy.bytes().as_ptr(), tile.bytes().as_ptr());
+        assert_eq!(copy.bounds(), rect(0, 0, 3, 7));
+        assert_eq!(copy.stride(), 12);
+        for y in 0..7 {
+            assert_eq!(copy.row(y), &src.row(y)[256..]);
+        }
+    }
+}
+
+#[test]
+fn scaling_integrates_fractional_pixel_areas_and_rounds_each_edge_once() {
+    let row = image(3, 1, |x, _| {
+        [[255, 0, 0, 255], [0; 4], [0, 0, 255, 255]][x as usize]
+    });
+    let scaled = scale_image(&row, BatchScale::MaxDimension(2)).unwrap();
+    assert_eq!(scaled.bounds(), rect(0, 0, 2, 1));
+    assert_eq!(scaled.row(0), [[170, 0, 0, 170], [0, 0, 170, 170]]);
+    let checker = image(6, 4, |x, y| {
+        if (x + y) % 2 == 0 {
+            [0, 0, 255, 255]
+        } else {
+            [255, 0, 0, 255]
+        }
+    });
+    let half = scale_image(&checker, BatchScale::Percent(50)).unwrap();
+    assert_eq!(half.bounds(), rect(0, 0, 3, 2));
+    assert_eq!(half.bytes(), [128, 0, 128, 255].repeat(6));
+    let tall = image(3, 11, pattern);
+    for (scale, width, height) in [
+        (BatchScale::Percent(50), 2, 6),
+        (BatchScale::Percent(1), 1, 1),
+        (BatchScale::MaxDimension(3), 1, 3),
+    ] {
+        assert_eq!(
+            scale_image(&tall, scale).unwrap().bounds(),
+            rect(0, 0, width, height)
+        );
+    }
+}
+
+#[test]
+fn batch_pngs_are_ordered_metadata_free_and_decodable_in_straight_rgba() {
+    let wide = image(3, 1, |x, _| {
+        [[255, 0, 0, 255], [0; 4], [0, 0, 255, 255]][x as usize]
+    });
+    let two = image(1, 2, |_, y| [[64, 32, 128, 128], [0; 4]][y as usize]);
+    let tall = image(2, 4, |_, y| [5, y as u8 * 20, 10, 255]);
+    let mut pngs = [Vec::new(), Vec::new(), Vec::new()];
+    let mut outputs = pngs.iter_mut().enumerate();
+    let count = export_batch_pngs(&[&wide, &two, &tall], BatchScale::MaxDimension(2), |i| {
+        let (index, writer) = outputs.next().unwrap();
+        assert_eq!(i, index);
+        Ok(writer)
+    })
+    .unwrap();
+    assert_eq!(count, 3);
+    for (png, width, height, rgba) in [
+        (&pngs[0], 2, 1, [0, 0, 255, 170, 255, 0, 0, 170]),
+        (&pngs[1], 1, 2, [255, 64, 128, 128, 0, 0, 0, 0]),
+        (&pngs[2], 1, 2, [10, 10, 5, 255, 10, 50, 5, 255]),
+    ] {
+        assert!(is_flat_png(png, SizeU32 { width, height }));
+        let mut reader = png::Decoder::new(io::Cursor::new(png)).read_info().unwrap();
+        let mut decoded = [0; 8];
+        let info = reader.next_frame(&mut decoded).unwrap();
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        assert_eq!(decoded, rgba);
+    }
+}
+
+#[test]
+fn invalid_batches_never_open_outputs_and_failures_stop_the_batch() {
+    let src = image(5, 3, pattern);
+    let never = |_| -> io::Result<io::Sink> { panic!("opened invalid batch") };
+    assert!(matches!(
+        export_batch_pngs(&[], BatchScale::Original, never),
+        Err(Error::Geometry)
+    ));
+    for scale in [
+        BatchScale::Percent(0),
+        BatchScale::Percent(101),
+        BatchScale::MaxDimension(0),
+    ] {
+        assert!(matches!(scale_image(&src, scale), Err(Error::Geometry)));
+        assert!(matches!(
+            export_batch_pngs(&[&src], scale, never),
+            Err(Error::Geometry)
+        ));
+    }
+
+    let mut opened = vec![];
+    let result = export_batch_pngs(&[&src; 3], BatchScale::Original, |i| {
+        opened.push(i);
+        if i == 1 {
+            return Err(io::Error::other("unavailable"));
+        }
+        Ok(io::sink())
+    });
+    assert!(matches!(result, Err(Error::Io(_))));
+    assert_eq!(opened, [0, 1]);
+    opened.clear();
+    let result = export_batch_pngs(&[&src; 3], BatchScale::Percent(50), |i| {
+        opened.push(i);
+        Ok(io::Cursor::new([0; 2]))
+    });
+    assert!(result.is_err());
+    assert_eq!(opened, [0]);
+}
