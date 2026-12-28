@@ -51,15 +51,14 @@ impl Agent {
         }
     }
 
-    pub fn ocr_file(&mut self, path: &str, complete: Completion) {
+    pub fn ocr_file(&mut self, path: &std::path::Path, complete: Completion) {
         if !cfg!(feature = "vision") {
             return complete(self, Message::Error(ErrorCode::Unsupported));
         }
         if self.vision.job.is_some() {
             return complete(self, Message::Error(ErrorCode::Busy));
         }
-        let result =
-            crate::image::Image::open(path.as_ref()).and_then(|image| image.snapshot(self.next()?));
+        let result = crate::image::Image::open(path).and_then(|image| image.snapshot(self.next()?));
         match result {
             Ok(snapshot) => self.recognize(snapshot, VisionJobKind::Full, vec![], complete),
             Err(e) => complete(self, failure(e)),

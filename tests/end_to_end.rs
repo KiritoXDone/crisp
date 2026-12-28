@@ -447,6 +447,9 @@ fn mcp_enforces_each_grant_on_every_call() {
         agent.run(&["mcp", "grant", "ocr"]);
         let private = agent.dir.path().join("data/history.sqlite3");
         denied(tool("crisp_ocr", json!({"path":private})));
+        let alias = agent.dir.path().join("outside.png");
+        std::os::unix::fs::symlink(&private, &alias).unwrap();
+        denied(tool("crisp_ocr", json!({"path":alias})));
         #[cfg(feature = "vision")]
         {
             let file = agent.dir.path().join("blank.png");

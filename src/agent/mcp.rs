@@ -142,12 +142,15 @@ impl Agent {
                     .host
                     .as_ref()
                     .and_then(|p| p.exports.as_ref())
-                    .is_some_and(|root| canonical.starts_with(root.path()))
+                    .is_some_and(|root| match root.path().canonicalize() {
+                        Ok(root) => canonical.starts_with(root),
+                        Err(_) => true,
+                    })
                 {
                     return client.reply(Message::Error(ErrorCode::PermissionDenied));
                 }
                 self.ocr_file(
-                    &path,
+                    &canonical,
                     Box::new(move |agent, message| {
                         let reply = if agent.grants.ocr {
                             wrap(message)
