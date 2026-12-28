@@ -2,7 +2,8 @@
 //! accept loop keeps status and eviction available while a lease is in flight.
 mod clipboard;
 mod history;
-mod ui;
+mod peer;
+mod vision;
 use clipboard::Clipboard;
 use std::{env, path::PathBuf};
 
@@ -18,13 +19,13 @@ fn failure(err: io::Error) -> Message {
 
 use crisp_core::{Generation, LifecycleConfig, SessionId};
 use crisp_ipc::{Channel, ControlListener, ErrorCode, Frame, Message, Snapshot, Status, probe};
+use peer::Peer;
 use std::{
     io, process,
     sync::mpsc::{self, SyncSender},
     thread,
     time::{Duration, Instant},
 };
-use ui::Ui;
 
 type Sender = SyncSender<Event>;
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -99,13 +100,15 @@ fn accept_loop(listener: ControlListener, events: Sender) {
 struct Pending {
     client: Client,
     start: Instant,
+    request: u64,
 }
 
 struct Agent {
     config: LifecycleConfig,
     events: Sender,
-    ui: Option<Ui>,
+    ui: Option<Peer>,
     pending: Option<Pending>,
+    vision: vision::Supervisor,
     generation: Generation,
     stats: Status,
     data: PathBuf,
@@ -118,7 +121,8 @@ impl Agent {
     fn status(&self) -> Message {
         Message::StatusResponse(Status {
             ui_pid: self.ui.as_ref().map(|ui| ui.child.id()),
-            leases: self.ui.as_ref().map_or(0, |ui| ui.leases.count() as u32),
+            leases: self.ui.as_ref().map_or(0, |ui| ui.leases.count() as u32)
+                + self.vision.leases(),
             ..self.stats
         })
     }
@@ -142,7 +146,7 @@ impl Agent {
         }
     }
 
-    fn wake(&mut self) -> io::Result<&mut Ui> {
+    fn wake(&mut self) -> io::Result<&mut Peer> {
         // Refresh the idle timer before materializing a new frame. A peer
         // can have closed its socket just before try_wait observes its exit.
         if let Some(ui) = &mut self.ui
@@ -151,17 +155,22 @@ impl Agent {
             self.stop_ui(None);
         }
         if self.ui.is_none() {
-            self.ui = Some(Ui::spawn()?);
+            self.ui = Some(Peer::spawn(["ui", "--managed"])?);
         }
         Ok(self.ui.as_mut().unwrap())
     }
 
-    fn start_capture(&mut self) -> io::Result<Instant> {
+    fn next(&mut self) -> io::Result<Generation> {
         let generation = self
             .generation
             .next()
             .ok_or_else(|| io::Error::other("generation exhausted"))?;
         self.generation = generation;
+        Ok(generation)
+    }
+
+    fn start_capture(&mut self) -> io::Result<Instant> {
+        let generation = self.next()?;
         let events = self.events.clone();
         let config = self.config;
         let ui = self.wake()?;
@@ -172,9 +181,13 @@ impl Agent {
         let desc = probe::descriptor(generation);
         let snapshot = Snapshot::create(desc, |pixels| probe::paint(generation, pixels))?;
         ui.negotiate(config, events)?;
-        ui.send(generation.0, Message::SnapshotReady(desc))?;
-        ui.leases.issue(snapshot)?.send(&ui.channel, &ui.child)?;
+        ui.snapshot(snapshot)?;
         Ok(start)
+    }
+
+    fn stop_all(&mut self, reason: Message) {
+        self.stop_vision(Some(reason.clone()));
+        self.stop_ui(Some(reason));
     }
 
     fn request(&mut self, client: Client) -> bool {
@@ -184,7 +197,7 @@ impl Agent {
             Message::StatusRequest => self.status(),
             Message::Ping => Message::Pong,
             Message::MemoryPressure | Message::Shutdown => {
-                self.stop_ui(Some(message.clone()));
+                self.stop_all(message.clone());
                 self.status()
             }
             Message::Activate => {
@@ -201,7 +214,11 @@ impl Agent {
             Message::CaptureRequest if self.pending.is_some() => Message::Error(ErrorCode::Busy),
             Message::CaptureRequest => match self.start_capture() {
                 Ok(start) => {
-                    self.pending = Some(Pending { client, start });
+                    self.pending = Some(Pending {
+                        client,
+                        start,
+                        request: self.generation.0,
+                    });
                     return true;
                 }
                 Err(err) => {
@@ -213,6 +230,11 @@ impl Agent {
             Message::ClipboardStatusRequest
             | Message::HistoryAction(_)
             | Message::HistorySearch(_) => self.history_request(message).unwrap_or_else(failure),
+            Message::OcrFile(path) => {
+                let path = path.clone();
+                self.ocr_file(&path, Box::new(move |_, reply| client.reply(reply)));
+                return true;
+            }
             Message::Clip => Message::Error(ErrorCode::Unsupported),
             Message::Mcp => Message::Error(ErrorCode::PermissionDenied),
             _ => Message::Error(ErrorCode::InvalidRequest),
@@ -226,7 +248,7 @@ impl Agent {
         let Some(pending) = &self.pending else {
             return Err(io::Error::other("no active capture"));
         };
-        if frame.session_id != ui.session || frame.request_id != self.generation.0 {
+        if frame.session_id != ui.session || frame.request_id != pending.request {
             return Err(io::Error::other("unexpected reply id"));
         }
         let elapsed_ns = pending.start.elapsed().as_nanos() as u64;
@@ -298,7 +320,15 @@ impl Agent {
                 }
                 #[cfg(target_os = "macos")]
                 Event::Foreground => refresh = Instant::now(),
-                Event::Pressure => self.stop_ui(Some(Message::MemoryPressure)),
+                Event::Pressure => self.stop_all(Message::MemoryPressure),
+                Event::Disconnected(session) if self.vision.session() == Some(session) => {
+                    self.stop_vision(None)
+                }
+                Event::Reply(session, frame) if self.vision.session() == Some(session) => {
+                    if self.vision_reply(frame).is_err() {
+                        self.stop_vision(Some(Message::Shutdown));
+                    }
+                }
                 Event::Disconnected(session) if Some(session) == current => self.stop_ui(None),
                 Event::Reply(session, frame) if Some(session) == current => {
                     if self.acknowledge(frame).is_err() {
@@ -390,6 +420,7 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
         clipboard,
         ui: None,
         pending: None,
+        vision: Default::default(),
         generation: Generation(0),
         stats: Status {
             agent_pid: process::id(),
@@ -397,6 +428,6 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
         },
     };
     let result = agent.serve(receiver);
-    agent.stop_ui(Some(Message::Shutdown));
+    agent.stop_all(Message::Shutdown);
     result
 }

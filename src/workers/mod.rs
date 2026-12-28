@@ -1,13 +1,13 @@
-//! Phase 0 entry points only. No inference or encoder runtime is initialized.
+//! Feature-gated entry points for disposable jobs.
+#[cfg(feature = "vision")]
+mod vision;
 use std::io;
 
-pub fn run(name: &str) -> io::Result<()> {
+pub fn run(name: &str, options: &[&str]) -> io::Result<()> {
+    let _ = options;
     match name {
         #[cfg(feature = "vision")]
-        crisp_vision::NAME => {
-            std::thread::sleep(crate::config(None)?.warm_idle);
-            Ok(())
-        }
+        crisp_vision::NAME => vision::run(options),
         #[cfg(feature = "media")]
         crisp_media::NAME => Ok(()),
         #[cfg(feature = "sync")]

@@ -27,7 +27,7 @@ pub fn call(message: Message) -> io::Result<Message> {
             result => break result?,
         }
     };
-    ipc::set_timeout(&stream, Some(Duration::from_secs(10)))?;
+    ipc::set_timeout(&stream, Some(Duration::from_secs(60)))?;
     let request = Frame {
         request_id: 1,
         session_id: SessionId(0),
@@ -43,6 +43,7 @@ pub fn call(message: Message) -> io::Result<Message> {
 
 pub fn run(message: Message) -> io::Result<()> {
     match call(message)? {
+        Message::VisionResponse(s) => println!("{}", serde_json::to_string(&s)?),
         Message::ClipboardStatusResponse(s) => println!("{}", serde_json::to_string(&s)?),
         Message::HistorySearchResults(s) => println!("{}", serde_json::to_string(&s)?),
         Message::HistoryActionResult(s) => println!("{}", serde_json::to_string(&s)?),

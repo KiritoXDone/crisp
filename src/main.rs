@@ -49,7 +49,10 @@ fn dispatch(args: &[&str]) -> io::Result<()> {
             }
             result => result,
         },
-        ["worker", name] => workers::run(name),
+        ["worker", name, options @ ..] => workers::run(name, options),
+        ["ocr", path] => cli::run(Message::OcrFile(
+            std::path::absolute(path)?.to_string_lossy().into_owned(),
+        )),
         ["capture"] => cli::run(Message::CaptureRequest),
         ["clip", args @ ..] => cli::run(cli::clip::request(args)?),
         ["mcp"] => cli::run(Message::Mcp),

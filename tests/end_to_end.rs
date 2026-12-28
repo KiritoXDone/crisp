@@ -166,3 +166,92 @@ fn private_monitor_search_privacy_and_native_restore() {
     agent.run(&["clip", "prune"]);
     assert_eq!(agent.json(&["clip", "status"])["total_events"], 0);
 }
+
+#[cfg(feature = "vision")]
+fn fixtures(dir: &std::path::Path) -> (String, String) {
+    let tool = dir.join("fixtures");
+    assert!(
+        Command::new("clang")
+            .args([
+                "-fobjc-arc",
+                "tests/vision_fixture.m",
+                "-framework",
+                "Foundation",
+                "-framework",
+                "CoreGraphics",
+                "-framework",
+                "CoreText",
+                "-framework",
+                "CoreImage",
+                "-framework",
+                "ImageIO",
+                "-o"
+            ])
+            .arg(&tool)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let table = dir.join("table.png");
+    let qr = dir.join("codes.png");
+    assert!(
+        Command::new(tool)
+            .arg(&table)
+            .arg(&qr)
+            .status()
+            .unwrap()
+            .success()
+    );
+    (table.to_str().unwrap().into(), qr.to_str().unwrap().into())
+}
+
+#[cfg(feature = "vision")]
+#[test]
+fn vision_uses_a_disposable_worker_and_releases_both_leases() {
+    let agent = Agent::start();
+    let (table, qr) = fixtures(agent.dir.path());
+    let children = || {
+        Command::new("pgrep")
+            .args(["-P", &agent.child.id().to_string()])
+            .output()
+            .unwrap()
+            .stdout
+    };
+    assert!(children().is_empty());
+    let result = agent.json(&["ocr", &table]);
+    assert_eq!(
+        result["markdown_table"].as_str().unwrap().to_lowercase(),
+        "| project | 城市名称 |\n| --- | --- |\n| email | alice@example.com |\n| status | ready |",
+        "{result}"
+    );
+    assert!(
+        result["pii_boxes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["kind"] == "Email" && p["x"].as_f64().unwrap() > 0.45)
+    );
+    let pid = children();
+    assert!(!pid.is_empty());
+    let codes = agent.json(&["ocr", &qr]);
+    assert_eq!(children(), pid);
+    let qrs = codes["qrs"].as_array().unwrap();
+    assert_eq!(qrs.len(), 2);
+    for payload in [
+        "https://example.com/crisp",
+        "WIFI:T:WPA;S:CrispNet;P:s3cret99;;",
+    ] {
+        assert!(qrs.iter().any(|q| q["raw"] == payload && q["kind"] == "Qr"));
+    }
+    assert!(
+        agent
+            .run(&["status"])
+            .contains("leases=0 mapped=2 released=2")
+    );
+    until(|| children().is_empty());
+    assert!(!agent.dir.path().join("data/history.sqlite3").exists());
+    agent.json(&["ocr", &table]);
+    assert!(!children().is_empty());
+    agent.run(&["pressure"]);
+    assert!(children().is_empty());
+}

@@ -1,0 +1,135 @@
+//! Single-flight worker. Reply only after release, even on recognition errors.
+//! Completion runs back on the coordinator, never on the socket reader.
+use super::{Agent, Peer, failure};
+use crisp_core::SessionId;
+use crisp_ipc::{ErrorCode, Frame, Message, Snapshot, VisionJobKind};
+use std::io;
+
+pub(super) type Completion = Box<dyn FnOnce(&mut Agent, Message)>;
+
+struct Job {
+    id: u64,
+    reply: Option<Message>,
+    complete: Completion,
+}
+
+#[derive(Default)]
+pub(super) struct Supervisor {
+    peer: Option<Peer>,
+    job: Option<Job>,
+}
+
+impl Supervisor {
+    pub fn session(&self) -> Option<SessionId> {
+        self.peer.as_ref().map(|p| p.session)
+    }
+    pub fn leases(&self) -> u32 {
+        self.peer.as_ref().map_or(0, |p| p.leases.count() as u32)
+    }
+}
+
+impl Agent {
+    pub fn stop_vision(&mut self, reason: Option<Message>) {
+        let error = if reason.is_some() {
+            ErrorCode::Cancelled
+        } else {
+            ErrorCode::CaptureFailed
+        };
+        if let Some(peer) = self.vision.peer.take() {
+            peer.reap(reason, self.config.pressure_eviction);
+        }
+        if let Some(job) = self.vision.job.take() {
+            (job.complete)(self, Message::Error(error));
+        }
+    }
+
+    pub fn ocr_file(&mut self, path: &str, complete: Completion) {
+        if !cfg!(feature = "vision") {
+            return complete(self, Message::Error(ErrorCode::Unsupported));
+        }
+        let result =
+            crate::image::Image::open(path.as_ref()).and_then(|image| image.snapshot(self.next()?));
+        match result {
+            Ok(snapshot) => self.recognize(snapshot, VisionJobKind::Full, vec![], complete),
+            Err(e) => complete(self, failure(e)),
+        }
+    }
+
+    pub fn recognize(
+        &mut self,
+        snapshot: Snapshot,
+        kind: VisionJobKind,
+        languages: Vec<String>,
+        complete: Completion,
+    ) {
+        if !cfg!(feature = "vision") {
+            return complete(self, Message::Error(ErrorCode::Unsupported));
+        }
+        if self.vision.job.is_some() {
+            return complete(self, Message::Error(ErrorCode::Busy));
+        }
+        let id = snapshot.desc().generation.0;
+        let result = (|| -> io::Result<()> {
+            if let Some(peer) = &mut self.vision.peer
+                && peer.child.try_wait()?.is_some()
+            {
+                self.stop_vision(None);
+            }
+            if self.vision.peer.is_none() {
+                self.vision.peer = Some(Peer::spawn(["worker", "vision"])?);
+            }
+            let peer = self.vision.peer.as_mut().unwrap();
+            peer.negotiate(self.config, self.events.clone())?;
+            peer.send(
+                id,
+                Message::VisionRequest {
+                    job_id: id,
+                    kind,
+                    languages,
+                },
+            )?;
+            peer.snapshot(snapshot)
+        })();
+        if let Err(e) = result {
+            self.stop_vision(Some(Message::Shutdown));
+            return complete(self, failure(e));
+        }
+        self.vision.job = Some(Job {
+            id,
+            reply: None,
+            complete,
+        });
+    }
+
+    pub fn vision_reply(&mut self, frame: Frame) -> io::Result<()> {
+        let invalid = || io::Error::other("unexpected vision reply");
+        let peer = self.vision.peer.as_mut().ok_or_else(invalid)?;
+        let job = self.vision.job.as_mut().ok_or_else(invalid)?;
+        if frame.session_id != peer.session || frame.request_id != job.id {
+            return Err(invalid());
+        }
+        match frame.message {
+            Message::SnapshotMapped(key) => {
+                peer.leases.mapped(key)?;
+                self.stats.mapped += 1;
+            }
+            Message::VisionResponse(response)
+                if response.job_id == job.id && job.reply.is_none() =>
+            {
+                job.reply = Some(Message::VisionResponse(response))
+            }
+            Message::VisionError { job_id, code } if job_id == job.id && job.reply.is_none() => {
+                job.reply = Some(Message::Error(code))
+            }
+            Message::SnapshotReleased(key) => {
+                peer.leases.release(key)?;
+                self.stats.released += 1;
+                let reply = job.reply.take().ok_or_else(invalid)?;
+                let job = self.vision.job.take().unwrap();
+                (job.complete)(self, reply);
+            }
+            _ => return Err(invalid()),
+        }
+        Ok(())
+    }
+}

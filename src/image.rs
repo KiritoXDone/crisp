@@ -24,6 +24,39 @@ pub struct Image {
 }
 
 impl Image {
+    pub fn open(path: &std::path::Path) -> io::Result<Self> {
+        if !path.metadata()?.is_file() {
+            return Err(io::Error::other("expected PNG file"));
+        }
+        Self::decode(io::BufReader::new(File::open(path)?))
+    }
+
+    pub fn snapshot(&self, generation: crisp_core::Generation) -> io::Result<crisp_ipc::Snapshot> {
+        let desc = crisp_platform::DisplayInfo {
+            id: generation.0 | (1 << 63),
+            bounds: crisp_core::RectI32 {
+                origin: Default::default(),
+                size: self.size,
+            },
+            scale: crisp_core::Rational::ONE,
+            color_space: crisp_core::ColorSpaceRef::Srgb,
+            refresh_hz: None,
+            is_primary: false,
+        }
+        .descriptor(generation)?;
+        crisp_ipc::Snapshot::create(desc, |pixels| {
+            for (to, &[b, g, r, a]) in pixels
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(self.pixels.as_chunks::<4>().0)
+            {
+                let multiply = |v: u8| ((u16::from(v) * u16::from(a) + 127) / 255) as u8;
+                *to = [multiply(b), multiply(g), multiply(r), a];
+            }
+        })
+    }
+
     pub fn decode(input: impl BufRead + Seek) -> io::Result<Self> {
         let mut decoder = png::Decoder::new(input);
         decoder.set_transformations(png::Transformations::normalize_to_color8());

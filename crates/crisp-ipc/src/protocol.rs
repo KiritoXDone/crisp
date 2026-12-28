@@ -278,6 +278,8 @@ messages! {
     43 => McpCallResult(McpCallResultDto),
     /// Requests consent for one capability without conferring access.
     44 => McpGrantRequest(McpCapability),
+    /// Local CLI only. The agent opens the file and sends a lease to vision.
+    45 => OcrFile(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
