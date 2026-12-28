@@ -182,3 +182,205 @@ fn pin_workspaces_roundtrip() {
     }
     assert_eq!(pin.workspaces(), ["demo"]);
 }
+
+use crisp_core::EventId;
+use crisp_ipc::{HistoryHitDto, HistoryOriginDto};
+
+fn hit(id: u64) -> HistoryHitDto {
+    HistoryHitDto {
+        event_id: EventId(id),
+        origin: HistoryOriginDto::Capture,
+        timestamp_ms: 123,
+        source_app: None,
+        preview_text: "ocr".into(),
+        format_names: vec!["image/png".into()],
+        favorite: false,
+        pinned: false,
+        use_count: 0,
+        has_image: true,
+        thumbnail_path: None,
+        ocr_highlights: vec![span(0.1, "ocr")],
+    }
+}
+
+#[cfg(unix)]
+mod history {
+    use super::*;
+    use crisp_core::SessionId;
+    use crisp_ipc::{
+        Channel, FolderDto, FormatDetailDto, Frame, HistoryActionDto, HistoryOrgRequest as R,
+        HistoryOrgResponse as S, SnippetDto, TimelineNodeDto,
+    };
+    use crisp_ui::history_view::{Filter, HistoryView, TRANSFORMS};
+
+    struct Pair {
+        agent: Channel,
+        client: Channel,
+        view: HistoryView,
+    }
+    impl Pair {
+        fn new() -> Self {
+            let (agent, client) = Channel::pair().unwrap();
+            for c in [&agent, &client] {
+                crisp_ipc::set_timeout(c, Some(std::time::Duration::from_secs(2))).unwrap();
+            }
+            let view = HistoryView::new(&client, SessionId(1)).unwrap();
+            let p = Self {
+                agent,
+                client,
+                view,
+            };
+            assert_eq!(p.read().message, Message::ClipboardStatusRequest);
+            assert!(matches!(p.read().message, Message::HistorySearch(_)));
+            p
+        }
+        fn read(&self) -> Frame {
+            Frame::read(&self.agent).unwrap()
+        }
+        fn reply(&mut self, frame: Frame, response: S) {
+            frame
+                .reply(Message::HistoryOrgResponse(response))
+                .write(&self.agent)
+                .unwrap();
+            self.view
+                .handle(Frame::read(&self.client).unwrap())
+                .unwrap();
+        }
+        fn roundtrip(&mut self, request: R, response: S) {
+            self.view.organize(request.clone()).unwrap();
+            let frame = self.read();
+            assert_eq!(frame.message, Message::HistoryOrgRequest(request));
+            self.reply(frame, response);
+        }
+    }
+
+    #[test]
+    fn organization_search_and_inspection_share_the_private_channel() {
+        let mut p = Pair::new();
+        let event_id = EventId(42);
+        let name = String::from("Rust");
+        let folder = FolderDto {
+            id: 9,
+            parent_id: None,
+            name: name.clone(),
+        };
+        p.roundtrip(R::ListFolders, S::Folders(vec![folder.clone()]));
+        p.roundtrip(
+            R::CreateFolder {
+                parent_id: Some(9),
+                name: name.clone(),
+            },
+            S::Folders(vec![
+                FolderDto {
+                    id: 10,
+                    parent_id: Some(9),
+                    name: name.clone(),
+                },
+                folder,
+            ]),
+        );
+        assert_eq!(p.view.organization().tree()[1].0, 1);
+        p.roundtrip(R::DeleteFolder(10), S::Folders(vec![]));
+        p.view.set_group(Some(9), Some(name.clone())).unwrap();
+        assert_eq!(p.read().message, Message::HistorySearchCancel);
+        assert!(
+            matches!(p.read().message,Message::HistorySearch(q) if q.folder_id==Some(9) && q.tag.as_ref()==Some(&name))
+        );
+        for request in [
+            R::MoveToFolder {
+                event_id,
+                folder_id: Some(9),
+            },
+            R::AddTag {
+                event_id,
+                tag: name.clone(),
+            },
+            R::RemoveTag {
+                event_id,
+                tag: name.clone(),
+            },
+        ] {
+            p.roundtrip(request, S::Ack("ok".into()));
+            assert_eq!(p.read().message, Message::HistorySearchCancel);
+            assert!(matches!(p.read().message, Message::HistorySearch(_)));
+        }
+        p.roundtrip(
+            R::SetSnippet {
+                event_id,
+                shortcut: name.clone(),
+            },
+            S::Snippets(vec![SnippetDto {
+                event_id,
+                shortcut: name.clone(),
+                preview: "Hello".into(),
+            }]),
+        );
+        assert_eq!(p.view.organization().snippets[0].shortcut, name);
+        p.roundtrip(R::ListSnippets, S::Snippets(vec![]));
+        p.roundtrip(R::RemoveSnippet(event_id), S::Snippets(vec![]));
+        p.view.set_query("old".into(), Filter::Semantic).unwrap();
+        assert_eq!(p.read().message, Message::HistorySearchCancel);
+        let old = p.read();
+        p.view.set_query("截图".into(), Filter::Semantic).unwrap();
+        assert_eq!(p.read().message, Message::HistorySearchCancel);
+        let search = p.read();
+        assert!(
+            matches!(&search.message,Message::HistoryOrgRequest(R::SemanticSearch{query,..}) if query=="截图")
+        );
+        p.reply(search, S::SemanticHits(vec![hit(42)]));
+        p.reply(old, S::SemanticHits(vec![]));
+        assert_eq!(p.view.jump_ocr(0).unwrap().text, "ocr");
+        assert!(p.view.jump_ocr(1).is_none());
+        p.roundtrip(
+            R::GetFormats(event_id),
+            S::Formats(vec![FormatDetailDto {
+                platform: "macOS".into(),
+                format_name: "public.png".into(),
+                item_order: 0,
+                transfer_semantics: "copy".into(),
+                byte_len: 1234,
+            }]),
+        );
+        assert_eq!(p.view.organization().formats[0].byte_len, 1234);
+        let nodes = ["capture", "edit", "pin", "ocr", "clipboard"]
+            .into_iter()
+            .enumerate()
+            .rev()
+            .map(|(i, label)| TimelineNodeDto {
+                event_id: EventId(38 + i as u64),
+                provenance_parent_id: (i > 0).then_some(EventId(37 + i as u64)),
+                origin: HistoryOriginDto::Capture,
+                timestamp_ms: 0,
+                preview: label.into(),
+            })
+            .collect();
+        p.roundtrip(R::GetTimeline(event_id), S::Timeline(nodes));
+        assert_eq!(p.view.organization().timeline[4].preview, "clipboard");
+        for (transform, label) in TRANSFORMS {
+            p.roundtrip(
+                R::ApplyTransform {
+                    event_id,
+                    transform,
+                },
+                S::Transformed {
+                    event_id,
+                    preview: label.into(),
+                },
+            );
+            assert_eq!(p.view.organization().transformed.as_ref().unwrap().1, label);
+        }
+        p.roundtrip(R::QueueEnqueue(event_id), S::Queue(vec![event_id]));
+        assert_eq!(p.view.organization().queue, [event_id]);
+        p.roundtrip(R::QueueClear, S::Queue(vec![]));
+        p.roundtrip(R::QueueStatus, S::Queue(vec![event_id]));
+        p.roundtrip(R::QueuePopNext, S::QueueNext(Some(event_id)));
+        assert_eq!(
+            p.read().message,
+            Message::HistoryAction(HistoryActionDto::Paste {
+                event_id,
+                plain_text: false
+            })
+        );
+        assert_eq!(p.read().message, Message::HistoryOrgRequest(R::QueueStatus));
+    }
+}

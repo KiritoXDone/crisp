@@ -810,7 +810,7 @@ impl PinWindowState {
     }
 }
 
-fn highlight(rect: Rect, span: &OcrHighlightDto) -> Rect {
+pub(crate) fn highlight(rect: Rect, span: &OcrHighlightDto) -> Rect {
     Rect::new(
         rect.x + rect.w * span.x as f32,
         rect.y + rect.h * span.y as f32,

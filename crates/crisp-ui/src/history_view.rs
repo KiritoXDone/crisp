@@ -1,11 +1,16 @@
 //! The agent owns the clipboard and storage. Only the interactive host reads
 //! the shared channel, so opening history never races a snapshot handle.
+mod organization;
+mod preview;
 use cpui::{Key, Options, Sizing, Ui};
+use crisp_core::EventId;
 use crisp_core::SessionId;
 use crisp_ipc::{
     Channel, Frame, HistoryActionDto as Action, HistoryCursorDto, HistoryHitDto, HistorySearchDto,
     MAX_QUERY_BYTES, Message,
 };
+use crisp_ipc::{HistoryOrgRequest as Request, HistoryOrgResponse as Reply};
+pub use organization::{Organization, TRANSFORMS};
 use std::{
     io,
     sync::atomic::{AtomicU64, Ordering},
@@ -17,9 +22,12 @@ pub enum Filter {
     All,
     Favorites,
     Substring,
+    Semantic,
 }
 
 pub struct HistoryView {
+    org: Organization,
+    preview: preview::Preview,
     writer: Channel,
     session: SessionId,
     query: String,
@@ -40,6 +48,8 @@ pub struct HistoryView {
 impl HistoryView {
     pub fn new(channel: &Channel, session: SessionId) -> io::Result<Self> {
         let mut view = Self {
+            org: Organization::default(),
+            preview: preview::Preview::default(),
             writer: channel.try_clone()?,
             session,
             query: String::new(),
@@ -63,8 +73,8 @@ impl HistoryView {
 
     pub fn options() -> Options {
         Options::new("Clipboard history")
-            .size(920, 590)
-            .min_size(740, 420)
+            .size(1100, 690)
+            .min_size(900, 500)
             .centered()
     }
 
@@ -123,6 +133,10 @@ impl HistoryView {
         }
         self.query = query;
         self.filter = filter;
+        if filter == Filter::Semantic {
+            self.org.tag = None;
+            self.org.folder = None;
+        }
         self.selected = 0;
         self.refresh()
     }
@@ -131,6 +145,19 @@ impl HistoryView {
         self.cancel_search()?;
         self.hits.clear();
         self.cursor = None;
+        self.org.clear_details();
+        self.preview.image = None;
+        if self.filter == Filter::Semantic {
+            if self.query.trim().is_empty() || self.query.chars().any(char::is_control) {
+                self.notice = "Type a phrase for semantic search".into();
+                return Ok(());
+            }
+            self.notice.clear();
+            return self.organize(Request::SemanticSearch {
+                query: self.query.clone(),
+                limit: 64,
+            });
+        }
         self.fetch(None)
     }
 
@@ -148,8 +175,8 @@ impl HistoryView {
             query: self.query.clone(),
             substring: self.filter == Filter::Substring,
             favorites_only: self.filter == Filter::Favorites,
-            tag: None,
-            folder_id: None,
+            tag: self.org.tag.clone(),
+            folder_id: self.org.folder,
             limit: 64,
             cursor,
         }))?;
@@ -158,10 +185,11 @@ impl HistoryView {
     }
 
     pub fn move_selection(&mut self, delta: isize) {
-        self.selected = self
+        let index = self
             .selected
             .saturating_add_signed(delta)
             .min(self.hits.len().saturating_sub(1));
+        self.select(index);
         self.reveal = true;
     }
 
@@ -191,6 +219,9 @@ impl HistoryView {
         if frame.session_id != self.session {
             return Err(io::Error::other("wrong history session"));
         }
+        if self.closed {
+            return Ok(());
+        }
         let id = frame.request_id;
         match frame.message {
             Message::ClipboardStatusResponse(status) if self.status == Some(id) => {
@@ -198,8 +229,10 @@ impl HistoryView {
                 self.paused = status.paused;
                 self.total = status.total_events;
             }
+            Message::HistoryOrgResponse(response) => self.response(id, response)?,
             Message::HistorySearchResults(page)
-                if self.search.is_some_and(|(current, _)| current == id) =>
+                if self.filter != Filter::Semantic
+                    && self.search.is_some_and(|(current, _)| current == id) =>
             {
                 let (_, append) = self.search.take().unwrap();
                 self.status = None;
@@ -234,7 +267,7 @@ impl HistoryView {
                     self.search = None;
                 } else if self.status == Some(id) {
                     self.status = None;
-                } else {
+                } else if self.org.take(id).is_none() {
                     return Ok(());
                 }
                 self.notice = format!("History request failed ({code:?})");
@@ -245,6 +278,10 @@ impl HistoryView {
     }
 
     pub fn show(&mut self, ui: &mut Ui<'_>) -> io::Result<()> {
+        self.show_with_tag(ui, 0)
+    }
+
+    pub(crate) fn show_with_tag(&mut self, ui: &mut Ui<'_>, tag: u32) -> io::Result<()> {
         if ui.input().keys.contains(&Key::Escape) {
             return self.close();
         }
@@ -277,9 +314,10 @@ impl HistoryView {
                 });
                 ui.row().gap(6).items_center().children(|ui| {
                     for (mode, label) in [
-                        (Filter::All, "All"),
+                        (Filter::All, "Words"),
                         (Filter::Favorites, "Favorites"),
                         (Filter::Substring, "Substring"),
+                        (Filter::Semantic, "Semantic"),
                     ] {
                         if ui
                             .button(label)
@@ -309,7 +347,8 @@ impl HistoryView {
                 if pause {
                     self.toggle_paused()?;
                 }
-                if ui.input().preedit.is_empty() {
+                self.queue_bar(ui)?;
+                if ui.input().preedit.is_empty() && !self.org.snippets_tab {
                     for key in &ui.input().keys {
                         match key {
                             Key::Down => self.move_selection(1),
@@ -317,13 +356,20 @@ impl HistoryView {
                             _ => {}
                         }
                     }
-                    if submit || ui.key_pressed(Key::Enter) {
+                    if submit || (!self.org.sidebar && ui.key_pressed(Key::Enter)) {
                         self.paste(ui.input().shift)?;
                     }
                 }
                 let mut more = false;
-                ui.row().fill().gap(14).children(|ui| {
-                    ui.column().w(312).h_fill().gap(6).children(|ui| {
+                ui.row().fill().gap(12).children(|ui| -> io::Result<()> {
+                    if self.org.sidebar {
+                        self.groups(ui)?;
+                    }
+                    if self.org.snippets_tab {
+                        return self.snippets(ui);
+                    }
+                    let mut select = None;
+                    ui.column().w(270).h_fill().gap(6).children(|ui| {
                         let list = ui
                             .list(self.hits.len())
                             .w(Sizing::FILL)
@@ -351,7 +397,7 @@ impl HistoryView {
                                     .when(i == self.selected, |b| b.primary())
                                     .clicked()
                                 {
-                                    self.selected = i;
+                                    select = Some(i);
                                 }
                             });
                         if std::mem::take(&mut self.reveal) && !self.hits.is_empty() {
@@ -365,13 +411,20 @@ impl HistoryView {
                                 .clicked();
                         }
                     });
+                    if let Some(index) = select {
+                        self.select(index);
+                    }
                     ui.scroll()
                         .fill()
                         .p(12)
                         .gap(10)
                         .bg_muted()
                         .rounded_md()
-                        .children(|ui| {
+                        .children(|ui| -> io::Result<()> {
+                            if let Some(event_id) = self.selected().map(|h| h.event_id) {
+                                self.inspector(ui, event_id)?;
+                            }
+                            let mut jump = None;
                             if let Some(hit) = self.selected() {
                                 if let Some(source) = &hit.source_app {
                                     ui.text(source).font_semibold();
@@ -382,21 +435,46 @@ impl HistoryView {
                                     }
                                 });
                                 ui.text(&hit.preview_text).w_fill().selectable();
+                                if self.preview.image.is_some() {
+                                    ui.custom_area(tag, Sizing::FILL, 180)
+                                        .revision(self.preview.revision);
+                                    if self.preview.focus.is_some()
+                                        && ui.button("Show all matches").small().clicked()
+                                    {
+                                        jump = Some(None);
+                                    }
+                                } else if hit.has_image {
+                                    ui.text("Preview unavailable").muted().text_sm();
+                                }
                                 if !hit.ocr_highlights.is_empty() {
                                     ui.text("OCR matches").font_semibold();
                                 }
-                                for span in &hit.ocr_highlights {
-                                    ui.text(&span.text).w_fill().selectable();
+                                for (i, span) in hit.ocr_highlights.iter().enumerate() {
+                                    if ui
+                                        .button(&span.text)
+                                        .small()
+                                        .when(self.preview.focus == Some(i), |b| b.primary())
+                                        .clicked()
+                                    {
+                                        jump = Some(Some(i));
+                                    }
                                 }
                             } else if self.search.is_none() {
                                 ui.text("No matches").muted();
                             }
-                        });
-                });
+                            if let Some(focus) = jump {
+                                self.preview.focus = focus;
+                                self.preview.revision += 1;
+                            }
+                            Ok(())
+                        })
+                })?;
                 if more {
                     self.load_more()?;
                 }
-                if let Some(hit) = self.selected() {
+                if !self.org.snippets_tab
+                    && let Some(hit) = self.selected()
+                {
                     let event_id = hit.event_id;
                     let mut chosen = None;
                     ui.row()

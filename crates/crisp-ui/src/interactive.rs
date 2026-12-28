@@ -364,7 +364,8 @@ impl Host {
             Message::Error(_) if self.exports.iter().any(|(id, _)| *id == request) => {
                 self.exports.retain(|(id, _)| *id != request);
             }
-            Message::HistorySearchResults(_)
+            Message::HistoryOrgResponse(_)
+            | Message::HistorySearchResults(_)
             | Message::HistoryActionResult(_)
             | Message::ClipboardStatusResponse(_)
             | Message::HistoryChanged
@@ -741,7 +742,7 @@ impl App for Host {
         } else if let Some(h) = &mut self.history
             && h.window() == window
         {
-            if let Err(e) = h.view.show(ui) {
+            if let Err(e) = h.view.show_with_tag(ui, h.tag) {
                 self.error.replace(Some(e));
                 ui.quit();
             }
@@ -756,6 +757,10 @@ impl App for Host {
             editor.view.draw(frame, rect);
         } else if let Some(pin) = self.pins.iter().find(|p| p.tag == tag) {
             pin.view.draw(frame, rect);
+        } else if let Some(h) = &self.history
+            && h.tag == tag
+        {
+            h.view.draw_preview(frame, rect);
         }
     }
 }
