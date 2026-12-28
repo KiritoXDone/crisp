@@ -1,13 +1,16 @@
 use std::io::{self, Write};
 
-use crate::{AnnotationDocument, Error, Image, Quality, Snapshot, damage::rect, render_frame};
+use crate::{
+    AnnotationDocument, BeautifySpec, Error, Image, Quality, Snapshot, beautify, damage::rect,
+    render_frame,
+};
 use crisp_core::{PointI32, RectI32};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum OcrBounds {
     /// Absolute source pixels.
     Pixels(RectI32),
-    /// Half-open edges in [0,1] relative to the uncropped source.
+    /// Half-open edges in `[0, 1]` relative to the uncropped source.
     Normalized {
         left: f64,
         top: f64,
@@ -78,6 +81,9 @@ pub struct SecureExport {
     image: Image,
     thumbnail: Image,
     ocr: Vec<OcrSpan>,
+    // Decorations can cover or soften opaque fills. Audit them before
+    // compositing and bind that audit to the exact immutable scene revision.
+    audited_revision: Option<u64>,
 }
 
 /// Flatten at full quality into new mappings. All outputs use crop-local pixels.
@@ -85,18 +91,36 @@ pub fn export_secure(
     doc: &AnnotationDocument,
     input: ExportInput<'_>,
 ) -> Result<SecureExport, Error> {
+    flatten(doc, input, None)
+}
+
+pub(crate) fn flatten(
+    doc: &AnnotationDocument,
+    input: ExportInput<'_>,
+    decoration: Option<&BeautifySpec>,
+) -> Result<SecureExport, Error> {
     let mut image = render_frame(doc, input.source, Quality::Full)?;
     image.bounds.origin = PointI32::default();
+    if let Some(spec) = decoration {
+        if !masks_match(doc, &image) {
+            return Err(Error::Annotation);
+        }
+        image = beautify(&image, spec)?;
+    }
     let thumbnail = thumbnail(&image)?;
+    let ocr = scrub(doc, input.ocr, &image);
     Ok(SecureExport {
         image,
         thumbnail,
-        ocr: scrub(doc, input.ocr),
+        ocr,
+        audited_revision: decoration.map(|_| doc.scene_revision()),
     })
 }
 
-fn scrub(doc: &AnnotationDocument, spans: &[OcrSpan]) -> Vec<OcrSpan> {
+fn scrub(doc: &AnnotationDocument, spans: &[OcrSpan], image: &Image) -> Vec<OcrSpan> {
     let crop = doc.crop();
+    let dx = ((image.bounds.size.width - crop.size.width) / 2) as i32;
+    let dy = ((image.bounds.size.height - crop.size.height) / 2) as i32;
     spans
         .iter()
         .filter_map(|span| {
@@ -110,8 +134,8 @@ fn scrub(doc: &AnnotationDocument, spans: &[OcrSpan]) -> Vec<OcrSpan> {
                 return None;
             }
             let local = rect(
-                r.origin.x - crop.origin.x,
-                r.origin.y - crop.origin.y,
+                r.origin.x - crop.origin.x + dx,
+                r.origin.y - crop.origin.y + dy,
                 r.size.width,
                 r.size.height,
             );
@@ -150,6 +174,8 @@ impl SecureExport {
     pub fn thumbnail(&self) -> &Image {
         &self.thumbnail
     }
+    /// Surviving spans use output-local pixels, including any padding added
+    /// by [`crate::export_secure_beautified`].
     pub fn ocr(&self) -> &[OcrSpan] {
         &self.ocr
     }
@@ -157,69 +183,28 @@ impl SecureExport {
     /// Emit only IHDR, IDAT and IEND. PNG stores straight RGBA. Conversion and
     /// compression stream one row at a time without a second full-frame copy.
     pub fn write_png(&self, output: impl Write) -> Result<(), Error> {
-        let size = self.image.bounds.size;
-        let mut encoder = png::Encoder::new(output, size.width, size.height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder.set_compression(png::Compression::Fastest);
-        let mut writer = encoder.write_header()?;
-        let mut stream = writer.stream_writer()?;
-        let mut row = vec![0; self.image.stride];
-        for y in 0..size.height {
-            for (out, &[b, g, r, a]) in row.as_chunks_mut::<4>().0.iter_mut().zip(self.image.row(y))
-            {
-                *out = match a {
-                    255 => [r, g, b, 255],
-                    0 => [0; 4],
-                    _ => {
-                        let alpha = u32::from(a);
-                        let straight =
-                            |v: u8| ((u32::from(v) * 255 + alpha / 2) / alpha).min(255) as u8;
-                        [straight(r), straight(g), straight(b), a]
-                    }
-                };
-            }
-            stream.write_all(&row)?;
-        }
-        stream.finish()?;
-        writer.finish()?;
-        Ok(())
+        self.image.write_png(output)
     }
 
     /// Check mask fills (last enabled mask wins), derived data and the exact
     /// canonical PNG stream. Reject unexpected chunks, changes or trailing bytes.
+    /// Beautified exports require the same scene revision whose opaque mask
+    /// fills were checked immediately before applying presentation effects.
     pub fn verify(
         &self,
         doc: &AnnotationDocument,
         spans: &[OcrSpan],
         png: &[u8],
     ) -> Result<bool, Error> {
-        let crop = doc.crop();
-        if self.image.bounds.size != crop.size
-            || scrub(doc, spans) != self.ocr
+        let audited = match self.audited_revision {
+            Some(revision) => doc.scene_revision() == revision,
+            None => self.image.bounds.size == doc.crop().size && masks_match(doc, &self.image),
+        };
+        if !audited
+            || scrub(doc, spans, &self.image) != self.ocr
             || thumbnail(&self.image)?.bytes() != self.thumbnail.bytes()
         {
             return Ok(false);
-        }
-        let masks: Vec<_> = doc
-            .layers()
-            .iter()
-            .filter_map(|n| Some((n.bounds.intersection(crop)?, n.redaction()?)))
-            .collect();
-        for (i, &(area, fill)) in masks.iter().enumerate() {
-            let end = area.end().unwrap();
-            for y in area.origin.y..end.y {
-                let row = self.image.row(y.abs_diff(crop.origin.y));
-                for x in area.origin.x..end.x {
-                    if row[x.abs_diff(crop.origin.x) as usize] != fill
-                        && !masks[i + 1..]
-                            .iter()
-                            .any(|(r, _)| r.contains(PointI32 { x, y }))
-                    {
-                        return Ok(false);
-                    }
-                }
-            }
         }
         let mut compare = Compare {
             remaining: png,
@@ -228,6 +213,73 @@ impl SecureExport {
         self.write_png(&mut compare)?;
         Ok(compare.matches && compare.remaining.is_empty())
     }
+}
+
+impl Image {
+    /// Stream this flattened image as an untagged, metadata-free RGBA PNG.
+    /// For annotated content obtain the image from [`export_secure`] first.
+    pub fn write_png(&self, output: impl Write) -> Result<(), Error> {
+        let size = self.bounds.size;
+        self.write_png_region(rect(0, 0, size.width, size.height), output)
+    }
+
+    pub(crate) fn write_png_region(&self, area: RectI32, output: impl Write) -> Result<(), Error> {
+        let size = area.size;
+        let mut encoder = png::Encoder::new(output, size.width, size.height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::Fastest);
+        let mut writer = encoder.write_header()?;
+        let mut stream = writer.stream_writer()?;
+        // Keep conversion scratch bounded even for very wide stitches.
+        let mut rgba = [[0u8; 4]; 4096];
+        for src in self.local_rows(area) {
+            for part in src.chunks(rgba.len()) {
+                let row = &mut rgba[..part.len()];
+                for (out, &[b, g, r, a]) in row.iter_mut().zip(part) {
+                    *out = match a {
+                        255 => [r, g, b, 255],
+                        0 => [0; 4],
+                        _ => {
+                            let alpha = u32::from(a);
+                            let straight =
+                                |v: u8| ((u32::from(v) * 255 + alpha / 2) / alpha).min(255) as u8;
+                            [straight(r), straight(g), straight(b), a]
+                        }
+                    };
+                }
+                stream.write_all(row.as_flattened())?;
+            }
+        }
+        stream.finish()?;
+        writer.finish()?;
+        Ok(())
+    }
+}
+
+fn masks_match(doc: &AnnotationDocument, image: &Image) -> bool {
+    let crop = doc.crop();
+    let masks: Vec<_> = doc
+        .layers()
+        .iter()
+        .filter_map(|n| Some((n.bounds.intersection(crop)?, n.redaction()?)))
+        .collect();
+    for (i, &(area, fill)) in masks.iter().enumerate() {
+        let end = area.end().unwrap();
+        for y in area.origin.y..end.y {
+            let row = image.row(y.abs_diff(crop.origin.y));
+            for x in area.origin.x..end.x {
+                if row[x.abs_diff(crop.origin.x) as usize] != fill
+                    && !masks[i + 1..]
+                        .iter()
+                        .any(|(r, _)| r.contains(PointI32 { x, y }))
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 
 struct Compare<'a> {

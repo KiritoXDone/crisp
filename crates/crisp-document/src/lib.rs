@@ -1,6 +1,6 @@
 //! Physical-pixel annotations over a borrowed snapshot. Editing never owns pixels.
 //! All rectangles are half-open, in signed desktop coordinates unless noted.
-//! Use [`export_secure`] for copy/save, never the disposable preview tile cache.
+//! Use [`export_secure`] or [`export_secure_beautified`] for copy/save, never the preview tile cache.
 //!
 //! The display pipeline supplies premultiplied BGRA8 and a unique snapshot
 //! revision. Paint colors are in that same color space. The encoder omits
@@ -30,8 +30,32 @@
 //! assert!(export.verify(&doc, &[], &png)?);
 //! # Ok(()) }
 //! ```
+//!
+//! For a styled document, pass a [`BeautifySpec`] to [`export_secure_beautified`]
+//! to regenerate the thumbnail and place scrubbed OCR on the final canvas.
+//! For a collage, flatten each document first. [`compose_collage`],
+//! [`split_image`] and [`write_split_pngs`] operate on pixels alone and have
+//! no access to annotation layers. Their coordinates start at the top left.
+//!
+//! ```
+//! use crisp_document::{BeautifyPreset, CollageOptions, Error, SecureExport, compose_collage};
+//! # fn pair(a: &SecureExport, b: &SecureExport, output: impl std::io::Write) -> Result<(), Error> {
+//! let options = CollageOptions {
+//!     gap: 16,
+//!     padding: 32,
+//!     backdrop: BeautifyPreset::Ocean.backdrop(),
+//!     max_dimension: Some(2048),
+//!     ..Default::default()
+//! };
+//! let pair = compose_collage(&[a.image(), b.image()], &options)?;
+//! pair.write_png(output)?;
+//! # Ok(()) }
+//! ```
 #![forbid(unsafe_code)]
 
+mod beautify;
+mod collage;
+mod composite;
 mod damage;
 mod export;
 mod filters;
@@ -39,7 +63,10 @@ mod render;
 mod scene;
 mod tiles;
 mod vector;
+mod watermark;
 
+pub use beautify::*;
+pub use collage::*;
 pub use damage::selection_damage;
 pub use export::*;
 pub use render::*;
