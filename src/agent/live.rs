@@ -119,15 +119,34 @@ impl Agent {
             if let Some(c) = job.client.take() {
                 c.reply(Message::Error(code));
             }
-            self.reset_live(job.kind);
+            self.live_failed(job.kind, job.id, job.hud, code);
         }
     }
 
-    fn reset_live(&mut self, kind: Kind) {
-        match kind {
-            Kind::Scroll => self.scrolling = None,
-            Kind::Recording => self.recording = None,
-            Kind::Sequence => {}
+    fn live_failed(
+        &mut self,
+        kind: Kind,
+        id: u64,
+        hud: Option<crisp_core::SessionId>,
+        code: ErrorCode,
+    ) {
+        let previous = match kind {
+            Kind::Scroll => self.scrolling.take(),
+            Kind::Recording => self.recording.take(),
+            Kind::Sequence => return,
+        };
+        if hud.is_some() && hud == self.desktop.session() {
+            // An Error alone also describes recoverable UI requests. Explicitly
+            // stop the HUD and ink when the acquisition job itself has ended.
+            if let Some(mut status) = previous {
+                if let Message::ScrollCaptureStatus { active, .. }
+                | Message::RecordStatus { active, .. } = &mut status
+                {
+                    *active = false;
+                }
+                let _ = self.desktop.send(id, status);
+            }
+            let _ = self.desktop.send(id, Message::Error(code));
         }
     }
 
@@ -153,13 +172,16 @@ impl Agent {
                 Err(e) => eprintln!("capture HUD unavailable, use CLI stop: {e}"),
             }
         }
-        if job.hud.is_some() && job.hud == self.desktop.session() {
+        if !matches!(message, Message::Error(_))
+            && job.hud.is_some()
+            && job.hud == self.desktop.session()
+        {
             let _ = self.desktop.send(job.id, message.clone());
         }
         match message {
             Message::RecordStatus { .. } => self.recording = Some(message.clone()),
             Message::ScrollCaptureStatus { .. } => self.scrolling = Some(message.clone()),
-            Message::Error(_) => self.reset_live(job.kind),
+            Message::Error(code) => self.live_failed(job.kind, job.id, job.hud, code),
             _ => {}
         }
         if active {

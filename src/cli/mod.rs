@@ -79,6 +79,17 @@ pub fn lines(text: &str) -> io::Result<Vec<ipc::OcrHighlightDto>> {
 }
 
 pub fn run(message: Message) -> io::Result<()> {
+    let live = matches!(
+        message,
+        Message::ScrollCaptureStart { .. } | Message::RecordStart { .. }
+    );
+    let auto = matches!(
+        message,
+        Message::ScrollCaptureStart {
+            auto_scroll: true,
+            ..
+        }
+    );
     match call(message)? {
         Message::TranslateResponse { blocks, markdown } => println!(
             "{}",
@@ -137,6 +148,23 @@ pub fn run(message: Message) -> io::Result<()> {
             s.last_handoff_ns,
             s.last_release_ns,
         ),
+        Message::Error(ipc::ErrorCode::PermissionDenied) if live => {
+            let hint = if auto {
+                "Check Screen Recording and input permissions, or retry without --auto to scroll manually."
+            } else {
+                "Check Screen Recording permission for Crisp."
+            };
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("NeedsPermission (PermissionDenied). {hint}"),
+            ));
+        }
+        Message::Error(ipc::ErrorCode::Unsupported) if auto => {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Unsupported capture or wheel input. Retry without --auto to scroll manually.",
+            ));
+        }
         Message::Error(code) => {
             return Err(io::Error::other(format!("{code:?}")));
         }
