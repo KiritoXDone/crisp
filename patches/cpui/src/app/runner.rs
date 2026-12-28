@@ -799,6 +799,11 @@ impl<A: App> ApplicationHandler<Event> for Runner<A> {
             }
         }
         match event {
+            WindowEvent::Destroyed => {
+                // The native host is already gone. There is no close veto.
+                self.remove(index);
+                self.update(event_loop, false);
+            }
             WindowEvent::CloseRequested => {
                 // Then `App::update`, which by default exits if no window is left.
                 if self.close_if_agreed(index) {

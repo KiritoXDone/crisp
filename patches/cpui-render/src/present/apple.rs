@@ -122,6 +122,21 @@ pub(crate) struct Presenter {
     reclaimed: u32,
 }
 
+impl Drop for Presenter {
+    fn drop(&mut self) {
+        // The root layer may outlive the renderer. Detach before releasing our
+        // references so Core Animation cannot pin the final IOSurface.
+        self.set_occluded(true);
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        // SAFETY: nil is a valid CALayer contents value, on the owning thread.
+        unsafe { self.layer.setContents(None) };
+        self.layer.removeFromSuperlayer();
+        CATransaction::commit();
+        self.surfaces.clear();
+    }
+}
+
 impl Presenter {
     /// Adds a dedicated sublayer to the window's view.
     ///

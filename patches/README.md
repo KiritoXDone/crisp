@@ -20,3 +20,11 @@ the next frame. The renderer subtracts intersections, joins full edges and
 compacts only at 16 slots. Buffer ages still combine prior changes through
 the same region. `Frame::damage_rect` exposes the actual physical repaint.
 Workspace regression tests exercise the real CPUI paint callbacks.
+
+## P2 · Surface lifetime
+
+CPUI's Surface owns the occlusion transition, including failed opens, suspend,
+native Destroyed, programmatic close and loop exit. Dropping the Apple presenter
+clears CALayer contents, detaches it with animations disabled and releases the
+IOSurface pool. The other native presenters already drop their owned mappings.
+Use the signed bundle cycle probe below to check both live and post-close memory.
