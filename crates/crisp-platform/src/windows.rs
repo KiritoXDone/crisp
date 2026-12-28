@@ -1,6 +1,10 @@
+mod capture;
+mod clipboard;
+pub use clipboard::{clipboard_exclusion_flags, clipboard_sequence_number};
 pub(crate) mod events;
 mod window;
 use super::*;
+pub(super) use capture::source;
 use crisp_core::{PointI32, SizeU32};
 use windows_sys::Win32::{
     Foundation::{LPARAM, RECT},
@@ -56,12 +60,14 @@ unsafe extern "system" fn collect(monitor: HMONITOR, _: HDC, _: *mut RECT, data:
 impl Platform for Native {
     fn capabilities(&self) -> PlatformCapabilities {
         let mut caps = PlatformCapabilities {
+            clipboard_monitor: Availability::Available,
             global_hotkeys: Availability::Available,
             smart_terminal_paste: Availability::Available,
             ..Default::default()
         };
         if self.displays().is_ok_and(|d| !d.is_empty()) {
             caps.fullscreen_overlay = Availability::Available;
+            caps.screen_capture = Availability::Available;
         }
         caps
     }
@@ -83,6 +89,13 @@ impl Platform for Native {
             Ok(displays)
         })
     }
+    fn capture(
+        &self,
+        display: &DisplayInfo,
+        generation: Generation,
+    ) -> Result<Snapshot, CaptureError> {
+        frame::snapshot(display, generation)
+    }
     fn windows(&self) -> io::Result<Vec<WindowInfo>> {
         with_physical_pixels(window::enumerate)
     }
@@ -92,7 +105,7 @@ impl Platform for Native {
 }
 
 // Both GetWindowRect and GDI virtualize coordinates for DPI-unaware callers.
-fn with_physical_pixels<T>(query: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+pub(super) fn with_physical_pixels<T>(query: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
     // SAFETY: Change only this thread's context and restore its previous value
     // after the synchronous query, including when the query returns an error.
     unsafe {

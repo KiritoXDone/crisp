@@ -27,6 +27,7 @@ unsafe extern "C" {
         width: u32,
         height: u32,
         p3: bool,
+        crop: Crop,
         dst: *mut u8,
         length: usize,
     ) -> i32;
@@ -86,6 +87,35 @@ fn quartz_displays() -> io::Result<Vec<Display>> {
         displays.resize(count as usize, Display::default());
     }
     Ok(displays)
+}
+
+// Invert the same per-display origin rounding used by displays(). A point
+// in overlapping mixed-DPI bounds cannot safely identify a single target.
+pub(super) fn quartz_point(point: PointI32) -> io::Result<(f64, f64)> {
+    let mut result = None;
+    for d in quartz_displays()? {
+        let Some(scale) = Rational::new(d.width, d.points) else {
+            continue;
+        };
+        let (Some(x), Some(y)) = (scale.scale_floor(d.x), scale.scale_floor(d.y)) else {
+            continue;
+        };
+        let (dx, dy) = (point.x.abs_diff(x), point.y.abs_diff(y));
+        if point.x < x || point.y < y || dx >= d.width || dy >= d.height {
+            continue;
+        }
+        if result.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "ambiguous scroll target",
+            ));
+        }
+        result = Some((
+            f64::from(d.x) + f64::from(dx) * f64::from(d.points) / f64::from(d.width),
+            f64::from(d.y) + f64::from(dy) * f64::from(d.height_points) / f64::from(d.height),
+        ));
+    }
+    result.ok_or_else(|| io::ErrorKind::InvalidInput.into())
 }
 
 impl Platform for Native {
@@ -167,32 +197,64 @@ impl Platform for Native {
         display: &DisplayInfo,
         generation: Generation,
     ) -> Result<Snapshot, CaptureError> {
-        let access = preflight();
-        if access != Availability::Available {
-            return Err(CaptureError::Unavailable(access));
-        }
-        if !self.displays()?.contains(display) {
-            return Err(io::Error::other("display configuration changed").into());
-        }
-        let desc = display.descriptor(generation)?;
-        let mut result = 0;
-        let image = Snapshot::create(desc, |pixels| {
-            // SAFETY: Validated tight BGRA layout, exclusive mapping. No completion
-            // block retains this pointer. Only a bounded synchronous copy writes it.
-            result = unsafe {
-                crisp_capture(
-                    display.id as u32,
-                    desc.width,
-                    desc.height,
-                    desc.color_space == ColorSpaceRef::DisplayP3,
-                    pixels.as_mut_ptr(),
-                    pixels.len(),
-                )
-            };
-        })?;
+        frame::snapshot(display, generation)
+    }
+}
+
+#[repr(C)]
+struct Crop {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    stride: u32,
+}
+
+pub(super) struct Source<'a>(&'a DisplayInfo);
+
+pub(super) fn source(display: &DisplayInfo) -> Result<Source<'_>, CaptureError> {
+    let access = preflight();
+    if access != Availability::Available {
+        return Err(CaptureError::Unavailable(access));
+    }
+    if !Native.displays()?.contains(display) {
+        return Err(io::Error::other("display configuration changed").into());
+    }
+    Ok(Source(display))
+}
+
+impl Source<'_> {
+    pub(super) fn read(
+        &self,
+        region: RectI32,
+        dest: &mut [u8],
+        stride: u32,
+    ) -> Result<(), CaptureError> {
+        let display = self.0;
+        let bounds = display.bounds;
+        let crop = Crop {
+            x: region.origin.x.abs_diff(bounds.origin.x),
+            y: region.origin.y.abs_diff(bounds.origin.y),
+            width: region.size.width,
+            height: region.size.height,
+            stride,
+        };
+        // SAFETY: The synchronous adapter checks both layouts before copying.
+        // No asynchronous block captures the exclusively borrowed destination.
+        let result = unsafe {
+            crisp_capture(
+                display.id as u32,
+                bounds.size.width,
+                bounds.size.height,
+                display.color_space == ColorSpaceRef::DisplayP3,
+                crop,
+                dest.as_mut_ptr(),
+                dest.len(),
+            )
+        };
         match result {
-            0 => Ok(image),
-            -1 => Err(CaptureError::Unavailable(preflight())),
+            0 => Ok(()),
+            -1 => Err(CaptureError::Unavailable(Availability::NeedsPermission)),
             -2 => Err(io::Error::new(io::ErrorKind::TimedOut, "ScreenCaptureKit timeout").into()),
             _ => Err(io::Error::other("ScreenCaptureKit returned no matching BGRA frame").into()),
         }
@@ -206,4 +268,53 @@ fn probe_reports_current_quartz_authorization() {
         assert!(displays.iter().any(|d| d.is_primary));
         assert!(displays.iter().all(|d| d.descriptor(Generation(1)).is_ok()));
     }
+}
+
+#[test]
+fn quartz_copies_only_selected_columns_and_rows() {
+    unsafe extern "C" {
+        fn crisp_copy_bgra(
+            src: *const u8,
+            src_len: usize,
+            stride: usize,
+            width: u32,
+            height: u32,
+            crop: Crop,
+            dest: *mut u8,
+            len: usize,
+        ) -> bool;
+    }
+    let src: [u8; 48] = std::array::from_fn(|i| i as u8);
+    let mut dest = [0xff; 28];
+    for (x, valid) in [(2, false), (1, true)] {
+        let crop = Crop {
+            x,
+            y: 1,
+            width: 2,
+            height: 2,
+            stride: 12,
+        };
+        // SAFETY: Distinct live arrays with their exact sizes. The helper
+        // validates the crop before touching either buffer.
+        let copied = unsafe {
+            crisp_copy_bgra(
+                src.as_ptr(),
+                src.len(),
+                16,
+                3,
+                3,
+                crop,
+                dest.as_mut_ptr(),
+                dest.len(),
+            )
+        };
+        assert_eq!(copied, valid);
+        if !valid {
+            assert_eq!(dest, [0xff; 28]);
+        }
+    }
+    assert_eq!(dest[..8], src[20..28]);
+    assert_eq!(dest[8..12], [0xff; 4]);
+    assert_eq!(dest[12..20], src[36..44]);
+    assert_eq!(dest[20..], [0xff; 8]);
 }

@@ -1,9 +1,15 @@
 //! Native platform adapters. Pressure notification is process-scoped.
+mod drag;
+#[cfg(any(target_os = "macos", windows))]
+pub use drag::{DragOutHandler, set_drag_out_handler};
+pub use drag::{DragOutRequest, drag_out_availability, start_drag_out};
 mod focus;
 pub use focus::{
     accessibility_availability, restore_focus, send_paste_keystroke,
     send_paste_keystroke as paste_to_frontmost,
 };
+mod frame;
+pub use frame::RegionFrameCapturer;
 mod foreground;
 pub use foreground::{ForegroundWatcher, watch_foreground};
 mod hotkey;
@@ -12,11 +18,15 @@ pub use hotkey::{
 };
 mod pressure;
 pub use pressure::watch_pressure;
+mod scroll;
+pub use scroll::scroll_wheel;
 mod tray;
 pub use tray::{
     TrayAction, TrayController, TrayEvent, TrayHandle, TrayMenuState, TraySpec, start_tray_loop,
 };
 pub mod hdr;
+mod linux_session;
+pub use linux_session::LinuxSession;
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -26,6 +36,8 @@ pub use macos::{HostStatus, host_status};
 mod linux;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub use windows::{clipboard_exclusion_flags, clipboard_sequence_number};
 
 use crisp_core::{
     Availability, ColorSpaceRef, Generation, PixelFormat, PlatformCapabilities, Rational, RectI32,

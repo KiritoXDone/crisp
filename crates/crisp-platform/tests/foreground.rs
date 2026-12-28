@@ -24,8 +24,9 @@ fn observer_releases_callback_on_drop() {
 #[cfg(target_os = "linux")]
 #[test]
 fn foreground_requires_a_native_integration() {
-    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some()
-        || std::env::var_os("WAYLAND_SOCKET").is_some();
+    let wayland = ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+        .iter()
+        .any(|key| std::env::var_os(key).is_some_and(|s| !s.is_empty()));
     let expected = if wayland {
         Availability::NeedsCompositorIntegration
     } else {

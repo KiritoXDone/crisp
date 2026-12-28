@@ -27,3 +27,14 @@ fn unsupported_enumeration_is_explicit() {
         std::io::ErrorKind::Unsupported
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn clipboard_generations_are_queryable_without_reading_contents() {
+    use crisp_platform::{clipboard_exclusion_flags, clipboard_sequence_number};
+    let _sequence: u32 = clipboard_sequence_number();
+    assert_eq!(
+        clipboard_exclusion_flags(0).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+}
