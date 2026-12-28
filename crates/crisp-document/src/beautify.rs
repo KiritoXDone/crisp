@@ -14,7 +14,7 @@ use crate::{
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum BackdropSpec {
     Solid([u8; 4]),
-    /// Clockwise from the positive x-axis. Stops increase strictly in [0, 1].
+    /// Clockwise from the positive x-axis. Stops increase strictly in `[0, 1]`.
     LinearGradient {
         angle_deg: f32,
         stops: Vec<(f32, [u8; 4])>,
@@ -69,7 +69,7 @@ pub enum WatermarkCorner {
     BottomRight,
 }
 
-/// Single-line Unifont text. Scale 1 is 16 pixels high. Opacity is in [0, 1].
+/// Single-line Unifont text. Scale 1 is 16 pixels high. Opacity is in `[0, 1]`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum WatermarkSpec {
     Badge {
@@ -91,7 +91,7 @@ pub enum WatermarkSpec {
 }
 
 /// Disabled by default. Enabled canvases are limited to 65,536 pixels per
-/// edge and 256 megapixels (2^28 pixels) in total, including padding.
+/// edge and 2^28 pixels in total, including padding.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BeautifySpec {
     pub enabled: bool,

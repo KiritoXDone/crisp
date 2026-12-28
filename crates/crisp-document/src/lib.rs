@@ -30,6 +30,27 @@
 //! assert!(export.verify(&doc, &[], &png)?);
 //! # Ok(()) }
 //! ```
+//!
+//! For a styled document, pass a [`BeautifySpec`] to [`export_secure_beautified`]
+//! to regenerate the thumbnail and place scrubbed OCR on the final canvas.
+//! For a collage, flatten each document first. [`compose_collage`],
+//! [`split_image`] and [`write_split_pngs`] operate on pixels alone and have
+//! no access to annotation layers. Their coordinates start at the top left.
+//!
+//! ```
+//! use crisp_document::{BeautifyPreset, CollageOptions, Error, SecureExport, compose_collage};
+//! # fn pair(a: &SecureExport, b: &SecureExport, output: impl std::io::Write) -> Result<(), Error> {
+//! let options = CollageOptions {
+//!     gap: 16,
+//!     padding: 32,
+//!     backdrop: BeautifyPreset::Ocean.backdrop(),
+//!     max_dimension: Some(2048),
+//!     ..Default::default()
+//! };
+//! let pair = compose_collage(&[a.image(), b.image()], &options)?;
+//! pair.write_png(output)?;
+//! # Ok(()) }
+//! ```
 #![forbid(unsafe_code)]
 
 mod beautify;

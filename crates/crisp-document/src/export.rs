@@ -10,7 +10,7 @@ use crisp_core::{PointI32, RectI32};
 pub enum OcrBounds {
     /// Absolute source pixels.
     Pixels(RectI32),
-    /// Half-open edges in [0,1] relative to the uncropped source.
+    /// Half-open edges in `[0, 1]` relative to the uncropped source.
     Normalized {
         left: f64,
         top: f64,
@@ -174,6 +174,8 @@ impl SecureExport {
     pub fn thumbnail(&self) -> &Image {
         &self.thumbnail
     }
+    /// Surviving spans use output-local pixels, including any padding added
+    /// by [`crate::export_secure_beautified`].
     pub fn ocr(&self) -> &[OcrSpan] {
         &self.ocr
     }
