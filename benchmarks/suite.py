@@ -114,7 +114,7 @@ def report(data):
         f"{host['arch']}, {host['hw.ncpu']} logical CPUs, {int(host['hw.memsize']) // 2**30} GiB). "
         f"macOS {host['macOS']} ({host['build']}), {host['rustc']}.",
         "", "Run `python3 -B -u benchmarks/suite.py` from the repository root on macOS. "
-        "The suite builds the locked release binary with vision and media, thin LTO, "
+        "The suite builds the locked release binary with vision and media, full LTO, "
         "size optimization and stripping, verifies the ad hoc signature, and runs the probes "
         "sequentially. It prints JSON and Markdown and writes this report and "
         "`target/release/benchmarks.json`. No screen or clipboard permission is needed.",
