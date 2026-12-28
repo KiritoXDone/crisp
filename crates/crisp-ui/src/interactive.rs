@@ -184,7 +184,7 @@ struct Host {
     editors: Vec<Panel<EditorOverlay>>,
     pins: Vec<Panel<PinWindowState>>,
     editing_pin: bool,
-    pending_pins: Vec<(u64, PinOpenDto)>,
+    pending_pins: Vec<(u64, PinOpenDto, Option<ipc::PinLayoutDto>)>,
     history: Option<Panel<HistoryView>>,
     views: views::Views,
     open_view: Option<(u64, Message)>,
@@ -280,20 +280,12 @@ impl Host {
             }
             Message::OverlayCancel | Message::Cancel => self.close_overlay(app, false)?,
             Message::OverlayResult(_) => self.exports.retain(|(id, _)| *id != request),
-            Message::PinOpen(dto) => {
-                if self.pins.iter().any(|pin| pin.view.id() == dto.pin_id)
-                    || self
-                        .pending_pins
-                        .iter()
-                        .any(|(_, p)| p.pin_id == dto.pin_id)
-                {
-                    return self.send(request, Message::Error(ipc::ErrorCode::Busy));
-                }
-                self.pending_pins.push((request, dto));
-                self.open_ready(app)?;
+            Message::PinOpen(pin) => self.queue_pin(app, request, pin, None)?,
+            Message::PinRestore { pin, layout } => {
+                self.queue_pin(app, request, *pin, Some(layout))?
             }
             Message::PinClose(id) => {
-                self.pending_pins.retain(|(_, p)| p.pin_id != id);
+                self.pending_pins.retain(|(_, p, _)| p.pin_id != id);
                 if let Some(pin) = self.pins.iter().find(|pin| pin.view.id() == id) {
                     app.close_window(pin.window());
                 }
@@ -415,11 +407,30 @@ impl Host {
         }
     }
 
+    fn queue_pin(
+        &mut self,
+        app: &mut AppControl<'_>,
+        request: u64,
+        dto: PinOpenDto,
+        layout: Option<ipc::PinLayoutDto>,
+    ) -> io::Result<()> {
+        if self.pins.iter().any(|pin| pin.view.id() == dto.pin_id)
+            || self
+                .pending_pins
+                .iter()
+                .any(|(_, p, _)| p.pin_id == dto.pin_id)
+        {
+            return self.send(request, Message::Error(ipc::ErrorCode::Busy));
+        }
+        self.pending_pins.push((request, dto, layout));
+        self.open_ready(app)
+    }
+
     fn open_ready(&mut self, app: &mut AppControl<'_>) -> io::Result<()> {
-        for (request, dto) in std::mem::take(&mut self.pending_pins) {
+        for (request, dto, layout) in std::mem::take(&mut self.pending_pins) {
             let source = if let Some(d) = dto.snapshot_desc {
                 let Some(lease) = self.leases.iter_mut().find(|l| l.source.desc() == d) else {
-                    self.pending_pins.push((request, dto));
+                    self.pending_pins.push((request, dto, layout));
                     continue;
                 };
                 lease.claimed = true;
@@ -427,8 +438,11 @@ impl Host {
             } else {
                 None
             };
-            let view = PinWindowState::from_overlay(dto, source)?;
-            let options = view.options();
+            let mut view = PinWindowState::from_overlay(dto, source)?;
+            let options = match layout {
+                Some(layout) => view.restore_options(layout),
+                None => view.options(),
+            };
             let panel = self.open(app, request, view, options);
             self.pins.push(panel);
         }
@@ -553,6 +567,12 @@ impl Host {
             history.view.close()?;
             app.close_window(history.window());
             self.send(history.request, Message::HistoryClose)?;
+        }
+        // Flush every window before a workspace save from any one pin.
+        for i in 0..self.pins.len() {
+            if let Some(layout) = self.pins[i].view.take_layout() {
+                self.send(self.pins[i].request, Message::PinLayout(layout))?;
+            }
         }
         for i in 0..self.pins.len() {
             let request = self.pins[i].request;

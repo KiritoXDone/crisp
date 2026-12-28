@@ -12,7 +12,7 @@ use crisp_ipc::{
 };
 use crisp_platform::{CaptureError, Native, Platform};
 use std::{
-    collections::HashSet,
+    collections::BTreeMap,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -31,7 +31,8 @@ struct Overlay {
 pub(super) struct Desktop {
     pub host: Option<Peer>,
     overlay: Option<Overlay>,
-    pins: HashSet<u64>,
+    pub(super) pins: BTreeMap<u64, Option<crisp_history::SavedPin>>,
+    pub(super) queue_next: Option<crisp_core::EventId>,
     pii_scan: Option<u64>,
 }
 
@@ -39,7 +40,7 @@ impl Desktop {
     pub fn session(&self) -> Option<SessionId> {
         self.host.as_ref().map(|h| h.session)
     }
-    fn send(&self, id: u64, message: Message) -> io::Result<()> {
+    pub(super) fn send(&self, id: u64, message: Message) -> io::Result<()> {
         self.host
             .as_ref()
             .ok_or(io::ErrorKind::NotConnected)?
@@ -127,7 +128,7 @@ impl Agent {
         }
     }
 
-    fn interactive(&mut self) -> io::Result<&mut Peer> {
+    pub(super) fn interactive(&mut self) -> io::Result<&mut Peer> {
         if let Some(host) = &mut self.desktop.host
             && host.child.try_wait()?.is_some()
         {
@@ -150,9 +151,36 @@ impl Agent {
         Ok(self.status())
     }
 
-    pub fn open_pin(&mut self, text: Option<String>, image: Option<&Image>) -> io::Result<Message> {
+    pub fn pin_event(
+        &mut self,
+        text: Option<String>,
+        image: Option<&Image>,
+        event: Option<crisp_core::EventId>,
+    ) -> io::Result<Message> {
+        self.open_pin(text, image, event, None)
+    }
+
+    pub(super) fn open_pin(
+        &mut self,
+        text: Option<String>,
+        image: Option<&Image>,
+        event: Option<crisp_core::EventId>,
+        restored: Option<crisp_history::SavedPin>,
+    ) -> io::Result<Message> {
         let id = self.next()?.0;
         let snapshot = image.map(|i| i.snapshot(self.next()?)).transpose()?;
+        let pin = event.map(|event_id| crisp_history::SavedPin {
+            event_id,
+            title: "Crisp".into(),
+            x: 0,
+            y: 0,
+            width: image.map_or(460, |i| i.size.width.clamp(460, 960)),
+            height: image.map_or(240, |i| i.size.height.clamp(240, 720)),
+            zoom: 1.,
+            opacity: 1.,
+            click_through: false,
+            text_snippet: text.clone(),
+        });
         let dto = PinOpenDto {
             pin_id: id,
             title: "Crisp".into(),
@@ -161,19 +189,37 @@ impl Agent {
             qr_payloads: vec![],
         };
         let peer = self.interactive()?;
-        peer.send(id, Message::PinOpen(dto))?;
+        let message = match &restored {
+            Some(p) => Message::PinRestore {
+                pin: Box::new(dto),
+                layout: ipc::PinLayoutDto {
+                    bounds: RectI32 {
+                        origin: crisp_core::PointI32 { x: p.x, y: p.y },
+                        size: SizeU32 {
+                            width: p.width,
+                            height: p.height,
+                        },
+                    },
+                    zoom: p.zoom,
+                    opacity: p.opacity,
+                    click_through: p.click_through,
+                },
+            },
+            None => Message::PinOpen(dto),
+        };
+        peer.send(id, message)?;
         if let Some(image) = snapshot
             && let Err(e) = peer.snapshot(image)
         {
             self.stop_desktop(Some(Message::Shutdown));
             return Err(e);
         }
-        self.desktop.pins.insert(id);
+        self.desktop.pins.insert(id, restored.or(pin));
         Ok(Message::PinOpened(id))
     }
 
     pub fn close_pin(&mut self, id: u64) -> io::Result<Message> {
-        if !self.desktop.pins.contains(&id) {
+        if !self.desktop.pins.contains_key(&id) {
             return Err(io::ErrorKind::NotFound.into());
         }
         self.desktop.send(id, Message::PinClose(id))?;
@@ -181,6 +227,13 @@ impl Agent {
     }
 
     pub fn capture_live(&mut self, mode: CaptureMode) -> Result<Message, ErrorCode> {
+        self.capture_for(mode, None)
+    }
+    fn capture_for(
+        &mut self,
+        mode: CaptureMode,
+        request: Option<u64>,
+    ) -> Result<Message, ErrorCode> {
         if self.desktop.overlay.is_some() {
             return Err(ErrorCode::Busy);
         }
@@ -251,7 +304,7 @@ impl Agent {
                 })?;
             Ok((frames, windows))
         })?;
-        self.open_overlay(source, mode, windows, frames, None)
+        self.open_overlay(source, mode, windows, frames, None, request)
             .map_err(|_| ErrorCode::UiDisconnected)?;
         Ok(self.status())
     }
@@ -268,6 +321,7 @@ impl Agent {
             vec![],
             vec![frame],
             Some(action),
+            None,
         )
     }
 
@@ -282,8 +336,12 @@ impl Agent {
         windows: Vec<ipc::WindowCandidateDto>,
         frames: Vec<Snapshot>,
         action: Option<Action>,
+        request: Option<u64>,
     ) -> io::Result<()> {
-        let id = self.next()?.0;
+        let id = match request {
+            Some(id) => id,
+            None => self.next()?.0,
+        };
         let displays = frames.iter().map(Snapshot::desc).collect::<Vec<_>>();
         let display_count = frames.len().try_into().map_err(io::Error::other)?;
         let peer = self.interactive()?;
@@ -345,6 +403,7 @@ impl Agent {
         overlay.consumed = true;
         let source = std::mem::take(&mut overlay.source);
         let client = overlay.importer.take();
+        let copied = matches!(dto.action, Action::CopyImage | Action::CopyPath);
         let result = (|| -> io::Result<_> {
             let root = self
                 .desktop
@@ -370,7 +429,7 @@ impl Agent {
             let mut ocr = None;
             match dto.action {
                 Action::CopyImage | Action::CopyPath => {
-                    result.pasted_path = self.clipboard()?.copy_image(
+                    result.pasted_path = self.image_clipboard()?.copy_image(
                         dto.display_id,
                         png.clone(),
                         &image,
@@ -399,32 +458,31 @@ impl Agent {
                     result.saved_path = Some(output.to_string_lossy().into_owned());
                 }
                 Action::Pin => {
-                    if let Message::PinOpened(pin) = self.open_pin(None, Some(&image))? {
-                        result.message = format!("pin_id={pin}");
-                    }
+                    // Link the pin to the sanitized capture once persistence succeeds.
+                    return Ok((result, png, ocr, Some(image)));
                 }
                 Action::RunOcr => ocr = Some(image.snapshot(self.next()?)?),
             }
-            let (platform, format) = if cfg!(target_os = "macos") {
-                (ClipboardPlatform::MacOs, "public.png")
-            } else if cfg!(windows) {
-                (ClipboardPlatform::Windows, "PNG")
-            } else if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-                (ClipboardPlatform::Wayland, "image/png")
-            } else {
-                (ClipboardPlatform::X11, "image/png")
-            };
-            let snapshot = ClipboardSnapshot {
-                native: vec![NativeRepresentation::new(platform, 0, format, png)],
-            };
-            Ok((result, snapshot, ocr))
+            Ok((result, png, ocr, None))
         })();
-        let (mut result, clipboard, ocr) = match result {
+        let (mut result, png, ocr, pin) = match result {
             Ok(data) => data,
             Err(e) => {
                 self.finish_commit(session, id, client, failure(e));
                 return Ok(());
             }
+        };
+        let (platform, format) = if cfg!(target_os = "macos") {
+            (ClipboardPlatform::MacOs, "public.png")
+        } else if cfg!(windows) {
+            (ClipboardPlatform::Windows, "PNG")
+        } else if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            (ClipboardPlatform::Wayland, "image/png")
+        } else {
+            (ClipboardPlatform::X11, "image/png")
+        };
+        let clipboard = ClipboardSnapshot {
+            native: vec![NativeRepresentation::new(platform, 0, format, png)],
         };
         if let Some(snapshot) = ocr {
             let persist = !self.paused;
@@ -458,7 +516,11 @@ impl Agent {
                                         && agent.desktop.session() == Some(session)
                                         && !result.message.is_empty()
                                     {
-                                        let _ = agent.open_pin(Some(result.message.clone()), None);
+                                        let _ = agent.pin_event(
+                                            Some(result.message.clone()),
+                                            None,
+                                            event,
+                                        );
                                     }
                                     Message::OverlayResult(result)
                                 }
@@ -471,14 +533,28 @@ impl Agent {
                 }),
             );
         } else {
-            let message =
-                match self.record(crisp_history::Origin::Capture, &source, &clipboard, &[]) {
-                    Ok(event) => {
-                        result.event_id = event;
-                        Message::OverlayResult(result)
+            let recorded = if copied {
+                self.record_copy(crisp_history::Origin::Capture, &source, &clipboard)
+            } else {
+                self.record(crisp_history::Origin::Capture, &source, &clipboard, &[])
+            };
+            let message = match recorded {
+                Ok(event) => {
+                    result.event_id = event;
+                    if let Some(image) = pin {
+                        match self.pin_event(None, Some(&image), event) {
+                            Ok(Message::PinOpened(pin)) => result.message = format!("pin_id={pin}"),
+                            Err(e) => {
+                                self.finish_commit(session, id, client, failure(e));
+                                return Ok(());
+                            }
+                            _ => unreachable!(),
+                        }
                     }
-                    Err(e) => failure(e),
-                };
+                    Message::OverlayResult(result)
+                }
+                Err(e) => failure(e),
+            };
             self.finish_commit(session, id, client, message);
         }
         Ok(())
@@ -499,11 +575,66 @@ impl Agent {
                 self.desktop.host.as_mut().unwrap().leases.release(key)?;
                 self.stats.released += 1;
             }
-            Message::HistorySearch(_)
+            Message::HistoryOrgRequest(ref request) => {
+                // The history UI follows QueueNext with an explicit paste.
+                let reply = self.organize(request, true).unwrap_or_else(failure);
+                self.desktop.send(id, reply)?;
+            }
+            #[cfg(feature = "sync")]
+            Message::SyncControlRequest(request) => self.sync_ui(session, id, request),
+            #[cfg(not(feature = "sync"))]
+            Message::SyncControlRequest(_) => self
+                .desktop
+                .send(id, Message::Error(ErrorCode::Unsupported))?,
+            Message::SettingsRequest(_)
+            | Message::HistorySearch(_)
             | Message::HistoryAction(_)
             | Message::ClipboardStatusRequest => {
-                let reply = self.history_request(&frame.message).unwrap_or_else(failure);
+                let mut reply = self.history_request(&frame.message).unwrap_or_else(failure);
+                if let Message::HistoryAction(ipc::HistoryActionDto::Paste { event_id, .. }) =
+                    frame.message
+                    && self.desktop.queue_next.take() == Some(event_id)
+                    && matches!(reply, Message::HistoryActionResult(_))
+                    && let Err(e) = self
+                        .history()
+                        .and_then(|db| db.consume_next(event_id).map_err(io::Error::other))
+                {
+                    reply = failure(e);
+                }
                 self.desktop.send(id, reply)?;
+            }
+            Message::PinWorkspaceRequest(ref request) => {
+                let reply = self.workspace(request).unwrap_or_else(failure);
+                self.desktop.send(id, reply)?;
+            }
+            Message::ShelfOpen
+            | Message::ShelfAdd(_)
+            | Message::ShelfRemove(_)
+            | Message::ShelfClear => {
+                let reply = self.shelf(&frame.message).unwrap_or_else(failure);
+                self.desktop.send(id, reply)?;
+            }
+            Message::RecordStop { .. } | Message::ScrollCaptureStop => {
+                self.finish_media(None, Some((id, frame.message)))
+            }
+            Message::FullScreenDrawClose | Message::Pong => {}
+            Message::CaptureWithMode(CaptureMode::FullMonitor) => {
+                if let Err(code) = self.capture_for(CaptureMode::FullMonitor, Some(id)) {
+                    self.desktop.send(id, Message::Error(code))?;
+                }
+            }
+            Message::CollageExport { .. } | Message::SplitImageRequest { .. } => {
+                self.desktop.send(
+                    id,
+                    super::studio::export(&frame.message).unwrap_or_else(failure),
+                )?;
+            }
+            Message::Error(code) => {
+                if self.desktop.overlay.as_ref().is_some_and(|o| o.id == id)
+                    && let Some(client) = self.desktop.overlay.take().and_then(|o| o.importer)
+                {
+                    client.reply(Message::Error(code));
+                }
             }
             Message::OverlayCommit(dto) => self.commit(session, id, dto)?,
             Message::OverlayClosed => {
@@ -517,8 +648,31 @@ impl Agent {
                     client.reply(Message::Error(ErrorCode::Cancelled));
                 }
             }
+            Message::PinLayout(layout) => {
+                if let Some(Some(pin)) = self.desktop.pins.get_mut(&id) {
+                    pin.x = layout.bounds.origin.x;
+                    pin.y = layout.bounds.origin.y;
+                    pin.width = layout.bounds.size.width;
+                    pin.height = layout.bounds.size.height;
+                    pin.zoom = layout.zoom;
+                    pin.opacity = layout.opacity;
+                    pin.click_through = layout.click_through;
+                }
+            }
             Message::PinClose(pin) if pin == id => {
                 self.desktop.pins.remove(&pin);
+            }
+            Message::TranslateRequest { .. }
+            | Message::MathRequest { .. }
+            | Message::MathSvgRequest(_) => {
+                self.vision_text(
+                    frame.message,
+                    Box::new(move |agent, reply| {
+                        if agent.desktop.session() == Some(session) {
+                            let _ = agent.desktop.send(id, reply);
+                        }
+                    }),
+                );
             }
             Message::VisionRequest {
                 job_id,

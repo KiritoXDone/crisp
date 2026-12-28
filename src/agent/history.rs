@@ -18,8 +18,81 @@ fn now() -> i64 {
         .as_millis() as i64
 }
 
+pub(super) fn origin(value: Origin) -> ipc::HistoryOriginDto {
+    match value {
+        Origin::Capture => ipc::HistoryOriginDto::Capture,
+        Origin::Clipboard => ipc::HistoryOriginDto::Clipboard,
+        Origin::Remote => ipc::HistoryOriginDto::Remote,
+        Origin::Pin => ipc::HistoryOriginDto::Pin,
+    }
+}
+fn hit(
+    event: db::HistoryEvent,
+    thumbnails: &std::path::Path,
+    highlights: impl Iterator<Item = db::OcrSpan>,
+) -> ipc::HistoryHitDto {
+    let preview = event
+        .derived
+        .iter()
+        .flat_map(|d| std::iter::once(&d.searchable_text).chain(d.ocr.iter().map(|s| &s.text)))
+        .find(|s| !s.is_empty());
+    ipc::HistoryHitDto {
+        event_id: event.event_id,
+        timestamp_ms: event.timestamp_ms,
+        origin: origin(event.origin),
+        source_app: event.source_app.bundle_id.or(event.source_app.exe),
+        preview_text: preview.map_or_else(String::new, |text| text.chars().take(512).collect()),
+        has_image: event.native.iter().any(|n| {
+            matches!(
+                n.format_name.as_str(),
+                "public.png" | "public.tiff" | "public.jpeg" | "PNG" | "CF_DIB" | "CF_DIBV5"
+            ) || n.format_name.starts_with("image/")
+        }),
+        format_names: event
+            .native
+            .into_iter()
+            .take(ipc::MAX_FORMATS)
+            .map(|n| n.format_name)
+            .collect(),
+        favorite: event.favorite,
+        pinned: event.pinned,
+        use_count: event.use_count,
+        thumbnail_path: event.derived.iter().find_map(|d| d.thumbnail).map(|hash| {
+            thumbnails
+                .join(hash.to_hex().as_str())
+                .to_string_lossy()
+                .into_owned()
+        }),
+        ocr_highlights: highlights
+            .take(ipc::MAX_SPANS)
+            .map(|s| ipc::OcrHighlightDto {
+                text: s.text,
+                x: s.x,
+                y: s.y,
+                w: s.w,
+                h: s.h,
+                confidence: s.confidence as f32,
+            })
+            .collect(),
+    }
+}
 impl Agent {
-    fn history(&mut self) -> io::Result<&mut History> {
+    pub(super) fn hits(
+        &mut self,
+        ids: impl IntoIterator<Item = EventId>,
+    ) -> io::Result<Vec<ipc::HistoryHitDto>> {
+        let thumbnails = self.data.join("thumbnails");
+        let db = self.history()?;
+        let mut hits = Vec::new();
+        for id in ids.into_iter().take(ipc::MAX_HITS) {
+            if let Some(event) = db.get(id).map_err(io::Error::other)? {
+                hits.push(hit(event, &thumbnails, std::iter::empty()));
+            }
+        }
+        Ok(hits)
+    }
+
+    pub(super) fn history(&mut self) -> io::Result<&mut History> {
         if self.db.is_none() {
             self.db = Some(History::open(&self.data).map_err(io::Error::other)?);
         }
@@ -39,8 +112,38 @@ impl Agent {
         snapshot: &ClipboardSnapshot,
         spans: &[ipc::OcrHighlightDto],
     ) -> io::Result<Option<EventId>> {
-        let policy = snapshot.privacy_policy(PrivacyPolicy::default(), source);
+        self.store(origin, source, snapshot, spans, PrivacyPolicy::default())
+    }
+
+    // Only a monitored copy or a successfully published capture can leave this
+    // device. Saving, pinning and OCR also create history, but stay local.
+    pub fn record_copy(
+        &mut self,
+        origin: Origin,
+        source: &ForegroundAppIdentity,
+        snapshot: &ClipboardSnapshot,
+    ) -> io::Result<Option<EventId>> {
+        let policy = PrivacyPolicy::default();
+        #[cfg(feature = "sync")]
+        let policy = PrivacyPolicy {
+            allow_sync: self.sync.enabled,
+            ..policy
+        };
+        self.store(origin, source, snapshot, &[], policy)
+    }
+
+    fn store(
+        &mut self,
+        origin: Origin,
+        source: &ForegroundAppIdentity,
+        snapshot: &ClipboardSnapshot,
+        spans: &[ipc::OcrHighlightDto],
+        base: PrivacyPolicy,
+    ) -> io::Result<Option<EventId>> {
+        let policy = snapshot.privacy_policy(base, source);
         if self.paused || !policy.allow_history || snapshot.native.is_empty() {
+            #[cfg(feature = "sync")]
+            self.sync_local(snapshot, policy, origin, None, now());
             return Ok(None);
         }
         let mut event = db::NewEvent::new(now(), origin);
@@ -75,7 +178,25 @@ impl Agent {
                 confidence: s.confidence.into(),
             })
             .collect();
+        let preview = if self.vault {
+            None
+        } else {
+            snapshot
+                .native
+                .iter()
+                .find(|n| matches!(n.format.as_str(), "public.png" | "image/png" | "PNG"))
+                .and_then(|n| {
+                    crate::image::Image::decode(io::Cursor::new(&n.bytes))
+                        .and_then(|i| i.thumbnail())
+                        .ok()
+                })
+        };
+        event.derived[0].thumbnail = preview.as_deref();
+        let actions = self.actions(source, snapshot, &mut event)?;
         let id = self.history()?.insert(&event).map_err(io::Error::other)?;
+        self.run_actions(id, actions, snapshot, &event);
+        #[cfg(feature = "sync")]
+        self.sync_local(snapshot, policy, origin, Some(id), event.timestamp_ms);
         self.changed();
         Ok(Some(id))
     }
@@ -114,65 +235,11 @@ impl Agent {
             let Some(event) = history.get(row.event_id).map_err(io::Error::other)? else {
                 continue;
             };
-            let preview = event
-                .derived
-                .iter()
-                .flat_map(|d| {
-                    std::iter::once(&d.searchable_text).chain(d.ocr.iter().map(|s| &s.text))
-                })
-                .find(|s| !s.is_empty());
-            let hit = ipc::HistoryHitDto {
-                event_id: row.event_id,
-                timestamp_ms: row.timestamp_ms,
-                origin: match row.origin {
-                    Origin::Capture => ipc::HistoryOriginDto::Capture,
-                    Origin::Clipboard => ipc::HistoryOriginDto::Clipboard,
-                    Origin::Remote => ipc::HistoryOriginDto::Remote,
-                    Origin::Pin => ipc::HistoryOriginDto::Pin,
-                },
-                source_app: event.source_app.bundle_id.or(event.source_app.exe),
-                preview_text: preview
-                    .map_or_else(String::new, |text| text.chars().take(512).collect()),
-                has_image: event.native.iter().any(|n| {
-                    matches!(
-                        n.format_name.as_str(),
-                        "public.png"
-                            | "public.tiff"
-                            | "public.jpeg"
-                            | "PNG"
-                            | "CF_DIB"
-                            | "CF_DIBV5"
-                    ) || n.format_name.starts_with("image/")
-                }),
-                format_names: event
-                    .native
-                    .into_iter()
-                    .take(ipc::MAX_FORMATS)
-                    .map(|n| n.format_name)
-                    .collect(),
-                favorite: event.favorite,
-                pinned: event.pinned,
-                use_count: event.use_count,
-                thumbnail_path: event.derived.iter().find_map(|d| d.thumbnail).map(|hash| {
-                    thumbnails
-                        .join(hash.to_hex().as_str())
-                        .to_string_lossy()
-                        .into_owned()
-                }),
-                ocr_highlights: row
-                    .highlights
-                    .into_iter()
-                    .take(ipc::MAX_SPANS)
-                    .map(|(_, s)| ipc::OcrHighlightDto {
-                        text: s.text,
-                        x: s.x,
-                        y: s.y,
-                        w: s.w,
-                        h: s.h,
-                        confidence: s.confidence as f32,
-                    })
-                    .collect(),
-            };
+            let hit = hit(
+                event,
+                &thumbnails,
+                row.highlights.into_iter().map(|(_, s)| s),
+            );
             let bytes = 128
                 + hit.preview_text.len()
                 + hit.source_app.as_ref().map_or(0, String::len)
@@ -206,7 +273,7 @@ impl Agent {
         Ok(page)
     }
 
-    fn paste(&mut self, id: EventId, plain: bool, path: bool) -> io::Result<()> {
+    pub(super) fn paste(&mut self, id: EventId, plain: bool, path: bool) -> io::Result<()> {
         let db = self.history()?;
         let event = db
             .get(id)
@@ -217,7 +284,7 @@ impl Agent {
             let bytes = match item.payload {
                 db::Payload::Inline(v) => Bytes::from(v),
                 db::Payload::Blob { hash, .. } => {
-                    crate::image::read(db.open_blob(hash).map_err(io::Error::other)?)?
+                    Bytes::from_owner(db.read_blob(hash).map_err(io::Error::other)?)
                 }
             };
             snapshot.native.push(NativeRepresentation::new(
@@ -227,6 +294,9 @@ impl Agent {
                 bytes,
             ));
         }
+        if !path && !plain {
+            self.apply_paste_rules(&mut snapshot, &event.source_app, event.privacy_policy)?;
+        }
         if path || (event.origin == Origin::Capture && !plain) {
             let png = snapshot
                 .native
@@ -235,7 +305,7 @@ impl Agent {
                 .ok_or(io::ErrorKind::Unsupported)?
                 .bytes;
             let image = crate::image::Image::decode(io::Cursor::new(&png))?;
-            self.clipboard()?
+            self.image_clipboard()?
                 .copy_image(SnapshotId(id.0), png, &image, path)?;
         } else {
             self.clipboard()?.restore(snapshot, plain)?;
@@ -295,6 +365,8 @@ impl Agent {
 
     pub fn history_request(&mut self, message: &Message) -> io::Result<Message> {
         match message {
+            Message::SettingsRequest(r) => self.settings(r),
+            Message::HistoryOrgRequest(r) => self.organize(r, false),
             Message::HistorySearch(query) => self.search(query).map(Message::HistorySearchResults),
             Message::HistoryAction(action) => self.act(*action),
             Message::ClipboardStatusRequest => {

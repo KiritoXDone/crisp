@@ -70,6 +70,87 @@ fn analyze(
     Ok(result)
 }
 
+fn text_job(message: &Message) -> io::Result<Message> {
+    let spans = match message {
+        Message::TranslateRequest { spans, .. }
+        | Message::MathRequest { spans }
+        | Message::MathSvgRequest(spans) => spans,
+        _ => return Err(io::ErrorKind::InvalidInput.into()),
+    };
+    let spans: Vec<_> = spans
+        .iter()
+        .map(|s| vision::OcrSpan {
+            text: s.text.clone(),
+            x: s.x,
+            y: s.y,
+            w: s.w,
+            h: s.h,
+            confidence: s.confidence,
+        })
+        .collect();
+    if let Message::TranslateRequest {
+        target_lang,
+        side_by_side,
+        ..
+    } = message
+    {
+        let document = vision::translate_paragraphs(
+            &spans,
+            &vision::OfflineGlossaryProvider,
+            None,
+            target_lang,
+        )?;
+        let markdown = if *side_by_side {
+            document.to_markdown()
+        } else {
+            document
+                .blocks
+                .iter()
+                .map(|b| b.translated.as_str())
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        };
+        let blocks = document
+            .blocks
+            .into_iter()
+            .map(|b| ipc::TranslatedBlockDto {
+                source: b.original,
+                translated: b.translated,
+                x: b.x,
+                y: b.y,
+                w: b.w,
+                h: b.h,
+            })
+            .collect();
+        return Ok(Message::TranslateResponse { blocks, markdown });
+    }
+    let expressions = vision::extract_math(&spans)
+        .into_iter()
+        .map(|e| ipc::MathExprDto {
+            latex: e.latex,
+            x: e.x,
+            y: e.y,
+            w: e.w,
+            h: e.h,
+        });
+    if matches!(message, Message::MathSvgRequest(_)) {
+        let mut remaining = ipc::MAX_FRAME;
+        let mut result = Vec::new();
+        for expr in expressions {
+            let svg = vision::render_latex_svg(&expr.latex);
+            remaining = remaining
+                .checked_sub(svg.len() + expr.latex.len() + 40)
+                .ok_or(io::ErrorKind::InvalidData)?;
+            result.push((expr, svg));
+        }
+        Ok(Message::MathSvgResponse(result))
+    } else {
+        Ok(Message::MathResponse {
+            expressions: expressions.collect(),
+        })
+    }
+}
+
 pub fn run(args: &[&str]) -> io::Result<()> {
     let override_ms = match args {
         [] => None,
@@ -112,6 +193,28 @@ pub fn run(args: &[&str]) -> io::Result<()> {
                 kind,
                 languages,
             } if *job_id != 0 && request.request_id != 0 => (*job_id, *kind, languages),
+            Message::TranslateRequest { .. }
+            | Message::MathRequest { .. }
+            | Message::MathSvgRequest(_)
+                if request.request_id != 0 =>
+            {
+                let result = text_job(&request.message).unwrap_or_else(|e| {
+                    Message::Error(if e.kind() == io::ErrorKind::Unsupported {
+                        ErrorCode::Unsupported
+                    } else {
+                        ErrorCode::InvalidRequest
+                    })
+                });
+                if let Err(e) = request.reply(result).write(&mut channel) {
+                    if e.kind() != io::ErrorKind::InvalidData {
+                        return Err(e);
+                    }
+                    request
+                        .reply(Message::Error(ErrorCode::InvalidRequest))
+                        .write(&mut channel)?;
+                }
+                continue;
+            }
             Message::MemoryPressure | Message::Shutdown => return Ok(()),
             Message::VisionCancel(_) => continue,
             _ => return Err(io::Error::other("expected vision job")),

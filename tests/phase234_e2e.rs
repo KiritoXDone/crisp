@@ -1,0 +1,699 @@
+#![forbid(unsafe_code)]
+#![cfg(target_os = "macos")]
+
+use crisp_clipboard::{
+    Bytes, ClipboardBackend, ClipboardSnapshot, NativeRepresentation, Platform,
+    macos::MacPasteboard,
+};
+use serde_json::Value;
+use std::{
+    os::unix::fs::PermissionsExt,
+    process::{Child, Command},
+    thread,
+    time::{Duration, Instant},
+};
+
+const BIN: &str = env!("CARGO_BIN_EXE_crisp");
+
+#[track_caller]
+fn until(mut condition: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !condition() {
+        assert!(start.elapsed() < Duration::from_secs(10), "timed out");
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+struct Agent {
+    child: Child,
+    board: MacPasteboard,
+    dir: tempfile::TempDir,
+}
+
+impl Agent {
+    fn start() -> Self {
+        Self::with_options(&[])
+    }
+    fn with_options(options: &[&str]) -> Self {
+        let dir = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp")
+            .unwrap();
+        let board = MacPasteboard::unique();
+        let child = Command::new(BIN)
+            .args(["agent", "--warm-idle-ms", "1800"])
+            .args(options)
+            .env("CRISP_VAULT_PASSPHRASE", "temporary test credential")
+            .env_remove("CRISP_VAULT_PASSPHRASE_FILE")
+            .env("CRISP_SYNC_BIND", "127.0.0.1:0")
+            .env("PATH", "/usr/bin:/bin")
+            .env("CRISP_RUNTIME_DIR", dir.path())
+            .env_remove("CRISP_DATA_DIR")
+            .env_remove("CRISP_NO_CLIPBOARD")
+            .env("CRISP_PASTEBOARD_NAME", board.name())
+            .spawn()
+            .unwrap();
+        let mut me = Self { child, board, dir };
+        until(|| {
+            assert!(me.child.try_wait().unwrap().is_none());
+            me.command(&["ping"]).output().unwrap().status.success()
+        });
+        assert!(!me.dir.path().join("data/history.sqlite3").exists());
+        me
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(BIN);
+        cmd.args(args)
+            .env("CRISP_RUNTIME_DIR", self.dir.path())
+            .env_remove("CRISP_DATA_DIR")
+            .env("CRISP_PASTEBOARD_NAME", self.board.name());
+        cmd
+    }
+
+    fn run(&self, args: &[&str]) -> String {
+        let out = self.command(args).output().unwrap();
+        assert!(out.status.success(), "{args:?} {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        serde_json::from_str(&self.run(args)).unwrap()
+    }
+
+    fn copy(&mut self, text: &str, concealed: bool) {
+        let rep = |name: &str, data: &str| {
+            NativeRepresentation::new(
+                Platform::MacOs,
+                0,
+                name,
+                Bytes::copy_from_slice(data.as_bytes()),
+            )
+        };
+        let mut native = vec![
+            rep("public.utf8-plain-text", text),
+            rep("public.html", &format!("<b>{text}</b>")),
+        ];
+        if concealed {
+            native.push(rep("org.nspasteboard.ConcealedType", "1"))
+        }
+        assert!(
+            self.board
+                .write(&ClipboardSnapshot { native }, None)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    fn seed(&mut self) {
+        self.copy("微信截图 RustExample", false);
+        until(|| self.json(&["clip", "status"])["total_events"] == 1);
+    }
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        let _ = self.command(&["shutdown"]).output();
+        for _ in 0..100 {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn png(path: &std::path::Path) {
+    let file = std::fs::File::create(path).unwrap();
+    let mut encoder = png::Encoder::new(file, 320, 240);
+    encoder.set_color(png::ColorType::Rgba);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&vec![255; 320 * 240 * 4]).unwrap();
+    writer.finish().unwrap();
+}
+
+#[test]
+fn agent_start_does_not_open_existing_history() {
+    let mut a = Agent::start();
+    let database = a.dir.path().join("data/history.sqlite3");
+    std::fs::write(&database, b"unreadable history fixture").unwrap();
+    a.run(&["shutdown"]);
+    assert!(a.child.wait().unwrap().success());
+    a.child = a
+        .command(&["agent"])
+        .env_remove("CRISP_NO_CLIPBOARD")
+        .spawn()
+        .unwrap();
+    until(|| {
+        assert!(a.child.try_wait().unwrap().is_none());
+        a.command(&["ping"]).output().unwrap().status.success()
+    });
+    assert!(
+        !a.command(&["clip", "list"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn organization_rules_and_queue_over_ipc() {
+    let mut a = Agent::start();
+    a.json(&[
+        "clip",
+        "rules",
+        "set",
+        "note",
+        "copy",
+        "*截图*",
+        "tag:notes|folder:Shots",
+    ]);
+    a.copy("微信截图 secret", true);
+    thread::sleep(Duration::from_millis(240));
+    assert_eq!(a.json(&["clip", "status"])["total_events"], 0);
+    a.seed();
+    assert_eq!(a.json(&["clip", "folders"])["Folders"][0]["name"], "Shots");
+    assert_eq!(
+        a.json(&["clip", "folders", "create", "sub", "1"])["Folders"][1]["parent_id"],
+        1
+    );
+    a.run(&["clip", "folders", "move", "1", "2"]);
+    a.run(&["clip", "tags", "add", "1", "test"]);
+    assert_eq!(
+        a.json(&["clip", "list", "--folder", "2", "--tag", "test"])["hits"][0]["event_id"],
+        1
+    );
+    a.run(&["clip", "tags", "remove", "1", "test"]);
+    assert_eq!(
+        a.json(&["clip", "list", "--tag", "test"])["hits"],
+        serde_json::json!([])
+    );
+    assert_eq!(
+        a.json(&["clip", "list", "--tag", "notes"])["hits"][0]["event_id"],
+        1
+    );
+    a.run(&["clip", "folders", "delete", "2"]);
+    assert_eq!(
+        a.json(&["clip", "snippets", "set", "1", "wx"])["Snippets"][0]["shortcut"],
+        "wx"
+    );
+    assert_eq!(a.json(&["clip", "snippets"])["Snippets"][0]["event_id"], 1);
+    a.run(&["clip", "snippets", "remove", "1"]);
+    assert_eq!(
+        a.json(&["clip", "semantic", "微信截图 RustExample"])["SemanticHits"][0]["event_id"],
+        1
+    );
+    assert_eq!(
+        a.json(&["clip", "timeline", "1"])["Timeline"][0]["origin"],
+        "Clipboard"
+    );
+    assert_eq!(
+        a.json(&["clip", "formats", "1"])["Formats"][1]["format_name"],
+        "public.html"
+    );
+    a.copy("second", false);
+    until(|| a.json(&["clip", "status"])["total_events"] == 2);
+    for id in ["1", "2", "1"] {
+        a.run(&["clip", "queue", "enqueue", id]);
+    }
+    assert_eq!(
+        a.json(&["clip", "queue"])["Queue"],
+        serde_json::json!([1, 2, 1])
+    );
+    assert_eq!(a.json(&["clip", "queue", "pop"])["QueueNext"], 1);
+    assert_eq!(a.board.read().unwrap().native.len(), 2);
+    a.run(&["clip", "rules", "set", "caps", "paste", "*", "uppercase"]);
+    assert_eq!(a.json(&["clip", "queue", "next"])["QueueNext"], 2);
+    assert_eq!(
+        a.board.read().unwrap().plain_text(&[]).unwrap().unwrap(),
+        "SECOND"
+    );
+    a.run(&["clip", "rules", "remove", "caps"]);
+    assert_eq!(
+        a.json(&["clip", "rules"])["ActionRules"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    a.run(&["clip", "queue", "clear"]);
+    assert!(a.json(&["clip", "queue", "pop"])["QueueNext"].is_null());
+}
+
+#[test]
+fn every_transform_preserves_the_source() {
+    let mut a = Agent::start();
+    for (index, (kind, input, expected)) in [
+        ("trim", "  Hello  ", "Hello"),
+        ("plain-text", "<b>Hi</b>", "Hi"),
+        ("json-pretty", r#"{"a":1}"#, "{\n  \"a\": 1\n}"),
+        ("json-minify", "[ 1 ]", "[1]"),
+        ("url-encode", "a b", "a%20b"),
+        ("url-decode", "a%20b", "a b"),
+        ("base64-encode", "abc", "YWJj"),
+        ("base64-decode", "YWJj", "abc"),
+        ("uppercase", "aB", "AB"),
+        ("lowercase", "aB", "ab"),
+        ("title-case", "hEllO you", "Hello You"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        a.copy(input, false);
+        until(|| a.json(&["clip", "status"])["total_events"] == index + 1);
+        assert_eq!(
+            a.json(&["clip", "transform", &(index + 1).to_string(), kind])["Transformed"]["preview"],
+            expected
+        );
+        assert_eq!(
+            a.board.read().unwrap().plain_text(&[]).unwrap().unwrap(),
+            input
+        );
+    }
+}
+
+#[test]
+fn owned_path_never_reprojects_and_foreign_copy_revokes_it() {
+    let mut a = Agent::start();
+    let args = ["clip", "path", "--json"];
+    assert!(!a.command(&args).output().unwrap().status.success());
+    let file = a.dir.path().join("image.png");
+    png(&file);
+    a.run(&[
+        "capture",
+        "--file",
+        file.to_str().unwrap(),
+        "--action",
+        "copy",
+    ]);
+    let before = a.board.change_count().unwrap();
+    let v = a.json(&args);
+    assert_eq!(v.as_object().unwrap().len(), 1);
+    let path = std::path::Path::new(v["path"].as_str().unwrap());
+    assert!(path.is_absolute() && path.is_file() && path.starts_with(a.dir.path()));
+    // Exercise the actual extension and child CLI when Node is installed.
+    let provider = Command::new("node")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args([
+            "-e",
+            r#"
+            const { CliPathProvider } = require("./extensions/vscode/extension.js");
+            new CliPathProvider(process.argv[1]).providePath().then(path => {
+                if (!path) process.exitCode = 1;
+                else process.stdout.write(path);
+            });
+        "#,
+            BIN,
+        ])
+        .env("CRISP_RUNTIME_DIR", a.dir.path())
+        .env_remove("CRISP_DATA_DIR")
+        .env("CRISP_PASTEBOARD_NAME", a.board.name())
+        .output();
+    match provider {
+        Ok(out) => {
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(out.stdout, path.as_os_str().as_encoded_bytes());
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => eprintln!("Node unavailable"),
+        Err(e) => panic!("extension launch failed: {e}"),
+    }
+    assert_eq!(a.board.change_count().unwrap(), before);
+    assert_eq!(
+        std::fs::read(path).unwrap(),
+        a.board.read().unwrap().native[0].bytes
+    );
+    a.copy("foreign", false);
+    let out = a.command(&args).output().unwrap();
+    assert!(!out.status.success() && out.stdout.is_empty());
+}
+
+#[test]
+fn vault_uses_a_separate_encrypted_directory() {
+    let mut a = Agent::with_options(&["--vault"]);
+    let text = "private phrase ".repeat(1600);
+    a.copy(&text, false);
+    until(|| a.json(&["clip", "status"])["total_events"] == 1);
+    a.run(&["clip", "paste", "1"]);
+    assert_eq!(
+        a.board.read().unwrap().plain_text(&[]).unwrap().unwrap(),
+        text
+    );
+    assert!(a.dir.path().join("data/vault/vault.meta").exists());
+    assert!(!a.dir.path().join("data/history.sqlite3").exists());
+}
+
+#[cfg(feature = "vision")]
+#[test]
+fn worker_translates_prose_and_preserves_code_and_renders_svg() {
+    let a = Agent::start();
+    let text = "Hello screenshot\n~~~rust\nlet hello = 1;\n~~~\nSave my_file";
+    let result = a.json(&["translate", "zh", text, "--side-by-side"]);
+    let markdown = result["markdown"].as_str().unwrap();
+    assert!(
+        markdown.contains("你好 截图")
+            && markdown.contains("let hello = 1;")
+            && markdown.contains("保存 my_file"),
+        "{result}"
+    );
+    assert_eq!(
+        a.json(&["translate", "en", "复制"])["blocks"][0]["translated"],
+        "copy"
+    );
+    let math = a.json(&["math", "x² + y² = z²", "--svg"]);
+    assert!(
+        math["expressions"][0]["latex"]
+            .as_str()
+            .unwrap()
+            .contains("x^2 + y^2 = z^2")
+    );
+    assert!(math["svg"][0].as_str().unwrap().starts_with("<svg "));
+    assert_eq!(
+        a.json(&["math", "x² + y² = z²"])["expressions"],
+        math["expressions"]
+    );
+    assert!(a.run(&["status"]).contains("leases=0"));
+    assert!(
+        a.command(&["translate", "fr", "hello"])
+            .output()
+            .unwrap()
+            .status
+            .code()
+            != Some(0)
+    );
+}
+
+fn dimensions(path: &std::path::Path) -> (u32, u32) {
+    let file = std::fs::File::open(path).unwrap();
+    let reader = png::Decoder::new(std::io::BufReader::new(file))
+        .read_info()
+        .unwrap();
+    (reader.info().width, reader.info().height)
+}
+
+#[test]
+fn studio_layouts_and_split_match_physical_dimensions() {
+    let a = Agent::start();
+    let input = a.dir.path().join("in.png");
+    png(&input);
+    let path = input.to_str().unwrap();
+    for (i, (layout, expected)) in [
+        ("horizontal", (960, 240)),
+        ("grid", (640, 480)),
+        ("bento", (480, 240)),
+        ("v;gap=5;padding=10;radius=6;backdrop=Sunset", (340, 750)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let output = a.dir.path().join(format!("{i}.png"));
+        let args = [
+            "collage",
+            layout,
+            output.to_str().unwrap(),
+            path,
+            path,
+            path,
+        ];
+        a.run(&args);
+        assert_eq!(dimensions(&output), expected);
+        assert!(!a.command(&args).output().unwrap().status.success());
+    }
+    let dir = a.dir.path().join("slices");
+    a.run(&["split", path, "3", "vertical", dir.to_str().unwrap()]);
+    for (n, width) in [(1, 107), (2, 107), (3, 106)] {
+        assert_eq!(
+            dimensions(&dir.join(format!("slice-{n:04}.png"))),
+            (width, 240)
+        );
+    }
+}
+
+#[test]
+fn shelf_and_workspace_survive_host_eviction() {
+    let a = Agent::start();
+    a.run(&["pin", "--text", "memo"]);
+    let input = a.dir.path().join("in.png");
+    png(&input);
+    a.run(&["pin", input.to_str().unwrap()]);
+    a.run(&["pin", "workspace", "save", "desk"]);
+    assert_eq!(a.json(&["shelf", "add", "1"])[0]["preview_text"], "memo");
+    a.run(&["pressure"]);
+    assert_eq!(
+        a.json(&["pin", "workspace", "list"])["Workspaces"][0],
+        "desk"
+    );
+    assert_eq!(
+        a.json(&["pin", "workspace", "restore", "desk"])["Ack"],
+        "Restored 2 pins"
+    );
+    assert_eq!(a.json(&["shelf"])[0]["event_id"], 1);
+    assert_eq!(a.json(&["shelf", "clear"]), serde_json::json!([]));
+    a.run(&["pressure"]);
+    assert!(a.run(&["status"]).contains("leases=0"));
+}
+
+#[cfg(feature = "media")]
+#[test]
+fn file_workers_trim_before_encoding_and_exit() {
+    let a = Agent::start();
+    let mut files = Vec::new();
+    for i in 0..3 {
+        let path = a.dir.path().join(format!("frame{i}.png"));
+        let file = std::fs::File::create(&path).unwrap();
+        let mut encoder = png::Encoder::new(file, 16, 16);
+        encoder.set_color(png::ColorType::Rgba);
+        let mut writer = encoder.write_header().unwrap();
+        writer
+            .write_image_data(&[i * 70, 128, 32, 255].repeat(16 * 16))
+            .unwrap();
+        writer.finish().unwrap();
+        files.push(path.to_str().unwrap().to_owned());
+    }
+    for format in ["gif", "apng", "webp"] {
+        for direct in [false, true] {
+            let output = a.dir.path().join(format!("out{direct}.{format}"));
+            let mut args = vec![
+                "media",
+                format,
+                output.to_str().unwrap(),
+                "50",
+                &files[0],
+                &files[1],
+                &files[2],
+                "--trim",
+                "50",
+                "130",
+            ];
+            if direct {
+                args.insert(0, "worker");
+            }
+            a.run(&args);
+            let bytes = std::fs::read(&output).unwrap();
+            match format {
+                "gif" => {
+                    assert!(bytes.starts_with(b"GIF89a"));
+                    let times: Vec<_> = bytes
+                        .windows(8)
+                        .filter(|w| w.starts_with(&[0x21, 0xf9, 4]))
+                        .map(|w| u16::from_le_bytes([w[4], w[5]]))
+                        .collect();
+                    assert_eq!(times.len(), 2);
+                    assert_eq!(times.iter().sum::<u16>(), 8);
+                }
+                "apng" => {
+                    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes))
+                        .read_info()
+                        .unwrap();
+                    assert_eq!(decoder.info().animation_control.unwrap().num_frames, 2);
+                    for (red, ms) in [(70, 50), (140, 30)] {
+                        let mut rgba = [0; 16 * 16 * 4];
+                        decoder.next_frame(&mut rgba).unwrap();
+                        let control = decoder.info().frame_control.unwrap();
+                        assert_eq!(
+                            u32::from(control.delay_num) * 1000,
+                            ms * u32::from(control.delay_den)
+                        );
+                        assert_eq!(rgba[0], red);
+                    }
+                }
+                "webp" => {
+                    assert_eq!(&bytes[8..12], b"WEBP");
+                    let times: Vec<_> = bytes
+                        .windows(24)
+                        .filter(|w| w.starts_with(b"ANMF"))
+                        .map(|w| w[20])
+                        .collect();
+                    assert_eq!(times, [50, 30]);
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+    assert!(
+        Command::new("pgrep")
+            .args(["-P", &a.child.id().to_string()])
+            .output()
+            .unwrap()
+            .stdout
+            .is_empty()
+    );
+}
+
+#[cfg(feature = "media")]
+#[test]
+fn mp4_worker_respects_build_and_hardware_capability() {
+    use crisp_media::HardwareVideoEncoder::{H264, Hevc};
+
+    let a = Agent::start();
+    let path = a.dir.path().join("frame.png");
+    png(&path);
+    let frame = path.to_str().unwrap();
+    let size = crisp_core::SizeU32 {
+        width: 320,
+        height: 240,
+    };
+    for (codec, name, tag) in [(H264, "h264", b"avc1"), (Hevc, "hevc", b"hvc1")] {
+        let output = a.dir.path().join(format!("{name}.mp4"));
+        let result = a
+            .command(&[
+                "media",
+                name,
+                output.to_str().unwrap(),
+                "40",
+                frame,
+                frame,
+                frame,
+                "--trim",
+                "40",
+                "120",
+            ])
+            .output()
+            .unwrap();
+        let available = codec.availability(size) == crisp_core::Availability::Available;
+        eprintln!("{name} hardware available = {available}");
+        if !available {
+            assert!(!result.status.success() && !output.exists());
+            assert!(String::from_utf8_lossy(&result.stderr).contains("Unsupported"));
+            continue;
+        }
+        assert!(result.status.success(), "{result:?}");
+        let bytes = std::fs::read(output).unwrap();
+        assert_eq!(&bytes[4..8], b"ftyp");
+        assert!(bytes.windows(4).any(|w| w == tag));
+        let table = bytes.windows(4).position(|w| w == b"stsz").unwrap();
+        assert_eq!(&bytes[table + 12..table + 16], &2u32.to_be_bytes());
+    }
+}
+
+#[test]
+fn idle_live_status_and_invalid_jobs_do_not_capture() {
+    let a = Agent::start();
+    for cmd in ["record", "scroll"] {
+        assert_eq!(a.json(&[cmd, "status"])["active"], false);
+        assert!(!a.command(&[cmd, "stop"]).output().unwrap().status.success());
+    }
+    assert!(
+        !a.command(&["scroll", "start", "0", "0", "0", "1"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
+#[cfg(not(feature = "sync"))]
+#[test]
+fn sync_is_opt_in() {
+    let a = Agent::start();
+    let out = a.command(&["sync", "status"]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Unsupported"));
+    assert!(!a.dir.path().join("data/sync").exists());
+}
+
+#[cfg(feature = "sync")]
+#[test]
+fn paired_loopback_sync_requires_two_confirmations_and_suppresses_echoes() {
+    use std::process::Stdio;
+    let mut a = Agent::start();
+    let mut b = Agent::start();
+    let status = a.json(&["sync", "status"]);
+    assert_eq!(status["Status"]["enabled"], false);
+    assert_eq!(status["Status"]["listen_addr"], Value::Null);
+    assert_eq!(a.json(&["sync", "peers"])["Peers"], serde_json::json!([]));
+    assert!(
+        !a.command(&["sync", "pair", "127.0.0.1:1"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let enabled = a.json(&["sync", "enable"]);
+    let addr = enabled["Status"]["listen_addr"].as_str().unwrap();
+    assert!(addr.starts_with("127.0.0.1:"));
+    let b_status = b.json(&["sync", "enable"]);
+    assert!(
+        !b.command(&["sync", "pair", "0.0.0.0:80"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let accept = a
+        .command(&["sync", "accept"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let prompt = b.json(&["sync", "pair", addr]);
+    let accepted = accept.wait_with_output().unwrap();
+    assert!(accepted.status.success());
+    let other: Value = serde_json::from_slice(&accepted.stdout).unwrap();
+    let sas = prompt["SasPrompt"]["sas"].as_str().unwrap();
+    assert_eq!(sas.len(), 6);
+    assert_eq!(other["SasPrompt"]["sas"], sas);
+    let peer = &other["SasPrompt"]["peer_id_hex"];
+    assert_eq!(*peer, b_status["Status"]["device_id_hex"]);
+    let confirm = a
+        .command(&["sync", "confirm", "listen", "yes"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    b.run(&["sync", "confirm", addr, "yes"]);
+    assert!(confirm.wait_with_output().unwrap().status.success());
+    assert_eq!(a.json(&["sync", "peers"])["Peers"][0]["paired"], true);
+    assert_eq!(b.json(&["sync", "status"])["Status"]["paired_count"], 1);
+    a.copy("private", true);
+    thread::sleep(Duration::from_millis(270));
+    assert_eq!(b.json(&["clip", "status"])["total_events"], 0);
+    a.copy("paired", false);
+    until(|| b.json(&["clip", "status"])["total_events"] == 1);
+    assert_eq!(b.json(&["clip", "list"])["hits"][0]["origin"], "Remote");
+    assert_eq!(
+        b.board.read().unwrap().plain_text(&[]).unwrap().unwrap(),
+        "paired"
+    );
+    b.copy("paired", false);
+    until(|| b.json(&["clip", "status"])["total_events"] == 2);
+    thread::sleep(Duration::from_millis(220));
+    assert_eq!(a.json(&["clip", "status"])["total_events"], 1);
+    let file = a.dir.path().join("image.png");
+    png(&file);
+    let path = file.to_str().unwrap();
+    a.run(&["capture", "--file", path, "--action", "save"]);
+    thread::sleep(Duration::from_millis(250));
+    assert_eq!(b.json(&["clip", "status"])["total_events"], 2);
+    a.run(&["capture", "--file", path, "--action", "path"]);
+    until(|| b.json(&["clip", "status"])["total_events"] == 3);
+    let image = b.board.read().unwrap();
+    assert!(image.plain_text(&[]).unwrap().is_none());
+    assert!(image.native.iter().any(|n| n.format == "public.png"));
+    assert_eq!(b.json(&["clip", "list"])["hits"][0]["origin"], "Remote");
+    a.run(&["sync", "unpair", peer.as_str().unwrap()]);
+    assert_eq!(a.json(&["sync", "status"])["Status"]["paired_count"], 0);
+    a.run(&["sync", "disable"]);
+    b.run(&["sync", "disable"]);
+    assert_eq!(a.json(&["sync", "status"])["Status"]["enabled"], false);
+}

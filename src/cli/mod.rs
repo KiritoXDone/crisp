@@ -2,6 +2,7 @@
 //! clipboard history or capture access from CLI/MCP.
 pub mod clip;
 pub mod mcp;
+pub mod media;
 use crisp_core::SessionId;
 use crisp_ipc::{self as ipc, Frame, Message};
 use std::{
@@ -35,6 +36,12 @@ pub fn call(message: Message) -> io::Result<Message> {
         _ => Duration::ZERO,
     };
     ipc::set_timeout(&stream, Some(Duration::from_secs(60) + delay))?;
+    if matches!(
+        message,
+        Message::ExportMedia { .. } | Message::RecordStop { .. } | Message::ScrollCaptureStop
+    ) {
+        ipc::set_timeout(&stream, None)?;
+    }
     let request = Frame {
         request_id: 1,
         session_id: SessionId(0),
@@ -48,8 +55,80 @@ pub fn call(message: Message) -> io::Result<Message> {
     Ok(response.message)
 }
 
+pub fn absolute(path: &str) -> io::Result<String> {
+    Ok(std::path::absolute(path)?.to_string_lossy().into_owned())
+}
+
+pub fn lines(text: &str) -> io::Result<Vec<ipc::OcrHighlightDto>> {
+    let count = text.lines().count();
+    if !(1..=ipc::MAX_SPANS).contains(&count) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(text
+        .lines()
+        .enumerate()
+        .map(|(i, line)| ipc::OcrHighlightDto {
+            text: line.into(),
+            x: 0.,
+            y: i as f64 / count as f64,
+            w: 1.,
+            h: 0.8 / count as f64,
+            confidence: 1.,
+        })
+        .collect())
+}
+
 pub fn run(message: Message) -> io::Result<()> {
+    let live = matches!(
+        message,
+        Message::ScrollCaptureStart { .. } | Message::RecordStart { .. }
+    );
+    let auto = matches!(
+        message,
+        Message::ScrollCaptureStart {
+            auto_scroll: true,
+            ..
+        }
+    );
     match call(message)? {
+        Message::TranslateResponse { blocks, markdown } => println!(
+            "{}",
+            serde_json::json!({"blocks":blocks,"markdown":markdown})
+        ),
+        Message::MathResponse { expressions } => {
+            println!("{}", serde_json::json!({"expressions":expressions}))
+        }
+        Message::MathSvgResponse(items) => {
+            let (expressions, svg): (Vec<_>, Vec<_>) = items.into_iter().unzip();
+            println!(
+                "{}",
+                serde_json::json!({"expressions":expressions,"svg":svg})
+            );
+        }
+        Message::ScrollCaptureStatus {
+            frames,
+            height,
+            active,
+            output_path,
+        } => println!(
+            "{}",
+            serde_json::json!({"frames":frames,"height":height,"active":active,"output_path":output_path})
+        ),
+        Message::RecordStatus {
+            frames,
+            duration_ms,
+            active,
+            output_path,
+        } => println!(
+            "{}",
+            serde_json::json!({"frames":frames,"duration_ms":duration_ms,"active":active,"output_path":output_path})
+        ),
+        Message::OwnedImagePath(path) => println!("{}", serde_json::json!({"path":path})),
+        Message::ShelfState(s) => println!("{}", serde_json::to_string(&s)?),
+        Message::PinWorkspaceResponse(s) => println!("{}", serde_json::to_string(&s)?),
+        Message::SyncControlResponse(s) => println!("{}", serde_json::to_string(&s)?),
+        Message::SettingsResponse(s) => println!("{}", serde_json::to_string(&s)?),
+        Message::HistoryOrgResponse(s) => println!("{}", serde_json::to_string(&s)?),
         Message::VisionResponse(s) => println!("{}", serde_json::to_string(&s)?),
         Message::ClipboardStatusResponse(s) => println!("{}", serde_json::to_string(&s)?),
         Message::HistorySearchResults(s) => println!("{}", serde_json::to_string(&s)?),
@@ -69,6 +148,23 @@ pub fn run(message: Message) -> io::Result<()> {
             s.last_handoff_ns,
             s.last_release_ns,
         ),
+        Message::Error(ipc::ErrorCode::PermissionDenied) if live => {
+            let hint = if auto {
+                "Check Screen Recording and input permissions, or retry without --auto to scroll manually."
+            } else {
+                "Check Screen Recording permission for Crisp."
+            };
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("NeedsPermission (PermissionDenied). {hint}"),
+            ));
+        }
+        Message::Error(ipc::ErrorCode::Unsupported) if auto => {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Unsupported capture or wheel input. Retry without --auto to scroll manually.",
+            ));
+        }
         Message::Error(code) => {
             return Err(io::Error::other(format!("{code:?}")));
         }

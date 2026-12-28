@@ -72,13 +72,39 @@ impl Agent {
         languages: Vec<String>,
         complete: Completion,
     ) {
+        let id = snapshot.desc().generation.0;
+        self.vision_job(
+            id,
+            Message::VisionRequest {
+                job_id: id,
+                kind,
+                languages,
+            },
+            Some(snapshot),
+            complete,
+        );
+    }
+
+    pub fn vision_text(&mut self, request: Message, complete: Completion) {
+        match self.next() {
+            Ok(id) => self.vision_job(id.0, request, None, complete),
+            Err(e) => complete(self, failure(e)),
+        }
+    }
+
+    fn vision_job(
+        &mut self,
+        id: u64,
+        request: Message,
+        snapshot: Option<Snapshot>,
+        complete: Completion,
+    ) {
         if !cfg!(feature = "vision") {
             return complete(self, Message::Error(ErrorCode::Unsupported));
         }
         if self.vision.job.is_some() {
             return complete(self, Message::Error(ErrorCode::Busy));
         }
-        let id = snapshot.desc().generation.0;
         let result = (|| -> io::Result<()> {
             if let Some(peer) = &mut self.vision.peer
                 && peer.child.try_wait()?.is_some()
@@ -90,15 +116,11 @@ impl Agent {
             }
             let peer = self.vision.peer.as_mut().unwrap();
             peer.negotiate(self.config, self.events.clone())?;
-            peer.send(
-                id,
-                Message::VisionRequest {
-                    job_id: id,
-                    kind,
-                    languages,
-                },
-            )?;
-            peer.snapshot(snapshot)
+            peer.send(id, request)?;
+            if let Some(snapshot) = snapshot {
+                peer.snapshot(snapshot)?;
+            }
+            Ok(())
         })();
         if let Err(e) = result {
             self.stop_vision(Some(Message::Shutdown));
@@ -120,6 +142,15 @@ impl Agent {
             return Err(invalid());
         }
         match frame.message {
+            Message::TranslateResponse { .. }
+            | Message::MathResponse { .. }
+            | Message::MathSvgResponse(_)
+            | Message::Error(_)
+                if peer.leases.count() == 0 =>
+            {
+                let job = self.vision.job.take().unwrap();
+                (job.complete)(self, frame.message);
+            }
             Message::SnapshotMapped(key) => {
                 peer.leases.mapped(key)?;
                 self.stats.mapped += 1;

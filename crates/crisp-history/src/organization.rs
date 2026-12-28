@@ -77,6 +77,15 @@ impl History {
         Ok(())
     }
 
+    /// Fetch just the live shortcuts and bounded previews, without scanning history.
+    pub fn snippets(&self, limit: usize) -> Result<Vec<(EventId, String, String)>> {
+        Ok(self.db.prepare(
+            "SELECT event_id, shortcut, substr(search_text,1,160) FROM snippets JOIN events USING(event_id)
+             WHERE expiry_ms IS NULL OR expiry_ms > unixepoch('subsec') * 1000 ORDER BY shortcut LIMIT ?"
+        )?.query_map([limit], |r| Ok((EventId(r.get(0)?), r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn snippet(&self, shortcut: &str) -> Result<Option<EventId>> {
         Ok(self
             .db

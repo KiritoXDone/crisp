@@ -143,6 +143,28 @@ impl Clipboard {
         sequence > self.ignored.load(Ordering::Acquire)
     }
 
+    pub fn materialize_owned(&mut self, png: &[u8]) -> io::Result<()> {
+        if let Some(token) = self.smart.ownership()?
+            && self.smart.matches_png(png)
+        {
+            self.smart.owned_image_path(token)?;
+        }
+        Ok(())
+    }
+
+    pub fn path(&mut self) -> io::Result<String> {
+        let token = self.smart.ownership()?.ok_or(io::ErrorKind::NotFound)?;
+        self.smart
+            .owned_image_path(token)?
+            .ok_or(io::ErrorKind::NotFound.into())
+    }
+
+    pub fn set_rules(&mut self, rules: Vec<crisp_clipboard::PasteRule>) -> io::Result<()> {
+        self.smart.set_paste_rules(rules);
+        self.last_app = None;
+        self.refresh()
+    }
+
     pub fn status(&mut self) -> io::Result<(bool, ClipboardProjectionMode)> {
         Ok((
             self.smart.ownership()?.is_some(),
@@ -165,7 +187,7 @@ impl Clipboard {
         Ok(())
     }
 
-    fn foreground(&mut self) -> ForegroundAppIdentity {
+    pub(super) fn foreground(&mut self) -> ForegroundAppIdentity {
         let app = Native.frontmost().ok().flatten();
         self.last_app = app.as_ref().map(|a| a.bundle_id_or_exe.clone());
         identity(app)

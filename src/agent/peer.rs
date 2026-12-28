@@ -15,14 +15,24 @@ pub(super) struct Peer {
     pub session: SessionId,
     pub leases: Leases,
     ready: bool,
+    #[cfg(feature = "sync")]
+    sync: bool,
     pub exports: Option<tempfile::TempDir>,
 }
 
 impl Peer {
     pub fn spawn(args: [&str; 2]) -> io::Result<Self> {
+        Self::spawn_with(args, None)
+    }
+    pub fn spawn_with(args: [&str; 2], env: Option<(&str, &std::path::Path)>) -> io::Result<Self> {
         let session = ipc::new_session()?;
         let mut cmd = Command::new(env::current_exe()?);
-        cmd.args(args);
+        cmd.args(args)
+            .env_remove("CRISP_VAULT_PASSPHRASE")
+            .env_remove("CRISP_VAULT_PASSPHRASE_FILE");
+        if let Some((key, value)) = env {
+            cmd.env(key, value);
+        }
         let exports = if args == ["ui", "--interactive"] {
             let mut builder = tempfile::Builder::new();
             #[cfg(unix)]
@@ -47,6 +57,8 @@ impl Peer {
             session,
             leases: Leases::default(),
             ready: false,
+            #[cfg(feature = "sync")]
+            sync: args == ["worker", "sync"],
             exports,
         })
     }
@@ -87,11 +99,27 @@ impl Peer {
         self.send(0, Message::Negotiated(config.warm_idle.as_millis() as u32))?;
         let mut reader = ipc::reply_reader(&self.channel)?;
         let session = self.session;
+        #[cfg(feature = "sync")]
+        let sync = self.sync;
         // EOF wakes the coordinator even when no client is polling status.
         thread::Builder::new()
             .name("child-replies".into())
             .spawn(move || {
                 while let Ok(frame) = Frame::read(&mut reader) {
+                    #[cfg(feature = "sync")]
+                    if sync
+                        && frame.session_id == session
+                        && frame.request_id == 0
+                        && let Message::SyncManifest(ref manifest) = frame.message
+                    {
+                        let Ok(data) = crate::sync_data::Transfer::read(manifest, &reader) else {
+                            break;
+                        };
+                        if events.send(Event::Remote(session, Box::new(data))).is_err() {
+                            return;
+                        }
+                        continue;
+                    }
                     if events.send(Event::Reply(session, frame)).is_err() {
                         return;
                     }

@@ -42,6 +42,13 @@ where
     de.deserialize_seq(List::<T, MAX>(PhantomData))
 }
 
+fn validate_pin(pin: &PinOpenDto) -> io::Result<()> {
+    if let Some(desc) = &pin.snapshot_desc {
+        desc.validate()?;
+    }
+    validate_qrs(&pin.qr_payloads)
+}
+
 fn valid_rect(rect: RectI32) -> bool {
     !rect.size.is_empty() && rect.end().is_some()
 }
@@ -247,7 +254,53 @@ fn valid_sync_response(response: &SyncControlResponse) -> bool {
 impl Message {
     /// Apply identical constraints to locally constructed and decoded messages.
     pub(crate) fn validate(&self) -> io::Result<()> {
+        if let Self::PinLayout(layout) | Self::PinRestore { layout, .. } = self {
+            require(
+                valid_rect(layout.bounds)
+                    && layout.bounds.size.width <= 16384
+                    && layout.bounds.size.height <= 16384
+                    && (0.25..=4.).contains(&layout.zoom)
+                    && (0.25..=1.).contains(&layout.opacity),
+                "invalid pin layout",
+            )?;
+        }
         match self {
+            Self::SyncManifest(metadata) => {
+                require(metadata.len() <= 128 * 1024, "oversized sync manifest")?
+            }
+            Self::OwnedImagePath(value) => require(
+                path(value) && std::path::Path::new(value).is_absolute(),
+                "invalid owned path",
+            )?,
+            Self::ExportMedia {
+                frames,
+                output,
+                frame_ms,
+                trim_start_ms,
+                trim_end_ms,
+                ..
+            } => {
+                let duration = u64::from(*frame_ms) * frames.len() as u64;
+                let end = trim_end_ms.unwrap_or(duration);
+                require(
+                    (1..=4096).contains(&frames.len())
+                        && frames.iter().all(|p| path(p))
+                        && path(output)
+                        && trim_start_ms.unwrap_or(0) < end
+                        && end <= duration,
+                    "invalid media job",
+                )?;
+            }
+            Self::MathSvgRequest(spans) => validate_highlights(spans)?,
+            Self::MathSvgResponse(items) => require(
+                items.len() <= MAX_SPANS
+                    && items.iter().all(|(e, svg)| {
+                        normalized(e.x, e.y, e.w, e.h)
+                            && e.latex.len() <= MAX_PREVIEW_BYTES
+                            && svg.len() <= MAX_TEXT_BYTES
+                    }),
+                "invalid SVG result",
+            )?,
             Self::ExportApng {
                 frames,
                 frame_ms,
@@ -281,12 +334,8 @@ impl Message {
                     return Err(invalid("invalid overlay crop or snapshot"));
                 }
             }
-            Self::PinOpen(pin) => {
-                if let Some(desc) = &pin.snapshot_desc {
-                    desc.validate()?;
-                }
-                validate_qrs(&pin.qr_payloads)?;
-            }
+            Self::PinOpen(pin) => validate_pin(pin)?,
+            Self::PinRestore { pin, .. } => validate_pin(pin)?,
             Self::HistorySearch(search) => {
                 if !(1..=MAX_HITS).contains(&usize::from(search.limit))
                     || search.query.len() > MAX_QUERY_BYTES

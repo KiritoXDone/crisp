@@ -70,6 +70,15 @@ pub struct PinOpenDto {
     pub qr_payloads: Vec<QrDto>,
 }
 
+/// Logical window bounds, keyed by the pin's request ID.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PinLayoutDto {
+    pub bounds: RectI32,
+    pub zoom: f32,
+    pub opacity: f32,
+    pub click_through: bool,
+}
+
 /// Keyset for the same search, ordered like the history store's cursor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryCursorDto {

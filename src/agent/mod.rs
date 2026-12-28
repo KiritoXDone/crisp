@@ -3,10 +3,17 @@
 mod clipboard;
 mod history;
 mod interactive;
+mod live;
 mod mcp;
+mod organization;
 mod peer;
+mod rules;
+mod studio;
+#[cfg(feature = "sync")]
+mod sync;
 mod tray;
 mod vision;
+mod workspace;
 use clipboard::Clipboard;
 use std::{env, path::PathBuf};
 
@@ -49,6 +56,8 @@ impl Client {
 
 enum Event {
     Request(Client),
+    #[cfg(feature = "sync")]
+    Remote(SessionId, Box<crate::sync_data::Transfer>),
     Reply(SessionId, Frame),
     Disconnected(SessionId),
     #[cfg(target_os = "macos")]
@@ -115,11 +124,17 @@ struct Agent {
     ui: Option<Peer>,
     pending: Option<Pending>,
     vision: vision::Supervisor,
-    media: Option<(Peer, Client)>,
+    media: Option<live::Job>,
+    #[cfg(feature = "sync")]
+    sync: sync::Supervisor,
+    recording: Option<Message>,
+    scrolling: Option<Message>,
     generation: Generation,
     stats: Status,
     data: PathBuf,
     db: Option<crisp_history::History>,
+    vault: bool,
+    image_rules_loaded: bool,
     clipboard: Option<Clipboard>,
     paused: bool,
     grants: mcp::Grants,
@@ -209,12 +224,9 @@ impl Agent {
         if let Some((_, client)) = self.delayed.take() {
             client.reply(Message::Error(ErrorCode::Cancelled));
         }
-        if let Some((peer, client)) = self.media.take() {
-            // Encoders are synchronous. Terminate the one-shot process within
-            // the shared pressure deadline, after asking for a clean exit.
-            peer.reap(Some(reason.clone()), Duration::from_millis(100));
-            client.reply(Message::Error(ErrorCode::Cancelled));
-        }
+        #[cfg(feature = "sync")]
+        self.stop_sync();
+        self.stop_media(Some(reason.clone()));
         self.stop_desktop(Some(reason.clone()));
         self.stop_vision(Some(reason.clone()));
         self.stop_ui(Some(reason));
@@ -257,9 +269,37 @@ impl Agent {
                     Message::Error(ErrorCode::CaptureFailed)
                 }
             },
-            Message::ClipboardStatusRequest
+            Message::OwnedImagePathRequest => self
+                .clipboard()
+                .and_then(Clipboard::path)
+                .map(Message::OwnedImagePath)
+                .unwrap_or_else(failure),
+            Message::HistoryOrgRequest(_)
+            | Message::SettingsRequest(_)
+            | Message::ClipboardStatusRequest
             | Message::HistoryAction(_)
             | Message::HistorySearch(_) => self.history_request(message).unwrap_or_else(failure),
+            Message::PinWorkspaceRequest(request) => {
+                self.workspace(request).unwrap_or_else(failure)
+            }
+            Message::ShelfAdd(_) | Message::ShelfRemove(_) | Message::ShelfClear => {
+                self.shelf(message).unwrap_or_else(failure)
+            }
+            Message::ShelfOpen
+            | Message::FullScreenDrawOpen
+            | Message::FullScreenDrawClose
+            | Message::CollageOpen(_)
+            | Message::SettingsOpen => self.open_view(message).unwrap_or_else(failure),
+            Message::CollageExport { .. } | Message::SplitImageRequest { .. } => {
+                studio::export(message).unwrap_or_else(failure)
+            }
+            #[cfg(feature = "sync")]
+            Message::SyncControlRequest(_) => {
+                self.sync_cli(client);
+                return true;
+            }
+            #[cfg(not(feature = "sync"))]
+            Message::SyncControlRequest(_) => Message::Error(ErrorCode::Unsupported),
             Message::HistoryOpen => self.open_history().unwrap_or_else(failure),
             Message::CaptureWithMode(ipc::CaptureMode::DelayedMs(ms)) => {
                 if self.delayed.is_some() {
@@ -281,32 +321,49 @@ impl Agent {
                 Err(e) => failure(e),
             },
             Message::PinOpen(dto) if dto.snapshot_desc.is_none() && dto.text_snippet.is_some() => {
-                self.open_pin(dto.text_snippet.clone(), None)
+                self.pin_input(dto.text_snippet.clone(), None)
                     .unwrap_or_else(failure)
             }
-            Message::PinFile(path) => crate::image::Image::open(path.as_ref())
-                .and_then(|image| self.open_pin(None, Some(&image)))
-                .unwrap_or_else(failure),
+            Message::PinFile(path) => self.pin_input(None, Some(path)).unwrap_or_else(failure),
             Message::PinClose(id) => self.close_pin(*id).unwrap_or_else(failure),
-            Message::ExportApng { .. } if !cfg!(feature = "media") => {
-                Message::Error(ErrorCode::Unsupported)
+            Message::ExportApng { .. }
+            | Message::ExportMedia { .. }
+            | Message::RecordStart { .. }
+            | Message::ScrollCaptureStart { .. } => {
+                self.start_media(client);
+                return true;
             }
-            Message::ExportApng { .. } if self.media.is_some() => Message::Error(ErrorCode::Busy),
-            Message::ExportApng { .. } => match Peer::spawn(["worker", "media"]) {
-                Ok(mut peer) => {
-                    if let Err(e) = peer
-                        .negotiate(self.config, self.events.clone())
-                        .and_then(|_| peer.send(client.request.request_id, message.clone()))
-                    {
-                        peer.reap(Some(Message::Shutdown), self.config.pressure_eviction);
-                        failure(e)
-                    } else {
-                        self.media = Some((peer, client));
-                        return true;
-                    }
-                }
-                Err(e) => failure(e),
-            },
+            Message::RecordStop { .. } | Message::ScrollCaptureStop => {
+                self.finish_media(Some(client), None);
+                return true;
+            }
+            Message::ScrollCaptureStatus { .. } => {
+                self.scrolling
+                    .clone()
+                    .unwrap_or(Message::ScrollCaptureStatus {
+                        frames: 0,
+                        height: 0,
+                        active: false,
+                        output_path: None,
+                    })
+            }
+            Message::RecordStatus { .. } => {
+                self.recording.clone().unwrap_or(Message::RecordStatus {
+                    frames: 0,
+                    duration_ms: 0,
+                    active: false,
+                    output_path: None,
+                })
+            }
+            Message::TranslateRequest { .. }
+            | Message::MathRequest { .. }
+            | Message::MathSvgRequest(_) => {
+                self.vision_text(
+                    message.clone(),
+                    Box::new(move |_, reply| client.reply(reply)),
+                );
+                return true;
+            }
             Message::OcrFile(path) => {
                 let path = path.clone();
                 self.ocr_file(path.as_ref(), Box::new(move |_, reply| client.reply(reply)));
@@ -400,7 +457,7 @@ impl Agent {
             } else {
                 receiver.recv().map_err(io::Error::other)?
             };
-            let media = self.media.as_ref().map(|(peer, _)| peer.session);
+            let media = self.media.as_ref().map(|job| job.peer.session);
             let current = self.ui.as_ref().map(|ui| ui.session);
             match event {
                 Event::Request(client) => {
@@ -412,7 +469,7 @@ impl Agent {
                 Event::Copied(seq, source, snapshot) => {
                     if self.clipboard.as_mut().is_some_and(|b| b.external(seq))
                         && let Err(e) =
-                            self.record(crisp_history::Origin::Clipboard, &source, &snapshot, &[])
+                            self.record_copy(crisp_history::Origin::Clipboard, &source, &snapshot)
                     {
                         eprintln!("history: {e}");
                     }
@@ -441,25 +498,22 @@ impl Agent {
                         self.stop_desktop(Some(Message::Shutdown));
                     }
                 }
-                Event::Disconnected(session) if Some(session) == media => {
-                    let (peer, client) = self.media.take().unwrap();
-                    peer.reap(None, self.config.pressure_eviction);
-                    client.reply(Message::Error(ErrorCode::CaptureFailed));
+                #[cfg(feature = "sync")]
+                Event::Remote(session, data) => {
+                    if let Err(e) = self.sync_remote(session, *data) {
+                        eprintln!("remote clipboard: {e}");
+                    }
                 }
-                Event::Reply(session, frame) if Some(session) == media => {
-                    let (peer, client) = self.media.take().unwrap();
-                    let clean = peer.reap(None, self.config.pressure_eviction);
-                    let reply = if clean
-                        && frame.session_id == session
-                        && frame.request_id == client.request.request_id
-                        && matches!(frame.message, Message::Pong | Message::Error(_))
-                    {
-                        frame.message
-                    } else {
-                        Message::Error(ErrorCode::CaptureFailed)
-                    };
-                    client.reply(reply);
+                #[cfg(feature = "sync")]
+                Event::Disconnected(session) if self.sync.session() == Some(session) => {
+                    self.stop_sync()
                 }
+                #[cfg(feature = "sync")]
+                Event::Reply(session, frame) if self.sync.session() == Some(session) => {
+                    self.sync_reply(frame)
+                }
+                Event::Disconnected(session) if Some(session) == media => self.stop_media(None),
+                Event::Reply(session, frame) if Some(session) == media => self.media_reply(frame),
                 Event::Pressure => self.stop_all(Message::MemoryPressure),
                 Event::Disconnected(session) if self.vision.session() == Some(session) => {
                     self.stop_vision(None)
@@ -504,6 +558,7 @@ fn data_dir() -> io::Result<PathBuf> {
 }
 
 pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
+    let mut vault = false;
     let mut with_tray = false;
     let mut idle = None;
     let mut directory = None;
@@ -512,6 +567,10 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
             || env::var("CRISP_PASTEBOARD_NAME").is_ok_and(|v| !v.is_empty()));
     while !args.is_empty() {
         match args {
+            ["--vault", rest @ ..] => {
+                vault = true;
+                args = rest
+            }
             ["--tray", rest @ ..] => {
                 with_tray = true;
                 args = rest
@@ -532,6 +591,26 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
         }
     }
     let data = directory.map_or_else(data_dir, Ok)?;
+    let db = if vault {
+        let password = match (
+            env::var("CRISP_VAULT_PASSPHRASE"),
+            env::var_os("CRISP_VAULT_PASSPHRASE_FILE"),
+        ) {
+            (Ok(s), None) => s,
+            (Err(env::VarError::NotPresent), Some(file)) => std::fs::read_to_string(file)?,
+            _ => return Err(io::Error::other("set exactly one vault passphrase source")),
+        };
+        let password = password.trim_end_matches(['\r', '\n']);
+        if password.is_empty() {
+            return Err(io::Error::other("empty vault passphrase"));
+        }
+        Some(
+            crisp_history::History::open_vault(data.join("vault"), password)
+                .map_err(io::Error::other)?,
+        )
+    } else {
+        None
+    };
     let config = crate::config(idle)?;
     let (events, receiver) = mpsc::sync_channel(32);
     let menu = events.clone();
@@ -562,7 +641,9 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
             config,
             events,
             data,
-            db: None,
+            db,
+            vault,
+            image_rules_loaded: false,
             paused: false,
             grants: Default::default(),
             desktop: Default::default(),
@@ -573,6 +654,10 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
             pending: None,
             vision: Default::default(),
             media: None,
+            #[cfg(feature = "sync")]
+            sync: Default::default(),
+            recording: None,
+            scrolling: None,
             generation: Generation(0),
             stats: Status {
                 agent_pid: process::id(),

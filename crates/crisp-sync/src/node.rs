@@ -43,6 +43,12 @@ impl SyncNode {
         })
     }
 
+    /// Poll the listener between control commands. Accepted sockets still
+    /// use the transfer policy's blocking I/O deadlines.
+    pub fn set_nonblocking(&self, enabled: bool) -> io::Result<()> {
+        self.listener.set_nonblocking(enabled)
+    }
+
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         self.listener.local_addr()
     }
@@ -183,6 +189,7 @@ impl SyncNode {
     fn accept(&self) -> Result<(TcpStream, SocketAddr)> {
         let (stream, address) = self.listener.accept()?;
         validate_bind_addr(address)?;
+        stream.set_nonblocking(false)?;
         self.configure(&stream)?;
         Ok((stream, address))
     }

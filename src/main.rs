@@ -3,6 +3,8 @@
 mod agent;
 mod cli;
 mod image;
+#[cfg(feature = "sync")]
+mod sync_data;
 mod workers;
 
 use crisp_core::LifecycleConfig;
@@ -10,21 +12,37 @@ use crisp_ipc::{CaptureCommitAction as Action, CaptureMode as Mode, ControlListe
 use std::{env, io, process::ExitCode, time::Duration};
 
 const USAGE: &str = "Usage: crisp [COMMAND]
-  agent [--tray] [--warm-idle-ms N] [--data-dir PATH] [--no-clipboard]
+  agent [--vault] [--tray] [--warm-idle-ms N] [--data-dir PATH] [--no-clipboard]
   ui [--managed|--interactive]
   capture                         Synthetic 5K transport probe
   capture --live [--mode region|monitor|all|delay-ms N]
   capture --file INPUT.png --action copy|path|pin|ocr|save
   history
   clip status|pause|resume|prune
-  clip list [--limit N]
-  clip search QUERY [--substring] [--favorites] [--limit N]
+  clip list | clip search QUERY [--substring] [--favorites] [--limit N]
+    Both accept --folder ID and --tag TAG
   clip paste ID [--plain]
-  clip path|fav|pin|delete ID
+  clip path|fav|pin|delete ID | clip path --json
+  clip folders [create NAME [PARENT]|delete ID|move ID FOLDER|-]
+  clip tags add|remove ID TAG | clip snippets [set ID KEY|remove ID]
+  clip queue [enqueue ID|pop|clear|status] | clip semantic QUERY [--limit N]
+  clip transform ID KIND | clip timeline|formats ID
+  clip rules [set ID TRIGGER PATTERN ACTION [off]|remove ID]
+  sync status|peers|enable|disable|pair ADDR|accept|confirm ADDR yes|no|unpair ID
+  settings | shelf [add ID|remove ID|clear] | draw [close]
+  collage [h|v|horizontal|vertical|grid|bento OUTPUT.png INPUT.png ...]
+  split INPUT.png SLICES vertical|horizontal OUTPUT_DIR
+  pin workspace list|save NAME|restore NAME
   pin INPUT.png | pin --text TEXT | pin --close ID
+  translate en|zh TEXT [--side-by-side] | math TEXT [--svg]
   ocr INPUT.png
-  media apng OUTPUT.png FRAME_MS INPUT.png ...
-  worker vision [--idle-ms N] | worker media | worker sync
+  media gif|apng|webp|h264|hevc OUTPUT FRAME_MS INPUT.png ... [--trim START_MS END_MS]
+  record start FORMAT OUTPUT FPS X Y W H | record status|stop [--trim START_MS END_MS]
+  scroll start X Y W H [--auto] | scroll status|stop
+  worker vision [--idle-ms N] | worker media [FORMAT OUTPUT FRAME_MS INPUT.png ...]
+  worker sync
+  Vault uses CRISP_VAULT_PASSPHRASE or CRISP_VAULT_PASSPHRASE_FILE
+  Sync requires --features sync and MP4 requires --features hardware-mp4
   mcp [grant|revoke capture|history|ocr]
   ping | status | pressure | shutdown";
 
@@ -66,15 +84,19 @@ fn dispatch(args: &[&str]) -> io::Result<()> {
             result => result,
         },
         ["worker", name, options @ ..] => workers::run(name, options),
-        ["media", "apng", output, ms, frames @ ..] => {
-            let absolute =
-                |p: &&str| std::path::absolute(p).map(|path| path.to_string_lossy().into_owned());
-            cli::run(Message::ExportApng {
-                output: absolute(output)?,
-                frame_ms: ms.parse().map_err(io::Error::other)?,
-                frames: frames.iter().map(absolute).collect::<io::Result<_>>()?,
+        ["media", args @ ..] => cli::run(cli::media::export(args)?),
+        ["record" | "scroll", ..] => cli::run(cli::media::live(args)?),
+        ["translate", target, text] | ["translate", target, text, "--side-by-side"] => {
+            cli::run(Message::TranslateRequest {
+                spans: cli::lines(text)?,
+                target_lang: (*target).into(),
+                side_by_side: args.len() == 4,
             })
         }
+        ["math", text] => cli::run(Message::MathRequest {
+            spans: cli::lines(text)?,
+        }),
+        ["math", text, "--svg"] => cli::run(Message::MathSvgRequest(cli::lines(text)?)),
         ["ocr", path] => cli::run(Message::OcrFile(
             std::path::absolute(path)?.to_string_lossy().into_owned(),
         )),
@@ -104,6 +126,68 @@ fn dispatch(args: &[&str]) -> io::Result<()> {
                 _ => return Err(io::Error::other(USAGE)),
             },
         }),
+        ["sync", args @ ..] => {
+            use crisp_ipc::SyncControlRequest::*;
+            cli::run(Message::SyncControlRequest(match args {
+                ["status"] => Status,
+                ["peers"] => ListPeers,
+                ["enable"] => SetEnabled(true),
+                ["disable"] => SetEnabled(false),
+                ["pair", address] => Pair {
+                    address: (*address).into(),
+                },
+                ["accept"] => Pair {
+                    address: "listen".into(),
+                },
+                ["confirm", address, answer @ ("yes" | "no")] => ConfirmSas {
+                    address: (*address).into(),
+                    accepted: *answer == "yes",
+                },
+                ["unpair", id] => Unpair((*id).into()),
+                _ => return Err(io::Error::other(USAGE)),
+            }))
+        }
+        ["settings"] => cli::run(Message::SettingsOpen),
+        ["shelf"] => cli::run(Message::ShelfOpen),
+        ["shelf", "add", n] => cli::run(Message::ShelfAdd(crisp_core::EventId(
+            n.parse().map_err(io::Error::other)?,
+        ))),
+        ["shelf", "remove", n] => cli::run(Message::ShelfRemove(crisp_core::EventId(
+            n.parse().map_err(io::Error::other)?,
+        ))),
+        ["shelf", "clear"] => cli::run(Message::ShelfClear),
+        ["draw"] => cli::run(Message::FullScreenDrawOpen),
+        ["draw", "close"] => cli::run(Message::FullScreenDrawClose),
+        ["collage"] => cli::run(Message::CollageOpen(vec![])),
+        ["collage", layout, output, paths @ ..] => cli::run(Message::CollageExport {
+            layout: (*layout).into(),
+            output: cli::absolute(output)?,
+            paths: paths
+                .iter()
+                .map(|p| cli::absolute(p))
+                .collect::<io::Result<_>>()?,
+        }),
+        [
+            "split",
+            input,
+            n,
+            direction @ ("vertical" | "horizontal"),
+            output,
+        ] => cli::run(Message::SplitImageRequest {
+            input: cli::absolute(input)?,
+            slices: n.parse().map_err(io::Error::other)?,
+            vertical: *direction == "vertical",
+            output_dir: cli::absolute(output)?,
+        }),
+        ["pin", "workspace", args @ ..] => {
+            use crisp_ipc::PinWorkspaceRequest::*;
+            cli::run(Message::PinWorkspaceRequest(match args {
+                ["list"] => List,
+                ["save", name] => Save((*name).into()),
+                ["restore", name] => Restore((*name).into()),
+                _ => return Err(io::Error::other(USAGE)),
+            }))
+        }
         ["history"] => cli::run(Message::HistoryOpen),
         ["pin", "--text", text] => cli::run(Message::PinOpen(crisp_ipc::PinOpenDto {
             pin_id: 0,
