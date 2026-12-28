@@ -88,6 +88,35 @@ fn quartz_displays() -> io::Result<Vec<Display>> {
     Ok(displays)
 }
 
+// Invert the same per-display origin rounding used by displays(). A point
+// in overlapping mixed-DPI bounds cannot safely identify a single target.
+pub(super) fn quartz_point(point: PointI32) -> io::Result<(f64, f64)> {
+    let mut result = None;
+    for d in quartz_displays()? {
+        let Some(scale) = Rational::new(d.width, d.points) else {
+            continue;
+        };
+        let (Some(x), Some(y)) = (scale.scale_floor(d.x), scale.scale_floor(d.y)) else {
+            continue;
+        };
+        let (dx, dy) = (point.x.abs_diff(x), point.y.abs_diff(y));
+        if point.x < x || point.y < y || dx >= d.width || dy >= d.height {
+            continue;
+        }
+        if result.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "ambiguous scroll target",
+            ));
+        }
+        result = Some((
+            f64::from(d.x) + f64::from(dx) * f64::from(d.points) / f64::from(d.width),
+            f64::from(d.y) + f64::from(dy) * f64::from(d.height_points) / f64::from(d.height),
+        ));
+    }
+    result.ok_or_else(|| io::ErrorKind::InvalidInput.into())
+}
+
 impl Platform for Native {
     fn capabilities(&self) -> PlatformCapabilities {
         PlatformCapabilities {

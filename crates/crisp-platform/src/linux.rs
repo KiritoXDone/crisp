@@ -150,8 +150,10 @@ fn x11() -> io::Result<Vec<DisplayInfo>> {
     Ok(displays)
 }
 
-fn is_wayland() -> bool {
-    std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("WAYLAND_SOCKET").is_some()
+pub(super) fn is_wayland() -> bool {
+    ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+        .iter()
+        .any(|key| std::env::var_os(key).is_some_and(|s| !s.is_empty()))
 }
 
 impl Platform for Native {

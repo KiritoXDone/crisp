@@ -26,8 +26,9 @@ fn advertised_services_match_the_native_backends() {
     }
     #[cfg(target_os = "linux")]
     {
-        let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some()
-            || std::env::var_os("WAYLAND_SOCKET").is_some();
+        let wayland = ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+            .iter()
+            .any(|key| std::env::var_os(key).is_some_and(|s| !s.is_empty()));
         if wayland {
             expected.global_hotkeys = NeedsCompositorIntegration;
             expected.smart_terminal_paste = NeedsCompositorIntegration;

@@ -92,7 +92,7 @@ impl Platform for Native {
 }
 
 // Both GetWindowRect and GDI virtualize coordinates for DPI-unaware callers.
-fn with_physical_pixels<T>(query: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+pub(super) fn with_physical_pixels<T>(query: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
     // SAFETY: Change only this thread's context and restore its previous value
     // after the synchronous query, including when the query returns an error.
     unsafe {
