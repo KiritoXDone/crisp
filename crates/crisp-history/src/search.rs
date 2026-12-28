@@ -71,7 +71,7 @@ fn cjk(c: char) -> bool {
 }
 
 /// Split identifiers from adjacent CJK even when there is no whitespace.
-fn runs(text: &str) -> impl Iterator<Item = (bool, &str)> {
+pub(crate) fn runs(text: &str) -> impl Iterator<Item = (bool, &str)> {
     let mut remaining = text;
     std::iter::from_fn(move || {
         let token = |c: char| c.is_alphanumeric() || c == '_';
@@ -137,7 +137,7 @@ impl Document {
             .execute(params![id, self.words, self.grams])?;
         db.prepare_cached("INSERT INTO substrings(rowid,body) VALUES (?,?)")?
             .execute(params![id, self.body])?;
-        Ok(())
+        crate::semantic::index(db, id, &self.body)
     }
 }
 

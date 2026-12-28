@@ -79,13 +79,15 @@ impl History {
                 document: Document::new(event),
             });
         }
-        let tx = self.db.transaction()?;
-        let mut ids = Vec::with_capacity(events.len());
-        for (event, files) in events.iter().zip(staged) {
-            ids.push(insert_event(&tx, event, files)?);
-        }
-        tx.commit()?;
-        Ok(ids)
+        self.write(|db| {
+            let tx = db.transaction()?;
+            let mut ids = Vec::with_capacity(events.len());
+            for (event, files) in events.iter().zip(staged) {
+                ids.push(insert_event(&tx, event, files)?);
+            }
+            tx.commit()?;
+            Ok(ids)
+        })
     }
 
     pub fn get(&self, id: EventId) -> Result<Option<HistoryEvent>> {
@@ -185,10 +187,7 @@ impl History {
     /// Deletes metadata atomically. Schedule [Self::gc_orphans] after a batch
     /// of deletions to recover disk space without scanning on every delete.
     pub fn delete(&mut self, id: EventId) -> Result<bool> {
-        Ok(self
-            .db
-            .execute("DELETE FROM events WHERE event_id=?1", [id.0])?
-            != 0)
+        Ok(self.execute("DELETE FROM events WHERE event_id=?1", [id.0])? != 0)
     }
 
     /// Explicit expiry overrides favorites, pins and snippets. These are
@@ -204,12 +203,12 @@ impl History {
             ),
         ] {
             let Some(cutoff) = cutoff else { continue };
-            let mut stmt = self.db.prepare(&format!(
+            let sql = format!(
                 "DELETE FROM events WHERE event_id IN
                  (SELECT event_id FROM events WHERE {predicate} LIMIT 128)"
-            ))?;
+            );
             loop {
-                let count = stmt.execute([cutoff])?;
+                let count = self.write(|db| Ok(db.prepare_cached(&sql)?.execute([cutoff])?))?;
                 total += count;
                 if count < 128 {
                     break;

@@ -135,3 +135,50 @@ pub struct Folder {
     pub parent_id: Option<i64>,
     pub name: String,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimelineNode {
+    pub event_id: EventId,
+    pub parent_id: Option<EventId>,
+    pub origin: Origin,
+    pub timestamp_ms: i64,
+    pub preview: String,
+    pub has_image: bool,
+    pub ocr_count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeFormatInfo {
+    pub format_name: String,
+    pub platform: String,
+    pub item_order: u32,
+    pub transfer_semantics: String,
+    pub byte_len: u64,
+    pub stored_as_blob: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SavedPin {
+    pub event_id: EventId,
+    pub title: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub zoom: f32,
+    pub opacity: f32,
+    pub click_through: bool,
+    pub text_snippet: Option<String>,
+}
+
+/// The agent interprets the trigger, match pattern and action. History never
+/// executes code or dispatches actions while reading settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionRule {
+    pub id: String,
+    pub trigger: String,
+    pub match_pattern: String,
+    pub action: String,
+    pub enabled: bool,
+    pub priority: i32,
+}

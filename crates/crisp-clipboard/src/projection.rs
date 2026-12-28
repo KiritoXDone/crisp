@@ -176,6 +176,7 @@ pub struct SmartPasteCoordinator<B> {
     style: PathStyle,
     generation: Generation,
     owned: Option<Owned>,
+    rules: Vec<crate::PasteRule>,
 }
 
 impl<B: ClipboardBackend> SmartPasteCoordinator<B> {
@@ -197,6 +198,7 @@ impl<B: ClipboardBackend> SmartPasteCoordinator<B> {
             style,
             generation: Generation(0),
             owned: None,
+            rules: Vec::new(),
         }
     }
 
@@ -227,9 +229,16 @@ impl<B: ClipboardBackend> SmartPasteCoordinator<B> {
             .and_then(|o| o.published_text.as_deref()))
     }
 
+    /// Apply local image projection rules on copies and foreground changes.
+    /// Re-evaluate the active app after replacing rules. Explicit gestures
+    /// remain independent of automatic projection.
+    pub fn set_paste_rules(&mut self, rules: Vec<crate::PasteRule>) {
+        self.rules = rules;
+    }
+
     fn automatic_mode(&self, app: &ForegroundAppIdentity) -> Mode {
         if self.availability == Availability::Available {
-            app.projection()
+            crate::rules::image_mode(app, &self.rules)
         } else {
             Mode::ImageOnly
         }
