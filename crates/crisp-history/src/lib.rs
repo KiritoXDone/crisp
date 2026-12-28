@@ -21,6 +21,7 @@ mod search;
 mod semantic;
 mod storage;
 mod timeline;
+pub mod vault;
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::Path;
@@ -31,11 +32,14 @@ pub use crisp_core::{EventId, PrivacyPolicy};
 pub use model::*;
 use rusqlite::Connection;
 pub use search::{Cursor, Search, SearchHit, SearchMode};
+pub use vault::{BlobBytes, EncryptedBlobStore, VaultKey};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("history persistence is forbidden by privacy policy")]
     Excluded,
+    #[error("vault authentication failed")]
+    Authentication,
     #[error("history directory already has a writer")]
     WriterBusy,
     #[error("unsupported history schema version {0}")]

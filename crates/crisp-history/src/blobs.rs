@@ -1,39 +1,63 @@
 use std::fs::{self, File};
-use std::io::{ErrorKind, Seek, Write};
+use std::io::{ErrorKind, Read, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use crate::{Error, Hash, Result};
+use crate::{BlobBytes, Error, Hash, Result, VaultKey, vault::BlobCipher};
 
-pub(crate) struct Store(PathBuf);
+pub(crate) struct Store {
+    directory: PathBuf,
+    cipher: Option<BlobCipher>,
+}
 
 impl Store {
     pub fn new(path: PathBuf) -> Result<Self> {
         private_dir(&path)?;
-        Ok(Self(path))
+        Ok(Self {
+            directory: path,
+            cipher: None,
+        })
+    }
+
+    pub fn encrypted(path: PathBuf, key: Arc<VaultKey>, domain: &'static str) -> Result<Self> {
+        let mut store = Self::new(path)?;
+        store.cipher = Some(BlobCipher { key, domain });
+        Ok(store)
     }
 
     pub fn publish(&self, bytes: &[u8]) -> Result<Hash> {
         let hash = blake3::hash(bytes);
-        let path = self.0.join(hash.to_hex().as_str());
+        let path = self.directory.join(hash.to_hex().as_str());
         if path.try_exists()? {
-            self.open(hash)?;
+            if self.cipher.is_some() {
+                self.read(hash)?;
+            } else {
+                self.open(hash)?;
+            }
             return Ok(hash);
         }
         // The history lock serializes deduplication, publication and GC.
         // Never expose an incomplete file, even if SQLite rolls back later.
         let mut tmp = tempfile::Builder::new()
             .prefix(".pending-")
-            .tempfile_in(&self.0)?;
-        tmp.write_all(bytes)?;
+            .tempfile_in(&self.directory)?;
+        if let Some(cipher) = &self.cipher {
+            cipher.write(tmp.as_file_mut(), hash, bytes)?;
+        } else {
+            tmp.write_all(bytes)?;
+        }
         tmp.as_file().sync_all()?;
         tmp.persist(path).map_err(|e| e.error)?;
         #[cfg(unix)]
-        File::open(&self.0)?.sync_all()?;
+        File::open(&self.directory)?.sync_all()?;
         Ok(hash)
     }
 
     pub fn open(&self, hash: Hash) -> Result<File> {
-        let mut file = File::open(self.0.join(hash.to_hex().as_str()))?;
+        if self.cipher.is_some() {
+            return Err(Error::Invalid("vault requires read_blob or read_thumbnail"));
+        }
+        let mut file = File::open(self.directory.join(hash.to_hex().as_str()))?;
         if blake3::Hasher::new().update_reader(&mut file)?.finalize() != hash {
             return Err(Error::CorruptBlob(hash));
         }
@@ -41,9 +65,25 @@ impl Store {
         Ok(file)
     }
 
+    pub fn read(&self, hash: Hash) -> Result<BlobBytes> {
+        if let Some(cipher) = &self.cipher {
+            let file = File::open(self.directory.join(hash.to_hex().as_str()))?;
+            return cipher.read(file, hash);
+        }
+        let mut file = self.open(hash)?;
+        let len = file
+            .metadata()?
+            .len()
+            .try_into()
+            .map_err(|_| Error::CorruptBlob(hash))?;
+        let mut result = BlobBytes::new(len)?;
+        file.read_exact(result.bytes_mut())?;
+        Ok(result)
+    }
+
     pub fn collect(&self, mut referenced: impl FnMut(Hash) -> Result<bool>) -> Result<usize> {
         let mut removed = 0;
-        for entry in fs::read_dir(&self.0)? {
+        for entry in fs::read_dir(&self.directory)? {
             let entry = entry?;
             if !entry.file_type()?.is_file() {
                 continue;
