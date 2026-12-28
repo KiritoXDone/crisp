@@ -211,3 +211,76 @@ fn card_grid_and_list_render_swatches_and_keep_selected_item() {
         assert_eq!(app.0.selected().unwrap().event_id, selected);
     }
 }
+
+fn editor() -> crisp_ui::editor::EditorOverlay {
+    use crisp_core::{ColorSpaceRef, Generation, PointI32, Rational};
+    use crisp_ui::{editor::EditorOverlay, overlay::Overlay};
+    let mut desc = crisp_ipc::probe::descriptor(Generation(8));
+    desc.width = 800;
+    desc.height = 600;
+    desc.stride = 3200;
+    desc.byte_len = 3200 * 600;
+    desc.physical_origin = PointI32::default();
+    desc.scale = Rational::ONE;
+    desc.color_space = ColorSpaceRef::Srgb;
+    let pixels = memmap2::MmapMut::map_anon(desc.validate().unwrap()).unwrap();
+    let source = Overlay::from_mapping(desc, pixels.make_read_only().unwrap()).unwrap();
+    EditorOverlay::from_overlay(source, vec![]).unwrap()
+}
+
+#[test]
+fn preferences_roundtrip_and_hit_testing_follows_the_visible_toolbar() {
+    use crisp_core::SessionId;
+    use crisp_ipc::{Frame, Message, UiThemeDto};
+    use crisp_platform::{Native, Platform};
+    use crisp_ui::{editor::Tool, settings::SettingsView};
+    use std::time::Duration;
+    let create = || SettingsView::new(Native.capabilities(), Duration::from_secs(25));
+    let mut settings = create();
+    let persist = |message| {
+        let frame = Frame {
+            request_id: 1,
+            session_id: SessionId(10),
+            message,
+        };
+        let mut bytes = Vec::new();
+        frame.write(&mut bytes).unwrap();
+        let Message::UpdateUiPreferences(prefs) = Frame::read(&bytes[..]).unwrap().message else {
+            panic!()
+        };
+        bytes.clear();
+        frame
+            .reply(Message::UiPreferencesState(prefs))
+            .write(&mut bytes)
+            .unwrap();
+        let mut restored = create();
+        restored.handle(Frame::read(&bytes[..]).unwrap().message);
+        restored
+    };
+    settings.preferences.history_card_layout = true;
+    settings = persist(settings.toggle_tool(Tool::Rect).unwrap());
+    let mut editor = editor();
+    editor.select_monitor();
+    for theme in [UiThemeDto::Dark, UiThemeDto::Light, UiThemeDto::System] {
+        settings = persist(settings.set_theme(theme));
+        assert_eq!(settings.preferences.theme, theme);
+        assert!(settings.preferences.history_card_layout);
+        editor.apply_preferences(&settings.preferences);
+        assert_eq!(editor.visible_tools()[1].0, Tool::Ellipse);
+        let mut ctx = Context::new(Theme::light());
+        ctx.set_themes(Theme::light(), Theme::dark());
+        let mut screen = Offscreen::new(800., 600., 1.).unwrap();
+        ctx.frame(&mut screen, &mut editor);
+        assert_eq!(ctx.theme().is_dark(), theme == UiThemeDto::Dark);
+        ctx.input.pointer = Some((320., 476.));
+        ctx.input.pressed = true;
+        ctx.input.released = true;
+        ctx.frame(&mut screen, &mut editor);
+        assert_eq!(editor.tool(), Tool::Ellipse);
+    }
+    settings = persist(settings.toggle_tool(Tool::Rect).unwrap());
+    editor.apply_preferences(&settings.preferences);
+    assert_eq!(editor.visible_tools()[1].0, Tool::Rect);
+    assert!(settings.toggle_tool(Tool::Select).is_none());
+    assert!(settings.preferences.hidden_tools.is_empty());
+}

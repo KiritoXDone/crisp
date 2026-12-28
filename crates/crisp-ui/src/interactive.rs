@@ -187,6 +187,8 @@ struct Host {
     pending_pins: Vec<(u64, PinOpenDto, Option<ipc::PinLayoutDto>)>,
     history: Option<Panel<HistoryView>>,
     views: views::Views,
+    preferences: ipc::UiPreferencesDto,
+    preferences_supported: bool,
     open_view: Option<(u64, Message)>,
     encoding: Option<Encoding>,
     imports: Vec<Receiver<io::Result<()>>>,
@@ -306,6 +308,10 @@ impl Host {
                     pin.view.notice = format!("Pin request failed ({code:?})");
                 }
             }
+            Message::UiPreferencesState(prefs) => {
+                self.preferences_supported = true;
+                self.apply_preferences(prefs);
+            }
             Message::SettingsOpen
             | Message::RecordStatus { .. }
             | Message::ScrollCaptureStatus { .. }
@@ -322,7 +328,8 @@ impl Host {
                 if let Some(history) = &self.history {
                     app.focus_window(history.window());
                 } else {
-                    let view = HistoryView::new(&self.channel, self.session)?;
+                    let mut view = HistoryView::new(&self.channel, self.session)?;
+                    view.set_card_layout(self.preferences.history_card_layout);
                     self.history = Some(self.open(app, request, view, HistoryView::options()));
                 }
             }
@@ -481,6 +488,7 @@ impl Host {
             lease.claimed = true;
             let mut scene =
                 EditorOverlay::from_overlay(lease.source.clone(), batch.windows.clone())?;
+            scene.apply_preferences(&self.preferences);
             if matches!(
                 batch.mode,
                 CaptureMode::FullMonitor | CaptureMode::AllMonitors
@@ -604,7 +612,8 @@ impl Host {
                         self.pins[i].view.notice = "Finish the current edit first".into();
                         continue;
                     }
-                    let editor = self.pins[i].view.editor()?;
+                    let mut editor = self.pins[i].view.editor()?;
+                    editor.apply_preferences(&self.preferences);
                     let mut options = editor.options();
                     options = options.centered();
                     let panel = self.open(app, request, editor, options);
@@ -795,7 +804,9 @@ impl App for Host {
         }
     }
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        ui.set_appearance(crate::settings::appearance(self.preferences.theme));
         let window = ui.window();
+        let mut outgoing = None;
         if let Some(p) = self.editors.iter_mut().find(|p| p.window() == window) {
             p.view.declare(ui, p.tag);
             if p.view.has_outcome() {
@@ -814,14 +825,31 @@ impl App for Host {
                 self.open_view = Some(open);
                 ui.waker().wake();
             }
+            if h.view.history_card_layout() != self.preferences.history_card_layout {
+                let mut prefs = self.preferences.clone();
+                prefs.history_card_layout = h.view.history_card_layout();
+                outgoing = Some((h.request, Message::UpdateUiPreferences(prefs)));
+            }
             if h.view.closed() {
                 ui.close_window();
             }
-        } else if let Some((id, message)) = self.view_ui(ui)
-            && let Err(e) = self.send(id, message)
-        {
-            self.error.replace(Some(e));
-            ui.quit();
+        } else {
+            outgoing = self.view_ui(ui);
+        }
+        if let Some((id, message)) = outgoing {
+            if let Message::UpdateUiPreferences(prefs) = &message {
+                self.apply_preferences(prefs.clone());
+                ui.waker().wake();
+                // A state push advertises support. Older agents disconnect on
+                // unknown private replies, so keep changes local until then.
+                if !self.preferences_supported {
+                    return;
+                }
+            }
+            if let Err(e) = self.send(id, message) {
+                self.error.replace(Some(e));
+                ui.quit();
+            }
         }
     }
 
@@ -868,6 +896,8 @@ pub(crate) fn run(
         pending_pins: vec![],
         history: None,
         views: views::Views::default(),
+        preferences: ipc::UiPreferencesDto::default(),
+        preferences_supported: false,
         open_view: None,
         encoding: None,
         imports: Vec::new(),

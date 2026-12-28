@@ -75,6 +75,22 @@ fn closed<T>(panel: &mut Option<Panel<T>>, app: &AppControl<'_>) -> Option<u64> 
 }
 
 impl Host {
+    pub(super) fn apply_preferences(&mut self, prefs: ipc::UiPreferencesDto) {
+        if let Some(history) = &mut self.history {
+            history.view.set_card_layout(prefs.history_card_layout);
+        }
+        if let Some(settings) = &mut self.views.settings {
+            settings.view.session_only = !self.preferences_supported;
+            settings
+                .view
+                .handle(Message::UiPreferencesState(prefs.clone()));
+        }
+        for editor in &mut self.editors {
+            editor.view.apply_preferences(&prefs);
+        }
+        self.preferences = prefs;
+    }
+
     pub(super) fn activity(&self) -> WindowActivity {
         WindowActivity {
             overlays: self.editors.len()
@@ -174,7 +190,9 @@ impl Host {
                 if let Some(p) = &self.views.settings {
                     app.focus_window(p.window());
                 } else {
-                    let view = SettingsView::new(Native.capabilities(), self.ttl);
+                    let mut view = SettingsView::new(Native.capabilities(), self.ttl);
+                    view.session_only = !self.preferences_supported;
+                    view.preferences = self.preferences.clone();
                     self.views.settings =
                         Some(self.open(app, request, view, SettingsView::options()));
                 }

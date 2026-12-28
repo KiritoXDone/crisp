@@ -9,6 +9,7 @@ mod export;
 pub use export::PreparedCommit;
 mod view;
 pub use color::{ColorFormat, hsl, oklch};
+pub use view::TOOLS;
 
 use crate::overlay::{Drag, Overlay};
 use cpui::{Color, Options, Rect};
@@ -22,7 +23,7 @@ use crisp_document::{
 };
 use crisp_ipc::{
     CaptureCommitAction, OverlayCommitDto, PiiBoxDto, ReadOnlySnapshot, SnapshotDesc,
-    WindowCandidateDto,
+    UiPreferencesDto, UiThemeDto, WindowCandidateDto,
 };
 use std::{
     io,
@@ -87,6 +88,9 @@ pub struct EditorOverlay {
     pointer: PointI32,
     gesture: Option<Gesture>,
     tool: Tool,
+    visible_tools: Vec<(Tool, &'static str)>,
+    theme: UiThemeDto,
+    dark: bool,
     text: TextEntry,
     style: Style,
     format: ColorFormat,
@@ -155,6 +159,9 @@ impl EditorOverlay {
             pointer: bounds.origin,
             gesture: None,
             tool: Tool::Select,
+            visible_tools: TOOLS.to_vec(),
+            theme: UiThemeDto::System,
+            dark: true,
             text: TextEntry::default(),
             style: Style::default(),
             format: ColorFormat::Hex,
@@ -270,6 +277,25 @@ impl EditorOverlay {
         } else {
             self.selection()
         }
+    }
+
+    pub fn apply_preferences(&mut self, prefs: &UiPreferencesDto) {
+        self.theme = prefs.theme;
+        self.visible_tools.clear();
+        self.visible_tools
+            .extend(TOOLS.into_iter().filter(|&(tool, _)| tool.visible(prefs)));
+        if !self.tool.visible(prefs) && self.text.at.is_none() {
+            self.set_tool(Tool::Select);
+        }
+        self.invalidate_bar();
+    }
+
+    pub fn visible_tools(&self) -> &[(Tool, &'static str)] {
+        &self.visible_tools
+    }
+
+    pub fn tool(&self) -> Tool {
+        self.tool
     }
 
     pub fn set_tool(&mut self, tool: Tool) {

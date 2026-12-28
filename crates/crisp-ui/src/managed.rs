@@ -69,6 +69,7 @@ pub fn run() -> io::Result<()> {
             | Message::FullScreenDrawOpen
             | Message::ShelfOpen
             | Message::ShelfState(_)
+            | Message::UiPreferencesState(_)
             | Message::SettingsOpen => {
                 return crate::interactive::run(channel, session_id, ttl, generations, Some(frame))
                     .map_err(io::Error::other);
