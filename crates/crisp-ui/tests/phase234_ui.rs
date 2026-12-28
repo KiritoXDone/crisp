@@ -442,6 +442,10 @@ fn every_open_window_resets_the_idle_interval() {
             ..Default::default()
         },
         WindowActivity {
+            collage: true,
+            ..Default::default()
+        },
+        WindowActivity {
             settings: true,
             ..Default::default()
         },
@@ -587,4 +591,87 @@ fn hud_status_ink_validation_and_single_stop() {
     .unwrap();
     assert_eq!(scroll.stop(None, None), Some(Message::ScrollCaptureStop));
     assert!(scroll.stop(None, None).is_none());
+}
+
+#[test]
+fn collage_layout_preview_split_and_ipc_export() {
+    use crisp_document::{Align, CollageLayout};
+    use crisp_ui::collage_view::CollageView;
+    let png = pin()
+        .editor()
+        .unwrap()
+        .export(CaptureCommitAction::CopyImage)
+        .unwrap();
+    let path = png.dto.sanitized_png_path.unwrap();
+    let mut item = hit(1);
+    item.thumbnail_path = Some(path.clone());
+    let mut view = CollageView::from_events(vec![EventId(1)], &[item]);
+    view.add_path(path.as_ref()).unwrap();
+    for (layout, w, h) in [
+        (
+            CollageLayout::HorizontalStrip {
+                align: Align::Center,
+            },
+            400,
+            100,
+        ),
+        (
+            CollageLayout::VerticalStrip {
+                align: Align::Center,
+            },
+            200,
+            200,
+        ),
+        (
+            CollageLayout::Grid {
+                columns: 2,
+                uniform_cell: true,
+            },
+            400,
+            100,
+        ),
+        (CollageLayout::BentoHeroLeft, 300, 100),
+    ] {
+        view.layout = layout;
+        let size = view.preview().unwrap().bounds().size;
+        assert_eq!((size.width, size.height), (w, h));
+    }
+    view.gap = 8;
+    view.padding = 16;
+    view.radius = 8;
+    view.backdrop = Some(BeautifyPreset::Sunset);
+    let image = view.compose(None).unwrap();
+    assert_eq!(image.bounds().size.width, 340);
+    let message = view.export_request("out.png".into()).unwrap();
+    assert!(
+        matches!(&message,Message::CollageExport { paths,layout,.. } if paths.len()==2 && layout.contains("Sunset"))
+    );
+    let mut control = Vec::new();
+    crisp_ipc::Frame {
+        message,
+        request_id: 2,
+        session_id: crisp_core::SessionId(7),
+    }
+    .write(&mut control)
+    .unwrap();
+    assert!(control.len() < 1024);
+    view.split = Some((3, true));
+    let pieces = view.slices().unwrap();
+    assert_eq!(pieces[0].bounds().size.width, 67);
+    assert_eq!(pieces[2].bounds().size.width, 66);
+    assert_eq!(
+        view.export_request("out".into()).unwrap(),
+        Message::SplitImageRequest {
+            input: std::fs::canonicalize(path)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned(),
+            slices: 3,
+            vertical: true,
+            output_dir: "out".into()
+        }
+    );
+    view.split = Some((101, false));
+    assert!(view.export_request("out".into()).is_err());
 }

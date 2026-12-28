@@ -1,6 +1,7 @@
 //! Auxiliary windows share the capture host and the one private channel.
 use super::*;
 use crate::{
+    collage_view::CollageView,
     draw_canvas::DrawCanvas,
     hud::Hud,
     settings::SettingsView,
@@ -14,6 +15,7 @@ pub(super) struct Views {
     draw_owner: Option<u64>,
     local_draw: bool,
     hud: Vec<Panel<Hud>>,
+    pub(super) collages: Vec<Panel<CollageView>>,
     shelf: Option<Panel<Shelf>>,
     settings: Option<Panel<SettingsView>>,
 }
@@ -25,6 +27,7 @@ pub struct WindowActivity {
     pub history: bool,
     pub draw: bool,
     pub hud: bool,
+    pub collage: bool,
     pub shelf: bool,
     pub settings: bool,
 }
@@ -41,7 +44,12 @@ impl WarmIdle {
             ttl,
             windows.overlays,
             windows.pins,
-            windows.draw || windows.hud || windows.history || windows.shelf || windows.settings,
+            windows.collage
+                || windows.draw
+                || windows.hud
+                || windows.history
+                || windows.shelf
+                || windows.settings,
         )
     }
 }
@@ -79,6 +87,7 @@ impl Host {
             pins: self.pins.len() + self.pending_pins.len(),
             history: self.history.is_some(),
             draw: self.views.draw.is_some(),
+            collage: !self.views.collages.is_empty(),
             hud: !self.views.hud.is_empty(),
             shelf: self.views.shelf.is_some(),
             settings: self.views.settings.is_some(),
@@ -146,6 +155,21 @@ impl Host {
                     self.views.hud.push(panel);
                 }
             }
+            Message::CollageOpen(ids) => {
+                if let Some(p) = self.views.collages.iter().find(|p| p.request == request) {
+                    app.focus_window(p.window());
+                    return Ok(());
+                }
+                let hits = self
+                    .views
+                    .shelf
+                    .iter()
+                    .flat_map(|p| p.view.items())
+                    .chain(self.history.iter().flat_map(|p| p.view.hits()));
+                let view = CollageView::from_events(ids, hits);
+                let panel = self.open(app, request, view, CollageView::options());
+                self.views.collages.push(panel);
+            }
             Message::SettingsOpen => {
                 if let Some(p) = &self.views.settings {
                     app.focus_window(p.window());
@@ -196,6 +220,9 @@ impl Host {
                 self.view_message(app, request, Message::FullScreenDrawClose)?;
             }
         }
+        self.views
+            .collages
+            .retain(|p| app.windows().contains(&p.window()));
         closed(&mut self.views.shelf, app);
         closed(&mut self.views.settings, app);
         if let Some((request, message)) = self.open_view.take() {
@@ -209,6 +236,14 @@ impl Host {
 
     pub(super) fn view_ui(&mut self, ui: &mut Ui<'_>) -> Option<(u64, Message)> {
         let window = ui.window();
+        if let Some(p) = self
+            .views
+            .collages
+            .iter_mut()
+            .find(|p| p.window() == window)
+        {
+            return p.view.show(ui, p.tag).map(|m| (p.request, m));
+        }
         if let Some(p) = &mut self.views.draw
             && p.window() == window
         {
@@ -224,7 +259,13 @@ impl Host {
         if let Some(p) = &mut self.views.shelf
             && p.window() == window
         {
-            return p.view.show(ui).map(|m| (p.request, m));
+            let message = p.view.show(ui)?;
+            if matches!(message, Message::CollageOpen(_)) {
+                self.open_view = Some((HistoryView::next_id(), message));
+                ui.waker().wake();
+                return None;
+            }
+            return Some((p.request, message));
         }
         if let Some(p) = &mut self.views.settings
             && p.window() == window
@@ -235,6 +276,20 @@ impl Host {
     }
 
     pub(super) fn view_reply(&mut self, frame: &Control) -> bool {
+        if let Some(p) = self
+            .views
+            .collages
+            .iter_mut()
+            .find(|p| p.request == frame.request_id)
+        {
+            p.view.notice = match &frame.message {
+                Message::Error(code) => format!("Export failed ({code:?})"),
+                Message::OverlayResult(result) => result.message.clone(),
+                Message::Pong => "Export complete".into(),
+                _ => return false,
+            };
+            return true;
+        }
         if let Message::Error(code) = &frame.message {
             if let Some(p) = &mut self.views.draw
                 && p.request == frame.request_id

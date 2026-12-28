@@ -64,6 +64,7 @@ pub fn run() -> io::Result<()> {
             | Message::PinOpen(_)
             | Message::RecordStatus { .. }
             | Message::ScrollCaptureStatus { .. }
+            | Message::CollageOpen(_)
             | Message::FullScreenDrawOpen
             | Message::ShelfOpen
             | Message::ShelfState(_)

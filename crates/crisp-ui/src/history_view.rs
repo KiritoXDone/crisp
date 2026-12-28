@@ -105,7 +105,7 @@ impl HistoryView {
         .write(&self.writer)
     }
 
-    fn next_id() -> u64 {
+    pub(crate) fn next_id() -> u64 {
         // Never reuse an outstanding ID when history is closed and reopened.
         static NEXT: AtomicU64 = AtomicU64::new(1 << 63);
         NEXT.fetch_add(1, Ordering::Relaxed)
@@ -337,6 +337,7 @@ impl HistoryView {
                     for (title, message) in [
                         ("Shelf", Message::ShelfOpen),
                         ("Draw", Message::FullScreenDrawOpen),
+                        ("Collage", Message::CollageOpen(vec![])),
                         ("Settings", Message::SettingsOpen),
                     ] {
                         if ui.button(title).small().clicked() {

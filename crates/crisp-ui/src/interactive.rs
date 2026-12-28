@@ -317,6 +317,7 @@ impl Host {
             | Message::RecordStatus { .. }
             | Message::ScrollCaptureStatus { .. }
             | Message::FullScreenDrawClose
+            | Message::CollageOpen(_)
             | Message::FullScreenDrawOpen
             | Message::ShelfOpen
             | Message::ShelfState(_)
@@ -800,6 +801,8 @@ impl App for Host {
             && draw.tag == tag
         {
             draw.view.draw(frame, rect);
+        } else if let Some(p) = self.views.collages.iter().find(|p| p.tag == tag) {
+            p.view.draw(frame, rect);
         }
     }
 }

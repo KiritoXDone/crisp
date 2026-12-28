@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 mod client;
+pub mod collage_view;
 mod drag;
 pub mod draw_canvas;
 pub mod editor;

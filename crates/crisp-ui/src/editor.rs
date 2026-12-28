@@ -2,6 +2,7 @@
 //! The crop lives in CaptureSession until export. Resizing it never moves a
 //! document tile or adds hundreds of pointer events to the undo stack.
 mod beautify;
+pub(crate) use beautify::PRESETS;
 pub use beautify::{BeautifyBar, Watermark};
 mod color;
 mod export;
