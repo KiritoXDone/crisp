@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use crisp_vision::{OcrSpan, extract_table};
+use crisp_vision::{OcrSpan, PiiKind, detect_pii, extract_table};
 
 fn line(text: &str) -> OcrSpan {
     OcrSpan {
@@ -76,4 +76,218 @@ fn prose_and_unrelated_columns_are_not_tables() {
         cell("2", 0.6, 0.2),
     ];
     assert_eq!(extract_table(&grid).unwrap().to_tsv(), "A\tB\n1\t2");
+}
+
+fn near(value: f64, expected: f64) {
+    assert!((value - expected).abs() < 1e-10, "{value} != {expected}");
+}
+
+#[test]
+fn assignment_boxes_exclude_labels_quotes_and_separators() {
+    for (text, label, value) in [
+        ("API_KEY=sk-live-12345", "API_KEY=", "sk-live-12345"),
+        ("password: hunter2", "password: ", "hunter2"),
+        (
+            "Bearer eyJabc.eyJpayload.signature",
+            "Bearer ",
+            "eyJabc.eyJpayload.signature",
+        ),
+        (
+            "Authorization: Bearer abcdef",
+            "Authorization: Bearer ",
+            "abcdef",
+        ),
+        ("Authorization: abcdef", "Authorization: ", "abcdef"),
+        ("TOKEN='secret value'", "TOKEN=", "secret value"),
+        (
+            "📷 中文：OPENAI_API_KEY=sk-ant-test123，完成",
+            "OPENAI_API_KEY=",
+            "sk-ant-test123",
+        ),
+        ("保存 password：\"密码🔑 42\"。", "password：", "密码🔑 42"),
+    ] {
+        let span = line(text);
+        let hits = detect_pii(std::slice::from_ref(&span));
+        assert_eq!(hits.len(), 1, "{text} {hits:?}");
+        let hit = &hits[0];
+        assert_eq!(hit.kind, PiiKind::SecretAssignment);
+        assert_eq!(hit.matched_value, value);
+        assert_eq!(hit.preserved_label.as_deref(), Some(label));
+        let start = text.find(value).unwrap();
+        let advance = span.w / text.chars().count() as f64;
+        near(
+            hit.x,
+            span.x + advance * text[..start].chars().count() as f64,
+        );
+        near(hit.w, advance * value.chars().count() as f64);
+        near(hit.y, span.y);
+        near(hit.h, span.h);
+    }
+}
+
+#[test]
+fn overlapping_matches_merge_without_collapsing_distant_occurrences() {
+    let text = "TOKEN=ghp_1234567890";
+    let first = line(text);
+    let second = OcrSpan {
+        x: 0.11,
+        ..first.clone()
+    };
+    let third = OcrSpan {
+        y: 0.6,
+        ..first.clone()
+    };
+    let hits = detect_pii(&[first, second, third]);
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0].source_span_index, 0);
+    assert_eq!(hits[1].source_span_index, 2);
+    near(hits[0].x + hits[0].w, 0.91);
+    assert_eq!(hits[0].matched_value, "ghp_1234567890");
+    assert_eq!(hits[0].preserved_label.as_deref(), Some("TOKEN="));
+}
+
+#[test]
+fn provider_tokens_jwt_and_pem_blocks_are_detected_locally() {
+    for token in [
+        "sk-live-12345",
+        "sk-ant-api03-abcdef",
+        "ghp_abcDE123",
+        "gho_12345678",
+        "AKIAIOSFODNN7EXAMPLE",
+        "xoxb-1234-abcd",
+        "xoxa-abcdef",
+        "xoxp-abcdef",
+        "xoxr-abcdef",
+        "xoxs-abcdef",
+    ] {
+        let hits = detect_pii(&[line(token)]);
+        assert_eq!(hits.len(), 1, "{token} {hits:?}");
+        assert_eq!(hits[0].kind, PiiKind::ApiKey);
+        assert_eq!(hits[0].matched_value, token);
+    }
+    let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.abc-def_xyz";
+    let hits = detect_pii(&[line(jwt)]);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].kind, PiiKind::Jwt);
+    assert_eq!(hits[0].matched_value, jwt);
+    let pem = detect_pii(&[
+        line("-----BEGIN RSA PRIVATE KEY-----"),
+        line("YWJjZGVmMTIzNDU2"),
+        line("-----END RSA PRIVATE KEY-----"),
+        line("normal text"),
+    ]);
+    assert_eq!(pem.len(), 3);
+    assert!(pem.iter().all(|hit| hit.kind == PiiKind::PrivateKey));
+}
+
+#[test]
+fn cropped_key_does_not_consume_unrelated_text_or_assignment_labels() {
+    let hits = detect_pii(&[
+        line("-----BEGIN PRIVATE KEY-----"),
+        line("YWJjZGVmMTIzNDU2"),
+        line("TOKEN=another-value"),
+        line("ordinary words"),
+    ]);
+    assert_eq!(hits.len(), 3);
+    assert_eq!(hits[1].kind, PiiKind::PrivateKey);
+    assert_eq!(hits[2].matched_value, "another-value");
+    assert_eq!(hits[2].preserved_label.as_deref(), Some("TOKEN="));
+}
+
+#[test]
+fn credit_cards_and_chinese_ids_require_valid_checksums() {
+    for (number, kind) in [
+        ("4111 1111 1111 1111", PiiKind::CreditCard),
+        ("5555-5555-5555-4444", PiiKind::CreditCard),
+        ("378282246310005", PiiKind::CreditCard),
+        ("11010519491231002X", PiiKind::NationalId),
+        ("11010519491231002x", PiiKind::NationalId),
+        ("123-45-6789", PiiKind::NationalId),
+    ] {
+        let hits = detect_pii(&[line(&format!("编号：{number}。"))]);
+        assert_eq!(hits.len(), 1, "{number} {hits:?}");
+        assert_eq!(hits[0].kind, kind);
+        assert_eq!(hits[0].matched_value, number);
+    }
+    for invalid in [
+        "4111 1111 1111 1112",
+        "5555-5555-5555-4443",
+        "1234567890123456",
+        "0000000000000000",
+        "110105194912310021",
+        "000-45-6789",
+        "123-00-4567",
+        "900-34-1234",
+    ] {
+        assert!(detect_pii(&[line(invalid)]).is_empty(), "{invalid}");
+    }
+}
+
+#[test]
+fn mixed_cjk_prose_preserves_independent_contacts_and_private_ips() {
+    let hits = detect_pii(&[line(
+        "联系user.name+tag@example.co.uk，手机13812345678，内网192.168.1.25。",
+    )]);
+    let values: Vec<_> = hits
+        .iter()
+        .map(|hit| (hit.kind, hit.matched_value.as_str()))
+        .collect();
+    assert_eq!(
+        values,
+        [
+            (PiiKind::Email, "user.name+tag@example.co.uk"),
+            (PiiKind::Phone, "13812345678"),
+            (PiiKind::Ipv4Private, "192.168.1.25"),
+        ]
+    );
+    for phone in [
+        "(415) 555-0123",
+        "+1 (415) 555-0123",
+        "415.555.0123",
+        "+86 13912345678",
+        "+44 20 7946 0958",
+        "+33123456789",
+    ] {
+        let hits = detect_pii(&[line(phone)]);
+        assert_eq!(hits.len(), 1, "{phone} {hits:?}");
+        assert_eq!(hits[0].kind, PiiKind::Phone);
+        assert_eq!(hits[0].matched_value, phone);
+    }
+    let hits = detect_pii(&[line(
+        "10.0.0.1 172.31.255.254 172.32.0.1 8.8.8.8 192.168.1.256",
+    )]);
+    assert_eq!(hits.len(), 2, "{hits:?}");
+    assert!(hits.iter().all(|hit| hit.kind == PiiKind::Ipv4Private));
+}
+
+#[test]
+fn malformed_spans_and_utf8_input_do_not_panic_or_produce_invalid_boxes() {
+    let valid = line("API_KEY=abc");
+    let input = [
+        line(""),
+        line(" "),
+        line("🤔…中\0a@"),
+        line("TOKEN="),
+        OcrSpan {
+            x: f64::NAN,
+            ..valid.clone()
+        },
+        OcrSpan {
+            w: -1.0,
+            ..valid.clone()
+        },
+        OcrSpan {
+            y: f64::INFINITY,
+            ..valid.clone()
+        },
+        OcrSpan {
+            h: 0.0,
+            ..valid.clone()
+        },
+        OcrSpan { x: 0.9, ..valid },
+    ];
+    assert!(detect_pii(&input).is_empty());
+    assert!(extract_table(&input).is_none());
+    assert!(detect_pii(&[]).is_empty());
+    assert!(extract_table(&[]).is_none());
 }
