@@ -135,3 +135,24 @@ pub struct Folder {
     pub parent_id: Option<i64>,
     pub name: String,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimelineNode {
+    pub event_id: EventId,
+    pub parent_id: Option<EventId>,
+    pub origin: Origin,
+    pub timestamp_ms: i64,
+    pub preview: String,
+    pub has_image: bool,
+    pub ocr_count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeFormatInfo {
+    pub format_name: String,
+    pub platform: String,
+    pub item_order: u32,
+    pub transfer_semantics: String,
+    pub byte_len: u64,
+    pub stored_as_blob: bool,
+}

@@ -18,6 +18,7 @@ mod model;
 mod organization;
 mod search;
 mod storage;
+mod timeline;
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::Path;
