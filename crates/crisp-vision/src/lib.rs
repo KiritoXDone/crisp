@@ -8,6 +8,7 @@ mod layout;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 mod macos;
+pub mod math;
 mod model;
 mod pii;
 mod qr;
@@ -15,6 +16,7 @@ mod table;
 pub mod translate;
 
 pub use crisp_core::Availability;
+pub use math::{MathExpression, extract_math};
 pub use model::{BgraImageRef, OcrSpan, VisionCapabilities, capabilities};
 pub use pii::{PiiDetection, PiiKind, detect_pii};
 pub use qr::{BarcodeKind, QrContent, QrPayload};

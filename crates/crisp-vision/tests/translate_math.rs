@@ -2,7 +2,7 @@
 
 use crisp_vision::{
     BlockKind, FnProvider, OcrSpan, OfflineGlossaryProvider, SideBySideTranslation,
-    TranslationProvider, segment_paragraphs, translate_blocks, translate_paragraphs,
+    TranslationProvider, extract_math, segment_paragraphs, translate_blocks, translate_paragraphs,
 };
 use std::{cell::RefCell, io};
 
@@ -223,4 +223,100 @@ fn offline_glossary_and_markdown_keep_cells_separate() {
         postcard::from_bytes::<SideBySideTranslation>(&bytes).unwrap(),
         result
     );
+}
+
+#[test]
+fn ocr_formulas_normalize_to_canonical_latex() {
+    for (input, expected) in [
+        ("E = mc²", "E = mc^2"),
+        ("E=mc^2", "E = mc^2"),
+        ("a+b", "a + b"),
+        ("{x+y}^2", "{x + y}^2"),
+        ("a_i + bⱼ = c₁₂", "a_i + b_j = c_{12}"),
+        ("α+β≤π", r"\alpha + \beta \leq \pi"),
+        ("θ ≠ ω ≥ γ ± 2", r"\theta \neq \omega \geq \gamma \pm 2"),
+        ("π ≈ 3.14", r"\pi \approx 3.14"),
+        ("x²+y²=z²", "x^2 + y^2 = z^2"),
+        ("√(x² + y²)", r"\sqrt{x^2 + y^2}"),
+        ("√π", r"\sqrt{\pi}"),
+        ("a/b", r"\frac{a}{b}"),
+        ("y=(a + b) / c", r"y = \frac{a + b}{c}"),
+        ("1/2 + 3/4", r"\frac{1}{2} + \frac{3}{4}"),
+        ("∑_{i=1}^{n} x_i", r"\sum_{i=1}^{n} x_i"),
+        ("∑(i=1)^n xᵢ", r"\sum_{i=1}^{n} x_i"),
+        ("∑ᵢ₌₁ⁿ xᵢ", r"\sum_{i=1}^{n} x_i"),
+        ("∑ i=1 to n x_i", r"\sum_{i=1}^{n} x_i"),
+        ("∏_1^n a_i", r"\prod_{1}^{n} a_i"),
+        ("∫_0^∞ e^{-x} dx", r"\int_{0}^{\infty} e^{-x} dx"),
+        ("∫₀^∞ e⁻ˣ dx", r"\int_{0}^{\infty} e^{-x} dx"),
+        (r"\sqrt{\frac{x_1}{y^2}}", r"\sqrt{\frac{x_1}{y^2}}"),
+    ] {
+        let result = extract_math(&[line(input, 0.2)]);
+        assert_eq!(result.len(), 1, "{input}");
+        assert_eq!(result[0].latex, expected, "{input}");
+        assert_eq!(result[0].original, input);
+        assert_eq!(result[0].line_indices, [0]);
+    }
+}
+
+#[test]
+fn stacked_fractions_are_centered_and_consume_their_operands_only_once() {
+    let spans = [
+        span("c", 0.23, 0.22, 0.04, 0.04),
+        span("x²", 0.7, 0.1, 0.08, 0.04),
+        span("a + b", 0.15, 0.1, 0.2, 0.04),
+        span("─────", 0.1, 0.17, 0.3, 0.01),
+        span("y²", 0.7, 0.22, 0.08, 0.04),
+        span("—", 0.68, 0.17, 0.12, 0.01),
+        span("=", 0.2, 0.5, 0.03, 0.04),
+        span("x", 0.15, 0.5, 0.04, 0.04),
+        span("5", 0.24, 0.5, 0.04, 0.04),
+    ];
+    let result = extract_math(&spans);
+    assert_eq!(result.len(), 3);
+    let first = &result[0];
+    assert_eq!(first.latex, r"\frac{a + b}{c}");
+    assert_eq!(first.original, "a + b\n─────\nc");
+    assert_eq!(first.line_indices, [2, 3, 0]);
+    near(first.x, 0.1);
+    near(first.y, 0.1);
+    near(first.w, 0.3);
+    near(first.h, 0.16);
+    assert_eq!(result[1].latex, r"\frac{x^2}{y^2}");
+    assert_eq!(result[2].latex, "x = 5");
+    assert_eq!(result[2].line_indices, [7, 6, 8]);
+}
+
+#[test]
+fn prose_code_unrelated_boxes_and_invalid_geometry_are_not_formulas() {
+    for text in [
+        "This is normal prose.",
+        "The total = 20 items.",
+        "Save and/or share.",
+        "按下 Ctrl + C 复制",
+        "https://example.com/?n=2",
+        "/usr/bin/crisp",
+        "phys_footprint",
+        "let x = a/b;",
+        "Version 2.0",
+        "12/28/2026",
+        r"\input{x}",
+        "A/B testing",
+        "x^",
+        "------",
+        "The value of π is about 3.14.",
+        "12345",
+        "No math here!",
+    ] {
+        assert!(extract_math(&[line(text, 0.1)]).is_empty(), "{text}");
+    }
+    let disconnected = [
+        span("a", 0.1, 0.1, 0.1, 0.03),
+        span("—", 0.1, 0.14, 0.1, 0.01),
+        span("b", 0.8, 0.16, 0.1, 0.03),
+        span("b", 0.1, 0.8, 0.1, 0.03),
+        line("x=y", f64::INFINITY),
+    ];
+    assert!(extract_math(&disconnected).is_empty());
+    assert!(extract_math(&[]).is_empty());
 }
