@@ -1084,7 +1084,7 @@ impl Canvas<'_> {
         }
     }
 
-    /// [`Self::rgba`] with the canvas mode fixed, so that its loops do not branch on it.
+    /// Copy validated opaque BGRA rows, clipped to this damage span.
     pub(crate) fn bgra_opaque(
         &mut self, area: IRect, stride: usize, data: &[u8], opacity: u32, clip: IRect,
     ) {
@@ -1105,6 +1105,7 @@ impl Canvas<'_> {
         }
     }
 
+    /// [`Self::rgba`] with the canvas mode fixed, so that its loops do not branch on it.
     fn rgba_as<const ALPHA: bool>(&mut self, area: IRect, data: &[u8], opacity: u32, clip: IRect) {
         let Some(v) = self.visible(area, clip) else {
             return;
