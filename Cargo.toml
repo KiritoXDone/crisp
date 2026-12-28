@@ -1,0 +1,13 @@
+[package]
+name = "crisp"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Lightweight screenshot and clipboard manager built with CPUI."
+
+[dependencies]
+cpui = "0.4.3"
+
+# Optimize dependencies in dev builds so immediate-mode rendering and animations stay responsive.
+[profile.dev.package."*"]
+opt-level = 2
