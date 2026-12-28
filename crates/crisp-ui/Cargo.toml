@@ -6,10 +6,16 @@ rust-version.workspace = true
 
 [dependencies]
 crisp-core.workspace = true
+crisp-document = { path = "../crisp-document" }
+crisp-capture = { path = "../crisp-capture" }
 cpui = "=0.4.3"
 crisp-ipc.workspace = true
 crisp-platform.workspace = true
 memmap2.workspace = true
+tempfile = "3"
+
+[dev-dependencies]
+png = "0.18"
 
 [[example]]
 name = "spike345"

@@ -1,0 +1,689 @@
+//! One immutable display lease, one signed-physical-pixel session, one edit history.
+//! The crop lives in CaptureSession until export. Resizing it never moves a
+//! document tile or adds hundreds of pointer events to the undo stack.
+mod color;
+mod export;
+pub use export::PreparedCommit;
+mod view;
+pub use color::{ColorFormat, hsl, oklch};
+
+use crate::overlay::{Drag, Overlay};
+use cpui::{Color, Options, Rect};
+use crisp_capture::{
+    BgraFrame, Candidate, CaptureSession, Detection, Direction, Monitor, detect_edge_box,
+};
+use crisp_core::{ColorSpaceRef, PointI32, RectI32, SizeU32};
+use crisp_document::{
+    self as doc, AnnotationDocument, Command, ExportInput, PointerSample, Primitive, Snapshot,
+    Style, VisibleTileCache, export_secure,
+};
+use crisp_ipc::{
+    CaptureCommitAction, OverlayCommitDto, PiiBoxDto, ReadOnlySnapshot, SnapshotDesc,
+    WindowCandidateDto,
+};
+use std::{
+    io,
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum Tool {
+    #[default]
+    Select,
+    Rect,
+    Ellipse,
+    Line,
+    Arrow,
+    CurvedArrow,
+    FreehandPen,
+    Highlighter,
+    Text,
+    NumberedStep,
+    Mosaic,
+    GaussianBlur,
+    Spotlight,
+    RedactBox,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EditorOutcome {
+    Commit(CaptureCommitAction),
+    AutoRedactPii,
+    Cancel,
+}
+
+struct Stroke {
+    start: PointI32,
+    end: PointI32,
+    samples: Vec<PointerSample>,
+}
+
+enum Gesture {
+    Select {
+        drag: Drag,
+        click: Option<RectI32>,
+        start: PointI32,
+    },
+    Draw(Stroke),
+}
+
+#[derive(Default)]
+struct TextEntry {
+    at: Option<PointI32>,
+    value: String,
+}
+
+pub struct EditorOverlay {
+    source: Overlay,
+    session: CaptureSession,
+    windows: Vec<WindowCandidateDto>,
+    document: AnnotationDocument,
+    tiles: VisibleTileCache,
+    filter_preview: Option<AnnotationDocument>,
+    pointer: PointI32,
+    gesture: Option<Gesture>,
+    tool: Tool,
+    text: TextEntry,
+    style: Style,
+    format: ColorFormat,
+    started: Instant,
+    dirty: Vec<Rect>,
+    painted: Option<view::Hud>,
+    outcome: Option<EditorOutcome>,
+    pub(crate) notice: String,
+    pub(crate) exporting: bool,
+}
+
+fn inclusive(a: PointI32, b: PointI32) -> RectI32 {
+    RectI32 {
+        origin: PointI32 {
+            x: a.x.min(b.x),
+            y: a.y.min(b.y),
+        },
+        size: SizeU32 {
+            width: a.x.abs_diff(b.x) + 1,
+            height: a.y.abs_diff(b.y) + 1,
+        },
+    }
+}
+
+fn last(r: RectI32) -> PointI32 {
+    let end = r.end().expect("validated monitor bounds");
+    PointI32 {
+        x: end.x - 1,
+        y: end.y - 1,
+    }
+}
+
+impl EditorOverlay {
+    pub fn new(
+        desc: SnapshotDesc,
+        source: ReadOnlySnapshot,
+        windows: Vec<WindowCandidateDto>,
+    ) -> io::Result<Self> {
+        Self::from_overlay(Overlay::new(desc, source)?, windows)
+    }
+
+    pub fn from_overlay(source: Overlay, windows: Vec<WindowCandidateDto>) -> io::Result<Self> {
+        let d = source.desc();
+        let bounds = RectI32 {
+            origin: d.physical_origin,
+            size: SizeU32 {
+                width: d.width,
+                height: d.height,
+            },
+        };
+        let monitor = Monitor {
+            bounds,
+            scale: d.scale,
+            color_space: d.color_space,
+        };
+        let session = CaptureSession::new(vec![monitor], Duration::from_millis(60))
+            .ok_or_else(|| io::Error::other("invalid display"))?;
+        let mut editor = Self {
+            source,
+            session,
+            windows,
+            document: AnnotationDocument::new(bounds).map_err(io::Error::other)?,
+            filter_preview: None,
+            tiles: VisibleTileCache::new(8 * 1024 * 1024).map_err(io::Error::other)?,
+            pointer: bounds.origin,
+            gesture: None,
+            tool: Tool::Select,
+            text: TextEntry::default(),
+            style: Style::default(),
+            format: ColorFormat::Hex,
+            started: Instant::now(),
+            dirty: vec![],
+            painted: None,
+            outcome: None,
+            notice: String::new(),
+            exporting: false,
+        };
+        editor.set_color([242, 73, 85]);
+        Ok(editor)
+    }
+
+    pub fn options(&self) -> Options {
+        self.source.options()
+    }
+    pub fn descriptor(&self) -> SnapshotDesc {
+        self.source.desc()
+    }
+    pub fn document(&self) -> &AnnotationDocument {
+        &self.document
+    }
+    pub fn selection(&self) -> Option<RectI32> {
+        self.session.selection()
+    }
+    pub fn candidate(&self) -> Option<Candidate> {
+        self.session.candidate()
+    }
+    pub fn has_outcome(&self) -> bool {
+        self.outcome.is_some()
+    }
+    pub fn take_outcome(&mut self) -> Option<EditorOutcome> {
+        self.outcome.take()
+    }
+    pub fn full_draws(&self) -> usize {
+        self.source.full_draws()
+    }
+
+    fn clamp(&self, p: PointI32) -> PointI32 {
+        let canvas = self.document.canvas();
+        let end = last(canvas);
+        PointI32 {
+            x: p.x.clamp(canvas.origin.x, end.x),
+            y: p.y.clamp(canvas.origin.y, end.y),
+        }
+    }
+
+    fn local(&self, p: PointI32) -> (f32, f32) {
+        let o = self.document.canvas().origin;
+        ((p.x - o.x) as f32, (p.y - o.y) as f32)
+    }
+
+    fn physical(&self, (x, y): (f32, f32)) -> PointI32 {
+        let o = self.document.canvas().origin;
+        self.clamp(PointI32 {
+            x: o.x.saturating_add(x.floor() as i32),
+            y: o.y.saturating_add(y.floor() as i32),
+        })
+    }
+
+    fn rect(&self, r: RectI32) -> Rect {
+        let (x, y) = self.local(r.origin);
+        Rect::new(x, y, r.size.width as f32, r.size.height as f32)
+    }
+
+    pub fn hover(&mut self, p: PointI32) -> Option<Candidate> {
+        if self.gesture.is_some() {
+            return None;
+        }
+        self.pointer = self.clamp(p);
+        let now = Instant::now();
+        let id = self.session.begin_detection(p, now)?;
+        for window in &self.windows {
+            self.session.offer(
+                id,
+                Candidate {
+                    source: Detection::Window,
+                    bounds: window.bounds,
+                },
+                now,
+            );
+        }
+        let canvas = self.document.canvas();
+        let frame = BgraFrame::new(
+            canvas.size,
+            self.descriptor().stride as usize,
+            self.source.bytes(),
+        )?;
+        if let Some(edge) = detect_edge_box(frame, canvas.origin, p) {
+            self.session.offer(id, edge, now);
+        }
+        self.candidate()
+    }
+
+    fn lock(&mut self, bounds: RectI32) {
+        self.session.begin_drag(bounds.origin, None);
+        self.session.drag_to(last(bounds));
+        self.session.end_drag();
+    }
+
+    pub fn select_monitor(&mut self) {
+        self.lock(self.document.canvas());
+    }
+
+    pub fn nudge(&mut self, direction: Direction, shift: bool) -> Option<RectI32> {
+        if self.gesture.is_none() {
+            self.session.nudge(direction, shift)
+        } else {
+            self.selection()
+        }
+    }
+
+    pub fn set_tool(&mut self, tool: Tool) {
+        if self.gesture.is_some() {
+            return;
+        }
+        if tool != Tool::Select && (self.selection().is_none() || self.candidate().is_some()) {
+            self.lock(self.selection().unwrap_or(self.document.canvas()));
+        }
+        self.tool = tool;
+    }
+
+    pub fn set_color(&mut self, [r, g, b]: [u8; 3]) {
+        let c = self
+            .source
+            .space()
+            .ui_color(Color::hex(u32::from_be_bytes([0, r, g, b])));
+        self.style.color = [
+            (c.b * 255.).round() as u8,
+            (c.g * 255.).round() as u8,
+            (c.r * 255.).round() as u8,
+            255,
+        ];
+    }
+
+    pub fn set_stroke_width(&mut self, width: u16) {
+        self.style.stroke_width = width.clamp(1, 64);
+    }
+
+    pub fn picked_color(&self) -> String {
+        let rgb = self.source.sample(self.local(self.pointer));
+        self.format.format(
+            if self.descriptor().color_space == ColorSpaceRef::DisplayP3 {
+                color::srgb(rgb)
+            } else {
+                rgb
+            },
+        )
+    }
+
+    pub fn cycle_color(&mut self) {
+        self.format = self.format.next();
+    }
+
+    pub fn pointer_down(&mut self, p: PointI32) {
+        if self.gesture.is_some() || self.text.at.is_some() {
+            return;
+        }
+        let p = self.clamp(p);
+        self.pointer = p;
+        self.notice.clear();
+        if self.tool == Tool::Select {
+            let click = self.hover(p).map(|c| c.bounds);
+            let r = self
+                .selection()
+                .filter(|_| click.is_none())
+                .map(|r| self.rect(r))
+                .unwrap_or(Rect::new(0., 0., 0., 0.));
+            let drag = Drag::begin(r, self.local(p));
+            self.session.begin_drag(self.physical(drag.fixed), None);
+            self.session
+                .drag_to(self.physical(drag.endpoint(self.local(p))));
+            self.gesture = Some(Gesture::Select {
+                drag,
+                click,
+                start: p,
+            });
+        } else if self.tool == Tool::Text {
+            self.text.at = Some(p);
+        } else {
+            self.gesture = Some(Gesture::Draw(Stroke {
+                start: p,
+                end: p,
+                samples: Vec::new(),
+            }));
+            self.pointer_move(p);
+        }
+    }
+
+    pub fn pointer_move(&mut self, p: PointI32) {
+        let p = self.clamp(p);
+        self.pointer = p;
+        let Some(mut gesture) = self.gesture.take() else {
+            if self.tool == Tool::Select {
+                self.hover(p);
+            }
+            return;
+        };
+        match &mut gesture {
+            Gesture::Select { drag, click, start } => {
+                if p != *start {
+                    *click = None;
+                }
+                self.session
+                    .drag_to(self.physical(drag.endpoint(self.local(p))));
+            }
+            Gesture::Draw(stroke) => {
+                if matches!(self.tool, Tool::FreehandPen | Tool::Highlighter) {
+                    let pad = f32::from(self.style.stroke_width) * 1.5 + 2.;
+                    self.segment_damage(stroke.end, p, pad);
+                    stroke.samples.push(PointerSample {
+                        position: p,
+                        time_us: self.started.elapsed().as_micros() as u64,
+                        pressure: u16::MAX,
+                    });
+                } else if matches!(
+                    self.tool,
+                    Tool::Mosaic | Tool::GaussianBlur | Tool::RedactBox
+                ) {
+                    let new = inclusive(stroke.start, p);
+                    let old = inclusive(stroke.start, stroke.end);
+                    if stroke.start == stroke.end {
+                        self.dirty.push(self.rect(old));
+                    }
+                    for strip in doc::selection_damage(old, new) {
+                        self.dirty.push(self.rect(strip));
+                    }
+                    if let Some(effect) = self.filter()
+                        && let Err(e) = self.preview_filter(new, effect)
+                    {
+                        self.notice = e.to_string();
+                    }
+                } else {
+                    self.preview_damage(stroke.start, stroke.end);
+                    self.preview_damage(stroke.start, p);
+                }
+                stroke.end = p;
+            }
+        }
+        self.gesture = Some(gesture);
+    }
+
+    pub fn pointer_up(&mut self, p: PointI32) -> Result<(), doc::Error> {
+        if self.pointer != self.clamp(p) {
+            self.pointer_move(p);
+        }
+        match self.gesture.take() {
+            Some(Gesture::Select { click, .. }) => {
+                if let Some(r) = click {
+                    self.lock(r);
+                } else {
+                    self.session.end_drag();
+                }
+            }
+            Some(Gesture::Draw(stroke)) => {
+                self.filter_preview = None;
+                if stroke.samples.is_empty() {
+                    self.preview_damage(stroke.start, stroke.end);
+                }
+                self.finish(stroke)?;
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
+    fn filter(&self) -> Option<Primitive> {
+        match self.tool {
+            Tool::Mosaic => Some(Primitive::Mosaic {
+                block_size: self.style.stroke_width * 4,
+            }),
+            Tool::GaussianBlur => Some(Primitive::GaussianBlur {
+                radius: self.style.stroke_width as u8,
+            }),
+            _ => None,
+        }
+    }
+
+    // Filters read the original revision and enabled masks only. A separate
+    // transient scene leaves the real undo/redo cursor untouched.
+    fn preview_filter(&mut self, bounds: RectI32, primitive: Primitive) -> Result<(), doc::Error> {
+        if self.filter_preview.is_none() {
+            let mut preview = AnnotationDocument::new(self.document.canvas())?;
+            for layer in self.document.layers() {
+                if matches!(layer.primitive, Primitive::RedactBox { enabled: true, .. }) {
+                    preview.apply(Command::Add {
+                        bounds: layer.bounds,
+                        primitive: layer.primitive.clone(),
+                        style: layer.style,
+                    })?;
+                }
+            }
+            self.filter_preview = Some(preview);
+        } else if let Some(preview) = &mut self.filter_preview {
+            preview.undo();
+        }
+        self.filter_preview.as_mut().unwrap().apply(Command::Add {
+            bounds,
+            primitive,
+            style: self.style,
+        })?;
+        Ok(())
+    }
+
+    fn finish(&mut self, stroke: Stroke) -> Result<(), doc::Error> {
+        let Stroke {
+            start: from,
+            end: to,
+            samples,
+        } = stroke;
+        let mut bounds = inclusive(from, to);
+        let mut style = self.style;
+        let primitive = match self.tool {
+            Tool::Select | Tool::Text => return Ok(()),
+            Tool::Rect => Primitive::Rect,
+            Tool::Ellipse => Primitive::Ellipse,
+            Tool::Line => Primitive::Line { from, to },
+            Tool::Arrow => Primitive::Arrow { from, to },
+            Tool::CurvedArrow => {
+                let dx = to.x - from.x;
+                let dy = to.y - from.y;
+                let control = self.clamp(PointI32 {
+                    x: (from.x + dx / 2).saturating_sub(dy / 3),
+                    y: (from.y + dy / 2).saturating_add(dx / 3),
+                });
+                bounds = enclosing(bounds, control);
+                Primitive::CurvedArrow { from, control, to }
+            }
+            Tool::FreehandPen | Tool::Highlighter => {
+                for sample in &samples {
+                    bounds = enclosing(bounds, sample.position);
+                }
+                if self.tool == Tool::Highlighter {
+                    style.stroke_width = style.stroke_width.saturating_mul(3);
+                    Primitive::Highlighter(samples.into())
+                } else {
+                    Primitive::FreehandPen(samples.into())
+                }
+            }
+            Tool::NumberedStep => {
+                let n = self
+                    .document
+                    .layers()
+                    .iter()
+                    .filter_map(|l| match l.primitive {
+                        Primitive::NumberedStep(n) => Some(n),
+                        _ => None,
+                    })
+                    .max()
+                    .unwrap_or(0);
+                let radius = i32::from(style.stroke_width) + 12;
+                bounds = inclusive(
+                    self.clamp(PointI32 {
+                        x: to.x.saturating_sub(radius),
+                        y: to.y.saturating_sub(radius),
+                    }),
+                    self.clamp(PointI32 {
+                        x: to.x.saturating_add(radius),
+                        y: to.y.saturating_add(radius),
+                    }),
+                );
+                Primitive::NumberedStep(n + 1)
+            }
+            Tool::Mosaic | Tool::GaussianBlur => self.filter().unwrap(),
+            Tool::Spotlight => {
+                style.color[3] = 120;
+                Primitive::Spotlight
+            }
+            Tool::RedactBox => return self.redact(bounds),
+        };
+        self.add(bounds, primitive, style)
+    }
+
+    pub fn text_buffer(&mut self) -> &mut String {
+        &mut self.text.value
+    }
+
+    pub fn commit_text(&mut self) -> Result<(), doc::Error> {
+        let Some(at) = self.text.at else {
+            return Ok(());
+        };
+        if !self.text.value.is_empty() {
+            let font_size = 14 + 3 * self.style.stroke_width;
+            let end = last(self.document.canvas());
+            let size = u32::from(font_size);
+            let columns = self
+                .text
+                .value
+                .lines()
+                .map(|line| line.chars().count())
+                .max()
+                .unwrap_or(1)
+                .max(1);
+            let width = size
+                .saturating_mul(columns as u32)
+                .min(end.x.abs_diff(at.x) + 1);
+            let lines: usize = self
+                .text
+                .value
+                .lines()
+                .map(|line| {
+                    line.chars()
+                        .count()
+                        .max(1)
+                        .div_ceil((width / size).max(1) as usize)
+                })
+                .sum();
+            let height = size
+                .saturating_mul(lines.max(1) as u32)
+                .min(end.y.abs_diff(at.y) + 1);
+            self.add(
+                RectI32 {
+                    origin: at,
+                    size: SizeU32 { width, height },
+                },
+                Primitive::Text {
+                    text: self.text.value.as_str().into(),
+                    font_size,
+                },
+                self.style,
+            )?;
+        }
+        self.text = TextEntry::default();
+        Ok(())
+    }
+
+    fn redact(&mut self, bounds: RectI32) -> Result<(), doc::Error> {
+        self.add(
+            bounds,
+            Primitive::RedactBox {
+                enabled: true,
+                label: None,
+            },
+            Style {
+                color: [0, 0, 0, 255],
+                ..self.style
+            },
+        )
+    }
+
+    /// Vision results refer to this lease's full snapshot, never to loupe or window coordinates.
+    pub fn auto_redact(&mut self, boxes: &[PiiBoxDto]) -> Result<(), doc::Error> {
+        let canvas = self.document.canvas();
+        let edge = |offset: i32, size: u32, v: f64, upper: bool| {
+            let x = v.clamp(0., 1.) * f64::from(size);
+            offset
+                .checked_add_unsigned(if upper { x.ceil() } else { x.floor() } as u32)
+                .unwrap()
+        };
+        for b in boxes {
+            let x = edge(canvas.origin.x, canvas.size.width, b.x, false);
+            let y = edge(canvas.origin.y, canvas.size.height, b.y, false);
+            let width = edge(canvas.origin.x, canvas.size.width, b.x + b.w, true).abs_diff(x);
+            let height = edge(canvas.origin.y, canvas.size.height, b.y + b.h, true).abs_diff(y);
+            self.redact(RectI32 {
+                origin: PointI32 { x, y },
+                size: SizeU32 { width, height },
+            })?;
+        }
+        Ok(())
+    }
+
+    fn add(
+        &mut self,
+        bounds: RectI32,
+        primitive: Primitive,
+        style: Style,
+    ) -> Result<(), doc::Error> {
+        let change = self.document.apply(Command::Add {
+            bounds,
+            primitive,
+            style,
+        })?;
+        self.changed(change);
+        Ok(())
+    }
+
+    fn changed(&mut self, change: doc::Change) {
+        if let Some(strips) = self.outline_damage() {
+            self.dirty.extend(strips);
+            return;
+        }
+        self.coverage_damage(change);
+    }
+
+    fn coverage_damage(&mut self, change: doc::Change) {
+        for r in change.dirty {
+            self.dirty.push(self.rect(r));
+        }
+    }
+
+    pub fn undo(&mut self) {
+        // This editor inserts one layer per delta. Read its path before
+        // undo transfers ownership of that layer back to the history.
+        let strips = self.outline_damage();
+        if let Some(change) = self.document.undo() {
+            if let Some(strips) = strips {
+                self.dirty.extend(strips);
+            } else {
+                self.coverage_damage(change);
+            }
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(change) = self.document.redo() {
+            self.changed(change);
+        }
+    }
+}
+
+fn snapshot(source: &Overlay, canvas: RectI32) -> Result<Snapshot<'_>, doc::Error> {
+    let d = source.desc();
+    Snapshot::new(
+        canvas,
+        d.stride as usize,
+        d.format,
+        d.color_space,
+        d.generation.0,
+        source.bytes(),
+    )
+}
+
+fn enclosing(r: RectI32, p: PointI32) -> RectI32 {
+    let end = last(r);
+    inclusive(
+        PointI32 {
+            x: r.origin.x.min(p.x),
+            y: r.origin.y.min(p.y),
+        },
+        PointI32 {
+            x: end.x.max(p.x),
+            y: end.y.max(p.y),
+        },
+    )
+}

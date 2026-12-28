@@ -10,14 +10,14 @@ type Point = (f32, f32);
 
 enum Pixels {
     Shared(ReadOnlySnapshot),
-    Fixture(Mmap),
+    Mapped(Mmap),
 }
 
 impl Pixels {
     fn bytes(&self) -> &[u8] {
         match self {
             Self::Shared(s) => s.pixels(),
-            Self::Fixture(m) => m,
+            Self::Mapped(m) => m,
         }
     }
 }
@@ -32,15 +32,15 @@ struct State {
 
 /// Keep the opposite edge fixed and retain the pointer offset within a handle.
 #[derive(Clone, Copy)]
-struct Drag {
+pub(crate) struct Drag {
     start: Point,
-    fixed: Point,
+    pub(crate) fixed: Point,
     moving: Point,
     axes: (bool, bool),
 }
 
 impl Drag {
-    fn begin(r: Rect, start: Point) -> Self {
+    pub(crate) fn begin(r: Rect, start: Point) -> Self {
         if r.w > 0. && r.h > 0. {
             for (x, fixed_x, moves_x) in [
                 (r.x, r.right() - 1., true),
@@ -77,7 +77,7 @@ impl Drag {
         }
     }
 
-    fn endpoint(self, p: Point) -> Point {
+    pub(crate) fn endpoint(self, p: Point) -> Point {
         let dx = if self.axes.0 { p.0 - self.start.0 } else { 0. };
         let dy = if self.axes.1 { p.1 - self.start.1 } else { 0. };
         (self.moving.0 + dx, self.moving.1 + dy)
@@ -97,7 +97,7 @@ pub struct Overlay {
     full_draws: usize,
 }
 
-fn scaled(r: Rect, s: f32) -> Rect {
+pub(crate) fn scaled(r: Rect, s: f32) -> Rect {
     Rect::new(r.x / s, r.y / s, r.w / s, r.h / s)
 }
 
@@ -111,7 +111,7 @@ fn between(a: Point, b: Point) -> Rect {
 }
 
 /// Partition a minus b into at most four disjoint strips.
-fn subtract(a: Rect, b: Rect, mut emit: impl FnMut(Rect)) {
+pub(crate) fn subtract(a: Rect, b: Rect, mut emit: impl FnMut(Rect)) {
     let c = a.intersect(b);
     if c.w == 0. || c.h == 0. {
         if a.w > 0. && a.h > 0. {
@@ -135,6 +135,11 @@ impl Overlay {
     /// The mapping must have been received for this descriptor.
     pub fn new(desc: SnapshotDesc, source: ReadOnlySnapshot) -> io::Result<Self> {
         Self::from_pixels(desc, Pixels::Shared(source))
+    }
+
+    /// A caller-owned read-only mapping, with the same checks as an IPC lease.
+    pub fn from_mapping(desc: SnapshotDesc, source: Mmap) -> io::Result<Self> {
+        Self::from_pixels(desc, Pixels::Mapped(source))
     }
 
     fn from_pixels(desc: SnapshotDesc, source: Pixels) -> io::Result<Self> {
@@ -172,7 +177,7 @@ impl Overlay {
     pub(crate) fn fixture_for(desc: SnapshotDesc) -> io::Result<Self> {
         let mut map = MmapMut::map_anon(desc.validate()?)?;
         Self::paint_fixture(&mut map, desc.stride);
-        Self::from_pixels(desc, Pixels::Fixture(map.make_read_only()?))
+        Self::from_pixels(desc, Pixels::Mapped(map.make_read_only()?))
     }
 
     pub(crate) fn paint_fixture(pixels: &mut [u8], stride: u32) {
@@ -205,7 +210,19 @@ impl Overlay {
         opts
     }
 
-    fn bounds(&self) -> Rect {
+    pub(crate) fn desc(&self) -> SnapshotDesc {
+        self.desc
+    }
+
+    pub(crate) fn bytes(&self) -> &[u8] {
+        self.source.bytes()
+    }
+
+    pub(crate) fn space(&self) -> SurfaceColorSpace {
+        self.space
+    }
+
+    pub(crate) fn bounds(&self) -> Rect {
         Rect::new(0., 0., self.desc.width as f32, self.desc.height as f32)
     }
 
@@ -216,7 +233,7 @@ impl Overlay {
         )
     }
 
-    fn sample(&self, point: Point) -> [u8; 3] {
+    pub(crate) fn sample(&self, point: Point) -> [u8; 3] {
         let (x, y) = self.clamp(point);
         let i = y as usize * self.desc.stride as usize + x as usize * 4;
         let p = &self.source.bytes()[i..i + 3];
@@ -449,9 +466,8 @@ impl Overlay {
         }
     }
 
-    pub(crate) fn draw(&mut self, frame: &mut Frame<'_>, rect: Rect) {
+    pub(crate) fn background(&mut self, frame: &mut Frame<'_>, rect: Rect) {
         let d = self.desc;
-        let s = frame.scale();
         let (_, _, w, h) = frame.damage_rect();
         if (w, h) == (d.width as usize, d.height as usize) {
             self.full_draws += 1;
@@ -464,7 +480,10 @@ impl Overlay {
             self.source.bytes(),
             rect,
         );
-        let r = self.state.selection;
+    }
+
+    pub(crate) fn draw_selection(&self, frame: &mut Frame<'_>, r: Rect) {
+        let s = frame.scale();
         let accent = self.space.ui_color(Color::hex(0x0978df));
         if r.w > 0. {
             subtract(self.bounds(), r, |strip| {
@@ -484,6 +503,13 @@ impl Overlay {
                 }
             }
         }
+    }
+
+    pub(crate) fn draw(&mut self, frame: &mut Frame<'_>, rect: Rect) {
+        self.background(frame, rect);
+        self.draw_selection(frame, self.state.selection);
+        let s = frame.scale();
+        let accent = self.space.ui_color(Color::hex(0x0978df));
         let pen = self.space.ui_color(Color::hex(0xf24955));
         for &(a, b) in &self.ink {
             if frame.damaged(scaled(between(a, b).inset(-4., -4.), s)) {

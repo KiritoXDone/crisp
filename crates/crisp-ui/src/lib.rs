@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+pub mod editor;
 mod host;
 mod managed;
 pub mod overlay;

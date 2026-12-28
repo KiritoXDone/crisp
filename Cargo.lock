@@ -868,10 +868,14 @@ name = "crisp-ui"
 version = "0.1.0"
 dependencies = [
  "cpui",
+ "crisp-capture",
  "crisp-core",
+ "crisp-document",
  "crisp-ipc",
  "crisp-platform",
  "memmap2",
+ "png",
+ "tempfile",
 ]
 
 [[package]]
