@@ -2,8 +2,10 @@
 //! BGRA8 in physical coordinates. Timestamps are milliseconds on one recording clock.
 #![forbid(unsafe_code)]
 
+mod ink;
 mod spool;
 
+pub use ink::*;
 pub use spool::*;
 
 pub const NAME: &str = "media";
@@ -18,6 +20,8 @@ pub enum Error {
     Corrupt,
     #[error("animation exceeds the format's size or timing limits")]
     FormatLimit,
+    #[error("invalid live ink geometry")]
+    Ink,
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
