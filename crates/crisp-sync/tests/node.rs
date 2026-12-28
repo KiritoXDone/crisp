@@ -283,9 +283,10 @@ fn policy_counts_each_offered_blob_once_and_bounds_handshake_io() -> Result<()> 
 #[test]
 fn wildcard_and_public_node_binds_fail_before_opening_a_socket() -> Result<()> {
     let root = tempfile::tempdir()?;
+    let dir = root.path().join("sync");
     for addr in ["0.0.0.0:0", "[::]:0", "8.8.8.8:0"] {
         assert!(matches!(
-            bind(root.path(), addr.parse().unwrap()),
+            bind(&dir, addr.parse().unwrap()),
             Err(SyncError::UnsafeBindAddress)
         ));
     }

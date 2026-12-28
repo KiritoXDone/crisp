@@ -47,7 +47,7 @@ crisp-media = { path = "crates/crisp-media", optional = true }
 crisp-sync = { path = "crates/crisp-sync", optional = true }
 
 [profile.release]
-lto = "thin"
+lto = true
 opt-level = "z"
 strip = true
 panic = "abort"

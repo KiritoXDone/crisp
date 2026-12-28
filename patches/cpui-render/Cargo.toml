@@ -76,7 +76,14 @@ version = "1"
 
 [dependencies.winit]
 version = "0.30.13"
-features = ["android-native-activity"]
+default-features = false
+features = [
+    "rwh_06",
+    "x11",
+    "wayland",
+    "wayland-dlopen",
+    "android-native-activity",
+]
 
 [dependencies.zeno]
 version = "0.3.3"

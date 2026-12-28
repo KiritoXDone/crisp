@@ -48,6 +48,10 @@ all-features = true
 
 [features]
 default = []
+linux-a11y = [
+    "accesskit_winit/accesskit_unix",
+    "accesskit_winit/async-io",
+]
 i18n = [
     "dep:fluent-bundle",
     "dep:fluent-syntax",
@@ -117,6 +121,8 @@ version = "0.25"
 
 [dependencies.accesskit_winit]
 version = "0.34"
+default-features = false
+features = ["rwh_06"]
 
 [dependencies.cpui-icons]
 version = "0.4.3"
@@ -161,7 +167,14 @@ version = "1"
 
 [dependencies.winit]
 version = "0.30.13"
-features = ["android-native-activity"]
+default-features = false
+features = [
+    "rwh_06",
+    "x11",
+    "wayland",
+    "wayland-dlopen",
+    "android-native-activity",
+]
 
 [dependencies.zune-jpeg]
 version = "0.5"

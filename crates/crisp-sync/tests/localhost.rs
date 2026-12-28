@@ -130,7 +130,8 @@ fn pair_restore_reconnect_then_revoke() -> Result<()> {
 #[test]
 fn persistent_pins_belong_to_one_identity_and_match_the_confirmed_key() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let mut state = SyncStateDir::open(root.path())?;
+    let dir = root.path().join("sync");
+    let mut state = SyncStateDir::open(&dir)?;
     let mut a = Device {
         identity: DeviceIdentity::from_secret(*state.identity().secret_bytes()),
         trust: state.trust_store(),
@@ -145,13 +146,13 @@ fn persistent_pins_belong_to_one_identity_and_match_the_confirmed_key() -> Resul
     state.save_peer(&left, "Phone", addr)?;
     assert!(state.save_peer(&left, "", addr).is_err());
     drop(state);
-    let path = root.path().join("trust.json");
+    let path = dir.join("trust.json");
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         assert_eq!(path.metadata()?.mode() & 0o777, 0o600);
     }
-    let state = SyncStateDir::open(root.path())?;
+    let state = SyncStateDir::open(&dir)?;
     assert_eq!(state.peers().len(), 1);
     let peer = &state.peers()[0];
     assert_eq!(peer.device_id, b.identity.id());
@@ -166,7 +167,7 @@ fn persistent_pins_belong_to_one_identity_and_match_the_confirmed_key() -> Resul
     saved["peers"][0]["public_key"] = serde_json::json!(a.identity.public_key());
     std::fs::write(path, saved.to_string())?;
     assert!(matches!(
-        SyncStateDir::open(root.path()),
+        SyncStateDir::open(&dir),
         Err(SyncError::InvalidState)
     ));
     Ok(())

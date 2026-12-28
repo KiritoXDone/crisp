@@ -50,6 +50,13 @@ to all edges, ignores exclusive zones and takes no keyboard. SCTK acknowledges
 configure. Unsupported requests return a creation error. Omit this option
 for ordinary xdg windows (including a portal crop editor).
 
+On Linux, `patches/cpui/Cargo.toml` disables default `winit/wayland-csd-adwaita`
+(avoiding a duplicate `sctk-adwaita`/`ab_glyph` titlebar renderer on borderless
+surfaces) and makes `accesskit_winit/accesskit_unix` (`zbus`/AT-SPI async
+runtime) opt-in via the `linux-a11y` feature so the stripped Linux core binary
+stays within the ≤ 8 MiB release budget while preserving macOS and Windows
+native accessibility adapters.
+
 ## P4 · Source encoding and row copies
 
 `Frame::bgra_opaque` takes physical dimensions, byte stride and already opaque
