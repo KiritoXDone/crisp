@@ -36,13 +36,27 @@ fn app(hwnd: HWND) -> Option<FrontmostApp> {
         if GetWindowThreadProcessId(hwnd, &mut pid) == 0 || pid == 0 {
             return None;
         }
-        GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32)
+        // GetWindowText sends a synchronous WM_GETTEXT within this process.
+        // Avoid waiting on an agent thread that could be joining our watcher.
+        if pid == std::process::id() {
+            0
+        } else {
+            GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32)
+        }
     };
     Some(FrontmostApp {
         pid,
         bundle_id_or_exe: executable(pid),
         title: String::from_utf16_lossy(&title[..length as usize]),
     })
+}
+
+pub(super) fn frontmost() -> Option<FrontmostApp> {
+    // SAFETY: Neither foreground query takes arguments or transfers ownership.
+    let hwnd = unsafe { GetForegroundWindow() };
+    let current = app(hwnd)?;
+    // SAFETY: Reject a stale identity if the foreground changed during lookup.
+    (hwnd == unsafe { GetForegroundWindow() }).then_some(current)
 }
 
 unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> i32 {

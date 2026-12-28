@@ -159,7 +159,11 @@ impl Platform for Native {
         use Availability::*;
         if is_wayland() {
             let Ok((displays, layer)) = wayland() else {
-                return PlatformCapabilities::default();
+                return PlatformCapabilities {
+                    global_hotkeys: NeedsCompositorIntegration,
+                    smart_terminal_paste: NeedsCompositorIntegration,
+                    ..Default::default()
+                };
             };
             return PlatformCapabilities {
                 screen_capture: NeedsUserGesture,

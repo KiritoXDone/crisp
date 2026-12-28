@@ -89,6 +89,29 @@ bool crisp_windows(void (^visit)(uint32_t, uint32_t, const char *, const char *,
     }
 }
 
+void *crisp_watch_foreground(void (^notify)(uint32_t, const char *, const char *)) {
+    @autoreleasepool {
+        NSNotificationCenter *center = NSWorkspace.sharedWorkspace.notificationCenter;
+        id token = [center addObserverForName:NSWorkspaceDidActivateApplicationNotification
+            object:nil queue:nil usingBlock:^(NSNotification *note) {
+                @autoreleasepool {
+                    NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
+                    NSString *identity = app.bundleIdentifier ?: app.executableURL.path;
+                    // Unknown identity must clear any previous terminal projection.
+                    notify(MAX(0, app.processIdentifier), identity.UTF8String ?: "",
+                           app.localizedName.UTF8String ?: "");
+                }
+            }];
+        return (__bridge_retained void *)token;
+    }
+}
+
+void crisp_unwatch_foreground(void *token) {
+    @autoreleasepool {
+        [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:CFBridgingRelease(token)];
+    }
+}
+
 int crisp_frontmost(char *bundle, char *title, size_t capacity) {
     @autoreleasepool {
         NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;

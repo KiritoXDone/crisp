@@ -1,3 +1,4 @@
+pub(crate) mod events;
 mod window;
 use super::*;
 use crisp_core::{PointI32, SizeU32};
@@ -54,7 +55,10 @@ unsafe extern "system" fn collect(monitor: HMONITOR, _: HDC, _: *mut RECT, data:
 
 impl Platform for Native {
     fn capabilities(&self) -> PlatformCapabilities {
-        let mut caps = PlatformCapabilities::default();
+        let mut caps = PlatformCapabilities {
+            smart_terminal_paste: Availability::Available,
+            ..Default::default()
+        };
         if self.displays().is_ok_and(|d| !d.is_empty()) {
             caps.fullscreen_overlay = Availability::Available;
         }
@@ -82,7 +86,7 @@ impl Platform for Native {
         with_physical_pixels(window::enumerate)
     }
     fn frontmost(&self) -> io::Result<Option<FrontmostApp>> {
-        Err(io::Error::from(io::ErrorKind::Unsupported))
+        Ok(window::frontmost())
     }
 }
 

@@ -1,4 +1,6 @@
 //! Native platform adapters. Pressure notification is process-scoped.
+mod foreground;
+pub use foreground::{ForegroundWatcher, watch_foreground};
 mod pressure;
 pub use pressure::watch_pressure;
 pub mod hdr;

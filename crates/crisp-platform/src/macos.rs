@@ -92,6 +92,7 @@ impl Platform for Native {
     fn capabilities(&self) -> PlatformCapabilities {
         PlatformCapabilities {
             screen_capture: preflight(),
+            smart_terminal_paste: Availability::Available,
             fullscreen_overlay: if self.displays().is_ok() {
                 Availability::Available
             } else {
