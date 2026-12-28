@@ -13,8 +13,6 @@ crisp-ipc.workspace = true
 crisp-platform.workspace = true
 memmap2.workspace = true
 tempfile = "3"
-
-[dev-dependencies]
 png = "0.18"
 
 [[example]]

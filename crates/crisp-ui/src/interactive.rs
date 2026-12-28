@@ -10,12 +10,13 @@
 //! echoes the snapshot request ID and generation (job ID) on the response.
 //! A pin may borrow a live lease by exact descriptor. Pin OCR/QR updates use
 //! VisionResponse with the PinOpen request and snapshot generation.
+mod views;
 use crate::{
     editor::{EditorOutcome, EditorOverlay, PreparedCommit},
     history_view::HistoryView,
     managed,
     overlay::Overlay,
-    pin::PinWindowState,
+    pin::{PinCommand, PinWindowState},
 };
 use cpui::{App, AppControl, Frame, Options, Rect, Ui, Waker, Window};
 use crisp_core::SessionId;
@@ -31,6 +32,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+pub use views::WindowActivity;
 
 pub fn run_interactive_host() -> Result<(), cpui::Error> {
     let (channel, session, ttl) = managed::negotiate()?;
@@ -127,6 +129,46 @@ struct Encoding {
     prepared: PreparedCommit,
     result: Receiver<io::Result<()>>,
     cancelled: bool,
+    import: bool,
+}
+
+fn import_png(prepared: PreparedCommit) -> io::Result<()> {
+    let action = prepared.dto.action;
+    let path = prepared
+        .dto
+        .sanitized_png_path
+        .ok_or_else(|| io::Error::other("missing sanitized PNG"))?;
+    let message = Message::ImportPng {
+        path,
+        action: action.clone(),
+    };
+    // The private close and the client request can arrive in either order.
+    for attempt in 0..4 {
+        match crate::client::request(message.clone())? {
+            Message::OverlayResult(result) => {
+                if action == ipc::CaptureCommitAction::RunOcr && !result.message.is_empty() {
+                    crate::client::request(Message::PinOpen(PinOpenDto {
+                        pin_id: 1,
+                        title: "OCR".into(),
+                        snapshot_desc: None,
+                        text_snippet: Some(result.message),
+                        qr_payloads: vec![],
+                    }))?;
+                }
+                return Ok(());
+            }
+            Message::Error(ipc::ErrorCode::Busy) if attempt < 3 => {
+                thread::sleep(Duration::from_millis(25))
+            }
+            Message::Error(code) => {
+                return Err(io::Error::other(format!(
+                    "agent rejected import ({code:?})"
+                )));
+            }
+            _ => return Err(io::Error::other("unexpected import response")),
+        }
+    }
+    unreachable!()
 }
 
 struct Host {
@@ -141,9 +183,13 @@ struct Host {
     leases: Vec<Lease>,
     editors: Vec<Panel<EditorOverlay>>,
     pins: Vec<Panel<PinWindowState>>,
+    editing_pin: bool,
     pending_pins: Vec<(u64, PinOpenDto)>,
     history: Option<Panel<HistoryView>>,
+    views: views::Views,
+    open_view: Option<(u64, Message)>,
     encoding: Option<Encoding>,
+    imports: Vec<Receiver<io::Result<()>>>,
     exports: Vec<(u64, PreparedCommit)>,
     vision: Option<(u64, u64)>,
     ttl: Duration,
@@ -181,6 +227,9 @@ impl Host {
     fn receive(&mut self, app: &mut AppControl<'_>, frame: Control) -> io::Result<()> {
         if frame.session_id != self.session {
             return Err(io::Error::other("wrong UI session"));
+        }
+        if self.view_reply(&frame) {
+            return Ok(());
         }
         let request = frame.request_id;
         match frame.message {
@@ -249,6 +298,33 @@ impl Host {
                     app.close_window(pin.window());
                 }
             }
+            Message::TranslateResponse { blocks, .. } => {
+                if let Some(pin) = self.pins.iter_mut().find(|p| p.request == request) {
+                    pin.view.set_translation(blocks);
+                }
+            }
+            Message::PinWorkspaceResponse(response) => {
+                if let Some(pin) = self.pins.iter_mut().find(|p| p.request == request) {
+                    pin.view.workspace_response(response);
+                }
+            }
+            Message::Error(code) if self.pins.iter().any(|p| p.request == request) => {
+                if let Some(pin) = self.pins.iter_mut().find(|p| p.request == request) {
+                    pin.view.notice = format!("Pin request failed ({code:?})");
+                }
+            }
+            Message::SettingsOpen
+            | Message::RecordStatus { .. }
+            | Message::ScrollCaptureStatus { .. }
+            | Message::FullScreenDrawClose
+            | Message::CollageOpen(_)
+            | Message::FullScreenDrawOpen
+            | Message::ShelfOpen
+            | Message::ShelfState(_)
+            | Message::SettingsResponse(_)
+            | Message::SyncControlResponse(_) => {
+                self.view_message(app, request, frame.message)?;
+            }
             Message::HistoryOpen => {
                 if let Some(history) = &self.history {
                     app.focus_window(history.window());
@@ -307,7 +383,8 @@ impl Host {
             Message::Error(_) if self.exports.iter().any(|(id, _)| *id == request) => {
                 self.exports.retain(|(id, _)| *id != request);
             }
-            Message::HistorySearchResults(_)
+            Message::HistoryOrgResponse(_)
+            | Message::HistorySearchResults(_)
             | Message::HistoryActionResult(_)
             | Message::ClipboardStatusResponse(_)
             | Message::HistoryChanged
@@ -317,6 +394,9 @@ impl Host {
                 }
             }
             Message::Activate => {
+                if let Some(p) = &mut self.views.draw {
+                    p.view.set_click_through(false);
+                }
                 for pin in &mut self.pins {
                     pin.view.set_click_through(false);
                 }
@@ -376,6 +456,18 @@ impl Host {
             ) {
                 scene.select_monitor();
             }
+            // A snapshot requested by the draw window must echo its request ID.
+            // Never auto-copy an unrelated capture, even on the same display.
+            if batch.mode == CaptureMode::FullMonitor
+                && batch.count == 1
+                && let Some(p) = &mut self.views.draw
+                && p.request == batch.request
+                && p.view.snapshot_pending
+            {
+                p.view.snapshot_pending = false;
+                scene.commit_import(ipc::CaptureCommitAction::CopyImage);
+                app.waker().wake();
+            }
             scenes.push(scene);
         }
         for scene in scenes {
@@ -424,13 +516,16 @@ impl Host {
         if let Some((id, job)) = self.vision.take() {
             self.send(id, Message::VisionCancel(job))?;
         }
-        if cancel {
+        if cancel && !self.editing_pin {
             self.send(request, Message::OverlayCancel)?;
         }
         for editor in self.editors.drain(..) {
             app.close_window(editor.window());
         }
         self.release_unused()?;
+        if std::mem::take(&mut self.editing_pin) {
+            return Ok(());
+        }
         self.send(request, Message::OverlayClosed)
     }
 
@@ -459,6 +554,29 @@ impl Host {
             app.close_window(history.window());
             self.send(history.request, Message::HistoryClose)?;
         }
+        for i in 0..self.pins.len() {
+            let request = self.pins[i].request;
+            match self.pins[i].view.take_command() {
+                Some(PinCommand::Send(message)) => {
+                    if let Err(e) = self.send(request, message) {
+                        self.pins[i].view.notice = e.to_string();
+                    }
+                }
+                Some(PinCommand::Reannotate) => {
+                    if !self.editors.is_empty() || self.batch.is_some() || self.encoding.is_some() {
+                        self.pins[i].view.notice = "Finish the current edit first".into();
+                        continue;
+                    }
+                    let editor = self.pins[i].view.editor()?;
+                    let mut options = editor.options();
+                    options = options.centered();
+                    let panel = self.open(app, request, editor, options);
+                    self.editing_pin = true;
+                    self.editors.push(panel);
+                }
+                None => {}
+            }
+        }
         for i in 0..self.editors.len() {
             let Some(outcome) = self.editors[i].view.take_outcome() else {
                 continue;
@@ -468,6 +586,10 @@ impl Host {
                 EditorOutcome::Cancel => return self.close_overlay(app, true),
                 _ if self.vision.is_some() => {
                     self.editors[i].view.notice = "Waiting for PII detection…".into()
+                }
+                EditorOutcome::AutoRedactPii if self.editing_pin => {
+                    self.editors[i].view.notice =
+                        "Use Redact to mask sensitive text on a pin".into();
                 }
                 EditorOutcome::AutoRedactPii => {
                     let desc = self.editors[i].view.descriptor();
@@ -507,6 +629,8 @@ impl Host {
                                 prepared,
                                 result,
                                 cancelled: false,
+                                import: self.editing_pin
+                                    || self.editors[i].view.beautify.preset.is_some(),
                             });
                             for editor in &mut self.editors {
                                 editor.view.exporting = true;
@@ -541,6 +665,22 @@ impl Host {
             }
             return Ok(());
         }
+        // The agent checks both the original display bounds and the PNG
+        // dimensions against crop. Give a resized canvas its own lease through
+        // the existing PNG import flow. Never widen or forge the source crop.
+        if job.import {
+            self.close_overlay(app, false)?;
+            let (tx, rx) = mpsc::channel();
+            let waker = app.waker();
+            thread::Builder::new()
+                .name("crisp-ui-import".into())
+                .spawn(move || {
+                    let _ = tx.send(import_png(job.prepared));
+                    waker.wake();
+                })?;
+            self.imports.push(rx);
+            return Ok(());
+        }
         self.send(
             job.request,
             Message::OverlayCommit(job.prepared.dto.clone()),
@@ -551,6 +691,7 @@ impl Host {
 
     fn update_host(&mut self, app: &mut AppControl<'_>) -> io::Result<()> {
         self.outcomes(app)?;
+        self.view_outcomes(app)?;
         if self.reader.is_none() {
             self.reader = Some(listen(ipc::reply_reader(&self.channel)?, app.waker())?);
             if let Some(frame) = self.initial.take() {
@@ -570,15 +711,19 @@ impl Host {
                 let _ = resume.send(());
             }
         }
+        self.imports.retain(|rx| match rx.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => true,
+            result => {
+                if !matches!(result, Ok(Ok(()))) {
+                    eprintln!("Crisp PNG import failed: {result:?}");
+                }
+                false
+            }
+        });
         self.finish_export(app)?;
         let now = Instant::now();
-        let deadline = self.idle.deadline(
-            now,
-            self.ttl,
-            self.editors.len(),
-            self.pins.len(),
-            self.history.is_some() || !self.exports.is_empty() || self.batch.is_some(),
-        );
+        let windows = self.activity();
+        let deadline = self.idle.deadline_for(now, self.ttl, windows);
         match deadline {
             None => {
                 self.timer = None;
@@ -624,13 +769,22 @@ impl App for Host {
         } else if let Some(h) = &mut self.history
             && h.window() == window
         {
-            if let Err(e) = h.view.show(ui) {
+            if let Err(e) = h.view.show_with_tag(ui, h.tag) {
                 self.error.replace(Some(e));
                 ui.quit();
+            }
+            if let Some(open) = h.view.open_view.take() {
+                self.open_view = Some(open);
+                ui.waker().wake();
             }
             if h.view.closed() {
                 ui.close_window();
             }
+        } else if let Some((id, message)) = self.view_ui(ui)
+            && let Err(e) = self.send(id, message)
+        {
+            self.error.replace(Some(e));
+            ui.quit();
         }
     }
 
@@ -639,6 +793,16 @@ impl App for Host {
             editor.view.draw(frame, rect);
         } else if let Some(pin) = self.pins.iter().find(|p| p.tag == tag) {
             pin.view.draw(frame, rect);
+        } else if let Some(h) = &self.history
+            && h.tag == tag
+        {
+            h.view.draw_preview(frame, rect);
+        } else if let Some(draw) = &mut self.views.draw
+            && draw.tag == tag
+        {
+            draw.view.draw(frame, rect);
+        } else if let Some(p) = self.views.collages.iter().find(|p| p.tag == tag) {
+            p.view.draw(frame, rect);
         }
     }
 }
@@ -663,9 +827,13 @@ pub(crate) fn run(
         leases: vec![],
         editors: vec![],
         pins: vec![],
+        editing_pin: false,
         pending_pins: vec![],
         history: None,
+        views: views::Views::default(),
+        open_view: None,
         encoding: None,
+        imports: Vec::new(),
         exports: vec![],
         vision: None,
         ttl,
