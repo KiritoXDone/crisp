@@ -165,12 +165,13 @@ impl Agent {
     pub fn sync_local(
         &mut self,
         snapshot: &ClipboardSnapshot,
-        source: &ForegroundAppIdentity,
+        policy: PrivacyPolicy,
         origin: crisp_history::Origin,
         id: Option<EventId>,
         now: i64,
     ) {
-        if !self.sync.enabled
+        if !policy.allow_sync
+            || !self.sync.enabled
             || !self.sync.paired
             || self.paused
             || self.sync.challenge.is_some()
@@ -188,13 +189,6 @@ impl Agent {
             crisp_history::Origin::Capture => Origin::Capture,
             _ => return,
         };
-        let policy = snapshot.privacy_policy(
-            PrivacyPolicy {
-                allow_history: true,
-                allow_sync: true,
-            },
-            source,
-        );
         let Some(transfer) = Transfer::from_local(
             snapshot,
             policy,

@@ -375,6 +375,7 @@ impl Agent {
         overlay.consumed = true;
         let source = std::mem::take(&mut overlay.source);
         let client = overlay.importer.take();
+        let copied = matches!(dto.action, Action::CopyImage | Action::CopyPath);
         let result = (|| -> io::Result<_> {
             let root = self
                 .desktop
@@ -504,26 +505,28 @@ impl Agent {
                 }),
             );
         } else {
-            let message =
-                match self.record(crisp_history::Origin::Capture, &source, &clipboard, &[]) {
-                    Ok(event) => {
-                        result.event_id = event;
-                        if let Some(image) = pin {
-                            match self.pin_event(None, Some(&image), event) {
-                                Ok(Message::PinOpened(pin)) => {
-                                    result.message = format!("pin_id={pin}")
-                                }
-                                Err(e) => {
-                                    self.finish_commit(session, id, client, failure(e));
-                                    return Ok(());
-                                }
-                                _ => unreachable!(),
+            let recorded = if copied {
+                self.record_copy(crisp_history::Origin::Capture, &source, &clipboard)
+            } else {
+                self.record(crisp_history::Origin::Capture, &source, &clipboard, &[])
+            };
+            let message = match recorded {
+                Ok(event) => {
+                    result.event_id = event;
+                    if let Some(image) = pin {
+                        match self.pin_event(None, Some(&image), event) {
+                            Ok(Message::PinOpened(pin)) => result.message = format!("pin_id={pin}"),
+                            Err(e) => {
+                                self.finish_commit(session, id, client, failure(e));
+                                return Ok(());
                             }
+                            _ => unreachable!(),
                         }
-                        Message::OverlayResult(result)
                     }
-                    Err(e) => failure(e),
-                };
+                    Message::OverlayResult(result)
+                }
+                Err(e) => failure(e),
+            };
             self.finish_commit(session, id, client, message);
         }
         Ok(())

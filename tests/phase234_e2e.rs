@@ -582,6 +582,18 @@ fn paired_loopback_sync_requires_two_confirmations_and_suppresses_echoes() {
     until(|| b.json(&["clip", "status"])["total_events"] == 2);
     thread::sleep(Duration::from_millis(220));
     assert_eq!(a.json(&["clip", "status"])["total_events"], 1);
+    let file = a.dir.path().join("image.png");
+    png(&file);
+    let path = file.to_str().unwrap();
+    a.run(&["capture", "--file", path, "--action", "save"]);
+    thread::sleep(Duration::from_millis(250));
+    assert_eq!(b.json(&["clip", "status"])["total_events"], 2);
+    a.run(&["capture", "--file", path, "--action", "path"]);
+    until(|| b.json(&["clip", "status"])["total_events"] == 3);
+    let image = b.board.read().unwrap();
+    assert!(image.plain_text(&[]).unwrap().is_none());
+    assert!(image.native.iter().any(|n| n.format == "public.png"));
+    assert_eq!(b.json(&["clip", "list"])["hits"][0]["origin"], "Remote");
     a.run(&["sync", "unpair", peer.as_str().unwrap()]);
     assert_eq!(a.json(&["sync", "status"])["Status"]["paired_count"], 0);
     a.run(&["sync", "disable"]);

@@ -468,7 +468,7 @@ impl Agent {
                 Event::Copied(seq, source, snapshot) => {
                     if self.clipboard.as_mut().is_some_and(|b| b.external(seq))
                         && let Err(e) =
-                            self.record(crisp_history::Origin::Clipboard, &source, &snapshot, &[])
+                            self.record_copy(crisp_history::Origin::Clipboard, &source, &snapshot)
                     {
                         eprintln!("history: {e}");
                     }

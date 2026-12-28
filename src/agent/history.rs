@@ -112,16 +112,38 @@ impl Agent {
         snapshot: &ClipboardSnapshot,
         spans: &[ipc::OcrHighlightDto],
     ) -> io::Result<Option<EventId>> {
-        let base = PrivacyPolicy::default();
+        self.store(origin, source, snapshot, spans, PrivacyPolicy::default())
+    }
+
+    // Only a monitored copy or a successfully published capture can leave this
+    // device. Saving, pinning and OCR also create history, but stay local.
+    pub fn record_copy(
+        &mut self,
+        origin: Origin,
+        source: &ForegroundAppIdentity,
+        snapshot: &ClipboardSnapshot,
+    ) -> io::Result<Option<EventId>> {
+        let policy = PrivacyPolicy::default();
         #[cfg(feature = "sync")]
-        let base = PrivacyPolicy {
-            allow_sync: self.sync.enabled && origin != Origin::Remote,
-            ..base
+        let policy = PrivacyPolicy {
+            allow_sync: self.sync.enabled,
+            ..policy
         };
+        self.store(origin, source, snapshot, &[], policy)
+    }
+
+    fn store(
+        &mut self,
+        origin: Origin,
+        source: &ForegroundAppIdentity,
+        snapshot: &ClipboardSnapshot,
+        spans: &[ipc::OcrHighlightDto],
+        base: PrivacyPolicy,
+    ) -> io::Result<Option<EventId>> {
         let policy = snapshot.privacy_policy(base, source);
         if self.paused || !policy.allow_history || snapshot.native.is_empty() {
             #[cfg(feature = "sync")]
-            self.sync_local(snapshot, source, origin, None, now());
+            self.sync_local(snapshot, policy, origin, None, now());
             return Ok(None);
         }
         let mut event = db::NewEvent::new(now(), origin);
@@ -174,7 +196,7 @@ impl Agent {
         let id = self.history()?.insert(&event).map_err(io::Error::other)?;
         self.run_actions(id, actions, snapshot, &event);
         #[cfg(feature = "sync")]
-        self.sync_local(snapshot, source, origin, Some(id), event.timestamp_ms);
+        self.sync_local(snapshot, policy, origin, Some(id), event.timestamp_ms);
         self.changed();
         Ok(Some(id))
     }
