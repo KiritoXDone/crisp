@@ -363,3 +363,88 @@ fn interactive_secure_export_pin_and_private_clipboard() {
     agent.run(&["pressure"]);
     assert!(agent.run(&["status"]).contains("ui_pid=0 leases=0"));
 }
+
+#[test]
+fn mcp_enforces_each_grant_on_every_call() {
+    use serde_json::json;
+    use std::{
+        io::{BufRead, BufReader, Write},
+        process::Stdio,
+    };
+    let mut agent = Agent::start();
+    agent.seed();
+    let mut server = agent
+        .command(&["mcp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut input = server.stdin.take().unwrap();
+        let mut output = BufReader::new(server.stdout.take().unwrap());
+        let mut seq = 0;
+        let mut call = |method: &str, params: Value| {
+            seq += 1;
+            let request = json!({"jsonrpc":"2.0","method":method,"params":params,"id":seq});
+            writeln!(input, "{request}").unwrap();
+            input.flush().unwrap();
+            let mut line = String::new();
+            assert!(output.read_line(&mut line).unwrap() > 0);
+            let response = serde_json::from_str::<Value>(&line).unwrap();
+            assert_eq!(response["id"], seq);
+            assert_eq!(response["jsonrpc"], "2.0");
+            if method == "initialize" {
+                writeln!(
+                    input,
+                    "{}",
+                    json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+                )
+                .unwrap();
+            }
+            response
+        };
+        let init = call("initialize", json!({"protocolVersion":"2025-03-26"}));
+        assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
+        let list = call("tools/list", json!({}));
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 4);
+        let mut tool =
+            |name: &str, args: Value| call("tools/call", json!({"name":name,"arguments":args}));
+        let status = tool("crisp_status", json!({}));
+        assert_eq!(
+            status["result"]["structuredContent"]["agent_pid"],
+            agent.child.id()
+        );
+        let history = json!({"query":"截图","limit":2});
+        let denied =
+            |reply: Value| assert_eq!(reply["error"]["message"], "PermissionDenied", "{reply}");
+        denied(tool("crisp_history_search", history.clone()));
+        denied(tool("crisp_capture", json!({})));
+        denied(tool("crisp_ocr", json!({"path":"/no-such-file.png"})));
+        assert!(tool("grant", json!({"capability":"history"}))["error"].is_object());
+        agent.run(&["mcp", "grant", "history"]);
+        let page = tool("crisp_history_search", history.clone());
+        assert_eq!(
+            page["result"]["structuredContent"]["hits"][0]["preview_text"],
+            "微信截图 RustExample"
+        );
+        denied(tool("crisp_capture", json!({"capability":"history"})));
+        denied(tool("crisp_ocr", json!({})));
+        agent.run(&["mcp", "revoke", "history"]);
+        denied(tool("crisp_history_search", history));
+        agent.run(&["mcp", "grant", "ocr"]);
+        let private = agent.dir.path().join("data/history.sqlite3");
+        denied(tool("crisp_ocr", json!({"path":private})));
+        #[cfg(feature = "vision")]
+        {
+            let file = agent.dir.path().join("blank.png");
+            png(&file);
+            assert_eq!(
+                tool("crisp_ocr", json!({"path":file}))["result"]["isError"],
+                false
+            );
+        }
+        agent.run(&["mcp", "revoke", "ocr"]);
+        denied(tool("crisp_ocr", json!({})));
+    }
+    assert!(server.wait().unwrap().success());
+}

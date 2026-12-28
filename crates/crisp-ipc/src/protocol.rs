@@ -276,7 +276,7 @@ messages! {
     41 => McpGrant { capability: McpCapability, granted: bool },
     42 => McpCall(McpCallDto),
     43 => McpCallResult(McpCallResultDto),
-    /// Requests consent for one capability without conferring access.
+    /// Explicit grant command on the authenticated local control endpoint only.
     44 => McpGrantRequest(McpCapability),
     /// Local CLI only. The agent opens the file and sends a lease to vision.
     45 => OcrFile(String),
@@ -286,6 +286,7 @@ messages! {
     48 => ImportPng {path:String,action:CaptureCommitAction},
     /// Agent to the private editor only, after the single imported lease.
     49 => OverlayExport(CaptureCommitAction),
+    50 => McpRevokeRequest(McpCapability),
 }
 
 #[derive(Debug, Clone, PartialEq)]

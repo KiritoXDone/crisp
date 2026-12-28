@@ -3,6 +3,7 @@
 mod clipboard;
 mod history;
 mod interactive;
+mod mcp;
 mod peer;
 mod tray;
 mod vision;
@@ -120,6 +121,7 @@ struct Agent {
     db: Option<crisp_history::History>,
     clipboard: Option<Clipboard>,
     paused: bool,
+    grants: mcp::Grants,
     desktop: interactive::Desktop,
     tray: Option<crisp_platform::TrayHandle>,
     delayed: Option<(Instant, Client)>,
@@ -287,7 +289,13 @@ impl Agent {
                 return true;
             }
             Message::Clip => Message::Error(ErrorCode::Unsupported),
-            Message::Mcp => Message::Error(ErrorCode::PermissionDenied),
+            Message::McpGrantRequest(cap) => self.grants.set(*cap, true),
+            Message::McpRevokeRequest(cap) => self.grants.set(*cap, false),
+            Message::McpCall(_) => {
+                self.mcp_call(client);
+                return true;
+            }
+            Message::McpGrant { .. } | Message::Mcp => Message::Error(ErrorCode::PermissionDenied),
             _ => Message::Error(ErrorCode::InvalidRequest),
         };
         client.reply(response);
@@ -506,6 +514,7 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
             data,
             db: None,
             paused: false,
+            grants: Default::default(),
             desktop: Default::default(),
             tray,
             delayed: None,

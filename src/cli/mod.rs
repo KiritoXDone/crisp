@@ -1,6 +1,7 @@
 //! One bounded request per authenticated connection. No direct platform,
 //! clipboard history or capture access from CLI/MCP.
 pub mod clip;
+pub mod mcp;
 use crisp_core::SessionId;
 use crisp_ipc::{self as ipc, Frame, Message};
 use std::{
