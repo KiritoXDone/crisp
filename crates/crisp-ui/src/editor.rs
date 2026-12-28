@@ -7,6 +7,7 @@ pub use beautify::{BeautifyBar, Watermark};
 mod color;
 mod export;
 pub use export::PreparedCommit;
+mod translate;
 mod view;
 pub use color::{ColorFormat, hsl, oklch};
 pub use view::TOOLS;
@@ -53,6 +54,7 @@ pub enum Tool {
 pub enum EditorOutcome {
     Commit(CaptureCommitAction),
     AutoRedactPii,
+    QuickTranslate,
     Cancel,
 }
 
@@ -82,6 +84,7 @@ struct TextEntry {
 pub enum CaptureIntent {
     #[default]
     Standard,
+    QuickTranslate,
     Recall {
         offset: u16,
     },
@@ -89,6 +92,7 @@ pub enum CaptureIntent {
 
 pub struct EditorOverlay {
     intent: CaptureIntent,
+    translation: translate::Translation,
     pub beautify: BeautifyBar,
     source: Overlay,
     session: CaptureSession,
@@ -161,6 +165,7 @@ impl EditorOverlay {
             .ok_or_else(|| io::Error::other("invalid display"))?;
         let mut editor = Self {
             intent: CaptureIntent::Standard,
+            translation: Default::default(),
             beautify: BeautifyBar::default(),
             source,
             session,
@@ -189,9 +194,17 @@ impl EditorOverlay {
     }
 
     pub fn set_capture_intent(&mut self, intent: CaptureIntent) {
+        if self.intent != intent {
+            self.clear_translation();
+            self.notice.clear();
+        }
         self.intent = intent;
         match intent {
             CaptureIntent::Standard => {}
+            CaptureIntent::QuickTranslate => {
+                self.set_tool(Tool::Select);
+                self.notice = "Select a region to translate · Esc to close".into();
+            }
             CaptureIntent::Recall { offset } => {
                 self.select_monitor();
                 self.notice = if offset == 0 {
@@ -373,17 +386,24 @@ impl EditorOverlay {
     }
 
     pub fn pointer_down(&mut self, p: PointI32) {
-        if self.gesture.is_some() || self.text.at.is_some() {
+        if self.gesture.is_some() || self.text.at.is_some() || self.translation.pending() {
             return;
         }
+        self.clear_translation();
         let p = self.clamp(p);
         self.pointer = p;
         self.notice.clear();
         if self.tool == Tool::Select {
-            let click = self.hover(p).map(|c| c.bounds);
+            let click = self
+                .hover(p)
+                // A stray click should not send the entire display to OCR.
+                .filter(|c| {
+                    self.intent != CaptureIntent::QuickTranslate || c.source != Detection::Display
+                })
+                .map(|c| c.bounds);
             let r = self
                 .selection()
-                .filter(|_| click.is_none())
+                .filter(|_| self.candidate().is_none())
                 .map(|r| self.rect(r))
                 .unwrap_or(Rect::new(0., 0., 0., 0.));
             let drag = Drag::begin(r, self.local(p));
@@ -470,6 +490,13 @@ impl EditorOverlay {
                     self.lock(r);
                 } else {
                     self.session.end_drag();
+                }
+                if self.intent == CaptureIntent::QuickTranslate
+                    && self
+                        .selection()
+                        .is_some_and(|r| r.size.width > 1 && r.size.height > 1)
+                {
+                    self.outcome = Some(EditorOutcome::QuickTranslate);
                 }
             }
             Some(Gesture::Draw(stroke)) => {

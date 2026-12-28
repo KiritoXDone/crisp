@@ -124,12 +124,18 @@ impl<T> Panel<T> {
     }
 }
 
+enum Destination {
+    Agent,
+    Import,
+    Translate,
+}
+
 struct Encoding {
     request: u64,
     prepared: PreparedCommit,
     result: Receiver<io::Result<()>>,
     cancelled: bool,
-    import: bool,
+    destination: Destination,
 }
 
 fn import_png(prepared: PreparedCommit) -> io::Result<()> {
@@ -250,6 +256,9 @@ impl Host {
                 });
                 self.send(request, Message::SnapshotMapped(desc.key()))?;
                 self.open_ready(app)?;
+            }
+            Message::QuickTranslateCapture => {
+                self.capture_intent(request, CaptureIntent::QuickTranslate)?
             }
             Message::CaptureRecall { offset } => {
                 self.capture_intent(request, CaptureIntent::Recall { offset })?;
@@ -416,6 +425,7 @@ impl Host {
     fn capture_intent(&mut self, request: u64, intent: CaptureIntent) -> io::Result<()> {
         if self.editing_pin
             || self.encoding.is_some()
+            || self.vision.is_some()
             || self.batch.as_ref().is_some_and(|b| b.request != request)
             || self.editors.iter().any(|e| e.request != request)
         {
@@ -694,7 +704,21 @@ impl Host {
                     self.editors[i].view.notice = "Scanning for PII…".into();
                 }
                 _ if self.encoding.is_some() => {}
-                EditorOutcome::Commit(action) => {
+                EditorOutcome::Commit(_) | EditorOutcome::QuickTranslate => {
+                    let (action, destination) = if let EditorOutcome::Commit(action) = outcome {
+                        let import =
+                            self.editing_pin || self.editors[i].view.beautify.preset.is_some();
+                        (
+                            action,
+                            if import {
+                                Destination::Import
+                            } else {
+                                Destination::Agent
+                            },
+                        )
+                    } else {
+                        (ipc::CaptureCommitAction::RunOcr, Destination::Translate)
+                    };
                     match self.editors[i].view.prepare_export(action) {
                         Ok((prepared, write)) => {
                             let (tx, result) = mpsc::channel();
@@ -710,8 +734,7 @@ impl Host {
                                 prepared,
                                 result,
                                 cancelled: false,
-                                import: self.editing_pin
-                                    || self.editors[i].view.beautify.preset.is_some(),
+                                destination,
                             });
                             for editor in &mut self.editors {
                                 editor.view.exporting = true;
@@ -746,10 +769,25 @@ impl Host {
             }
             return Ok(());
         }
+        if matches!(job.destination, Destination::Translate) {
+            // Never commit or import a quick translation. The private crop
+            // lives only until the OCR response or cancellation of this view.
+            for editor in &mut self.editors {
+                editor.view.exporting = false;
+                editor.view.notice.clear();
+            }
+            if let Some(editor) = self.editors.iter_mut().find(|e| {
+                e.request == job.request && e.view.descriptor().id == job.prepared.dto.display_id
+            }) && let Err(e) = editor.view.start_translation(job.prepared, app.waker())
+            {
+                editor.view.notice = e.to_string();
+            }
+            return Ok(());
+        }
         // The agent checks both the original display bounds and the PNG
         // dimensions against crop. Give a resized canvas its own lease through
         // the existing PNG import flow. Never widen or forge the source crop.
-        if job.import {
+        if matches!(job.destination, Destination::Import) {
             self.close_overlay(app, false)?;
             let (tx, rx) = mpsc::channel();
             let waker = app.waker();

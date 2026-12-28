@@ -86,7 +86,10 @@ impl EditorOverlay {
         let selection = self.selection().unwrap_or_default();
         let (x, y) = self.local(self.pointer);
         let screen = self.source.bounds();
-        let loupe = (self.tool == Tool::Select).then(|| {
+        let translating = self.intent == CaptureIntent::QuickTranslate;
+        let loupe = (self.tool == Tool::Select
+            && (!translating || self.gesture.is_some() || self.candidate().is_some()))
+        .then(|| {
             let place = |v: f32, size: f32, limit: f32| {
                 let gap = 20. * scale;
                 if v + gap + size <= limit {
@@ -98,7 +101,8 @@ impl EditorOverlay {
             let (w, h) = (216. * scale, 154. * scale);
             Rect::new(place(x, w, screen.w), place(y, h, screen.h), w, h)
         });
-        let bar = (self.gesture.is_none()
+        let bar = (!translating
+            && self.gesture.is_none()
             && self.text.at.is_none()
             && self.candidate().is_none()
             && !selection.size.is_empty())
@@ -288,10 +292,27 @@ impl EditorOverlay {
             }
             return Ok(());
         }
-        if self.text.at.is_some() || self.exporting {
+        if self.text.at.is_some() || self.exporting || self.translation.pending() {
             return Ok(());
         }
-        if self.gesture.is_none() {
+        if self.gesture.is_none() && ui.shortcut_pressed(Shortcut::new('c').alt()) {
+            if self.intent == CaptureIntent::QuickTranslate {
+                self.set_capture_intent(CaptureIntent::Standard);
+            } else if self.beautify.preset.is_some() || self.beautify.watermark != Watermark::Off {
+                self.notice = "Turn off styling before translating".into();
+            } else {
+                self.set_capture_intent(CaptureIntent::QuickTranslate);
+                if self.candidate().is_none() && self.selection().is_some() {
+                    self.outcome = Some(EditorOutcome::QuickTranslate);
+                }
+            }
+            return Ok(());
+        }
+        if self.intent == CaptureIntent::QuickTranslate && input.cancel {
+            self.outcome = Some(EditorOutcome::Cancel);
+            return Ok(());
+        }
+        if self.gesture.is_none() && self.intent != CaptureIntent::QuickTranslate {
             for key in &input.keys {
                 match key {
                     Key::Undo => self.undo(),
@@ -359,6 +380,9 @@ impl EditorOverlay {
         self.dark = ui.theme().is_dark();
         if let Err(error) = self.interact(ui) {
             self.notice = error.to_string();
+        }
+        if !matches!(self.outcome, Some(EditorOutcome::Cancel)) {
+            self.poll_translation(ui);
         }
         let damage = self.damage(s);
         ui.custom_area(tag, Sizing::FILL, Sizing::FILL)
@@ -634,7 +658,9 @@ impl EditorOverlay {
                 });
             }
         } else {
-            self.source.draw_selection(frame, self.rect(hud.selection));
+            let selection = self.rect(hud.selection);
+            self.source.draw_selection(frame, selection);
+            crate::pin::draw_translations(frame, scaled(selection, s), &self.translation.blocks);
         }
         if let Some(loupe) = hud.loupe.map(|r| scaled(r, s))
             && frame.damaged(loupe)

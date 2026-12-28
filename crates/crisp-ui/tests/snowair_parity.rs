@@ -303,3 +303,81 @@ fn recalled_capture_opens_selected_and_editable_without_auto_export() {
         assert!(view.document().layers().is_empty());
     }
 }
+
+#[test]
+fn quick_translate_uses_only_the_released_crop_and_skips_code() {
+    use crisp_core::PointI32;
+    use crisp_ipc::{CaptureCommitAction, TranslatedBlockDto};
+    use crisp_ui::editor::{CaptureIntent, EditorOutcome};
+    let mut view = editor();
+    let mut ctx = Context::new(Theme::light());
+    let mut screen = Offscreen::new(800., 600., 1.).unwrap();
+    ctx.input.push_shortcut(cpui::Shortcut::new('c').alt());
+    ctx.frame(&mut screen, &mut view);
+    assert!(!view.has_outcome());
+    view.pointer_down(PointI32 { x: 200, y: 150 });
+    let end = PointI32 { x: 599, y: 449 };
+    view.pointer_move(end);
+    assert!(!view.has_outcome());
+    view.pointer_up(end).unwrap();
+    assert_eq!(view.take_outcome(), Some(EditorOutcome::QuickTranslate));
+    let crop = view.export(CaptureCommitAction::RunOcr).unwrap();
+    assert_eq!(crop.dto.crop, view.selection().unwrap());
+    let path = crop.dto.sanitized_png_path.clone().unwrap();
+    let file = std::io::BufReader::new(std::fs::File::open(&path).unwrap());
+    let png = png::Decoder::new(file).read_info().unwrap();
+    assert_eq!((png.info().width, png.info().height), (400, 300));
+    drop(png);
+    drop(crop);
+    assert!(!std::path::Path::new(&path).exists());
+    view.set_translation(
+        ["hello", "```rs", "let x = 1;", "```"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, text)| TranslatedBlockDto {
+                source: text.into(),
+                translated: "你好".into(),
+                x: 0.1,
+                y: 0.1 + 0.2 * i as f64,
+                w: 0.5,
+                h: 0.15,
+            })
+            .collect(),
+    );
+    ctx.frame(&mut screen, &mut view);
+    let pixels = &screen.snapshot().pixels;
+    assert_eq!(pixels[182 * 800 + 241], 0xfffffefa);
+    assert_ne!(pixels[302 * 800 + 241], 0xfffffefa);
+    assert!(view.document().layers().is_empty());
+    view.pointer_down(PointI32 { x: 10, y: 60 });
+    ctx.input.cancel = true;
+    ctx.frame(&mut screen, &mut view);
+    assert_eq!(view.take_outcome(), Some(EditorOutcome::Cancel));
+    let mut ordinary = editor();
+    ordinary.set_capture_intent(CaptureIntent::Standard);
+    ordinary.pointer_down(PointI32 { x: 10, y: 60 });
+    ordinary.pointer_up(end).unwrap();
+    assert!(!ordinary.has_outcome());
+}
+
+#[test]
+fn quick_translate_ignores_an_unselected_display_and_can_return_to_editing() {
+    use crisp_core::PointI32;
+    use crisp_ui::editor::{CaptureIntent, EditorOutcome};
+    let mut view = editor();
+    view.set_capture_intent(CaptureIntent::QuickTranslate);
+    let at = PointI32 { x: 300, y: 300 };
+    view.pointer_down(at);
+    view.pointer_up(at).unwrap();
+    assert!(!view.has_outcome());
+    view.pointer_down(at);
+    view.pointer_up(PointI32 { x: 400, y: 400 }).unwrap();
+    assert_eq!(view.take_outcome(), Some(EditorOutcome::QuickTranslate));
+    let mut ctx = Context::new(Theme::light());
+    let mut screen = Offscreen::new(800., 600., 1.).unwrap();
+    ctx.input.push_shortcut(cpui::Shortcut::new('c').alt());
+    ctx.frame(&mut screen, &mut view);
+    view.pointer_down(at);
+    view.pointer_up(PointI32 { x: 450, y: 455 }).unwrap();
+    assert!(!view.has_outcome());
+}

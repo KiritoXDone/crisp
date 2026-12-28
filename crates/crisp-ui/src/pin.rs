@@ -251,26 +251,7 @@ impl PinWindowState {
     }
 
     pub fn set_translation(&mut self, mut blocks: Vec<TranslatedBlockDto>) {
-        // Some providers return a fenced block as several consecutive regions.
-        let mut fence = None;
-        blocks.retain(|b| {
-            let mut code =
-                fence.is_some() || b.source.starts_with("    ") || b.source.starts_with('\t');
-            for line in b.source.lines() {
-                let line = line.trim_start();
-                for marker in ["```", "~~~"] {
-                    if line.starts_with(marker) {
-                        code = true;
-                        if fence == Some(marker) {
-                            fence = None;
-                        } else if fence.is_none() {
-                            fence = Some(marker);
-                        }
-                    }
-                }
-            }
-            !code && !b.translated.trim().is_empty() && b.source != b.translated
-        });
+        retain_translations(&mut blocks);
         self.translations = blocks;
         self.set_preview(if self.translations.is_empty() {
             Preview::Original
@@ -805,20 +786,7 @@ impl PinWindowState {
             }
         }
         if self.preview != Preview::Original {
-            for b in &self.translations {
-                let r = Rect::new(
-                    translated.x + translated.w * b.x as f32,
-                    translated.y + translated.h * b.y as f32,
-                    translated.w * b.w as f32,
-                    translated.h * b.h as f32,
-                )
-                .intersect(translated);
-                if !frame.damaged(r) {
-                    continue;
-                }
-                frame.rect(r, Color::hex(0xfffefa));
-                draw_translation(frame, r, b.translated.trim());
-            }
+            draw_translations(frame, translated, &self.translations);
         }
         for qr in &self.qrs {
             let area = pill(rect, qr);
@@ -877,6 +845,50 @@ impl PinWindowState {
                 }
             }
         }
+    }
+}
+
+pub(crate) fn retain_translations(blocks: &mut Vec<TranslatedBlockDto>) {
+    // Some providers return a fenced block as several consecutive regions.
+    let mut fence = None;
+    blocks.retain(|b| {
+        let mut code =
+            fence.is_some() || b.source.starts_with("    ") || b.source.starts_with('\t');
+        for line in b.source.lines() {
+            let line = line.trim_start();
+            for marker in ["```", "~~~"] {
+                if line.starts_with(marker) {
+                    code = true;
+                    if fence == Some(marker) {
+                        fence = None;
+                    } else if fence.is_none() {
+                        fence = Some(marker);
+                    }
+                }
+            }
+        }
+        !code && !b.translated.trim().is_empty() && b.source != b.translated
+    });
+}
+
+pub(crate) fn draw_translations(
+    frame: &mut Frame<'_>,
+    translated: Rect,
+    blocks: &[TranslatedBlockDto],
+) {
+    for b in blocks {
+        let r = Rect::new(
+            translated.x + translated.w * b.x as f32,
+            translated.y + translated.h * b.y as f32,
+            translated.w * b.w as f32,
+            translated.h * b.h as f32,
+        )
+        .intersect(translated);
+        if !frame.damaged(r) {
+            continue;
+        }
+        frame.rect(r, Color::hex(0xfffefa));
+        draw_translation(frame, r, b.translated.trim());
     }
 }
 
