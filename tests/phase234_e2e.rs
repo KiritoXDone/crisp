@@ -71,6 +71,21 @@ impl Agent {
         cmd
     }
 
+    fn restart(&mut self, options: &[&str]) {
+        self.run(&["shutdown"]);
+        assert!(self.child.wait().unwrap().success());
+        self.child = self
+            .command(&["agent"])
+            .args(options)
+            .env_remove("CRISP_NO_CLIPBOARD")
+            .spawn()
+            .unwrap();
+        until(|| {
+            assert!(self.child.try_wait().unwrap().is_none());
+            self.command(&["ping"]).output().unwrap().status.success()
+        });
+    }
+
     fn run(&self, args: &[&str]) -> String {
         let out = self.command(args).output().unwrap();
         assert!(out.status.success(), "{args:?} {out:?}");
@@ -79,6 +94,16 @@ impl Agent {
 
     fn json(&self, args: &[&str]) -> Value {
         serde_json::from_str(&self.run(args)).unwrap()
+    }
+
+    #[track_caller]
+    fn fails(&self, args: &[&str]) -> String {
+        let out = self.command(args).output().unwrap();
+        assert!(
+            !out.status.success() && out.stdout.is_empty(),
+            "{args:?} {out:?}"
+        );
+        String::from_utf8(out.stderr).unwrap()
     }
 
     fn copy(&mut self, text: &str, concealed: bool) {
@@ -126,11 +151,17 @@ impl Drop for Agent {
 }
 
 fn png(path: &std::path::Path) {
+    png_size(path, 320, 240);
+}
+
+fn png_size(path: &std::path::Path, width: u32, height: u32) {
     let file = std::fs::File::create(path).unwrap();
-    let mut encoder = png::Encoder::new(file, 320, 240);
+    let mut encoder = png::Encoder::new(file, width, height);
     encoder.set_color(png::ColorType::Rgba);
     let mut writer = encoder.write_header().unwrap();
-    writer.write_image_data(&vec![255; 320 * 240 * 4]).unwrap();
+    writer
+        .write_image_data(&vec![255; (width * height * 4) as usize])
+        .unwrap();
     writer.finish().unwrap();
 }
 
@@ -139,17 +170,7 @@ fn agent_start_does_not_open_existing_history() {
     let mut a = Agent::start();
     let database = a.dir.path().join("data/history.sqlite3");
     std::fs::write(&database, b"unreadable history fixture").unwrap();
-    a.run(&["shutdown"]);
-    assert!(a.child.wait().unwrap().success());
-    a.child = a
-        .command(&["agent"])
-        .env_remove("CRISP_NO_CLIPBOARD")
-        .spawn()
-        .unwrap();
-    until(|| {
-        assert!(a.child.try_wait().unwrap().is_none());
-        a.command(&["ping"]).output().unwrap().status.success()
-    });
+    a.restart(&[]);
     assert!(
         !a.command(&["clip", "list"])
             .output()
@@ -157,6 +178,63 @@ fn agent_start_does_not_open_existing_history() {
             .status
             .success()
     );
+}
+
+#[test]
+fn preferences_survive_restart_without_starting_ui_or_history() {
+    use std::fs;
+    let options = ["--no-clipboard"];
+    let mut a = Agent::with_options(&options);
+    let data = a.dir.path().join("data");
+    let path = data.join("ui_prefs.json");
+    assert!(!path.exists());
+    assert_eq!(a.json(&["prefs"])["theme"], "System");
+    assert!(!path.exists());
+    let prefs = a.json(&["prefs", "--theme", "dark", "--cards", "--hide-tool", "Pen"]);
+    assert_eq!(
+        prefs,
+        serde_json::json!({
+            "theme": "Dark", "history_card_layout": true, "hidden_tools": ["pen"]
+        })
+    );
+    let saved = fs::read(&path).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&saved).unwrap(), prefs);
+    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+    assert!(a.run(&["status"]).contains("ui_pid=0"));
+    a.restart(&options);
+    assert_eq!(a.json(&["prefs"]), prefs);
+    let changed = a.json(&[
+        "prefs",
+        "--list",
+        "--hide-tool",
+        "pen",
+        "--hide-tool",
+        "Blur",
+    ]);
+    assert_eq!(
+        changed,
+        serde_json::json!({
+            "theme": "Dark", "history_card_layout": false, "hidden_tools": ["pen", "blur"]
+        })
+    );
+    a.fails(&["prefs", "--theme", "neon"]);
+    a.fails(&["prefs", "--hide-tool", "Select"]);
+    assert_eq!(a.json(&["prefs"]), changed);
+    fs::write(&path, b"invalid JSON at boot").unwrap();
+    a.restart(&options);
+    assert!(a.run(&["status"]).contains("ui_pid=0"));
+    fs::write(&path, saved).unwrap();
+    assert_eq!(a.json(&["prefs"]), prefs);
+    assert!(!data.join("history.sqlite3").exists());
+    assert!(!data.join("writer.lock").exists());
+    let opened = a.run(&["pin", "--file", path.to_str().unwrap()]);
+    assert_eq!(a.json(&["prefs", "--theme", "light"])["theme"], "Light");
+    a.run(&[
+        "pin",
+        "--close",
+        opened.trim().strip_prefix("pin_id=").unwrap(),
+    ]);
+    assert!(!data.join("history.sqlite3").exists());
 }
 
 #[test]
@@ -393,6 +471,143 @@ fn dimensions(path: &std::path::Path) -> (u32, u32) {
     (reader.info().width, reader.info().height)
 }
 
+fn check_pdf(path: &std::path::Path, pages: usize) -> String {
+    let bytes = std::fs::read(path).unwrap();
+    assert!(bytes.starts_with(b"%PDF-1.4\n"));
+    assert!(bytes.ends_with(b"%%EOF\n"));
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains(&format!("/Count {pages} ")));
+    assert_eq!(text.matches("/Type /Page ").count(), pages);
+    let offset: usize = text.lines().rev().nth(1).unwrap().parse().unwrap();
+    let xref = std::str::from_utf8(&bytes[offset..]).unwrap();
+    assert!(xref.starts_with("xref\n"));
+    for (i, line) in xref
+        .lines()
+        .skip(3)
+        .take_while(|line| line.ends_with(" n "))
+        .enumerate()
+    {
+        let start: usize = line[..10].parse().unwrap();
+        assert!(bytes[start..].starts_with(format!("{} 0 obj\n", i + 1).as_bytes()));
+    }
+    text.into_owned()
+}
+
+#[test]
+fn pdf_merges_or_splits_pngs_without_replacing_files() {
+    use std::{fs, os::unix::fs::symlink};
+    let a = Agent::start();
+    let root = a.dir.path();
+    let first = root.join("one.png");
+    let tall = root.join("tall.png");
+    png(&first);
+    png_size(&tall, 80, 501);
+    let (first, tall) = (first.to_str().unwrap(), tall.to_str().unwrap());
+    let merged = root.join("merged.pdf");
+    let output = merged.to_str().unwrap();
+    let args = ["pdf", output, "--page", "a4", first, tall];
+    assert_eq!(a.json(&args)["saved_path"], output);
+    let pdf = check_pdf(&merged, 2);
+    assert_eq!(
+        pdf.matches("/MediaBox [0 0 595.280000 841.890000]").count(),
+        2
+    );
+    assert!(
+        pdf.find("/Width 320 /Height 240").unwrap() < pdf.find("/Width 80 /Height 501").unwrap()
+    );
+    let split = root.join("split.pdf");
+    let path = split.to_str().unwrap();
+    a.run(&[
+        "pdf",
+        path,
+        "--split-height",
+        "200",
+        "--page",
+        "letter",
+        tall,
+    ]);
+    let pdf = check_pdf(&split, 3);
+    assert_eq!(pdf.matches("/Height 200 ").count(), 2);
+    assert!(pdf.contains("/Height 101 "));
+    assert_eq!(
+        pdf.matches("/MediaBox [0 0 612.000000 792.000000]").count(),
+        3
+    );
+
+    let original = fs::read(&merged).unwrap();
+    assert!(
+        !a.command(&["pdf", output, first])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert_eq!(fs::read(&merged).unwrap(), original);
+    let trap = root.join("trap.pdf");
+    let missing = root.join("must-stay-missing");
+    symlink(&missing, &trap).unwrap();
+    assert!(
+        !a.command(&["pdf", trap.to_str().unwrap(), first])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(trap.is_symlink() && !missing.exists());
+    fs::remove_file(&trap).unwrap();
+    for invalid in [
+        vec!["--split-height", "10", first, tall],
+        vec![first, output],
+    ] {
+        assert!(
+            !a.command(&["pdf", trap.to_str().unwrap()])
+                .args(invalid)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        assert!(!trap.exists());
+    }
+}
+
+#[test]
+fn batch_export_scales_each_input_and_stages_before_publishing() {
+    use std::fs;
+    let a = Agent::start();
+    let input = a.dir.path().join("source.png");
+    let small = a.dir.path().join("small.png");
+    png(&input);
+    png_size(&small, 40, 24);
+    let (input, small) = (input.to_str().unwrap(), small.to_str().unwrap());
+    let out = a.dir.path().join("output");
+    let dir = out.to_str().unwrap();
+    let args = ["batch-export", dir, "--scale-percent", "50", input, small];
+    assert_eq!(a.json(&args)["saved_path"], dir);
+    let first = out.join("batch-0001.png");
+    let second = out.join("batch-0002.png");
+    assert_eq!(dimensions(&first), (160, 120));
+    assert_eq!(dimensions(&second), (20, 12));
+    let bytes = fs::read(&first).unwrap();
+    let mut reader = png::Decoder::new(std::io::Cursor::new(&bytes))
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    reader.next_frame(&mut pixels).unwrap();
+    reader.finish().unwrap();
+    assert!(pixels.iter().all(|&v| v == 255));
+    a.fails(&args);
+    assert_eq!(fs::read(&first).unwrap(), bytes);
+    fs::remove_file(&first).unwrap();
+    fs::remove_file(&second).unwrap();
+    a.fails(&["batch-export", dir, "--scale-percent", "101", input]);
+    a.fails(&["batch-export", dir, input, "does-not-exist.png"]);
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+    a.run(&["batch-export", dir, "--max-dim", "80", input, small]);
+    assert_eq!(dimensions(&first), (80, 60));
+    assert_eq!(dimensions(&second), (40, 24));
+}
+
 #[test]
 fn studio_layouts_and_split_match_physical_dimensions() {
     let a = Agent::start();
@@ -429,6 +644,81 @@ fn studio_layouts_and_split_match_physical_dimensions() {
             (width, 240)
         );
     }
+}
+
+#[test]
+fn recall_maps_the_saved_capture_without_reopening_export_files() {
+    let a = Agent::start();
+    assert!(a.fails(&["recall"]).contains("No readable capture"));
+    assert!(a.run(&["status"]).contains("ui_pid=0"));
+    let path = a.dir.path().join("source.png");
+    let mut encoder = png::Encoder::new(std::fs::File::create(&path).unwrap(), 320, 240);
+    encoder.set_color(png::ColorType::Rgb);
+    let mut writer = encoder.write_header().unwrap();
+    let mut state = 42_u32;
+    let pixels = (0..320 * 240 * 3)
+        .map(|_| {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            (state >> 24) as u8
+        })
+        .collect::<Vec<_>>();
+    writer.write_image_data(&pixels).unwrap();
+    writer.finish().unwrap();
+    let input = path.to_str().unwrap();
+    let result = a.json(&["capture", "--file", input, "--action", "save"]);
+    let saved = result["saved_path"].as_str().unwrap();
+    assert!(std::fs::metadata(saved).unwrap().len() > 16 * 1024);
+    std::fs::remove_file(saved).unwrap();
+    a.run(&["pin", input]);
+    until(|| a.run(&["status"]).contains("leases=1 mapped=2 "));
+    std::fs::remove_file(path).unwrap();
+    a.run(&["pressure"]);
+    a.fails(&["recall", "1"]);
+    a.fails(&["recall", "256"]);
+    let status = a.run(&["recall", "0"]);
+    assert!(status.contains("leases=1") && !status.contains("ui_pid=0"));
+    until(|| a.run(&["status"]).contains("leases=1 mapped=3 "));
+    assert!(a.fails(&["recall"]).contains("Busy"));
+    assert!(a.fails(&["translate", "--live"]).contains("Busy"));
+    assert_eq!(a.json(&["clip", "status"])["total_events"], 2);
+    assert!(a.run(&["pressure"]).contains("ui_pid=0 leases=0"));
+}
+
+#[test]
+fn live_translation_reports_missing_screen_recording_access() {
+    use crisp_platform::{Native, Platform};
+    // Never start a real capture on an authorized development machine.
+    if Native.capabilities().screen_capture == crisp_core::Availability::NeedsPermission {
+        let a = Agent::start();
+        let error = a.fails(&["translate", "--live"]);
+        assert!(error.contains("NeedsPermission") && error.contains("Screen Recording"));
+        assert!(a.run(&["status"]).contains("ui_pid=0 leases=0"));
+    }
+}
+
+#[test]
+fn file_pins_track_distinct_ids_without_copying_the_original() {
+    let a = Agent::start();
+    let source = a.dir.path().join("报告 notes.txt");
+    let path = source.to_str().unwrap();
+    let args = ["pin", "--file", path];
+    a.fails(&args);
+    a.fails(&["pin", "--file", a.dir.path().to_str().unwrap()]);
+    assert!(a.run(&["status"]).contains("ui_pid=0"));
+    std::fs::write(&source, "original").unwrap();
+    let first = a.run(&args);
+    let second = a.run(&args);
+    assert_ne!(first, second);
+    assert!(!a.run(&["status"]).contains("ui_pid=0"));
+    for reply in [first, second] {
+        let id = reply.trim().strip_prefix("pin_id=").unwrap();
+        assert_ne!(id, "0");
+        let close = ["pin", "--close", id];
+        assert_eq!(a.run(&close), "pong\n");
+        until(|| !a.command(&close).output().unwrap().status.success());
+    }
+    assert_eq!(std::fs::read_to_string(source).unwrap(), "original");
+    assert!(!a.dir.path().join("data/history.sqlite3").exists());
 }
 
 #[test]

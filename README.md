@@ -50,8 +50,11 @@ crisp capture --live --mode monitor
 crisp capture --live --mode all
 crisp capture --live --mode delay-ms 1500
 crisp capture --file input.png --action save
+crisp recall
+crisp recall 1
 crisp ocr input.png
 crisp pin input.png
+crisp pin --file report.pdf
 crisp pin --text "Remember this"
 crisp pin --close 42
 crisp pin workspace save desk
@@ -63,11 +66,27 @@ crisp draw close
 
 Live capture defaults to `region`. The interactive host receives read-only display snapshots. Confirm an edit to copy the image, copy a PNG path, save, pin or run OCR. The agent consumes the flattened private PNG before acknowledging the edit. `capture --file` takes an existing PNG through the same export protocol without reading the screen. Its actions are `copy`, `path`, `save`, `pin` and `ocr`. The default save destination is the data directory's `captures` folder. Use the returned `pin_id` to close a floating pin.
 
+`recall [OFFSET]` reopens a stored PNG capture in the editor without reading the live screen. Offset 0 (the default) selects the newest, 1 selects the previous capture, and 255 is the maximum. Expired events, clipboard images and standalone pins are skipped. Opening a capture leaves history unchanged.
+
 The editor offers regions and window selection, annotation layers, filters, crop, backgrounds and redaction. Blur and mosaic are cosmetic. Use secure redaction to flatten the covered pixels before export. Check automatic PII matches before sharing. `draw` opens a full-screen ink surface. Open pins keep the UI alive. Saving a named workspace stores its history references, text, zoom, opacity and the last window geometry reported by the host. Restore opens surviving pins alongside current windows. Positioning depends on the window system.
+
+`pin --file PATH` opens a card for an existing regular file. You can drag the file, reveal it or copy its path. File cards are temporary references and stay out of history and saved workspaces. Closing a card with `pin --close ID` leaves the source file untouched.
 
 `crisp ocr` returns JSON with recognized text and boxes, barcodes, sensitive fields and table extraction. It sends the PNG to the agent for processing in the offline vision worker and leaves history unchanged. The editor's OCR action records the sanitized capture with searchable text and boxes when history is enabled.
 
 `crisp ui` opens the standalone CPUI launcher. The agent starts `ui --interactive` for overlays, pins and history. Plain `crisp capture` runs a synthetic 5120 × 2880 BGRA8 transport probe with the headless `ui --managed` child. Neither internal child mode needs to be started manually.
+
+### Appearance and editor tools
+
+```sh
+crisp prefs
+crisp prefs --theme dark --cards --hide-tool pen --hide-tool blur
+crisp prefs --theme system --list
+```
+
+`prefs` prints the current settings as JSON. Set the theme to `system`, `light` or `dark`, and use `--cards` or `--list` for history. Repeat `--hide-tool NAME` with toolbar labels such as `arrow`, `pen` and `blur`. Select stays visible. Use `crisp settings` to show a hidden tool again.
+
+The agent loads `ui_prefs.json` from the data directory when an interactive UI starts or a client requests preferences. Updates apply to open windows and persist across restarts. Reading or changing preferences alone starts no UI and opens no history database. Appearance settings remain outside the vault.
 
 ## Clipboard and history
 
@@ -149,6 +168,19 @@ crisp split strip.png 2 vertical slices
 
 The shelf stages history items by ID. Bare `collage` opens the studio. A collage made from history thumbnails uses preview resolution. Supply original PNGs for full resolution. Layouts include horizontal and vertical strips (`h` and `v`), a two-column grid and a left-hand hero in `bento`. Backdrops include `Transparent`, `Sunset`, `Ocean`, `Slate`, `Emerald`, `CleanLight` and `CleanDark`. Total decoded input is limited to 128 MiB. Vertical cuts divide width and horizontal cuts divide height. Numbered outputs start at `slice-0001.png`. Choose new filenames for exports.
 
+### PDF and batch PNG export
+
+```sh
+crisp pdf report.pdf --page a4 first.png second.png
+crisp pdf scroll.pdf --split-height 1800 tall.png
+crisp batch-export previews --scale-percent 50 first.png second.png
+crisp batch-export thumbnails --max-dim 256 first.png second.png
+```
+
+The agent writes an image-only PDF 1.4 in input order. Use `--page fit` (the default, 144 dpi), `a4` or `letter`. With one PNG, `--split-height N` starts a new page every N pixels and keeps the final partial page. Supply up to 256 static PNGs totaling at most 128 MiB decoded. Transparent pixels are composited over white. Choose a new file in an existing directory. The agent publishes the finished PDF atomically and refuses existing files and links.
+
+`batch-export` writes metadata-free PNGs in input order, starting at `batch-0001.png`. Choose one of `--scale-percent 1` through `100` or `--max-dim N` to cap the longest edge without enlarging small images. Omit both for original dimensions. Each of up to 256 inputs may use 128 MiB decoded. The agent stages the batch before publishing and never replaces existing outputs.
+
 ## MCP over stdio
 
 Configure an MCP client to launch `crisp` with argument `mcp` and the same runtime directory as the running agent. The adapter accepts newline-delimited JSON-RPC 2.0 with `initialize`, `tools/list` and `tools/call`. The agent checks the tool name on every call. Only `crisp_status` is available by default. A denied tool returns `PermissionDenied` (JSON-RPC code `-32001`).
@@ -180,10 +212,13 @@ The default features are `vision` and `media`. The offline vision worker exits a
 ```sh
 crisp translate zh 'Hello world' --side-by-side
 crisp translate en '截图'
+crisp translate --live
 crisp math 'x² + y² = z²' --svg
 ```
 
 Translation accepts text or pin OCR spans. It returns structured blocks and Markdown, preserves code fences and supports in-place and side-by-side previews. The bundled offline provider translates a 12-entry English–Chinese glossary. Other words pass through. Math extraction returns recognized expressions with LaTeX. `--svg` adds standalone SVG strings rendered locally without a browser.
+
+With `translate --live`, drag over text to run OCR and show a code-preserving translation in the overlay. The temporary crop goes to the offline vision worker and stays out of clipboard history. This requires the `vision` feature and native screen capture and OCR support. On macOS, `NeedsPermission` means Screen Recording access is missing.
 
 ### Live jobs
 

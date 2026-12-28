@@ -252,6 +252,28 @@ fn valid_sync_response(response: &SyncControlResponse) -> bool {
 }
 
 impl PinFileDto {
+    /// Build fresh metadata at each trust boundary without reading the file.
+    pub fn from_path(target: &std::path::Path) -> io::Result<Self> {
+        let metadata = target.metadata()?;
+        if !metadata.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected a regular file",
+            ));
+        }
+        let file = Self {
+            path: target.to_str().ok_or(io::ErrorKind::InvalidInput)?.into(),
+            file_name: target
+                .file_name()
+                .and_then(|s| s.to_str())
+                .ok_or(io::ErrorKind::InvalidInput)?
+                .into(),
+            byte_len: metadata.len(),
+        };
+        file.validate()?;
+        Ok(file)
+    }
+
     /// Do not allow the displayed file name to disguise the drag target.
     /// File existence is checked at gesture time, outside the wire decoder.
     pub fn validate(&self) -> io::Result<()> {
@@ -262,6 +284,17 @@ impl PinFileDto {
                 && target.is_absolute()
                 && target.file_name().and_then(|s| s.to_str()) == Some(&self.file_name),
             "invalid file pin",
+        )
+    }
+}
+
+impl UiPreferencesDto {
+    /// Apply the same limits to saved JSON and control frames.
+    pub fn validate(&self) -> io::Result<()> {
+        require(
+            self.hidden_tools.len() <= MAX_HIDDEN_TOOLS
+                && self.hidden_tools.iter().all(|tool| name(tool)),
+            "invalid hidden tools",
         )
     }
 }
@@ -294,11 +327,25 @@ impl Message {
                 "invalid PDF export",
             )?,
             Self::PinOpenFile(pin) => pin.validate()?,
-            Self::UpdateUiPreferences(prefs) | Self::UiPreferencesState(prefs) => require(
-                prefs.hidden_tools.len() <= MAX_HIDDEN_TOOLS
-                    && prefs.hidden_tools.iter().all(|tool| name(tool)),
-                "invalid hidden tools",
+            Self::ExportBatchPngs {
+                inputs,
+                output_dir,
+                scale,
+            } => require(
+                (1..=MAX_BATCH_INPUTS).contains(&inputs.len())
+                    && inputs.iter().all(|input| path(input))
+                    && path(output_dir)
+                    && matches!(
+                        scale,
+                        BatchScaleDto::Original
+                            | BatchScaleDto::Percent(1..=100)
+                            | BatchScaleDto::MaxDimension(1..)
+                    ),
+                "invalid batch PNG export",
             )?,
+            Self::UpdateUiPreferences(prefs) | Self::UiPreferencesState(prefs) => {
+                prefs.validate()?
+            }
             Self::SyncManifest(metadata) => {
                 require(metadata.len() <= 128 * 1024, "oversized sync manifest")?
             }
@@ -537,6 +584,7 @@ impl Message {
             }
             // Unit messages admit only the empty payload checked by decode_payload.
             Self::QuickTranslateCapture
+            | Self::UiPreferencesRequest
             | Self::ShelfOpen
             | Self::ShelfClear
             | Self::FullScreenDrawOpen

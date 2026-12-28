@@ -328,7 +328,7 @@ impl HistoryView {
             }
         }
         if let Some([path]) = ui.file_dialog_result("pin-file") {
-            match crate::pin::file_metadata(path) {
+            match crisp_ipc::PinFileDto::from_path(path) {
                 Ok(file) => self.open_view = Some((Self::next_id(), Message::PinOpenFile(file))),
                 Err(err) => self.notice = format!("Cannot pin file ({err})"),
             }

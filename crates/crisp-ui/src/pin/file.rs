@@ -4,24 +4,6 @@ use crisp_ipc::PinFileDto;
 use crisp_platform::DragOutRequest;
 use std::{io, path::Path, process::Command};
 
-pub(crate) fn file_metadata(path: &Path) -> io::Result<PinFileDto> {
-    let metadata = path.metadata()?;
-    if !metadata.is_file() {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    let file = PinFileDto {
-        path: path.to_str().ok_or(io::ErrorKind::InvalidInput)?.into(),
-        file_name: path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .ok_or(io::ErrorKind::InvalidInput)?
-            .into(),
-        byte_len: metadata.len(),
-    };
-    file.validate()?;
-    Ok(file)
-}
-
 pub fn format_file_size(bytes: u64) -> String {
     if bytes < 1024 {
         return format!("{bytes} B");

@@ -17,6 +17,7 @@ const USAGE: &str = "Usage: crisp [COMMAND]
   capture                         Synthetic 5K transport probe
   capture --live [--mode region|monitor|all|delay-ms N]
   capture --file INPUT.png --action copy|path|pin|ocr|save
+  recall [OFFSET]                 Reopen a capture (0 = latest)
   history
   clip status|pause|resume|prune
   clip list | clip search QUERY [--substring] [--favorites] [--limit N]
@@ -30,11 +31,14 @@ const USAGE: &str = "Usage: crisp [COMMAND]
   clip rules [set ID TRIGGER PATTERN ACTION [off]|remove ID]
   sync status|peers|enable|disable|pair ADDR|accept|confirm ADDR yes|no|unpair ID
   settings | shelf [add ID|remove ID|clear] | draw [close]
+  prefs [--theme system|light|dark] [--cards|--list] [--hide-tool NAME]
   collage [h|v|horizontal|vertical|grid|bento OUTPUT.png INPUT.png ...]
+  pdf OUTPUT.pdf [--page fit|a4|letter] [--split-height N] INPUT.png ...
+  batch-export OUTPUT_DIR [--scale-percent N | --max-dim N] INPUT.png ...
   split INPUT.png SLICES vertical|horizontal OUTPUT_DIR
   pin workspace list|save NAME|restore NAME
-  pin INPUT.png | pin --text TEXT | pin --close ID
-  translate en|zh TEXT [--side-by-side] | math TEXT [--svg]
+  pin INPUT.png | pin --file PATH | pin --text TEXT | pin --close ID
+  translate --live | translate en|zh TEXT [--side-by-side] | math TEXT [--svg]
   ocr INPUT.png
   media gif|apng|webp|h264|hevc OUTPUT FRAME_MS INPUT.png ... [--trim START_MS END_MS]
   record start FORMAT OUTPUT FPS X Y W H | record status|stop [--trim START_MS END_MS]
@@ -86,6 +90,7 @@ fn dispatch(args: &[&str]) -> io::Result<()> {
         ["worker", name, options @ ..] => workers::run(name, options),
         ["media", args @ ..] => cli::run(cli::media::export(args)?),
         ["record" | "scroll", ..] => cli::run(cli::media::live(args)?),
+        ["translate", "--live"] => cli::run(Message::QuickTranslateCapture),
         ["translate", target, text] | ["translate", target, text, "--side-by-side"] => {
             cli::run(Message::TranslateRequest {
                 spans: cli::lines(text)?,
@@ -101,6 +106,10 @@ fn dispatch(args: &[&str]) -> io::Result<()> {
             std::path::absolute(path)?.to_string_lossy().into_owned(),
         )),
         ["capture"] => cli::run(Message::CaptureRequest),
+        ["recall"] => cli::run(Message::CaptureRecall { offset: 0 }),
+        ["recall", n] => cli::run(Message::CaptureRecall {
+            offset: n.parse().map_err(io::Error::other)?,
+        }),
         ["capture", "--live"] | ["capture", "--live", "--mode", "region"] => {
             cli::run(Message::CaptureWithMode(Mode::Region))
         }
@@ -148,6 +157,7 @@ fn dispatch(args: &[&str]) -> io::Result<()> {
             }))
         }
         ["settings"] => cli::run(Message::SettingsOpen),
+        ["prefs", args @ ..] => cli::run(cli::preferences(args)?),
         ["shelf"] => cli::run(Message::ShelfOpen),
         ["shelf", "add", n] => cli::run(Message::ShelfAdd(crisp_core::EventId(
             n.parse().map_err(io::Error::other)?,
@@ -158,6 +168,8 @@ fn dispatch(args: &[&str]) -> io::Result<()> {
         ["shelf", "clear"] => cli::run(Message::ShelfClear),
         ["draw"] => cli::run(Message::FullScreenDrawOpen),
         ["draw", "close"] => cli::run(Message::FullScreenDrawClose),
+        ["pdf", output, args @ ..] => cli::run(cli::studio::pdf(output, args)?),
+        ["batch-export", dir, args @ ..] => cli::run(cli::studio::batch(dir, args)?),
         ["collage"] => cli::run(Message::CollageOpen(vec![])),
         ["collage", layout, output, paths @ ..] => cli::run(Message::CollageExport {
             layout: (*layout).into(),
@@ -189,6 +201,9 @@ fn dispatch(args: &[&str]) -> io::Result<()> {
             }))
         }
         ["history"] => cli::run(Message::HistoryOpen),
+        ["pin", "--file", path] => cli::run(Message::PinOpenFile(
+            crisp_ipc::PinFileDto::from_path(&std::path::absolute(path)?)?,
+        )),
         ["pin", "--text", text] => cli::run(Message::PinOpen(crisp_ipc::PinOpenDto {
             pin_id: 0,
             title: String::new(),

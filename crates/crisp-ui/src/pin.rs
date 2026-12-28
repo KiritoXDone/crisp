@@ -14,7 +14,6 @@ use crisp_ipc::{
 };
 use crisp_ipc::{PinLayoutDto, PinWorkspaceRequest, PinWorkspaceResponse, TranslatedBlockDto};
 use crisp_platform::DragOutRequest;
-pub(crate) use file::file_metadata;
 pub use file::format_file_size;
 use std::{
     io,

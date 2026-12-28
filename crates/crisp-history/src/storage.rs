@@ -90,6 +90,22 @@ impl History {
         })
     }
 
+    /// Zero-based capture order is independent of search ranking and paste frequency.
+    pub fn capture_at(&self, offset: u16) -> Result<Option<EventId>> {
+        Ok(self
+            .db
+            .prepare_cached(
+                "SELECT event_id FROM events e
+             WHERE origin = 'capture'
+               AND (expiry_ms IS NULL OR expiry_ms > unixepoch('subsec') * 1000)
+               AND EXISTS (SELECT 1 FROM native n WHERE n.event_id = e.event_id
+                           AND n.format_name IN ('public.png', 'image/png', 'PNG'))
+             ORDER BY timestamp_ms DESC, event_id DESC LIMIT 1 OFFSET ?1",
+            )?
+            .query_row([offset], |r| r.get(0).map(EventId))
+            .optional()?)
+    }
+
     pub fn get(&self, id: EventId) -> Result<Option<HistoryEvent>> {
         let Some(mut event) = self
             .db

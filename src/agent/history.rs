@@ -99,6 +99,26 @@ impl Agent {
         Ok(self.db.as_mut().unwrap())
     }
 
+    pub(super) fn history_image(&mut self, id: EventId) -> io::Result<crate::image::Image> {
+        let db = self.history()?;
+        let event = db
+            .get(id)
+            .map_err(io::Error::other)?
+            .ok_or(io::ErrorKind::NotFound)?;
+        let png = event
+            .native
+            .into_iter()
+            .find(|n| matches!(n.format_name.as_str(), "public.png" | "image/png" | "PNG"))
+            .ok_or(io::ErrorKind::Unsupported)?;
+        let bytes = match png.payload {
+            db::Payload::Inline(bytes) => Bytes::from(bytes),
+            db::Payload::Blob { hash, .. } => {
+                Bytes::from_owner(db.read_blob(hash).map_err(io::Error::other)?)
+            }
+        };
+        crate::image::Image::decode(io::Cursor::new(bytes))
+    }
+
     pub fn clipboard(&mut self) -> io::Result<&mut Clipboard> {
         self.clipboard
             .as_mut()

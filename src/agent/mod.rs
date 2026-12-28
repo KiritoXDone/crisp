@@ -7,6 +7,7 @@ mod live;
 mod mcp;
 mod organization;
 mod peer;
+mod preferences;
 mod rules;
 mod studio;
 #[cfg(feature = "sync")]
@@ -238,6 +239,16 @@ impl Agent {
         let response = match message {
             Message::StatusRequest => self.status(),
             Message::Ping => Message::Pong,
+            Message::UiPreferencesRequest => self.preferences().unwrap_or_else(failure),
+            Message::UpdateUiPreferences(prefs) => match self.save_preferences(prefs) {
+                Ok(reply) => {
+                    if let Some(host) = &self.desktop.host {
+                        let _ = host.send(0, reply.clone());
+                    }
+                    reply
+                }
+                Err(err) => failure(err),
+            },
             Message::MemoryPressure | Message::Shutdown => {
                 self.stop_all(message.clone());
                 self.status()
@@ -290,9 +301,10 @@ impl Agent {
             | Message::FullScreenDrawClose
             | Message::CollageOpen(_)
             | Message::SettingsOpen => self.open_view(message).unwrap_or_else(failure),
-            Message::CollageExport { .. } | Message::SplitImageRequest { .. } => {
-                studio::export(message).unwrap_or_else(failure)
-            }
+            Message::CollageExport { .. }
+            | Message::ExportBatchPngs { .. }
+            | Message::ExportPdfRequest { .. }
+            | Message::SplitImageRequest { .. } => studio::export(message).unwrap_or_else(failure),
             #[cfg(feature = "sync")]
             Message::SyncControlRequest(_) => {
                 self.sync_cli(client);
@@ -301,6 +313,8 @@ impl Agent {
             #[cfg(not(feature = "sync"))]
             Message::SyncControlRequest(_) => Message::Error(ErrorCode::Unsupported),
             Message::HistoryOpen => self.open_history().unwrap_or_else(failure),
+            Message::CaptureRecall { offset } => self.recall(*offset).unwrap_or_else(failure),
+            Message::QuickTranslateCapture => self.quick_translate().unwrap_or_else(Message::Error),
             Message::CaptureWithMode(ipc::CaptureMode::DelayedMs(ms)) => {
                 if self.delayed.is_some() {
                     Message::Error(ErrorCode::Busy)
@@ -325,6 +339,7 @@ impl Agent {
                     .unwrap_or_else(failure)
             }
             Message::PinFile(path) => self.pin_input(None, Some(path)).unwrap_or_else(failure),
+            Message::PinOpenFile(file) => self.pin_file(file).unwrap_or_else(failure),
             Message::PinClose(id) => self.close_pin(*id).unwrap_or_else(failure),
             Message::ExportApng { .. }
             | Message::ExportMedia { .. }

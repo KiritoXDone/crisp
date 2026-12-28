@@ -26,6 +26,32 @@ fn capture(data: &[u8]) -> NewEvent<'_> {
 }
 
 #[test]
+fn recall_counts_only_live_capture_images_in_creation_order() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut h = History::open(dir.path())?;
+    let mut event = capture(b"first");
+    event.timestamp_ms += 1;
+    let first = h.insert(&event)?;
+    event.native.push(native(0, "PNG", b"second format"));
+    let second = h.insert(&event)?;
+    let oldest = h.insert(&capture(b"older timestamp"))?;
+    h.record_use(oldest, event.timestamp_ms + 100)?;
+    event.origin = Origin::Pin;
+    h.insert(&event)?;
+    event.origin = Origin::Capture;
+    event.expiry_ms = Some(1);
+    h.insert(&event)?;
+    event.expiry_ms = None;
+    event.native = vec![native(0, "public.text", b"no image")];
+    h.insert(&event)?;
+    assert_eq!(h.capture_at(0)?, Some(second));
+    assert_eq!(h.capture_at(1)?, Some(first));
+    assert_eq!(h.capture_at(2)?, Some(oldest));
+    assert_eq!(h.capture_at(3)?, None);
+    Ok(())
+}
+
+#[test]
 fn ordered_native_and_derived_data_survive_reopen() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut h = History::with_blob_threshold(dir.path(), 5)?;

@@ -393,6 +393,14 @@ messages! {
     92 => PinOpenFile(PinFileDto),
     93 => UpdateUiPreferences(UiPreferencesDto),
     94 => UiPreferencesState(UiPreferencesDto),
+    95 => ExportBatchPngs {
+        #[serde(deserialize_with = "bounded_vec::<_, _, MAX_BATCH_INPUTS>")]
+        inputs: Vec<String>,
+        output_dir: String,
+        scale: BatchScaleDto,
+    },
+    /// Read current settings without launching an interactive host.
+    96 => UiPreferencesRequest,
 
 }
 

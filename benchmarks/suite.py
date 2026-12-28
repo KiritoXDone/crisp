@@ -207,7 +207,12 @@ def report(data):
               "[the architecture guide](../docs/ARCHITECTURE.md#1-competitive-landscape--design-thesis). "
               "Operating systems, build versions, units and accounting differ. No head-to-head ranking follows.",
               "", "| Product | Scope | Reference |", "| --- | --- | --- |",
-              f"| Crisp | Measured here, macOS headless cold agent | {mib(tree['cold']['footprint_bytes'])} footprint |",
+              "| Crisp | macOS, Windows and Linux architecture with 5K tiled rendering, CJK FTS5, "
+              "secure redaction, smart terminal paste, permission-scoped MCP and optional Tailscale/LAN sync "
+              f"| Measured macOS cold headless tree (agent only), {memory(tree['cold'])} footprint / RSS |",
+              "| [SnowAir 轻雪 (CM-idea/SnowAir)](https://github.com/CM-idea/SnowAir#readme) "
+              "| Windows-only C++ Lite edition, demo whiteboard, PDF/PPT merge and optional SnowAir Rack "
+              "| Project estimates of ~5 MB for a single executable and ~5 MB idle RAM (~10 MB with Rack) |",
               "| SnowShot | Documented Tauri and WebView estimate | ~150–400 MiB RAM |",
               "| Ditto | Documented Windows MFC implementation | No comparable numeric baseline |",
               "| MSnip | Documented macOS launch and post-use estimates | 15 MB at launch, 51–62 MB after use |"]

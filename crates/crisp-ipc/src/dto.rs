@@ -467,6 +467,7 @@ pub enum SyncControlResponse {
     Ack(String),
 }
 
+pub const MAX_BATCH_INPUTS: usize = 256;
 pub const MAX_PDF_INPUTS: usize = 256;
 pub const MAX_HIDDEN_TOOLS: usize = 32;
 
@@ -475,6 +476,13 @@ pub enum PdfPageSizeDto {
     FitImage,
     A4,
     Letter,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BatchScaleDto {
+    Original,
+    Percent(u8),
+    MaxDimension(u32),
 }
 
 /// Metadata only. The envelope request ID identifies the pin until PinClose.
