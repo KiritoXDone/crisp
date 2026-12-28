@@ -36,6 +36,7 @@ crisp-history = { path = "crates/crisp-history" }
 crisp-clipboard = { path = "crates/crisp-clipboard" }
 memmap2.workspace = true
 png = "0.18"
+tempfile = "3"
 serde_json = "1"
 crisp-ui = { path = "crates/crisp-ui" }
 crisp-vision = { path = "crates/crisp-vision", optional = true }
@@ -51,9 +52,6 @@ codegen-units = 1
 
 [profile.dev.package."*"]
 opt-level = 2
-
-[dev-dependencies]
-tempfile = "3"
 
 [patch.crates-io]
 cpui = { path = "patches/cpui" }

@@ -255,3 +255,35 @@ fn vision_uses_a_disposable_worker_and_releases_both_leases() {
     agent.run(&["pressure"]);
     assert!(children().is_empty());
 }
+
+fn png(path: &std::path::Path) {
+    let file = std::fs::File::create(path).unwrap();
+    let mut encoder = png::Encoder::new(file, 320, 240);
+    encoder.set_color(png::ColorType::Rgba);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&vec![255; 320 * 240 * 4]).unwrap();
+    writer.finish().unwrap();
+}
+
+#[cfg(feature = "media")]
+#[test]
+fn media_exports_one_animation_and_exits() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.png");
+    let output = dir.path().join("output.png");
+    png(&input);
+    let mut job = Command::new(BIN);
+    job.args(["worker", "media", "apng"])
+        .arg(&output)
+        .arg("40")
+        .arg(&input)
+        .arg(&input);
+    assert!(job.status().unwrap().success());
+    let reader = png::Decoder::new(std::io::BufReader::new(
+        std::fs::File::open(output).unwrap(),
+    ))
+    .read_info()
+    .unwrap();
+    assert_eq!(reader.info().animation_control.unwrap().num_frames, 2);
+    assert!(!job.output().unwrap().status.success());
+}
