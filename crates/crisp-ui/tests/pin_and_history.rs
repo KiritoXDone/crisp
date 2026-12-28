@@ -3,8 +3,8 @@ use cpui::{Context, Offscreen, Theme};
 use crisp_core::{ColorSpaceRef, PixelFormat, PointI32, RectI32, SizeU32};
 use crisp_document::{AnnotationDocument, Quality, Snapshot, render_frame};
 use crisp_ipc::{Message, OcrHighlightDto, PinOpenDto, QrDto};
-use crisp_ui::pin::PinWindowState;
-use std::time::Duration;
+use crisp_ui::{interactive::WarmIdle, pin::PinWindowState};
+use std::time::{Duration, Instant};
 
 fn codes() -> Vec<QrDto> {
     [
@@ -108,6 +108,23 @@ fn image_pin_handles_zoom_opacity_ocr_and_multiple_codes() {
     assert!(!screen.snapshot().pixels.contains(&0xffe6140a));
     assert_eq!(pin.close(), Some(Message::PinClose(9)));
     assert!(pin.highlights().is_empty());
+}
+
+#[test]
+fn idle_deadline_only_begins_when_the_last_window_closes() {
+    let mut idle = WarmIdle::default();
+    let start = Instant::now();
+    let ttl = Duration::from_secs(25);
+    assert_eq!(idle.deadline(start, ttl, 0, 0, false), Some(start + ttl));
+    for (a, b, c) in [(2, 1, true), (1, 0, false), (0, 0, true), (0, 1, false)] {
+        assert_eq!(idle.deadline(start + ttl, ttl, a, b, c), None);
+    }
+    let closed = start + ttl * 3;
+    assert_eq!(idle.deadline(closed, ttl, 0, 0, false), Some(closed + ttl));
+    assert_eq!(
+        idle.deadline(closed + ttl, ttl, 0, 0, false),
+        Some(closed + ttl)
+    );
 }
 
 #[cfg(unix)]
