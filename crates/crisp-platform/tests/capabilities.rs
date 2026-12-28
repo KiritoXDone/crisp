@@ -13,8 +13,11 @@ fn advertised_services_match_the_native_backends() {
         smart_terminal_paste: Available,
         offline_ocr: Unsupported,
     };
-    #[cfg(not(windows))]
     let mut expected = expected;
+    #[cfg(windows)]
+    {
+        expected.screen_capture = expected.fullscreen_overlay;
+    }
     #[cfg(target_os = "macos")]
     {
         // The unit test also compares this against the native TCC preflight.

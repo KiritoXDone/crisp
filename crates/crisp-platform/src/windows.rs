@@ -1,6 +1,8 @@
+mod capture;
 pub(crate) mod events;
 mod window;
 use super::*;
+pub(super) use capture::source;
 use crisp_core::{PointI32, SizeU32};
 use windows_sys::Win32::{
     Foundation::{LPARAM, RECT},
@@ -62,6 +64,7 @@ impl Platform for Native {
         };
         if self.displays().is_ok_and(|d| !d.is_empty()) {
             caps.fullscreen_overlay = Availability::Available;
+            caps.screen_capture = Availability::Available;
         }
         caps
     }
@@ -82,6 +85,13 @@ impl Platform for Native {
             }
             Ok(displays)
         })
+    }
+    fn capture(
+        &self,
+        display: &DisplayInfo,
+        generation: Generation,
+    ) -> Result<Snapshot, CaptureError> {
+        frame::snapshot(display, generation)
     }
     fn windows(&self) -> io::Result<Vec<WindowInfo>> {
         with_physical_pixels(window::enumerate)

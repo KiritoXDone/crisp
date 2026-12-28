@@ -193,7 +193,28 @@ impl Platform for Native {
             x11()
         }
     }
+    fn capture(
+        &self,
+        display: &DisplayInfo,
+        generation: Generation,
+    ) -> Result<Snapshot, CaptureError> {
+        frame::snapshot(display, generation)
+    }
     fn frontmost(&self) -> io::Result<Option<FrontmostApp>> {
         Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+}
+
+pub(super) enum Source {}
+
+pub(super) fn source(_: &DisplayInfo) -> Result<Source, CaptureError> {
+    Err(CaptureError::Unavailable(
+        Native.capabilities().screen_capture,
+    ))
+}
+
+impl Source {
+    pub(super) fn read(&self, _: RectI32, _: &mut [u8], _: u32) -> Result<(), CaptureError> {
+        match *self {}
     }
 }

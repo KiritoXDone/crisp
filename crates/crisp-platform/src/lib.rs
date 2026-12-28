@@ -4,6 +4,8 @@ pub use focus::{
     accessibility_availability, restore_focus, send_paste_keystroke,
     send_paste_keystroke as paste_to_frontmost,
 };
+mod frame;
+pub use frame::RegionFrameCapturer;
 mod foreground;
 pub use foreground::{ForegroundWatcher, watch_foreground};
 mod hotkey;

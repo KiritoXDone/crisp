@@ -917,6 +917,7 @@ dependencies = [
  "crisp-core",
  "crisp-ipc",
  "dispatch2",
+ "memmap2",
  "rustix 1.1.7",
  "smithay-client-toolkit",
  "wayland-client",
