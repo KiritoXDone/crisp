@@ -466,3 +466,37 @@ pub enum SyncControlResponse {
     },
     Ack(String),
 }
+
+pub const MAX_PDF_INPUTS: usize = 256;
+pub const MAX_HIDDEN_TOOLS: usize = 32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PdfPageSizeDto {
+    FitImage,
+    A4,
+    Letter,
+}
+
+/// Metadata only. The envelope request ID identifies the pin until PinClose.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinFileDto {
+    pub path: String,
+    pub file_name: String,
+    pub byte_len: u64,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UiThemeDto {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiPreferencesDto {
+    pub theme: UiThemeDto,
+    pub history_card_layout: bool,
+    #[serde(deserialize_with = "bounded_vec::<_, _, MAX_HIDDEN_TOOLS>")]
+    pub hidden_tools: Vec<String>,
+}

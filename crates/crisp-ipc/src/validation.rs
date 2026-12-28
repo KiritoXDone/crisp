@@ -251,6 +251,21 @@ fn valid_sync_response(response: &SyncControlResponse) -> bool {
     }
 }
 
+impl PinFileDto {
+    /// Do not allow the displayed file name to disguise the drag target.
+    /// File existence is checked at gesture time, outside the wire decoder.
+    pub fn validate(&self) -> io::Result<()> {
+        let target = std::path::Path::new(&self.path);
+        require(
+            path(&self.path)
+                && name(&self.file_name)
+                && target.is_absolute()
+                && target.file_name().and_then(|s| s.to_str()) == Some(&self.file_name),
+            "invalid file pin",
+        )
+    }
+}
+
 impl Message {
     /// Apply identical constraints to locally constructed and decoded messages.
     pub(crate) fn validate(&self) -> io::Result<()> {
@@ -265,6 +280,25 @@ impl Message {
             )?;
         }
         match self {
+            Self::CaptureRecall { offset } => require(*offset < 256, "invalid recall offset")?,
+            Self::ExportPdfRequest {
+                inputs,
+                output,
+                split_tall_height,
+                ..
+            } => require(
+                (1..=MAX_PDF_INPUTS).contains(&inputs.len())
+                    && inputs.iter().all(|input| path(input))
+                    && path(output)
+                    && *split_tall_height != Some(0),
+                "invalid PDF export",
+            )?,
+            Self::PinOpenFile(pin) => pin.validate()?,
+            Self::UpdateUiPreferences(prefs) | Self::UiPreferencesState(prefs) => require(
+                prefs.hidden_tools.len() <= MAX_HIDDEN_TOOLS
+                    && prefs.hidden_tools.iter().all(|tool| name(tool)),
+                "invalid hidden tools",
+            )?,
             Self::SyncManifest(metadata) => {
                 require(metadata.len() <= 128 * 1024, "oversized sync manifest")?
             }
@@ -502,7 +536,8 @@ impl Message {
                 require(valid_sync_response(response), "invalid sync response")?;
             }
             // Unit messages admit only the empty payload checked by decode_payload.
-            Self::ShelfOpen
+            Self::QuickTranslateCapture
+            | Self::ShelfOpen
             | Self::ShelfClear
             | Self::FullScreenDrawOpen
             | Self::FullScreenDrawClose
