@@ -1,6 +1,10 @@
 //! Recording primitives for the disposable media worker. Pixels are straight-alpha
 //! BGRA8 in physical coordinates. Timestamps are milliseconds on one recording clock.
 //!
+//! Enable `hardware-mp4` on macOS for video-only H.264/HEVC output. Call
+//! [`HardwareVideoEncoder::availability`] before offering a codec. Without
+//! hardware support, GIF, APNG and lossless animated WebP remain available.
+//!
 //! ```
 //! use crisp_media::{FrameSpool, TrimRange, export_apng};
 //! # fn main() -> Result<(), crisp_media::Error> {
@@ -11,14 +15,24 @@
 //! export_apng(&mut clip, std::io::sink(), Default::default())?;
 //! # Ok(()) }
 //! ```
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
+#![cfg_attr(
+    not(all(target_os = "macos", feature = "hardware-mp4")),
+    forbid(unsafe_code)
+)]
+
+#[cfg(all(target_os = "macos", feature = "hardware-mp4"))]
+#[allow(unsafe_code)]
+mod macos;
 
 mod export;
 mod ink;
+mod mp4;
 mod spool;
 
 pub use export::*;
 pub use ink::*;
+pub use mp4::*;
 pub use spool::*;
 
 pub const NAME: &str = "media";
@@ -35,6 +49,10 @@ pub enum Error {
     FormatLimit,
     #[error("invalid live ink geometry")]
     Ink,
+    #[error("hardware video encoder unavailable for this codec or frame size")]
+    Unsupported,
+    #[error("MP4 export failed: {0}")]
+    Video(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]

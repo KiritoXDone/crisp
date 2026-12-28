@@ -4,6 +4,13 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+# Keep AVFoundation and VideoToolbox out of the default agent's load commands.
+[features]
+hardware-mp4 = [
+    "dep:block2", "dep:objc2", "dep:objc2-av-foundation", "dep:objc2-core-foundation",
+    "dep:objc2-core-media", "dep:objc2-core-video", "dep:objc2-foundation", "dep:objc2-video-toolbox",
+]
+
 [dependencies]
 color_quant = "1"
 crisp-core.workspace = true
@@ -15,3 +22,16 @@ png = "0.18"
 tempfile = "3"
 thiserror = "2"
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = { version = "0.6", optional = true }
+objc2 = { version = "0.6", optional = true }
+objc2-av-foundation = { version = "0.3.2", optional = true, default-features = false, features = [
+    "AVAssetWriter", "AVAssetWriterInput", "AVMediaFormat", "AVVideoSettings",
+    "block2", "objc2-core-media", "objc2-core-video",
+] }
+objc2-core-foundation = { version = "0.3.2", optional = true, default-features = false, features = ["CFDictionary", "CFString"] }
+objc2-core-media = { version = "0.3.2", optional = true, default-features = false, features = ["CMTime", "CMFormatDescription"] }
+objc2-core-video = { version = "0.3.2", optional = true, default-features = false, features = ["CVPixelBuffer", "CVPixelBufferPool", "CVReturn"] }
+objc2-foundation = { version = "0.3.2", optional = true, default-features = false, features = ["std", "NSURL", "NSValue", "NSDictionary", "objc2-core-foundation"] }
+objc2-video-toolbox = { version = "0.3.2", optional = true, default-features = false, features = ["VTCompressionProperties", "VTVideoEncoderList", "objc2-core-media"] }
