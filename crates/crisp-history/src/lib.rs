@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 mod blobs;
+mod collections;
 mod model;
 mod organization;
 mod search;

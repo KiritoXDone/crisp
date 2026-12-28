@@ -156,3 +156,29 @@ pub struct NativeFormatInfo {
     pub byte_len: u64,
     pub stored_as_blob: bool,
 }
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SavedPin {
+    pub event_id: EventId,
+    pub title: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub zoom: f32,
+    pub opacity: f32,
+    pub click_through: bool,
+    pub text_snippet: Option<String>,
+}
+
+/// The agent interprets the trigger, match pattern and action. History never
+/// executes code or dispatches actions while reading settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionRule {
+    pub id: String,
+    pub trigger: String,
+    pub match_pattern: String,
+    pub action: String,
+    pub enabled: bool,
+    pub priority: i32,
+}
