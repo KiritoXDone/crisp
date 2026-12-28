@@ -1,12 +1,15 @@
 //! Control frames and immutable, process-scoped snapshot transfers.
+mod dto;
 mod lease;
 pub mod probe;
 mod protocol;
 #[cfg(unix)]
 mod unix;
+mod validation;
 #[cfg(windows)]
 mod windows;
 
+pub use dto::*;
 pub use lease::*;
 pub use protocol::*;
 #[cfg(unix)]

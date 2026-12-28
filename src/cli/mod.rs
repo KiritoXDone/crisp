@@ -34,7 +34,7 @@ pub fn run(message: Message) -> io::Result<()> {
     };
     request.write(&mut stream)?;
     let response = Frame::read(&mut stream)?;
-    if response != request.reply(response.message) {
+    if response.request_id != request.request_id || response.session_id != request.session_id {
         return Err(io::Error::other("mismatched control response"));
     }
     match response.message {
@@ -51,7 +51,9 @@ pub fn run(message: Message) -> io::Result<()> {
             s.last_handoff_ns,
             s.last_release_ns,
         ),
-        Message::Error(code) => return Err(io::Error::other(format!("{message:?}: {code:?}"))),
+        Message::Error(code) => {
+            return Err(io::Error::other(format!("{:?}: {code:?}", request.message)));
+        }
         _ => return Err(io::Error::other("unexpected control response")),
     }
     Ok(())

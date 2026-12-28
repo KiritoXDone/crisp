@@ -63,11 +63,12 @@ fn accept_loop(listener: ControlListener, events: Sender) {
             continue;
         };
         let client = Client { channel, request };
-        if request.session_id != SessionId(0) || request.request_id == 0 {
+        if client.request.session_id != SessionId(0) || client.request.request_id == 0 {
             client.reply(Message::Error(ErrorCode::InvalidRequest));
             continue;
         }
-        if events.send(Event::Request(client)).is_err() || request.message == Message::Shutdown {
+        let shutdown = client.request.message == Message::Shutdown;
+        if events.send(Event::Request(client)).is_err() || shutdown {
             return;
         }
     }
@@ -97,6 +98,7 @@ impl Agent {
     }
 
     fn stop_ui(&mut self, reason: Option<Message>) {
+        let cancelled = reason.is_some();
         if let Some(ui) = self.ui.take() {
             if ui.reap(reason, self.config.pressure_eviction) {
                 self.stats.clean_exits += 1;
@@ -105,7 +107,7 @@ impl Agent {
             }
         }
         if let Some(pending) = self.pending.take() {
-            let code = if reason.is_some() {
+            let code = if cancelled {
                 ErrorCode::Cancelled
             } else {
                 ErrorCode::UiDisconnected
@@ -150,12 +152,13 @@ impl Agent {
     }
 
     fn request(&mut self, client: Client) -> bool {
-        let message = client.request.message;
+        let message = &client.request.message;
+        let shutdown = *message == Message::Shutdown;
         let response = match message {
             Message::StatusRequest => self.status(),
             Message::Ping => Message::Pong,
             Message::MemoryPressure | Message::Shutdown => {
-                self.stop_ui(Some(message));
+                self.stop_ui(Some(message.clone()));
                 self.status()
             }
             Message::Activate => {
@@ -186,7 +189,7 @@ impl Agent {
             _ => Message::Error(ErrorCode::InvalidRequest),
         };
         client.reply(response);
-        message != Message::Shutdown
+        !shutdown
     }
 
     fn acknowledge(&mut self, frame: Frame) -> io::Result<()> {
