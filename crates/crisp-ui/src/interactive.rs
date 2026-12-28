@@ -313,7 +313,11 @@ impl Host {
                     pin.view.notice = format!("Pin request failed ({code:?})");
                 }
             }
-            Message::ShelfOpen | Message::ShelfState(_) => {
+            Message::SettingsOpen
+            | Message::ShelfOpen
+            | Message::ShelfState(_)
+            | Message::SettingsResponse(_)
+            | Message::SyncControlResponse(_) => {
                 self.view_message(app, request, frame.message)?;
             }
             Message::HistoryOpen => {

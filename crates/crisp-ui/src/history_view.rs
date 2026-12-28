@@ -334,7 +334,10 @@ impl HistoryView {
                             filter = mode;
                         }
                     }
-                    for (title, message) in [("Shelf", Message::ShelfOpen)] {
+                    for (title, message) in [
+                        ("Shelf", Message::ShelfOpen),
+                        ("Settings", Message::SettingsOpen),
+                    ] {
                         if ui.button(title).small().clicked() {
                             self.open_view = Some((Self::next_id(), message));
                         }

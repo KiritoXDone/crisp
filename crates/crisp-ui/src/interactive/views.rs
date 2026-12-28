@@ -1,11 +1,15 @@
 //! Auxiliary windows share the capture host and the one private channel.
 use super::*;
-use crate::shelf::{Shelf, display_rect};
+use crate::{
+    settings::SettingsView,
+    shelf::{Shelf, display_rect},
+};
 use crisp_platform::{Native, Platform};
 
 #[derive(Default)]
 pub(super) struct Views {
     shelf: Option<Panel<Shelf>>,
+    settings: Option<Panel<SettingsView>>,
 }
 
 #[derive(Default, Clone, Copy, Debug)]
@@ -14,6 +18,7 @@ pub struct WindowActivity {
     pub pins: usize,
     pub history: bool,
     pub shelf: bool,
+    pub settings: bool,
 }
 
 impl WarmIdle {
@@ -28,7 +33,7 @@ impl WarmIdle {
             ttl,
             windows.overlays,
             windows.pins,
-            windows.history || windows.shelf,
+            windows.history || windows.shelf || windows.settings,
         )
     }
 }
@@ -66,6 +71,7 @@ impl Host {
             pins: self.pins.len() + self.pending_pins.len(),
             history: self.history.is_some(),
             shelf: self.views.shelf.is_some(),
+            settings: self.views.settings.is_some(),
         }
     }
 
@@ -96,6 +102,22 @@ impl Host {
                     p.view.set_state(items);
                 }
             }
+            Message::SettingsOpen => {
+                if let Some(p) = &self.views.settings {
+                    app.focus_window(p.window());
+                } else {
+                    let view = SettingsView::new(Native.capabilities(), self.ttl);
+                    self.views.settings =
+                        Some(self.open(app, request, view, SettingsView::options()));
+                }
+            }
+            Message::SettingsResponse(_) | Message::SyncControlResponse(_) => {
+                if let Some(p) = &mut self.views.settings
+                    && p.request == request
+                {
+                    p.view.handle(message);
+                }
+            }
             _ => return Err(io::Error::other("unexpected window message")),
         }
         Ok(())
@@ -103,6 +125,7 @@ impl Host {
 
     pub(super) fn view_outcomes(&mut self, app: &mut AppControl<'_>) -> io::Result<()> {
         closed(&mut self.views.shelf, app);
+        closed(&mut self.views.settings, app);
         if let Some((request, message)) = self.open_view.take() {
             self.view_message(app, request, message)?;
         }
@@ -112,6 +135,11 @@ impl Host {
     pub(super) fn view_ui(&mut self, ui: &mut Ui<'_>) -> Option<(u64, Message)> {
         let window = ui.window();
         if let Some(p) = &mut self.views.shelf
+            && p.window() == window
+        {
+            return p.view.show(ui).map(|m| (p.request, m));
+        }
+        if let Some(p) = &mut self.views.settings
             && p.window() == window
         {
             return p.view.show(ui).map(|m| (p.request, m));
@@ -128,6 +156,13 @@ impl Host {
                 Message::Error(code) => format!("Shelf action failed ({code:?})"),
                 _ => return false,
             };
+            return true;
+        }
+        if let Some(p) = &mut self.views.settings
+            && p.request == frame.request_id
+            && matches!(frame.message, Message::Error(_))
+        {
+            p.view.handle(frame.message.clone());
             return true;
         }
         false

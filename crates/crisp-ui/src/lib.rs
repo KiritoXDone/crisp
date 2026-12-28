@@ -10,6 +10,7 @@ pub mod overlay;
 pub mod pin;
 #[cfg(target_os = "macos")]
 mod probe;
+pub mod settings;
 pub mod shelf;
 pub use interactive::run_interactive_host;
 pub use managed::run as run_managed;

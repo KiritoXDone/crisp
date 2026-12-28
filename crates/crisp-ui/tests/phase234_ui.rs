@@ -387,6 +387,7 @@ mod history {
 
 use crisp_ui::{
     interactive::{WarmIdle, WindowActivity},
+    settings::SettingsView,
     shelf::Shelf,
 };
 use std::time::{Duration, Instant};
@@ -432,6 +433,10 @@ fn every_open_window_resets_the_idle_interval() {
             shelf: true,
             ..Default::default()
         },
+        WindowActivity {
+            settings: true,
+            ..Default::default()
+        },
     ] {
         assert_eq!(
             idle.deadline_for(now, ttl, Default::default()),
@@ -444,4 +449,50 @@ fn every_open_window_resets_the_idle_interval() {
         idle.deadline_for(now, ttl, Default::default()),
         Some(now + ttl)
     );
+}
+
+#[test]
+fn settings_report_capabilities_and_only_confirmed_sync_state() {
+    use crisp_core::{Availability::*, PlatformCapabilities};
+    use crisp_ipc::{SettingsResponse, SyncControlResponse};
+    let c = PlatformCapabilities {
+        screen_capture: NeedsPermission,
+        fullscreen_overlay: NeedsCompositorIntegration,
+        clipboard_monitor: NeedsUserGesture,
+        global_hotkeys: Unsupported,
+        smart_terminal_paste: Available,
+        offline_ocr: Unsupported,
+    };
+    let mut view = SettingsView::new(c, Duration::from_secs(25));
+    assert_eq!(
+        view.matrix().map(|(_, a)| a),
+        [
+            NeedsPermission,
+            NeedsCompositorIntegration,
+            NeedsUserGesture,
+            Unsupported,
+            Available,
+            Unsupported
+        ]
+    );
+    assert!(view.status.is_none());
+    view.handle(Message::SettingsResponse(SettingsResponse::ActionRules(
+        vec![crisp_ipc::ActionRuleDto {
+            id: "a".into(),
+            trigger: "copy".into(),
+            match_pattern: "text".into(),
+            action: "trim".into(),
+            enabled: true,
+        }],
+    )));
+    assert_eq!(view.rules.len(), 1);
+    let status = SyncControlResponse::Status {
+        enabled: false,
+        device_id_hex: "a".repeat(64),
+        listen_addr: None,
+        paired_count: 0,
+        tailscale_available: false,
+    };
+    view.handle(Message::SyncControlResponse(status.clone()));
+    assert_eq!(view.status, Some(status));
 }

@@ -63,7 +63,8 @@ pub fn run() -> io::Result<()> {
             | Message::HistoryOpen
             | Message::PinOpen(_)
             | Message::ShelfOpen
-            | Message::ShelfState(_) => {
+            | Message::ShelfState(_)
+            | Message::SettingsOpen => {
                 return crate::interactive::run(channel, session_id, ttl, generations, Some(frame))
                     .map_err(io::Error::other);
             }
