@@ -3,3 +3,17 @@ name = "crisp-clipboard"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+
+[dependencies]
+base64 = "0.22"
+bytes = "1"
+crisp-core = { path = "../crisp-core" }
+html5gum = { version = "0.8", default-features = false }
+memmap2 = "0.9"
+percent-encoding = "2"
+serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSPasteboardItem"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSString", "NSEnumerator"] }
