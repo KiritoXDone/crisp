@@ -11,6 +11,7 @@ pub mod interactive;
 mod managed;
 pub mod overlay;
 pub mod pin;
+mod png_input;
 #[cfg(target_os = "macos")]
 mod probe;
 pub mod settings;

@@ -12,7 +12,7 @@
 //! VisionResponse with the PinOpen request and snapshot generation.
 mod views;
 use crate::{
-    editor::{EditorOutcome, EditorOverlay, PreparedCommit},
+    editor::{CaptureIntent, EditorOutcome, EditorOverlay, PreparedCommit},
     history_view::HistoryView,
     managed,
     overlay::Overlay,
@@ -124,12 +124,18 @@ impl<T> Panel<T> {
     }
 }
 
+enum Destination {
+    Agent,
+    Import,
+    Translate,
+}
+
 struct Encoding {
     request: u64,
     prepared: PreparedCommit,
     result: Receiver<io::Result<()>>,
     cancelled: bool,
-    import: bool,
+    destination: Destination,
 }
 
 fn import_png(prepared: PreparedCommit) -> io::Result<()> {
@@ -180,6 +186,7 @@ struct Host {
     error: Rc<RefCell<Option<io::Error>>>,
     next_tag: u32,
     batch: Option<Batch>,
+    intent: Option<(u64, CaptureIntent)>,
     leases: Vec<Lease>,
     editors: Vec<Panel<EditorOverlay>>,
     pins: Vec<Panel<PinWindowState>>,
@@ -187,6 +194,8 @@ struct Host {
     pending_pins: Vec<(u64, PinOpenDto, Option<ipc::PinLayoutDto>)>,
     history: Option<Panel<HistoryView>>,
     views: views::Views,
+    preferences: ipc::UiPreferencesDto,
+    preferences_supported: bool,
     open_view: Option<(u64, Message)>,
     encoding: Option<Encoding>,
     imports: Vec<Receiver<io::Result<()>>>,
@@ -248,6 +257,12 @@ impl Host {
                 self.send(request, Message::SnapshotMapped(desc.key()))?;
                 self.open_ready(app)?;
             }
+            Message::QuickTranslateCapture => {
+                self.capture_intent(request, CaptureIntent::QuickTranslate)?
+            }
+            Message::CaptureRecall { offset } => {
+                self.capture_intent(request, CaptureIntent::Recall { offset })?;
+            }
             Message::OverlayOpen {
                 display_count,
                 mode,
@@ -280,6 +295,7 @@ impl Host {
             }
             Message::OverlayCancel | Message::Cancel => self.close_overlay(app, false)?,
             Message::OverlayResult(_) => self.exports.retain(|(id, _)| *id != request),
+            Message::PinOpenFile(file) => self.open_file_pin(app, request, file)?,
             Message::PinOpen(pin) => self.queue_pin(app, request, pin, None)?,
             Message::PinRestore { pin, layout } => {
                 self.queue_pin(app, request, *pin, Some(layout))?
@@ -305,6 +321,10 @@ impl Host {
                     pin.view.notice = format!("Pin request failed ({code:?})");
                 }
             }
+            Message::UiPreferencesState(prefs) => {
+                self.preferences_supported = true;
+                self.apply_preferences(prefs);
+            }
             Message::SettingsOpen
             | Message::RecordStatus { .. }
             | Message::ScrollCaptureStatus { .. }
@@ -321,7 +341,8 @@ impl Host {
                 if let Some(history) = &self.history {
                     app.focus_window(history.window());
                 } else {
-                    let view = HistoryView::new(&self.channel, self.session)?;
+                    let mut view = HistoryView::new(&self.channel, self.session)?;
+                    view.set_card_layout(self.preferences.history_card_layout);
                     self.history = Some(self.open(app, request, view, HistoryView::options()));
                 }
             }
@@ -399,12 +420,54 @@ impl Host {
         Ok(())
     }
 
+    // An intent may precede OverlayOpen or arrive just after the lease. The
+    // history lookup and the choice of pixels stay with the agent.
+    fn capture_intent(&mut self, request: u64, intent: CaptureIntent) -> io::Result<()> {
+        if self.editing_pin
+            || self.encoding.is_some()
+            || self.vision.is_some()
+            || self.batch.as_ref().is_some_and(|b| b.request != request)
+            || self.editors.iter().any(|e| e.request != request)
+        {
+            return self.send(request, Message::Error(ipc::ErrorCode::Busy));
+        }
+        if self.editors.is_empty() {
+            self.intent = Some((request, intent));
+        } else {
+            for editor in &mut self.editors {
+                editor.view.set_capture_intent(intent);
+            }
+        }
+        Ok(())
+    }
+
     fn vision_failed(&mut self, code: ipc::ErrorCode) {
         self.vision = None;
         for editor in &mut self.editors {
             editor.view.notice =
                 format!("PII detection failed ({code:?}). Review and redact manually.");
         }
+    }
+
+    fn has_pin(&self, id: u64) -> bool {
+        self.pins.iter().any(|p| p.view.id() == id)
+            || self.pending_pins.iter().any(|(_, pin, _)| pin.pin_id == id)
+    }
+
+    fn open_file_pin(
+        &mut self,
+        app: &mut AppControl<'_>,
+        request: u64,
+        file: ipc::PinFileDto,
+    ) -> io::Result<()> {
+        if self.has_pin(request) {
+            return self.send(request, Message::Error(ipc::ErrorCode::Busy));
+        }
+        let view = PinWindowState::from_file(request, file)?;
+        let options = view.options();
+        let panel = self.open(app, request, view, options);
+        self.pins.push(panel);
+        Ok(())
     }
 
     fn queue_pin(
@@ -414,12 +477,7 @@ impl Host {
         dto: PinOpenDto,
         layout: Option<ipc::PinLayoutDto>,
     ) -> io::Result<()> {
-        if self.pins.iter().any(|pin| pin.view.id() == dto.pin_id)
-            || self
-                .pending_pins
-                .iter()
-                .any(|(_, p, _)| p.pin_id == dto.pin_id)
-        {
+        if self.has_pin(dto.pin_id) {
             return self.send(request, Message::Error(ipc::ErrorCode::Busy));
         }
         self.pending_pins.push((request, dto, layout));
@@ -454,6 +512,12 @@ impl Host {
         }
         // Freeze all monitors before making any of the panels visible.
         let batch = self.batch.take().unwrap();
+        let intent = self
+            .intent
+            .take()
+            .filter(|(id, _)| *id == batch.request)
+            .map(|(_, intent)| intent)
+            .unwrap_or_default();
         let mut scenes = Vec::with_capacity(batch.count);
         for lease in self
             .leases
@@ -464,15 +528,20 @@ impl Host {
             lease.claimed = true;
             let mut scene =
                 EditorOverlay::from_overlay(lease.source.clone(), batch.windows.clone())?;
-            if matches!(
-                batch.mode,
-                CaptureMode::FullMonitor | CaptureMode::AllMonitors
-            ) {
+            scene.apply_preferences(&self.preferences);
+            scene.set_capture_intent(intent);
+            if intent == CaptureIntent::Standard
+                && matches!(
+                    batch.mode,
+                    CaptureMode::FullMonitor | CaptureMode::AllMonitors
+                )
+            {
                 scene.select_monitor();
             }
             // A snapshot requested by the draw window must echo its request ID.
             // Never auto-copy an unrelated capture, even on the same display.
-            if batch.mode == CaptureMode::FullMonitor
+            if intent == CaptureIntent::Standard
+                && batch.mode == CaptureMode::FullMonitor
                 && batch.count == 1
                 && let Some(p) = &mut self.views.draw
                 && p.request == batch.request
@@ -514,6 +583,7 @@ impl Host {
     }
 
     fn close_overlay(&mut self, app: &mut AppControl<'_>, cancel: bool) -> io::Result<()> {
+        self.intent = None;
         let request = if let Some(batch) = self.batch.take() {
             for l in &mut self.leases {
                 l.claimed = true;
@@ -587,7 +657,8 @@ impl Host {
                         self.pins[i].view.notice = "Finish the current edit first".into();
                         continue;
                     }
-                    let editor = self.pins[i].view.editor()?;
+                    let mut editor = self.pins[i].view.editor()?;
+                    editor.apply_preferences(&self.preferences);
                     let mut options = editor.options();
                     options = options.centered();
                     let panel = self.open(app, request, editor, options);
@@ -633,7 +704,21 @@ impl Host {
                     self.editors[i].view.notice = "Scanning for PII…".into();
                 }
                 _ if self.encoding.is_some() => {}
-                EditorOutcome::Commit(action) => {
+                EditorOutcome::Commit(_) | EditorOutcome::QuickTranslate => {
+                    let (action, destination) = if let EditorOutcome::Commit(action) = outcome {
+                        let import =
+                            self.editing_pin || self.editors[i].view.beautify.preset.is_some();
+                        (
+                            action,
+                            if import {
+                                Destination::Import
+                            } else {
+                                Destination::Agent
+                            },
+                        )
+                    } else {
+                        (ipc::CaptureCommitAction::RunOcr, Destination::Translate)
+                    };
                     match self.editors[i].view.prepare_export(action) {
                         Ok((prepared, write)) => {
                             let (tx, result) = mpsc::channel();
@@ -649,8 +734,7 @@ impl Host {
                                 prepared,
                                 result,
                                 cancelled: false,
-                                import: self.editing_pin
-                                    || self.editors[i].view.beautify.preset.is_some(),
+                                destination,
                             });
                             for editor in &mut self.editors {
                                 editor.view.exporting = true;
@@ -685,10 +769,25 @@ impl Host {
             }
             return Ok(());
         }
+        if matches!(job.destination, Destination::Translate) {
+            // Never commit or import a quick translation. The private crop
+            // lives only until the OCR response or cancellation of this view.
+            for editor in &mut self.editors {
+                editor.view.exporting = false;
+                editor.view.notice.clear();
+            }
+            if let Some(editor) = self.editors.iter_mut().find(|e| {
+                e.request == job.request && e.view.descriptor().id == job.prepared.dto.display_id
+            }) && let Err(e) = editor.view.start_translation(job.prepared, app.waker())
+            {
+                editor.view.notice = e.to_string();
+            }
+            return Ok(());
+        }
         // The agent checks both the original display bounds and the PNG
         // dimensions against crop. Give a resized canvas its own lease through
         // the existing PNG import flow. Never widen or forge the source crop.
-        if job.import {
+        if matches!(job.destination, Destination::Import) {
             self.close_overlay(app, false)?;
             let (tx, rx) = mpsc::channel();
             let waker = app.waker();
@@ -778,7 +877,9 @@ impl App for Host {
         }
     }
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        ui.set_appearance(crate::settings::appearance(self.preferences.theme));
         let window = ui.window();
+        let mut outgoing = None;
         if let Some(p) = self.editors.iter_mut().find(|p| p.window() == window) {
             p.view.declare(ui, p.tag);
             if p.view.has_outcome() {
@@ -797,14 +898,31 @@ impl App for Host {
                 self.open_view = Some(open);
                 ui.waker().wake();
             }
+            if h.view.history_card_layout() != self.preferences.history_card_layout {
+                let mut prefs = self.preferences.clone();
+                prefs.history_card_layout = h.view.history_card_layout();
+                outgoing = Some((h.request, Message::UpdateUiPreferences(prefs)));
+            }
             if h.view.closed() {
                 ui.close_window();
             }
-        } else if let Some((id, message)) = self.view_ui(ui)
-            && let Err(e) = self.send(id, message)
-        {
-            self.error.replace(Some(e));
-            ui.quit();
+        } else {
+            outgoing = self.view_ui(ui);
+        }
+        if let Some((id, message)) = outgoing {
+            if let Message::UpdateUiPreferences(prefs) = &message {
+                self.apply_preferences(prefs.clone());
+                ui.waker().wake();
+                // A state push advertises support. Older agents disconnect on
+                // unknown private replies, so keep changes local until then.
+                if !self.preferences_supported {
+                    return;
+                }
+            }
+            if let Err(e) = self.send(id, message) {
+                self.error.replace(Some(e));
+                ui.quit();
+            }
         }
     }
 
@@ -844,6 +962,7 @@ pub(crate) fn run(
         error: error.clone(),
         next_tag: 0,
         batch: None,
+        intent: None,
         leases: vec![],
         editors: vec![],
         pins: vec![],
@@ -851,6 +970,8 @@ pub(crate) fn run(
         pending_pins: vec![],
         history: None,
         views: views::Views::default(),
+        preferences: ipc::UiPreferencesDto::default(),
+        preferences_supported: false,
         open_view: None,
         encoding: None,
         imports: Vec::new(),

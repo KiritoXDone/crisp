@@ -4,7 +4,7 @@ use CaptureCommitAction::*;
 use cpui::{App, Font, Frame, Key, Place, Shortcut, Sizing, Ui};
 use crisp_document::{Quality, TILE_SIZE, selection_damage};
 
-const TOOLS: [(Tool, &str); 14] = [
+pub const TOOLS: [(Tool, &str); 14] = [
     (Tool::Select, "Select"),
     (Tool::Rect, "Rect"),
     (Tool::Ellipse, "Ellipse"),
@@ -20,6 +20,22 @@ const TOOLS: [(Tool, &str); 14] = [
     (Tool::Spotlight, "Spotlight"),
     (Tool::RedactBox, "Redact"),
 ];
+impl Tool {
+    // Lowercase toolbar labels are the preference IDs. Always keep Select
+    // available so a user can return from drawing to changing the crop.
+    pub fn label(self) -> &'static str {
+        TOOLS.iter().find(|(tool, _)| *tool == self).unwrap().1
+    }
+
+    pub fn visible(self, prefs: &UiPreferencesDto) -> bool {
+        self == Tool::Select
+            || !prefs
+                .hidden_tools
+                .iter()
+                .any(|id| id.eq_ignore_ascii_case(self.label()))
+    }
+}
+
 const SWATCHES: [u32; 6] = [0xf24955, 0xffc849, 0x23ca87, 0x3686ff, 0xffffff, 0x101318];
 const WIDTHS: [u16; 4] = [1, 3, 6, 12];
 const ACTIONS: [&str; 7] = [
@@ -43,6 +59,7 @@ pub(super) struct Hud {
     style: Style,
     tool: Tool,
     decorated: bool,
+    dark: bool,
 }
 
 fn segment_damage(strips: &mut Vec<Rect>, (x, y): (f32, f32), (u, v): (f32, f32), pad: f32) {
@@ -57,11 +74,22 @@ fn segment_damage(strips: &mut Vec<Rect>, (x, y): (f32, f32), (u, v): (f32, f32)
 }
 
 impl EditorOverlay {
+    pub(super) fn invalidate_bar(&mut self) {
+        self.dirty.extend(self.painted.and_then(|hud| hud.bar));
+    }
+
+    fn tool_rows(&self) -> usize {
+        self.visible_tools.len().div_ceil(7)
+    }
+
     fn hud(&self, scale: f32) -> Hud {
         let selection = self.selection().unwrap_or_default();
         let (x, y) = self.local(self.pointer);
         let screen = self.source.bounds();
-        let loupe = (self.tool == Tool::Select).then(|| {
+        let translating = self.intent == CaptureIntent::QuickTranslate;
+        let loupe = (self.tool == Tool::Select
+            && (!translating || self.gesture.is_some() || self.candidate().is_some()))
+        .then(|| {
             let place = |v: f32, size: f32, limit: f32| {
                 let gap = 20. * scale;
                 if v + gap + size <= limit {
@@ -73,14 +101,15 @@ impl EditorOverlay {
             let (w, h) = (216. * scale, 154. * scale);
             Rect::new(place(x, w, screen.w), place(y, h, screen.h), w, h)
         });
-        let bar = (self.gesture.is_none()
+        let bar = (!translating
+            && self.gesture.is_none()
             && self.text.at.is_none()
             && self.candidate().is_none()
             && !selection.size.is_empty())
         .then(|| {
             let r = self.rect(selection);
             let w = (602. * scale).min(screen.w);
-            let h = (128. * scale).min(screen.h);
+            let h = (32. * (self.tool_rows() + 2) as f32 * scale).min(screen.h);
             let gap = 12. * scale;
             let y = if r.bottom() + gap + h <= screen.h {
                 r.bottom() + gap
@@ -100,6 +129,7 @@ impl EditorOverlay {
             bar,
             style: self.style,
             tool: self.tool,
+            dark: self.dark,
             decorated: self.beautify.preset.is_some() || self.beautify.watermark != Watermark::Off,
         }
     }
@@ -130,14 +160,14 @@ impl EditorOverlay {
                     }
                 }
             }
-            if (old.loupe, old.pointer, old.format, old.selection)
-                != (now.loupe, now.pointer, now.format, now.selection)
+            if (old.loupe, old.pointer, old.format, old.selection, old.dark)
+                != (now.loupe, now.pointer, now.format, now.selection, now.dark)
             {
                 dirty.extend(old.loupe);
                 dirty.extend(now.loupe);
             }
-            if (old.bar, old.tool, old.style, old.decorated)
-                != (now.bar, now.tool, now.style, now.decorated)
+            if (old.bar, old.tool, old.style, old.decorated, old.dark)
+                != (now.bar, now.tool, now.style, now.decorated, now.dark)
             {
                 dirty.extend(old.bar);
                 dirty.extend(now.bar);
@@ -210,12 +240,18 @@ impl EditorOverlay {
     }
 
     fn press_bar(&mut self, bar: Rect, x: f32, y: f32) {
-        let row = ((y - bar.y) * 4. / bar.h) as usize;
+        let rows = self.tool_rows();
+        let row = ((y - bar.y) * (rows + 2) as f32 / bar.h) as usize;
         let fraction = (x - bar.x) / bar.w;
         let col = ((fraction * 7.) as usize).min(6);
         match row {
-            0 | 1 => self.set_tool(TOOLS[row * 7 + col].0),
-            2 => match (fraction * 13.) as usize {
+            r if r < rows => {
+                let start = r * 7;
+                let count = (self.visible_tools.len() - start).min(7);
+                let index = start + ((fraction * count as f32) as usize).min(count - 1);
+                self.set_tool(self.visible_tools[index].0);
+            }
+            r if r == rows => match (fraction * 13.) as usize {
                 i @ 0..=5 => {
                     let [_, r, g, b] = SWATCHES[i].to_be_bytes();
                     self.set_color([r, g, b]);
@@ -256,10 +292,27 @@ impl EditorOverlay {
             }
             return Ok(());
         }
-        if self.text.at.is_some() || self.exporting {
+        if self.text.at.is_some() || self.exporting || self.translation.pending() {
             return Ok(());
         }
-        if self.gesture.is_none() {
+        if self.gesture.is_none() && ui.shortcut_pressed(Shortcut::new('c').alt()) {
+            if self.intent == CaptureIntent::QuickTranslate {
+                self.set_capture_intent(CaptureIntent::Standard);
+            } else if self.beautify.preset.is_some() || self.beautify.watermark != Watermark::Off {
+                self.notice = "Turn off styling before translating".into();
+            } else {
+                self.set_capture_intent(CaptureIntent::QuickTranslate);
+                if self.candidate().is_none() && self.selection().is_some() {
+                    self.outcome = Some(EditorOutcome::QuickTranslate);
+                }
+            }
+            return Ok(());
+        }
+        if self.intent == CaptureIntent::QuickTranslate && input.cancel {
+            self.outcome = Some(EditorOutcome::Cancel);
+            return Ok(());
+        }
+        if self.gesture.is_none() && self.intent != CaptureIntent::QuickTranslate {
             for key in &input.keys {
                 match key {
                     Key::Undo => self.undo(),
@@ -323,8 +376,13 @@ impl EditorOverlay {
 
     pub(crate) fn declare(&mut self, ui: &mut Ui<'_>, tag: u32) {
         let s = ui.scale_factor();
+        ui.set_appearance(crate::settings::appearance(self.theme));
+        self.dark = ui.theme().is_dark();
         if let Err(error) = self.interact(ui) {
             self.notice = error.to_string();
+        }
+        if !matches!(self.outcome, Some(EditorOutcome::Cancel)) {
+            self.poll_translation(ui);
         }
         let damage = self.damage(s);
         ui.custom_area(tag, Sizing::FILL, Sizing::FILL)
@@ -472,9 +530,17 @@ impl EditorOverlay {
         }
     }
 
+    fn panel_color(&self) -> Color {
+        Color::hex(if self.dark { 0x17191f } else { 0xf7f8fc })
+    }
+
+    fn label_color(&self) -> Color {
+        Color::hex(if self.dark { 0xffffff } else { 0x17191f })
+    }
+
     fn draw_loupe(&self, frame: &mut Frame<'_>, r: Rect) {
         let (x, y) = self.local(self.pointer);
-        frame.rounded(r, 10., Color::hex(0x17191f));
+        frame.rounded(r, 10., self.panel_color());
         for j in -4..=4 {
             for i in -4..=4 {
                 let [a, b, c] = self.source.sample((x + i as f32, y + j as f32));
@@ -503,20 +569,22 @@ impl EditorOverlay {
                 Font::ui(13.),
                 (r.x + 10., r.y + y),
                 &line,
-                Color::hex(0xffffff),
+                self.label_color(),
                 r,
             );
         }
     }
 
     fn draw_bar(&self, frame: &mut Frame<'_>, bar: Rect) {
-        frame.rounded(bar, 10., Color::hex(0x17191f));
+        frame.rounded(bar, 10., self.panel_color());
+        let rows = self.tool_rows();
+        let height = bar.h / (rows + 2) as f32;
         let cell = |row: usize, i: usize, n: usize| {
             Rect::new(
                 bar.x + bar.w * i as f32 / n as f32,
-                bar.y + bar.h * row as f32 / 4.,
+                bar.y + height * row as f32,
                 bar.w / n as f32,
-                bar.h / 4.,
+                height,
             )
         };
         let label = |f: &mut Frame<'_>, r: Rect, text: &str, selected: bool| {
@@ -527,15 +595,21 @@ impl EditorOverlay {
                 Font::ui(13.),
                 (r.x + 7., r.y + 20.),
                 text,
-                Color::hex(0xffffff),
+                if selected {
+                    Color::hex(0xffffff)
+                } else {
+                    self.label_color()
+                },
                 r,
             );
         };
-        for (i, (tool, name)) in TOOLS.iter().enumerate() {
-            label(frame, cell(i / 7, i % 7, 7), name, *tool == self.tool);
+        for (row, tools) in self.visible_tools.chunks(7).enumerate() {
+            for (col, (tool, name)) in tools.iter().enumerate() {
+                label(frame, cell(row, col, tools.len()), name, *tool == self.tool);
+            }
         }
         for (i, swatch) in SWATCHES.into_iter().enumerate() {
-            let r = cell(2, i, 13);
+            let r = cell(rows, i, 13);
             let color = self.source.space().ui_color(Color::hex(swatch));
             let [b, g, rgb, _] = self.style.color;
             if [rgb, g, b] == [color.r, color.g, color.b].map(|c| (c * 255.).round() as u8) {
@@ -546,21 +620,21 @@ impl EditorOverlay {
         for (i, w) in WIDTHS.iter().enumerate() {
             label(
                 frame,
-                cell(2, 6 + i, 13),
+                cell(rows, 6 + i, 13),
                 &format!("{w}px"),
                 *w == self.style.stroke_width,
             );
         }
-        label(frame, cell(2, 10, 13), "Undo", false);
-        label(frame, cell(2, 11, 13), "Redo", false);
+        label(frame, cell(rows, 10, 13), "Undo", false);
+        label(frame, cell(rows, 11, 13), "Redo", false);
         label(
             frame,
-            cell(2, 12, 13),
+            cell(rows, 12, 13),
             "Style",
             self.beautify.preset.is_some() || self.beautify.watermark != Watermark::Off,
         );
         for (i, name) in ACTIONS.iter().enumerate() {
-            label(frame, cell(3, i, 7), name, i == 0);
+            label(frame, cell(rows + 1, i, 7), name, i == 0);
         }
     }
 
@@ -584,7 +658,9 @@ impl EditorOverlay {
                 });
             }
         } else {
-            self.source.draw_selection(frame, self.rect(hud.selection));
+            let selection = self.rect(hud.selection);
+            self.source.draw_selection(frame, selection);
+            crate::pin::draw_translations(frame, scaled(selection, s), &self.translation.blocks);
         }
         if let Some(loupe) = hud.loupe.map(|r| scaled(r, s))
             && frame.damaged(loupe)

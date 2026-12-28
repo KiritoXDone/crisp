@@ -60,14 +60,18 @@ pub fn run() -> io::Result<()> {
                     .write(&mut channel)?;
             }
             Message::OverlayOpen { .. }
+            | Message::CaptureRecall { .. }
+            | Message::QuickTranslateCapture
             | Message::HistoryOpen
             | Message::PinOpen(_)
+            | Message::PinOpenFile(_)
             | Message::RecordStatus { .. }
             | Message::ScrollCaptureStatus { .. }
             | Message::CollageOpen(_)
             | Message::FullScreenDrawOpen
             | Message::ShelfOpen
             | Message::ShelfState(_)
+            | Message::UiPreferencesState(_)
             | Message::SettingsOpen => {
                 return crate::interactive::run(channel, session_id, ttl, generations, Some(frame))
                     .map_err(io::Error::other);

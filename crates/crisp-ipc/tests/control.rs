@@ -1310,3 +1310,131 @@ fn pin_layout_preserves_negative_origins_and_checks_geometry() {
         Message::PinRestore { pin, layout }
     });
 }
+
+fn file_pin() -> PinFileDto {
+    PinFileDto {
+        path: if cfg!(windows) { r"C:\a" } else { "/a" }.into(),
+        file_name: "a".into(),
+        byte_len: 128,
+    }
+}
+
+#[test]
+fn snowair_wire_tags_and_inner_discriminants() {
+    golden(89, Message::CaptureRecall { offset: 255 }, &[255, 1]);
+    golden(90, Message::QuickTranslateCapture, &[]);
+    for (index, page_size) in [
+        PdfPageSizeDto::FitImage,
+        PdfPageSizeDto::A4,
+        PdfPageSizeDto::Letter,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        golden(
+            91,
+            Message::ExportPdfRequest {
+                inputs: vec!["a".into()],
+                output: "b".into(),
+                page_size,
+                split_tall_height: Some(128),
+            },
+            &[1, 1, b'a', 1, b'b', index as u8, 1, 128, 1],
+        );
+    }
+    let file_body: &[u8] = if cfg!(windows) {
+        b"\x04C:\\a\x01a\x80\x01"
+    } else {
+        b"\x02/a\x01a\x80\x01"
+    };
+    golden(92, Message::PinOpenFile(file_pin()), file_body);
+    for (index, theme) in [UiThemeDto::System, UiThemeDto::Light, UiThemeDto::Dark]
+        .into_iter()
+        .enumerate()
+    {
+        let prefs = UiPreferencesDto {
+            theme,
+            history_card_layout: true,
+            hidden_tools: vec!["pen".into()],
+        };
+        let body = [index as u8, 1, 1, 3, b'p', b'e', b'n'];
+        golden(93, Message::UpdateUiPreferences(prefs.clone()), &body);
+        golden(94, Message::UiPreferencesState(prefs), &body);
+    }
+    roundtrip(Message::ExportPdfRequest {
+        inputs: vec!["a.png".into(); 256],
+        output: "book.pdf".into(),
+        page_size: PdfPageSizeDto::A4,
+        split_tall_height: None,
+    });
+    roundtrip(Message::UpdateUiPreferences(UiPreferencesDto {
+        hidden_tools: (0..32).map(|n| format!("tool{n}")).collect(),
+        ..Default::default()
+    }));
+}
+
+#[test]
+fn snowair_rejects_invalid_metadata_in_both_directions() {
+    reject(89, 256_u16, |offset| Message::CaptureRecall { offset });
+    for (inputs, output, split) in [
+        (vec![], "out", None),
+        (vec!["p".to_string(); 257], "out", None),
+        (vec!["\0".into()], "out", None),
+        (vec!["p".into()], " ", None),
+        (vec!["p".into()], "out", Some(0_u32)),
+    ] {
+        reject(
+            91,
+            (inputs, output.to_owned(), PdfPageSizeDto::Letter, split),
+            |(inputs, output, page_size, split_tall_height)| Message::ExportPdfRequest {
+                inputs,
+                output,
+                page_size,
+                split_tall_height,
+            },
+        );
+    }
+    for pin in [
+        PinFileDto {
+            file_name: "".into(),
+            ..file_pin()
+        },
+        PinFileDto {
+            file_name: "different".into(),
+            ..file_pin()
+        },
+        PinFileDto {
+            path: "a".into(),
+            ..file_pin()
+        },
+        PinFileDto {
+            path: "/\0/a".into(),
+            ..file_pin()
+        },
+    ] {
+        reject(92, pin, Message::PinOpenFile);
+    }
+    for hidden_tools in [
+        vec!["a".into(); 33],
+        vec![" ".into()],
+        vec!["bad\n".into()],
+        vec!["a".repeat(MAX_NAME_BYTES + 1)],
+    ] {
+        let prefs = UiPreferencesDto {
+            hidden_tools,
+            ..Default::default()
+        };
+        reject(93, prefs.clone(), Message::UpdateUiPreferences);
+        reject(94, prefs, Message::UiPreferencesState);
+    }
+    for (tag, bytes) in [
+        (91, &[0xff, 0xff, 0x7f][..]),
+        (93, &[0, 0, 0xff, 0xff, 0x7f]),
+        (94, &[3, 0, 0]),
+    ] {
+        assert_eq!(
+            Frame::read(&wire(tag, bytes)[..]).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+    }
+}

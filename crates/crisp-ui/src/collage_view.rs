@@ -9,11 +9,7 @@ use crisp_document::{
 };
 use crisp_ipc::{HistoryHitDto, Message};
 use memmap2::MmapMut;
-use std::{
-    fs::File,
-    io::{self, BufReader},
-    path::Path,
-};
+use std::{io, path::Path};
 
 const LAYOUTS: [(CollageLayout, &str, &str); 4] = [
     (
@@ -41,41 +37,12 @@ const LAYOUTS: [(CollageLayout, &str, &str); 4] = [
     (CollageLayout::BentoHeroLeft, "Bento", "bento"),
 ];
 
-/// Expand backwards so narrow input rows cannot overwrite unread samples.
 fn read_png(path: &Path, budget: usize) -> io::Result<Image> {
-    if !path.metadata()?.is_file() {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    let mut decoder = png::Decoder::new(BufReader::new(File::open(path)?));
-    decoder.set_transformations(png::Transformations::normalize_to_color8());
-    let mut reader = decoder.read_info().map_err(io::Error::other)?;
-    let info = reader.info();
-    let size = SizeU32 {
-        width: info.width,
-        height: info.height,
-    };
-    let len = size
-        .byte_len(PixelFormat::Bgra8)
-        .filter(|n| *n <= budget)
-        .ok_or_else(|| io::Error::other("Studio inputs exceed 128 MiB decoded"))?;
-    if info.animation_control.is_some() || reader.output_buffer_size().is_none_or(|n| n > len) {
-        return Err(io::Error::other("Choose a static PNG"));
-    }
-    let mut map = MmapMut::map_anon(len)?;
-    let output = reader.next_frame(&mut map).map_err(io::Error::other)?;
-    reader.finish().map_err(io::Error::other)?;
-    let channels = output.color_type.samples();
-    for index in (0..len / 4).rev() {
-        let start = index * channels;
-        let [r, g, b, a] = match map[start..start + channels] {
-            [v] => [v, v, v, 255],
-            [v, a] => [v, v, v, a],
-            [r, g, b] => [r, g, b, 255],
-            [r, g, b, a] => [r, g, b, a],
-            _ => return Err(io::Error::other("Invalid PNG channels")),
-        };
+    let (size, mut map) = crate::png_input::rgba(path, budget)?;
+    for pixel in map.as_chunks_mut::<4>().0 {
+        let [r, g, b, a] = *pixel;
         let mul = |v: u8| ((u16::from(v) * u16::from(a) + 127) / 255) as u8;
-        map[index * 4..index * 4 + 4].copy_from_slice(&[mul(b), mul(g), mul(r), a]);
+        *pixel = [mul(b), mul(g), mul(r), a];
     }
     let bounds = RectI32 {
         origin: Default::default(),

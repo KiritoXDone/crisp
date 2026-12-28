@@ -7,8 +7,10 @@ pub use beautify::{BeautifyBar, Watermark};
 mod color;
 mod export;
 pub use export::PreparedCommit;
+mod translate;
 mod view;
 pub use color::{ColorFormat, hsl, oklch};
+pub use view::TOOLS;
 
 use crate::overlay::{Drag, Overlay};
 use cpui::{Color, Options, Rect};
@@ -22,7 +24,7 @@ use crisp_document::{
 };
 use crisp_ipc::{
     CaptureCommitAction, OverlayCommitDto, PiiBoxDto, ReadOnlySnapshot, SnapshotDesc,
-    WindowCandidateDto,
+    UiPreferencesDto, UiThemeDto, WindowCandidateDto,
 };
 use std::{
     io,
@@ -52,6 +54,7 @@ pub enum Tool {
 pub enum EditorOutcome {
     Commit(CaptureCommitAction),
     AutoRedactPii,
+    QuickTranslate,
     Cancel,
 }
 
@@ -76,7 +79,20 @@ struct TextEntry {
     value: String,
 }
 
+/// Agent-selected behavior for the matching leased overlay only.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum CaptureIntent {
+    #[default]
+    Standard,
+    QuickTranslate,
+    Recall {
+        offset: u16,
+    },
+}
+
 pub struct EditorOverlay {
+    intent: CaptureIntent,
+    translation: translate::Translation,
     pub beautify: BeautifyBar,
     source: Overlay,
     session: CaptureSession,
@@ -87,6 +103,9 @@ pub struct EditorOverlay {
     pointer: PointI32,
     gesture: Option<Gesture>,
     tool: Tool,
+    visible_tools: Vec<(Tool, &'static str)>,
+    theme: UiThemeDto,
+    dark: bool,
     text: TextEntry,
     style: Style,
     format: ColorFormat,
@@ -145,6 +164,8 @@ impl EditorOverlay {
         let session = CaptureSession::new(vec![monitor], Duration::from_millis(60))
             .ok_or_else(|| io::Error::other("invalid display"))?;
         let mut editor = Self {
+            intent: CaptureIntent::Standard,
+            translation: Default::default(),
             beautify: BeautifyBar::default(),
             source,
             session,
@@ -155,6 +176,9 @@ impl EditorOverlay {
             pointer: bounds.origin,
             gesture: None,
             tool: Tool::Select,
+            visible_tools: TOOLS.to_vec(),
+            theme: UiThemeDto::System,
+            dark: true,
             text: TextEntry::default(),
             style: Style::default(),
             format: ColorFormat::Hex,
@@ -169,8 +193,36 @@ impl EditorOverlay {
         Ok(editor)
     }
 
+    pub fn set_capture_intent(&mut self, intent: CaptureIntent) {
+        if self.intent != intent {
+            self.clear_translation();
+            self.notice.clear();
+        }
+        self.intent = intent;
+        match intent {
+            CaptureIntent::Standard => {}
+            CaptureIntent::QuickTranslate => {
+                self.set_tool(Tool::Select);
+                self.notice = "Select a region to translate · Esc to close".into();
+            }
+            CaptureIntent::Recall { offset } => {
+                self.select_monitor();
+                self.notice = if offset == 0 {
+                    "Latest capture · ready to edit".into()
+                } else {
+                    format!("Recent capture #{} · ready to edit", u32::from(offset) + 1)
+                };
+            }
+        }
+    }
+
     pub fn options(&self) -> Options {
-        self.source.options()
+        let options = self.source.options();
+        if matches!(self.intent, CaptureIntent::Recall { .. }) {
+            options.centered()
+        } else {
+            options
+        }
     }
     pub fn descriptor(&self) -> SnapshotDesc {
         self.source.desc()
@@ -272,6 +324,25 @@ impl EditorOverlay {
         }
     }
 
+    pub fn apply_preferences(&mut self, prefs: &UiPreferencesDto) {
+        self.theme = prefs.theme;
+        self.visible_tools.clear();
+        self.visible_tools
+            .extend(TOOLS.into_iter().filter(|&(tool, _)| tool.visible(prefs)));
+        if !self.tool.visible(prefs) && self.text.at.is_none() {
+            self.set_tool(Tool::Select);
+        }
+        self.invalidate_bar();
+    }
+
+    pub fn visible_tools(&self) -> &[(Tool, &'static str)] {
+        &self.visible_tools
+    }
+
+    pub fn tool(&self) -> Tool {
+        self.tool
+    }
+
     pub fn set_tool(&mut self, tool: Tool) {
         if self.gesture.is_some() {
             return;
@@ -315,17 +386,24 @@ impl EditorOverlay {
     }
 
     pub fn pointer_down(&mut self, p: PointI32) {
-        if self.gesture.is_some() || self.text.at.is_some() {
+        if self.gesture.is_some() || self.text.at.is_some() || self.translation.pending() {
             return;
         }
+        self.clear_translation();
         let p = self.clamp(p);
         self.pointer = p;
         self.notice.clear();
         if self.tool == Tool::Select {
-            let click = self.hover(p).map(|c| c.bounds);
+            let click = self
+                .hover(p)
+                // A stray click should not send the entire display to OCR.
+                .filter(|c| {
+                    self.intent != CaptureIntent::QuickTranslate || c.source != Detection::Display
+                })
+                .map(|c| c.bounds);
             let r = self
                 .selection()
-                .filter(|_| click.is_none())
+                .filter(|_| self.candidate().is_none())
                 .map(|r| self.rect(r))
                 .unwrap_or(Rect::new(0., 0., 0., 0.));
             let drag = Drag::begin(r, self.local(p));
@@ -412,6 +490,13 @@ impl EditorOverlay {
                     self.lock(r);
                 } else {
                     self.session.end_drag();
+                }
+                if self.intent == CaptureIntent::QuickTranslate
+                    && self
+                        .selection()
+                        .is_some_and(|r| r.size.width > 1 && r.size.height > 1)
+                {
+                    self.outcome = Some(EditorOutcome::QuickTranslate);
                 }
             }
             Some(Gesture::Draw(stroke)) => {

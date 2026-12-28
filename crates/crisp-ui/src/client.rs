@@ -19,3 +19,20 @@ pub(crate) fn request(message: Message) -> io::Result<Message> {
     }
     Ok(reply.message)
 }
+
+/// A separate one-shot connection keeps slow agent work off the frame loop.
+/// Dropping the receiving view also discards its outstanding response.
+pub(crate) fn request_async(
+    message: Message,
+    waker: cpui::Waker,
+) -> io::Result<std::sync::mpsc::Receiver<io::Result<Message>>> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("crisp-ui-request".into())
+        .spawn(move || {
+            if sender.send(request(message)).is_ok() {
+                waker.wake();
+            }
+        })?;
+    Ok(receiver)
+}

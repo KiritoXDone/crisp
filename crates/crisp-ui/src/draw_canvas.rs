@@ -1,7 +1,75 @@
 //! Live ink stays vector-only. Coordinates are logical pixels relative to the display.
-use cpui::{Color, Frame, Key, Options, Place, Rect, Sizing, Stroke, Ui};
+use cpui::{App, Color, FileDialog, Frame, Key, Options, Place, Rect, Sizing, Stroke, Ui};
 use crisp_ipc::{CaptureMode, Message};
-use std::time::{Duration, Instant};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+/// The host uses the same vector canvas for standalone demos and recording ink.
+pub type FullScreenDrawView = DrawCanvas;
+
+#[derive(Default)]
+pub enum DrawBackdrop {
+    #[default]
+    Transparent,
+    Whiteboard,
+    Blackboard,
+    /// Straight RGBA in anonymous pages, ready for CPUI's clipped scaled blit.
+    SlideImage {
+        path: PathBuf,
+        width: u32,
+        height: u32,
+        rgba: memmap2::Mmap,
+    },
+}
+
+impl DrawBackdrop {
+    pub fn slide(path: &Path) -> io::Result<Self> {
+        let (size, map) = crate::png_input::rgba(path, 128 << 20)?;
+        Ok(Self::SlideImage {
+            path: path.to_owned(),
+            width: size.width,
+            height: size.height,
+            rgba: map.make_read_only()?,
+        })
+    }
+
+    fn number(&self) -> u8 {
+        match self {
+            Self::Transparent => 1,
+            Self::Whiteboard => 2,
+            Self::Blackboard => 3,
+            Self::SlideImage { .. } => 4,
+        }
+    }
+
+    fn draw(&self, frame: &mut Frame<'_>, rect: Rect) {
+        match self {
+            Self::Transparent => {}
+            Self::Whiteboard => frame.rect(rect, Color::hex(0xfffdf7)),
+            Self::Blackboard => frame.rect(rect, Color::hex(0x18252b)),
+            Self::SlideImage {
+                width,
+                height,
+                rgba,
+                ..
+            } => {
+                frame.rect(rect, Color::hex(0x18252b));
+                let (w, h) = (*width as f32, *height as f32);
+                let scale = (rect.w / w).min(rect.h / h);
+                let target = Rect::new(
+                    rect.x + (rect.w - w * scale) / 2.,
+                    rect.y + (rect.h - h * scale) / 2.,
+                    w * scale,
+                    h * scale,
+                );
+                frame.pixels_scaled(target, *width, *height, rgba, rect);
+            }
+        }
+    }
+}
 
 pub const FADE: Duration = Duration::from_millis(2600);
 type Point = (f32, f32);
@@ -115,6 +183,9 @@ impl Mark {
 
 #[derive(Default)]
 pub struct DrawCanvas {
+    backdrop: DrawBackdrop,
+    // Switching between the board and slide keeps at most one decoded slide.
+    saved_slide: Option<DrawBackdrop>,
     pub tool: InkTool,
     pub fade: bool,
     marks: Vec<Mark>,
@@ -130,6 +201,38 @@ pub struct DrawCanvas {
 }
 
 impl DrawCanvas {
+    pub fn backdrop(&self) -> &DrawBackdrop {
+        &self.backdrop
+    }
+
+    pub fn set_backdrop(&mut self, backdrop: DrawBackdrop) {
+        let previous = std::mem::replace(&mut self.backdrop, backdrop);
+        if matches!(self.backdrop, DrawBackdrop::SlideImage { .. }) {
+            self.saved_slide = None;
+        } else if matches!(previous, DrawBackdrop::SlideImage { .. }) {
+            self.saved_slide = Some(previous);
+        }
+        self.revision += 1;
+    }
+
+    fn choose(&mut self, number: u8, ui: &mut Ui<'_>) {
+        let backdrop = match number {
+            1 => DrawBackdrop::Transparent,
+            2 => DrawBackdrop::Whiteboard,
+            3 => DrawBackdrop::Blackboard,
+            4 => match self.saved_slide.take() {
+                Some(slide) => slide,
+                None => {
+                    ui.show_file_dialog("slide", FileDialog::open_file().filter("PNG", &["png"]));
+                    return;
+                }
+            },
+            _ => return,
+        };
+        self.set_backdrop(backdrop);
+        ui.request_repaint();
+    }
+
     pub fn options(screen: Rect) -> Options {
         Options::new("Draw on screen")
             .position(screen.x, screen.y)
@@ -259,6 +362,21 @@ impl DrawCanvas {
         if ui.key_pressed(Key::Redo) {
             self.redo();
         }
+        if let Some(path) = ui
+            .file_dialog_result("slide")
+            .and_then(|files| files.first())
+            .or_else(|| ui.dropped_files().first())
+        {
+            match DrawBackdrop::slide(path) {
+                Ok(slide) => {
+                    self.set_backdrop(slide);
+                    self.notice.clear();
+                }
+                Err(e) => self.notice = e.to_string(),
+            }
+        } else if let [key @ b'1'..=b'4'] = ui.input().text.as_bytes() {
+            self.choose(*key - b'0', ui);
+        }
         ui.set_click_through(self.click_through());
         if self.snapshot_pending
             && let Some(end) = self.timeout
@@ -315,13 +433,30 @@ impl DrawCanvas {
         }
         if self.snapshot_at.is_none() && !self.snapshot_pending {
             let (w, h) = ui.window_size();
-            ui.overlay(Place::At(((w - 780.) * 0.5).max(0.), (h - 100.).max(0.)))
+            ui.overlay(Place::At(((w - 780.) * 0.5).max(0.), (h - 138.).max(0.)))
                 .w(w.min(780.))
                 .gap(4)
                 .p(6)
                 .bg_surface()
                 .rounded_md()
                 .children(|ui| {
+                    ui.flow().w_fill().gap(4).children(|ui| {
+                        for (number, label) in [
+                            (1, "1 Screen"),
+                            (2, "2 Whiteboard"),
+                            (3, "3 Blackboard"),
+                            (4, "4 Slide…"),
+                        ] {
+                            if ui
+                                .button(label)
+                                .small()
+                                .when(self.backdrop.number() == number, |b| b.primary())
+                                .clicked()
+                            {
+                                self.choose(number, ui);
+                            }
+                        }
+                    });
                     ui.flow().w_fill().gap(4).children(|ui| {
                         for (tool, label) in TOOLS {
                             if ui
@@ -373,8 +508,19 @@ impl DrawCanvas {
 
     pub(crate) fn draw(&mut self, frame: &mut Frame<'_>, rect: Rect) {
         let now = Instant::now();
+        self.backdrop.draw(frame, rect);
         for mark in self.marks.iter().chain(self.live.iter()) {
             mark.draw(frame, rect, now);
         }
+    }
+}
+
+impl App for DrawCanvas {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        self.show(ui, 0);
+    }
+
+    fn paint(&mut self, _: u32, frame: &mut Frame<'_>, rect: Rect) {
+        self.draw(frame, rect);
     }
 }

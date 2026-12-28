@@ -379,6 +379,21 @@ messages! {
     87 => PinLayout(PinLayoutDto),
     88 => PinRestore { pin: Box<PinOpenDto>, layout: PinLayoutDto },
 
+    /// Agent resolves the history offset and supplies a single leased image.
+    89 => CaptureRecall { offset: u16 },
+    /// On the private channel, pair with OverlayOpen using the same request ID.
+    90 => QuickTranslateCapture,
+    91 => ExportPdfRequest {
+        #[serde(deserialize_with = "bounded_vec::<_, _, MAX_PDF_INPUTS>")]
+        inputs: Vec<String>,
+        output: String,
+        page_size: PdfPageSizeDto,
+        split_tall_height: Option<u32>,
+    },
+    92 => PinOpenFile(PinFileDto),
+    93 => UpdateUiPreferences(UiPreferencesDto),
+    94 => UiPreferencesState(UiPreferencesDto),
+
 }
 
 #[derive(Debug, Clone, PartialEq)]
