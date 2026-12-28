@@ -1,5 +1,6 @@
 //! Frameless, non-activating pins. The native surface and the source mapping
 //! have the same lifetime. Zoom never expands a pin into a full-size bitmap.
+mod file;
 use crate::{
     editor::{EditorOverlay, PreparedCommit},
     overlay::Overlay,
@@ -8,21 +9,26 @@ use cpui::Shortcut;
 use cpui::{App, Color, Font, Frame, Key, Options, Rect, Ui};
 use crisp_core::SizeU32;
 use crisp_document::Image;
-use crisp_ipc::{Message, OcrHighlightDto, PinOpenDto, QrDto, ReadOnlySnapshot, SnapshotDesc};
+use crisp_ipc::{
+    Message, OcrHighlightDto, PinFileDto, PinOpenDto, QrDto, ReadOnlySnapshot, SnapshotDesc,
+};
 use crisp_ipc::{PinLayoutDto, PinWorkspaceRequest, PinWorkspaceResponse, TranslatedBlockDto};
 use crisp_platform::DragOutRequest;
+pub(crate) use file::file_metadata;
+pub use file::format_file_size;
 use std::{
     io,
     time::{Duration, Instant},
 };
 
-enum Content {
+pub enum PinContent {
     Snapshot(Box<Overlay>),
     Rendered(Image),
     Snippet(String),
+    File(PinFileDto),
 }
 
-impl Content {
+impl PinContent {
     fn pixels(&self) -> Option<(SizeU32, usize, &[u8])> {
         match self {
             Self::Snapshot(source) => {
@@ -37,7 +43,7 @@ impl Content {
                 ))
             }
             Self::Rendered(image) => Some((image.bounds().size, image.stride(), image.bytes())),
-            Self::Snippet(_) => None,
+            Self::Snippet(_) | Self::File(_) => None,
         }
     }
 }
@@ -71,7 +77,7 @@ pub struct PinWindowState {
     pub(crate) notice: String,
     id: u64,
     title: String,
-    content: Option<Content>,
+    content: Option<PinContent>,
     layout: Option<PinLayoutDto>,
     layout_changed: bool,
     zoom: f32,
@@ -98,8 +104,8 @@ impl PinWindowState {
             return Err(io::Error::other("pin lease mismatch"));
         }
         let content = match (source, dto.text_snippet) {
-            (Some(source), _) => Content::Snapshot(Box::new(source)),
-            (None, Some(text)) => Content::Snippet(text),
+            (Some(source), _) => PinContent::Snapshot(Box::new(source)),
+            (None, Some(text)) => PinContent::Snippet(text),
             _ => return Err(io::Error::other("empty pin")),
         };
         Ok(Self::with_content(
@@ -110,11 +116,25 @@ impl PinWindowState {
         ))
     }
 
-    pub fn from_image(id: u64, title: String, image: Image, qrs: Vec<QrDto>) -> Self {
-        Self::with_content(id, title, Content::Rendered(image), qrs)
+    pub fn from_file(id: u64, file: PinFileDto) -> io::Result<Self> {
+        file.validate()?;
+        Ok(Self::with_content(
+            id,
+            file.file_name.clone(),
+            PinContent::File(file),
+            vec![],
+        ))
     }
 
-    fn with_content(id: u64, title: String, content: Content, qrs: Vec<QrDto>) -> Self {
+    pub fn content(&self) -> Option<&PinContent> {
+        self.content.as_ref()
+    }
+
+    pub fn from_image(id: u64, title: String, image: Image, qrs: Vec<QrDto>) -> Self {
+        Self::with_content(id, title, PinContent::Rendered(image), qrs)
+    }
+
+    fn with_content(id: u64, title: String, content: PinContent, qrs: Vec<QrDto>) -> Self {
         Self {
             id,
             title,
@@ -166,7 +186,7 @@ impl PinWindowState {
     }
     pub fn descriptor(&self) -> Option<SnapshotDesc> {
         match self.content.as_ref()? {
-            Content::Snapshot(source) => Some(source.desc()),
+            PinContent::Snapshot(source) => Some(source.desc()),
             _ => None,
         }
     }
@@ -286,7 +306,7 @@ impl PinWindowState {
         &self.workspaces
     }
     pub fn request_reannotation(&mut self) {
-        if self.content.as_ref().and_then(Content::pixels).is_some() {
+        if self.content.as_ref().and_then(PinContent::pixels).is_some() {
             self.command = Some(PinCommand::Reannotate);
         }
     }
@@ -296,8 +316,8 @@ impl PinWindowState {
 
     pub fn editor(&self) -> io::Result<EditorOverlay> {
         let source = match self.content.as_ref() {
-            Some(Content::Snapshot(source)) => source.as_ref().clone(),
-            Some(Content::Rendered(image)) => {
+            Some(PinContent::Snapshot(source)) => source.as_ref().clone(),
+            Some(PinContent::Rendered(image)) => {
                 let desc = crisp_platform::DisplayInfo {
                     id: self.id,
                     bounds: image.bounds(),
@@ -320,6 +340,9 @@ impl PinWindowState {
 
     /// Keep the private PNG alive across the native drag and remove it on close.
     pub fn drag_request(&mut self) -> io::Result<DragOutRequest> {
+        if let Some(PinContent::File(file)) = self.content() {
+            return file::drag_request(file);
+        }
         if self.png.is_none() {
             self.png = Some(
                 self.editor()?
@@ -372,7 +395,7 @@ impl PinWindowState {
                 _ => self.notice = "Text recognition unavailable".into(),
             }
         }
-        if self.content.as_ref().and_then(Content::pixels).is_some() {
+        if self.content.as_ref().and_then(PinContent::pixels).is_some() {
             ui.row()
                 .w_fill()
                 .items_center()
@@ -568,13 +591,16 @@ impl PinWindowState {
             .always_on_top(true)
             .decorations(false)
             .transparent(true)
-            .click_through(self.click_through)
-            .min_size(460, 240);
+            .click_through(self.click_through);
+        if matches!(self.content, Some(PinContent::File(_))) {
+            return opts.size(382, 146).centered().resizable(false);
+        }
+        opts = opts.min_size(460, 240);
         if let Some(content) = &self.content
             && let Some((dims, _, _)) = content.pixels()
         {
             let mut scale = 1.;
-            if let Content::Snapshot(source) = content {
+            if let PinContent::Snapshot(source) = content {
                 opts.color_space = source.space();
                 let ratio = source.desc().scale;
                 scale = ratio.numerator.get() as f32 / ratio.denominator.get() as f32;
@@ -595,6 +621,10 @@ impl PinWindowState {
             } else {
                 ui.request_repaint_after(left);
             }
+        }
+        if let Some(PinContent::File(file)) = &self.content {
+            file::card(ui, file, &mut self.notice);
+            return;
         }
         let mut close = ui.key_pressed(Key::Escape);
         ui.column().fill().opacity(self.opacity).children(|ui| {
@@ -667,7 +697,7 @@ impl PinWindowState {
             self.controls(ui);
             if let Some(content) = &self.content {
                 match content {
-                    Content::Snippet(text) => {
+                    PinContent::Snippet(text) => {
                         ui.scroll().fill().p(12).gap(8).bg_surface().children(|ui| {
                             if let Some(hex) = text.trim().strip_prefix('#')
                                 && hex.len() == 6
@@ -694,7 +724,8 @@ impl PinWindowState {
                             });
                         })
                     }
-                    _ => {
+                    PinContent::File(_) => {}
+                    PinContent::Snapshot(_) | PinContent::Rendered(_) => {
                         let (size, _, _) = content.pixels().unwrap();
                         let factor = self.zoom / ui.scale_factor();
                         ui.scroll().fill().both_axes().children(|ui| {
@@ -754,7 +785,7 @@ impl PinWindowState {
     }
 
     pub(crate) fn draw(&self, frame: &mut Frame<'_>, rect: Rect) {
-        let Some((size, stride, bytes)) = self.content.as_ref().and_then(Content::pixels) else {
+        let Some((size, stride, bytes)) = self.content.as_ref().and_then(PinContent::pixels) else {
             return;
         };
         let rect = self.original_rect(rect);

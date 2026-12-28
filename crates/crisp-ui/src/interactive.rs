@@ -280,6 +280,7 @@ impl Host {
             }
             Message::OverlayCancel | Message::Cancel => self.close_overlay(app, false)?,
             Message::OverlayResult(_) => self.exports.retain(|(id, _)| *id != request),
+            Message::PinOpenFile(file) => self.open_file_pin(app, request, file)?,
             Message::PinOpen(pin) => self.queue_pin(app, request, pin, None)?,
             Message::PinRestore { pin, layout } => {
                 self.queue_pin(app, request, *pin, Some(layout))?
@@ -407,6 +408,27 @@ impl Host {
         }
     }
 
+    fn has_pin(&self, id: u64) -> bool {
+        self.pins.iter().any(|p| p.view.id() == id)
+            || self.pending_pins.iter().any(|(_, pin, _)| pin.pin_id == id)
+    }
+
+    fn open_file_pin(
+        &mut self,
+        app: &mut AppControl<'_>,
+        request: u64,
+        file: ipc::PinFileDto,
+    ) -> io::Result<()> {
+        if self.has_pin(request) {
+            return self.send(request, Message::Error(ipc::ErrorCode::Busy));
+        }
+        let view = PinWindowState::from_file(request, file)?;
+        let options = view.options();
+        let panel = self.open(app, request, view, options);
+        self.pins.push(panel);
+        Ok(())
+    }
+
     fn queue_pin(
         &mut self,
         app: &mut AppControl<'_>,
@@ -414,12 +436,7 @@ impl Host {
         dto: PinOpenDto,
         layout: Option<ipc::PinLayoutDto>,
     ) -> io::Result<()> {
-        if self.pins.iter().any(|pin| pin.view.id() == dto.pin_id)
-            || self
-                .pending_pins
-                .iter()
-                .any(|(_, p, _)| p.pin_id == dto.pin_id)
-        {
+        if self.has_pin(dto.pin_id) {
             return self.send(request, Message::Error(ipc::ErrorCode::Busy));
         }
         self.pending_pins.push((request, dto, layout));

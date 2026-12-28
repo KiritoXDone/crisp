@@ -51,3 +51,66 @@ fn presentation_switches_keep_ink_and_fit_a_page_backed_slide() {
     ctx.frame(&mut screen, &mut view);
     assert_eq!(screen.snapshot().pixels[80 * 800 + 250], 0xff0c2238);
 }
+
+#[test]
+fn file_card_drags_only_existing_files_and_blocks_idle_until_close() {
+    use crisp_ipc::{Message, PinFileDto};
+    use crisp_ui::{
+        interactive::WarmIdle,
+        pin::{PinContent, PinWindowState, format_file_size},
+    };
+    use std::time::{Duration, Instant};
+
+    assert_eq!(format_file_size(0), "0 B");
+    assert_eq!(format_file_size(1536), "1.5 KiB");
+    assert_eq!(format_file_size(4 << 20), "4.0 MiB");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("演示 notes.txt");
+    std::fs::write(&path, b"abc").unwrap();
+    let file = PinFileDto {
+        file_name: "演示 notes.txt".into(),
+        path: path.to_str().unwrap().into(),
+        byte_len: 3,
+    };
+    let mut pin = PinWindowState::from_file(71, file.clone()).unwrap();
+    assert!(matches!(pin.content(), Some(PinContent::File(f)) if f == &file));
+    assert!(pin.editor().is_err());
+    let options = pin.options();
+    assert!(options.nonactivating && options.always_on_top && !options.decorations);
+    let mut ctx = Context::new(Theme::dark());
+    let mut screen = Offscreen::new_transparent(382., 146., 1.).unwrap();
+    assert!(ctx.frame(&mut screen, &mut pin).drawn);
+    let mut idle = WarmIdle::default();
+    let now = Instant::now();
+    let ttl = Duration::from_secs(25);
+    assert_eq!(
+        idle.deadline(now, ttl, 0, usize::from(pin.is_open()), false),
+        None
+    );
+    let drag = pin.drag_request().unwrap();
+    drag.validate().unwrap();
+    assert_eq!(drag.file_path, path);
+    assert_eq!(pin.close(), Some(Message::PinClose(71)));
+    assert_eq!(
+        idle.deadline(now, ttl, 0, usize::from(pin.is_open()), false),
+        Some(now + ttl)
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"abc");
+    std::fs::remove_file(&path).unwrap();
+    assert!(
+        PinWindowState::from_file(72, file.clone())
+            .unwrap()
+            .drag_request()
+            .is_err()
+    );
+    assert!(
+        PinWindowState::from_file(
+            73,
+            PinFileDto {
+                path: "relative".into(),
+                ..file
+            }
+        )
+        .is_err()
+    );
+}

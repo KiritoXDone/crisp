@@ -229,7 +229,9 @@ impl Host {
             if matches!(message, Message::FullScreenDrawOpen) && self.views.draw.is_none() {
                 self.views.local_draw = true;
             }
-            if matches!(message, Message::ShelfOpen) {
+            if let Message::PinOpenFile(file) = message {
+                self.open_file_pin(app, request, file)?;
+            } else if matches!(message, Message::ShelfOpen) {
                 self.send(request, Message::ShelfOpen)?;
             } else {
                 self.view_message(app, request, message)?;

@@ -291,6 +291,12 @@ impl HistoryView {
         if ui.input().keys.contains(&Key::Escape) {
             return self.close();
         }
+        if let Some([path]) = ui.file_dialog_result("pin-file") {
+            match crate::pin::file_metadata(path) {
+                Ok(file) => self.open_view = Some((Self::next_id(), Message::PinOpenFile(file))),
+                Err(err) => self.notice = format!("Cannot pin file ({err})"),
+            }
+        }
         ui.column()
             .fill()
             .p(16)
@@ -309,6 +315,9 @@ impl HistoryView {
                         .placeholder("Search clipboard and OCR text")
                         .response();
                     submit = search.submitted();
+                    if ui.button("Pin file…").clicked() {
+                        ui.show_file_dialog("pin-file", cpui::FileDialog::open_file());
+                    }
                     pause = ui
                         .button(if self.paused {
                             "Resume history"
