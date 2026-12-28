@@ -12,6 +12,10 @@ pub use hotkey::{
 };
 mod pressure;
 pub use pressure::watch_pressure;
+mod tray;
+pub use tray::{
+    TrayAction, TrayController, TrayEvent, TrayHandle, TrayMenuState, TraySpec, start_tray_loop,
+};
 pub mod hdr;
 
 #[cfg(target_os = "macos")]

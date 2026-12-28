@@ -1,0 +1,137 @@
+#import <AppKit/AppKit.h>
+
+typedef void (^TrayCallback)(int32_t, uint8_t, uint64_t);
+enum { Region = 1, FullDisplay, History, Pause, Quit };
+
+@interface CrispTray : NSObject <NSMenuDelegate>
+@property(nonatomic, strong) NSStatusItem *item;
+@property(nonatomic, copy) TrayCallback notify;
+@property(nonatomic) uint64_t generation;
+@property(nonatomic) uint64_t count;
+@property(nonatomic) bool paused;
+@end
+
+// Accessed exclusively on the main thread. Cross-thread commands carry only
+// scalar values, so queued work cannot keep an agent or old callback alive.
+static CrispTray *tray;
+
+static void stopTray(void) {
+    [NSApp stop:nil];
+    // Wake nextEventMatchingMask when stop came from a dispatch block.
+    [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
+        location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil
+        subtype:0 data1:0 data2:0] atStart:YES];
+}
+
+@implementation CrispTray
+- (void)add:(NSString *)title tag:(NSInteger)tag {
+    NSMenuItem *entry = [self.item.menu addItemWithTitle:title action:@selector(selected:)
+                                          keyEquivalent:@""];
+    entry.target = self;
+    entry.tag = tag;
+}
+
+// Defer menu item construction and formatting until the first click.
+- (void)menuNeedsUpdate:(NSMenu *)menu {
+    if (!menu.numberOfItems) {
+        [self add:@"Capture Region" tag:Region];
+        [self add:@"Capture Full Display" tag:FullDisplay];
+        [menu addItem:NSMenuItem.separatorItem];
+        [self add:@"Clipboard History" tag:History];
+        [self add:@"Pause Clipboard History" tag:Pause];
+        [menu addItem:NSMenuItem.separatorItem];
+        [self add:@"Quit Crisp" tag:Quit];
+    }
+    [menu itemWithTag:Pause].state = self.paused ? NSControlStateValueOn : NSControlStateValueOff;
+    [menu itemWithTag:History].title = self.count
+        ? [NSString stringWithFormat:@"Clipboard History (%llu)", self.count]
+        : @"Clipboard History";
+}
+
+- (void)selected:(NSMenuItem *)sender {
+    if (sender.tag == Pause) {
+        self.paused = !self.paused;
+        sender.state = self.paused ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+    self.notify((int32_t)sender.tag, self.paused, self.count);
+    if (sender.tag == Quit) stopTray();
+}
+@end
+
+static NSImage *icon(void) {
+    NSImage *image = [NSImage imageWithSize:NSMakeSize(18, 18) flipped:NO
+        drawingHandler:^BOOL(NSRect frame) {
+            [NSColor.blackColor setStroke];
+            NSBezierPath *corners = [NSBezierPath bezierPath];
+            corners.lineWidth = 1.5;
+            corners.lineCapStyle = NSLineCapStyleRound;
+            corners.lineJoinStyle = NSLineJoinStyleRound;
+            for (int x = -1; x <= 1; x += 2) {
+                for (int y = -1; y <= 1; y += 2) {
+                    NSPoint p = NSMakePoint(NSMidX(frame) + 7*x, NSMidY(frame) + 6*y);
+                    [corners moveToPoint:NSMakePoint(p.x - 4*x, p.y)];
+                    [corners lineToPoint:p];
+                    [corners lineToPoint:NSMakePoint(p.x, p.y - 4*y)];
+                }
+            }
+            [corners stroke];
+            [NSColor.blackColor setFill];
+            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(6.5, 6.5, 5, 5)] fill];
+            return YES;
+        }];
+    image.template = YES;
+    image.accessibilityDescription = @"Crisp";
+    return image;
+}
+
+uint64_t crisp_tray_create(bool paused, uint64_t count, TrayCallback notify) {
+    @autoreleasepool {
+        if (!NSThread.isMainThread || tray || NSApp.running) return 0;
+        NSApplication *app = NSApplication.sharedApplication;
+        if (app.activationPolicy != NSApplicationActivationPolicyAccessory &&
+            ![app setActivationPolicy:NSApplicationActivationPolicyAccessory]) return 0;
+        NSStatusItem *item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
+        if (!item) return 0;
+        static uint64_t next = 1;
+        tray = [CrispTray new];
+        tray.item = item;
+        tray.notify = notify;
+        tray.generation = next++;
+        tray.paused = paused;
+        tray.count = count;
+        item.button.image = icon();
+        item.button.toolTip = @"Crisp";
+        item.menu = [[NSMenu alloc] initWithTitle:@"Crisp"];
+        item.menu.autoenablesItems = NO;
+        item.menu.delegate = tray;
+        return tray.generation;
+    }
+}
+
+void crisp_tray_update(uint64_t generation, bool paused, uint64_t count) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (tray.generation != generation) return;
+        tray.paused = paused;
+        tray.count = count;
+    });
+}
+
+void crisp_tray_stop(uint64_t generation) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (tray.generation != generation) return;
+        [tray.item.menu cancelTracking];
+        stopTray();
+    });
+}
+
+void crisp_tray_run(void) {
+    @autoreleasepool { [NSApp run]; }
+}
+
+void crisp_tray_destroy(void) {
+    @autoreleasepool {
+        tray.item.menu.delegate = nil;
+        [NSStatusBar.systemStatusBar removeStatusItem:tray.item];
+        tray = nil;
+    }
+}
