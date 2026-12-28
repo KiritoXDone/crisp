@@ -127,6 +127,46 @@ struct Encoding {
     prepared: PreparedCommit,
     result: Receiver<io::Result<()>>,
     cancelled: bool,
+    import: bool,
+}
+
+fn import_png(prepared: PreparedCommit) -> io::Result<()> {
+    let action = prepared.dto.action;
+    let path = prepared
+        .dto
+        .sanitized_png_path
+        .ok_or_else(|| io::Error::other("missing sanitized PNG"))?;
+    let message = Message::ImportPng {
+        path,
+        action: action.clone(),
+    };
+    // The private close and the client request can arrive in either order.
+    for attempt in 0..4 {
+        match crate::client::request(message.clone())? {
+            Message::OverlayResult(result) => {
+                if action == ipc::CaptureCommitAction::RunOcr && !result.message.is_empty() {
+                    crate::client::request(Message::PinOpen(PinOpenDto {
+                        pin_id: 1,
+                        title: "OCR".into(),
+                        snapshot_desc: None,
+                        text_snippet: Some(result.message),
+                        qr_payloads: vec![],
+                    }))?;
+                }
+                return Ok(());
+            }
+            Message::Error(ipc::ErrorCode::Busy) if attempt < 3 => {
+                thread::sleep(Duration::from_millis(25))
+            }
+            Message::Error(code) => {
+                return Err(io::Error::other(format!(
+                    "agent rejected import ({code:?})"
+                )));
+            }
+            _ => return Err(io::Error::other("unexpected import response")),
+        }
+    }
+    unreachable!()
 }
 
 struct Host {
@@ -144,6 +184,7 @@ struct Host {
     pending_pins: Vec<(u64, PinOpenDto)>,
     history: Option<Panel<HistoryView>>,
     encoding: Option<Encoding>,
+    imports: Vec<Receiver<io::Result<()>>>,
     exports: Vec<(u64, PreparedCommit)>,
     vision: Option<(u64, u64)>,
     ttl: Duration,
@@ -507,6 +548,7 @@ impl Host {
                                 prepared,
                                 result,
                                 cancelled: false,
+                                import: self.editors[i].view.beautify.preset.is_some(),
                             });
                             for editor in &mut self.editors {
                                 editor.view.exporting = true;
@@ -541,6 +583,22 @@ impl Host {
             }
             return Ok(());
         }
+        // The agent checks both the original display bounds and the PNG
+        // dimensions against crop. Give a resized canvas its own lease through
+        // the existing PNG import flow. Never widen or forge the source crop.
+        if job.import {
+            self.close_overlay(app, false)?;
+            let (tx, rx) = mpsc::channel();
+            let waker = app.waker();
+            thread::Builder::new()
+                .name("crisp-ui-import".into())
+                .spawn(move || {
+                    let _ = tx.send(import_png(job.prepared));
+                    waker.wake();
+                })?;
+            self.imports.push(rx);
+            return Ok(());
+        }
         self.send(
             job.request,
             Message::OverlayCommit(job.prepared.dto.clone()),
@@ -570,6 +628,15 @@ impl Host {
                 let _ = resume.send(());
             }
         }
+        self.imports.retain(|rx| match rx.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => true,
+            result => {
+                if !matches!(result, Ok(Ok(()))) {
+                    eprintln!("Crisp PNG import failed: {result:?}");
+                }
+                false
+            }
+        });
         self.finish_export(app)?;
         let now = Instant::now();
         let deadline = self.idle.deadline(
@@ -577,7 +644,10 @@ impl Host {
             self.ttl,
             self.editors.len(),
             self.pins.len(),
-            self.history.is_some() || !self.exports.is_empty() || self.batch.is_some(),
+            self.history.is_some()
+                || !self.imports.is_empty()
+                || !self.exports.is_empty()
+                || self.batch.is_some(),
         );
         match deadline {
             None => {
@@ -666,6 +736,7 @@ pub(crate) fn run(
         pending_pins: vec![],
         history: None,
         encoding: None,
+        imports: Vec::new(),
         exports: vec![],
         vision: None,
         ttl,

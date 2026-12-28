@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+mod client;
 pub mod editor;
 pub mod history_view;
 mod host;
@@ -73,19 +74,7 @@ pub fn run() -> Result<(), cpui::Error> {
     let action = Rc::clone(&app.action);
     cpui::run(options, app)?;
     if let Some(message) = action.take() {
-        let mut channel = crisp_ipc::connect()?;
-        crisp_ipc::set_timeout(&channel, Some(std::time::Duration::from_secs(10)))?;
-        let frame = crisp_ipc::Frame {
-            request_id: 1,
-            session_id: crisp_core::SessionId(0),
-            message,
-        };
-        frame.write(&mut channel)?;
-        let reply = crisp_ipc::Frame::read(&mut channel)?;
-        if reply.request_id != frame.request_id
-            || reply.session_id != frame.session_id
-            || !matches!(reply.message, Message::StatusResponse(_))
-        {
+        if !matches!(client::request(message)?, Message::StatusResponse(_)) {
             return Err(std::io::Error::other("agent rejected request").into());
         }
     }

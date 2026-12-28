@@ -1,6 +1,8 @@
 //! One immutable display lease, one signed-physical-pixel session, one edit history.
 //! The crop lives in CaptureSession until export. Resizing it never moves a
 //! document tile or adds hundreds of pointer events to the undo stack.
+mod beautify;
+pub use beautify::{BeautifyBar, Watermark};
 mod color;
 mod export;
 pub use export::PreparedCommit;
@@ -15,7 +17,7 @@ use crisp_capture::{
 use crisp_core::{ColorSpaceRef, PointI32, RectI32, SizeU32};
 use crisp_document::{
     self as doc, AnnotationDocument, Command, ExportInput, PointerSample, Primitive, Snapshot,
-    Style, VisibleTileCache, export_secure,
+    Style, VisibleTileCache, export_secure_beautified,
 };
 use crisp_ipc::{
     CaptureCommitAction, OverlayCommitDto, PiiBoxDto, ReadOnlySnapshot, SnapshotDesc,
@@ -74,6 +76,7 @@ struct TextEntry {
 }
 
 pub struct EditorOverlay {
+    pub beautify: BeautifyBar,
     source: Overlay,
     session: CaptureSession,
     windows: Vec<WindowCandidateDto>,
@@ -141,6 +144,7 @@ impl EditorOverlay {
         let session = CaptureSession::new(vec![monitor], Duration::from_millis(60))
             .ok_or_else(|| io::Error::other("invalid display"))?;
         let mut editor = Self {
+            beautify: BeautifyBar::default(),
             source,
             session,
             windows,

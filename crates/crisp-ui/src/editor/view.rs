@@ -42,6 +42,7 @@ pub(super) struct Hud {
     bar: Option<Rect>,
     style: Style,
     tool: Tool,
+    decorated: bool,
 }
 
 fn segment_damage(strips: &mut Vec<Rect>, (x, y): (f32, f32), (u, v): (f32, f32), pad: f32) {
@@ -99,6 +100,7 @@ impl EditorOverlay {
             bar,
             style: self.style,
             tool: self.tool,
+            decorated: self.beautify.preset.is_some() || self.beautify.watermark != Watermark::Off,
         }
     }
 
@@ -134,7 +136,9 @@ impl EditorOverlay {
                 dirty.extend(old.loupe);
                 dirty.extend(now.loupe);
             }
-            if (old.bar, old.tool, old.style) != (now.bar, now.tool, now.style) {
+            if (old.bar, old.tool, old.style, old.decorated)
+                != (now.bar, now.tool, now.style, now.decorated)
+            {
                 dirty.extend(old.bar);
                 dirty.extend(now.bar);
             }
@@ -211,14 +215,15 @@ impl EditorOverlay {
         let col = ((fraction * 7.) as usize).min(6);
         match row {
             0 | 1 => self.set_tool(TOOLS[row * 7 + col].0),
-            2 => match (fraction * 12.) as usize {
+            2 => match (fraction * 13.) as usize {
                 i @ 0..=5 => {
                     let [_, r, g, b] = SWATCHES[i].to_be_bytes();
                     self.set_color([r, g, b]);
                 }
                 i @ 6..=9 => self.set_stroke_width(WIDTHS[i - 6]),
                 10 => self.undo(),
-                _ => self.redo(),
+                11 => self.redo(),
+                _ => self.beautify.open = true,
             },
             _ => {
                 self.outcome = Some(match col {
@@ -237,6 +242,12 @@ impl EditorOverlay {
     fn interact(&mut self, ui: &mut Ui<'_>) -> Result<(), doc::Error> {
         let scale = ui.scale_factor();
         let input = ui.input();
+        if self.beautify.open {
+            if input.secondary || input.keys.contains(&Key::Escape) {
+                self.beautify.open = false;
+            }
+            return Ok(());
+        }
         if input.secondary || input.keys.contains(&Key::Escape) {
             if self.text.at.is_some() {
                 self.text = TextEntry::default();
@@ -321,6 +332,9 @@ impl EditorOverlay {
             .revision(self.descriptor().generation.0)
             .damage(&damage)
             .track_pointer();
+        if self.beautify.open {
+            self.beautify.show(ui, self.source.bounds().w / s);
+        }
         if let Some(p) = self.text.at {
             let (x, y) = self.local(p);
             let done = ui
@@ -521,7 +535,7 @@ impl EditorOverlay {
             label(frame, cell(i / 7, i % 7, 7), name, *tool == self.tool);
         }
         for (i, swatch) in SWATCHES.into_iter().enumerate() {
-            let r = cell(2, i, 12);
+            let r = cell(2, i, 13);
             let color = self.source.space().ui_color(Color::hex(swatch));
             let [b, g, rgb, _] = self.style.color;
             if [rgb, g, b] == [color.r, color.g, color.b].map(|c| (c * 255.).round() as u8) {
@@ -532,13 +546,19 @@ impl EditorOverlay {
         for (i, w) in WIDTHS.iter().enumerate() {
             label(
                 frame,
-                cell(2, 6 + i, 12),
+                cell(2, 6 + i, 13),
                 &format!("{w}px"),
                 *w == self.style.stroke_width,
             );
         }
-        label(frame, cell(2, 10, 12), "Undo", false);
-        label(frame, cell(2, 11, 12), "Redo", false);
+        label(frame, cell(2, 10, 13), "Undo", false);
+        label(frame, cell(2, 11, 13), "Redo", false);
+        label(
+            frame,
+            cell(2, 12, 13),
+            "Style",
+            self.beautify.preset.is_some() || self.beautify.watermark != Watermark::Off,
+        );
         for (i, name) in ACTIONS.iter().enumerate() {
             label(frame, cell(3, i, 7), name, i == 0);
         }

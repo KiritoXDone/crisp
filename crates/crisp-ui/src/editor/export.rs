@@ -87,12 +87,13 @@ impl EditorOverlay {
             },
             _directory: directory,
         };
+        let spec = self.beautify.spec();
         Ok((prepared, move || {
             #[cfg(unix)]
             let bytes = source.bytes();
             #[cfg(windows)]
             let bytes = &source[..];
-            write_png(file, &doc, d, bytes)
+            write_png(file, &doc, d, bytes, &spec)
         }))
     }
 }
@@ -102,6 +103,7 @@ fn write_png(
     doc: &AnnotationDocument,
     d: SnapshotDesc,
     bytes: &[u8],
+    spec: &doc::BeautifySpec,
 ) -> io::Result<()> {
     let mut converted;
     let bytes = if d.color_space == ColorSpaceRef::DisplayP3 {
@@ -128,13 +130,14 @@ fn write_png(
         bytes,
     )
     .map_err(io::Error::other)?;
-    let export = export_secure(
+    let export = export_secure_beautified(
         doc,
         ExportInput {
             source,
             ocr: &[],
             metadata: None,
         },
+        spec,
     )
     .map_err(io::Error::other)?;
     export.write_png(file).map_err(io::Error::other)
