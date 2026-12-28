@@ -21,6 +21,8 @@ pub use tray::{
     TrayAction, TrayController, TrayEvent, TrayHandle, TrayMenuState, TraySpec, start_tray_loop,
 };
 pub mod hdr;
+mod linux_session;
+pub use linux_session::LinuxSession;
 
 #[cfg(target_os = "macos")]
 mod macos;

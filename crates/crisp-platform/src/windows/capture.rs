@@ -29,7 +29,7 @@ impl Source {
         // scratch pages, which are unmapped as soon as the crop is copied.
         if stride as usize == row {
             with_physical_pixels(|| capture(region, &mut dest[..len]))?;
-            make_opaque(&mut dest[..len]);
+            frame::make_opaque(&mut dest[..len]);
         } else {
             let mut pixels = memmap2::MmapMut::map_anon(len)?;
             with_physical_pixels(|| capture(region, &mut pixels))?;
@@ -38,17 +38,10 @@ impl Source {
                 .zip(dest.chunks_exact_mut(stride as usize))
             {
                 to[..row].copy_from_slice(from);
-                make_opaque(&mut to[..row]);
+                frame::make_opaque(&mut to[..row]);
             }
         }
         Ok(())
-    }
-}
-
-fn make_opaque(pixels: &mut [u8]) {
-    // The high byte of a GDI BI_RGB pixel is reserved, not alpha.
-    for alpha in pixels[3..].iter_mut().step_by(4) {
-        *alpha = 255;
     }
 }
 

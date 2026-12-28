@@ -1,4 +1,6 @@
+mod capture;
 use super::*;
+pub(super) use capture::source;
 use crisp_core::{PointI32, SizeU32};
 use smithay_client_toolkit::{
     delegate_output, delegate_registry,
@@ -6,11 +8,13 @@ use smithay_client_toolkit::{
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
 };
+use std::sync::OnceLock;
 use wayland_client::{
     Connection, QueueHandle,
     globals::registry_queue_init,
     protocol::wl_output::{Transform, WlOutput},
 };
+use x11rb::rust_connection::RustConnection;
 use x11rb::{connection::Connection as _, protocol::randr::ConnectionExt};
 
 struct Outputs {
@@ -38,7 +42,19 @@ delegate_registry!(Outputs);
 delegate_output!(Outputs);
 
 fn wayland() -> io::Result<(Vec<DisplayInfo>, bool)> {
-    let conn = Connection::connect_to_env().map_err(io::Error::other)?;
+    // connect_to_env consumes WAYLAND_SOCKET. Reuse only that inherited
+    // connection so later probes never accidentally switch to XWayland.
+    let connect = || Connection::connect_to_env().map_err(io::Error::other);
+    let conn = if inherited_socket() {
+        static INHERITED: OnceLock<io::Result<Connection>> = OnceLock::new();
+        INHERITED
+            .get_or_init(connect)
+            .as_ref()
+            .map_err(|e| io::Error::from(e.kind()))?
+            .clone()
+    } else {
+        connect()?
+    };
     let (globals, mut queue) = registry_queue_init::<Outputs>(&conn).map_err(io::Error::other)?;
     let layer = globals
         .contents()
@@ -97,7 +113,10 @@ fn wayland() -> io::Result<(Vec<DisplayInfo>, bool)> {
     Ok((displays, layer))
 }
 
-fn x11() -> io::Result<Vec<DisplayInfo>> {
+fn x11() -> io::Result<(RustConnection, usize, Vec<DisplayInfo>)> {
+    if std::env::var_os("DISPLAY").is_none_or(|s| s.is_empty()) {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
     let (conn, screen) = x11rb::connect(None).map_err(io::Error::other)?;
     let root = conn.setup().roots[screen].root;
     let resources = conn
@@ -147,50 +166,49 @@ fn x11() -> io::Result<Vec<DisplayInfo>> {
             is_primary: info.outputs.contains(&primary),
         });
     }
-    Ok(displays)
+    Ok((conn, screen, displays))
+}
+
+fn inherited_socket() -> bool {
+    static PRESENT: OnceLock<bool> = OnceLock::new();
+    *PRESENT.get_or_init(|| std::env::var_os("WAYLAND_SOCKET").is_some_and(|s| !s.is_empty()))
 }
 
 pub(super) fn is_wayland() -> bool {
-    ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
-        .iter()
-        .any(|key| std::env::var_os(key).is_some_and(|s| !s.is_empty()))
+    inherited_socket() || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|s| !s.is_empty())
+}
+
+fn wayland_capabilities(layer_shell: bool) -> PlatformCapabilities {
+    LinuxSession {
+        wayland: true,
+        desktop: &std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default(),
+        layer_shell,
+        ..Default::default()
+    }
+    .capabilities()
 }
 
 impl Platform for Native {
     fn capabilities(&self) -> PlatformCapabilities {
-        use Availability::*;
         if is_wayland() {
-            let Ok((displays, layer)) = wayland() else {
-                return PlatformCapabilities {
-                    global_hotkeys: NeedsCompositorIntegration,
-                    smart_terminal_paste: NeedsCompositorIntegration,
-                    ..Default::default()
-                };
-            };
-            return PlatformCapabilities {
-                screen_capture: NeedsUserGesture,
-                fullscreen_overlay: if layer && !displays.is_empty() {
-                    Available
-                } else {
-                    NeedsCompositorIntegration
-                },
-                clipboard_monitor: NeedsCompositorIntegration,
-                global_hotkeys: NeedsCompositorIntegration,
-                smart_terminal_paste: NeedsCompositorIntegration,
-                offline_ocr: Unsupported,
-            };
+            let layer_shell = wayland().is_ok_and(|(d, layer)| layer && !d.is_empty());
+            return wayland_capabilities(layer_shell);
         }
-        let mut caps = PlatformCapabilities::default();
-        if x11().is_ok_and(|d| !d.is_empty()) {
-            caps.fullscreen_overlay = Available;
+        let Ok((conn, screen, displays)) = x11() else {
+            return PlatformCapabilities::default();
+        };
+        LinuxSession {
+            x11: !displays.is_empty(),
+            x11_shm: capture::supported(&conn, screen),
+            ..Default::default()
         }
-        caps
+        .capabilities()
     }
     fn displays(&self) -> io::Result<Vec<DisplayInfo>> {
         if is_wayland() {
             wayland().map(|d| d.0)
         } else {
-            x11()
+            x11().map(|(_, _, displays)| displays)
         }
     }
     fn capture(
@@ -202,19 +220,5 @@ impl Platform for Native {
     }
     fn frontmost(&self) -> io::Result<Option<FrontmostApp>> {
         Err(io::Error::from(io::ErrorKind::Unsupported))
-    }
-}
-
-pub(super) enum Source {}
-
-pub(super) fn source(_: &DisplayInfo) -> Result<Source, CaptureError> {
-    Err(CaptureError::Unavailable(
-        Native.capabilities().screen_capture,
-    ))
-}
-
-impl Source {
-    pub(super) fn read(&self, _: RectI32, _: &mut [u8], _: u32) -> Result<(), CaptureError> {
-        match *self {}
     }
 }

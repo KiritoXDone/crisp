@@ -64,3 +64,18 @@ pub(super) fn snapshot(
     result?;
     Ok(snapshot)
 }
+
+#[cfg(any(windows, target_os = "linux", test))]
+pub(super) fn make_opaque(pixels: &mut [u8]) {
+    // The high byte of a GDI BI_RGB or X11 BGRX pixel is reserved, not alpha.
+    for alpha in pixels[3..].iter_mut().step_by(4) {
+        *alpha = 255;
+    }
+}
+
+#[test]
+fn reserved_pixel_bytes_become_opaque() {
+    let mut pixels = [1, 2, 3, 0, 4, 5, 6, 99];
+    make_opaque(&mut pixels);
+    assert_eq!(pixels, [1, 2, 3, 255, 4, 5, 6, 255]);
+}

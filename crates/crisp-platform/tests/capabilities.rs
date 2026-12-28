@@ -3,9 +3,14 @@ use crisp_platform::{Native, Platform};
 
 #[test]
 fn advertised_services_match_the_native_backends() {
+    #[cfg(target_os = "linux")]
+    let wayland = ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+        .iter()
+        .any(|key| std::env::var_os(key).is_some_and(|s| !s.is_empty()));
     let caps = Native.capabilities();
     let has_display = Native.displays().is_ok_and(|d| !d.is_empty());
-    let expected = PlatformCapabilities {
+    #[cfg(not(target_os = "linux"))]
+    let mut expected = PlatformCapabilities {
         screen_capture: Unsupported,
         fullscreen_overlay: if has_display { Available } else { Unsupported },
         clipboard_monitor: Unsupported,
@@ -13,7 +18,6 @@ fn advertised_services_match_the_native_backends() {
         smart_terminal_paste: Available,
         offline_ocr: Unsupported,
     };
-    let mut expected = expected;
     #[cfg(windows)]
     {
         expected.screen_capture = expected.fullscreen_overlay;
@@ -29,25 +33,36 @@ fn advertised_services_match_the_native_backends() {
         expected.screen_capture = caps.screen_capture;
     }
     #[cfg(target_os = "linux")]
-    {
-        let wayland = ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
-            .iter()
-            .any(|key| std::env::var_os(key).is_some_and(|s| !s.is_empty()));
+    let expected = {
         if wayland {
-            expected.global_hotkeys = NeedsCompositorIntegration;
-            expected.smart_terminal_paste = NeedsCompositorIntegration;
-            if Native.displays().is_ok() {
-                expected.screen_capture = NeedsUserGesture;
-                expected.clipboard_monitor = NeedsCompositorIntegration;
-                if caps.fullscreen_overlay != Available {
-                    expected.fullscreen_overlay = NeedsCompositorIntegration;
-                }
+            assert!(matches!(
+                caps.screen_capture,
+                NeedsCompositorIntegration | NeedsUserGesture
+            ));
+            assert!(matches!(
+                caps.fullscreen_overlay,
+                NeedsCompositorIntegration | Available
+            ));
+            if caps.fullscreen_overlay == Available {
+                assert!(has_display);
             }
+            crisp_platform::LinuxSession {
+                wayland,
+                desktop: &std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default(),
+                layer_shell: caps.fullscreen_overlay == Available,
+                ..Default::default()
+            }
+            .capabilities()
         } else {
-            expected.global_hotkeys = Unsupported;
-            expected.smart_terminal_paste = Unsupported;
+            assert!(matches!(caps.screen_capture, Unsupported | Available));
+            crisp_platform::LinuxSession {
+                x11: has_display,
+                x11_shm: caps.screen_capture == Available,
+                ..Default::default()
+            }
+            .capabilities()
         }
-    }
+    };
     assert_eq!(caps, expected);
 }
 
@@ -59,4 +74,60 @@ fn hotkey_fallback_never_claims_registration() {
     assert!(
         matches!(register_hotkeys(&[spec], |_| {}), Err(e) if e.kind() == std::io::ErrorKind::Unsupported)
     );
+}
+
+#[test]
+fn x11_requires_live_outputs_and_shm_for_native_capture() {
+    use crisp_platform::LinuxSession;
+    let mut session = LinuxSession::default();
+    assert_eq!(session.capabilities(), PlatformCapabilities::default());
+    session.x11 = true;
+    let mut expected = PlatformCapabilities {
+        fullscreen_overlay: Available,
+        ..Default::default()
+    };
+    assert_eq!(session.capabilities(), expected);
+    session.x11_shm = true;
+    expected.screen_capture = Available;
+    assert_eq!(session.capabilities(), expected);
+}
+
+#[test]
+fn wayland_sessions_never_offer_xwayland_root_capture() {
+    use crisp_platform::LinuxSession;
+    for (desktop, gated) in [
+        ("Sway", NeedsCompositorIntegration),
+        ("Hyprland", NeedsCompositorIntegration),
+        ("", NeedsCompositorIntegration),
+        ("GNOME", NeedsUserGesture),
+        ("ubuntu:GNOME", NeedsUserGesture),
+        ("Kde", NeedsUserGesture),
+        ("KDE:Plasma", NeedsUserGesture),
+    ] {
+        for layer_shell in [true, false] {
+            let session = LinuxSession {
+                x11: true,
+                x11_shm: true,
+                wayland: true,
+                desktop,
+                layer_shell,
+            };
+            assert_eq!(
+                session.capabilities(),
+                PlatformCapabilities {
+                    screen_capture: gated,
+                    fullscreen_overlay: if layer_shell {
+                        Available
+                    } else {
+                        NeedsCompositorIntegration
+                    },
+                    global_hotkeys: gated,
+                    smart_terminal_paste: NeedsCompositorIntegration,
+                    clipboard_monitor: NeedsCompositorIntegration,
+                    offline_ocr: Unsupported,
+                },
+                "{desktop}"
+            );
+        }
+    }
 }
