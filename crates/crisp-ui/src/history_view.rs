@@ -2,6 +2,7 @@
 //! the shared channel, so opening history never races a snapshot handle.
 mod organization;
 mod preview;
+mod swatch;
 use cpui::{Key, Options, Sizing, Ui};
 use crisp_core::EventId;
 use crisp_core::SessionId;
@@ -15,6 +16,7 @@ use std::{
     io,
     sync::atomic::{AtomicU64, Ordering},
 };
+pub use swatch::parse_color_swatch;
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Filter {
@@ -37,6 +39,7 @@ pub struct HistoryView {
     cursor: Option<HistoryCursorDto>,
     selected: usize,
     reveal: bool,
+    history_card_layout: bool,
     paused: bool,
     total: u64,
     status: Option<u64>,
@@ -60,6 +63,7 @@ impl HistoryView {
             cursor: None,
             selected: 0,
             reveal: false,
+            history_card_layout: false,
             paused: false,
             total: 0,
             status: None,
@@ -78,6 +82,21 @@ impl HistoryView {
             .size(1100, 690)
             .min_size(900, 500)
             .centered()
+    }
+
+    pub fn history_card_layout(&self) -> bool {
+        self.history_card_layout
+    }
+
+    pub fn set_card_layout(&mut self, cards: bool) {
+        if self.history_card_layout != cards {
+            self.history_card_layout = cards;
+            self.reveal = true;
+        }
+    }
+
+    pub fn toggle_card_layout(&mut self) {
+        self.set_card_layout(!self.history_card_layout);
     }
 
     pub fn hits(&self) -> &[HistoryHitDto] {
@@ -315,6 +334,16 @@ impl HistoryView {
                         .placeholder("Search clipboard and OCR text")
                         .response();
                     submit = search.submitted();
+                    if ui
+                        .button(if self.history_card_layout {
+                            "List"
+                        } else {
+                            "Card grid"
+                        })
+                        .clicked()
+                    {
+                        self.toggle_card_layout();
+                    }
                     if ui.button("Pin file…").clicked() {
                         ui.show_file_dialog("pin-file", cpui::FileDialog::open_file());
                     }
@@ -373,11 +402,15 @@ impl HistoryView {
                     self.toggle_paused()?;
                 }
                 self.queue_bar(ui)?;
+                let cards = self.history_card_layout;
+                let columns = if cards { 2 } else { 1 };
                 if ui.input().preedit.is_empty() && !self.org.snippets_tab {
                     for key in &ui.input().keys {
                         match key {
-                            Key::Down => self.move_selection(1),
-                            Key::Up => self.move_selection(-1),
+                            Key::Down => self.move_selection(columns as isize),
+                            Key::Up => self.move_selection(-(columns as isize)),
+                            Key::Left if cards && self.query.is_empty() => self.move_selection(-1),
+                            Key::Right if cards && self.query.is_empty() => self.move_selection(1),
                             _ => {}
                         }
                     }
@@ -394,39 +427,33 @@ impl HistoryView {
                         return self.snippets(ui);
                     }
                     let mut select = None;
-                    ui.column().w(270).h_fill().gap(6).children(|ui| {
+                    let width = if cards {
+                        let sidebar = if self.org.sidebar { 197. } else { 0. };
+                        ((ui.window_size().0 - sidebar) * 0.48).clamp(330., 560.)
+                    } else {
+                        270.
+                    };
+                    ui.column().w(width).h_fill().gap(6).children(|ui| {
                         let list = ui
-                            .list(self.hits.len())
+                            .list(self.hits.len().div_ceil(columns))
                             .w(Sizing::FILL)
                             .h(Sizing::FILL)
-                            .row_height(38)
-                            .show(|ui, i| {
-                                let hit = &self.hits[i];
-                                let first =
-                                    hit.preview_text.lines().next().unwrap_or(if hit.has_image {
-                                        "Image"
-                                    } else {
-                                        "Clipboard item"
-                                    });
-                                let title: String = first.chars().take(40).collect();
-                                let marker = if hit.favorite {
-                                    "★ "
-                                } else if hit.pinned {
-                                    "◆ "
-                                } else {
-                                    ""
-                                };
-                                if ui
-                                    .button(format_args!("{marker}{title}"))
-                                    .w_fill()
-                                    .when(i == self.selected, |b| b.primary())
-                                    .clicked()
-                                {
-                                    select = Some(i);
-                                }
+                            .row_height(if cards { 98 } else { 38 })
+                            .show(|ui, row| {
+                                ui.row().w_fill().gap(6).children(|ui| {
+                                    for i in row * columns..(row + 1) * columns {
+                                        if let Some(hit) = self.hits.get(i) {
+                                            if entry(ui, hit, i == self.selected, cards) {
+                                                select = Some(i);
+                                            }
+                                        } else {
+                                            ui.column().w_fill().children(|_| {});
+                                        }
+                                    }
+                                });
                             });
                         if std::mem::take(&mut self.reveal) && !self.hits.is_empty() {
-                            ui.scroll_to_row(&list, self.selected);
+                            ui.scroll_to_row(&list, self.selected / columns);
                         }
                         if self.cursor.is_some() {
                             more = ui
@@ -565,4 +592,77 @@ impl HistoryView {
                 Ok(())
             })
     }
+}
+
+/// Only materialize visible rows. A chip and its label share the same click target.
+fn entry(ui: &mut Ui<'_>, hit: &HistoryHitDto, selected: bool, card: bool) -> bool {
+    let theme = ui.theme();
+    let swatch = parse_color_swatch(&hit.preview_text);
+    let mut lines = hit.preview_text.lines();
+    let fallback = if hit.has_image {
+        "Image"
+    } else {
+        "Clipboard item"
+    };
+    let first = lines.next().unwrap_or(fallback);
+    let marker = if hit.favorite {
+        "★ "
+    } else if hit.pinned {
+        "◆ "
+    } else {
+        ""
+    };
+    let (_, area) = ui
+        .column()
+        .w_fill()
+        .h(if card { 92 } else { 34 })
+        .px(8)
+        .gap(4)
+        .justify_center()
+        .rounded_md()
+        .bordered()
+        .bg_surface()
+        .when(selected, |c| c.bg(theme.selection).border(1, theme.accent))
+        .hover(|s| s.border(1, theme.accent))
+        .children_with_response(|ui| {
+            ui.row().w_fill().items_center().gap(6).children(|ui| {
+                let title = if let Some((r, g, b, hex)) = &swatch {
+                    let color = cpui::Color::hex(u32::from_be_bytes([0, *r, *g, *b]));
+                    ui.column()
+                        .w(if card { 36 } else { 22 })
+                        .h(22)
+                        .bg(color)
+                        .rounded_md()
+                        .bordered()
+                        .children(|_| {});
+                    hex.as_str()
+                } else {
+                    first
+                };
+                let title = title.chars().take(64).collect::<String>();
+                ui.text(format_args!("{marker}{title}"))
+                    .font_semibold()
+                    .truncate()
+                    .w_fill();
+            });
+            if card {
+                let detail = if swatch.is_some() {
+                    first
+                } else {
+                    lines.next().unwrap_or_default()
+                };
+                if !detail.is_empty() {
+                    ui.text(detail.chars().take(64).collect::<String>())
+                        .w_fill()
+                        .truncate()
+                        .text_sm();
+                }
+                ui.text(hit.source_app.as_deref().unwrap_or(fallback))
+                    .w_fill()
+                    .text_sm()
+                    .muted()
+                    .truncate();
+            }
+        });
+    area.clicked()
 }

@@ -114,3 +114,100 @@ fn file_card_drags_only_existing_files_and_blocks_idle_until_close() {
         .is_err()
     );
 }
+
+#[test]
+fn swatches_require_a_complete_color_and_preserve_explicit_alpha() {
+    use crisp_ui::history_view::parse_color_swatch as parse;
+    for (text, rgb, hex) in [
+        ("#f0a", [255, 0, 170], "#FF00AA"),
+        ("#0978DF", [9, 120, 223], "#0978DF"),
+        (" #0978dfaa\n", [9, 120, 223], "#0978DFAA"),
+        ("rgb(255, 128, 0)", [255, 128, 0], "#FF8000"),
+        ("hsl(120, 100%, 50%)", [0, 255, 0], "#00FF00"),
+        ("HSL(-120,100%,50%)", [0, 0, 255], "#0000FF"),
+        ("hsl(240,0%,50%)", [128; 3], "#808080"),
+    ] {
+        let [r, g, b] = rgb;
+        assert_eq!(parse(text), Some((r, g, b, hex.into())), "{text}");
+    }
+    for text in [
+        "Color #ff00aa",
+        "#fff is white",
+        "#abcg",
+        "#fff00ä",
+        "#ff00aag0",
+        "rgb(-1,2,3)",
+        "rgb(1, 2, 256)",
+        "rgb(1,2,3,0.5)",
+        "hsl(NaN,1%,1%)",
+        "hsl(120, 100, 50%)",
+        "hsl(0,0%,101%)",
+        "rgb(0,0,0) extra",
+    ] {
+        assert!(parse(text).is_none(), "{text}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn card_grid_and_list_render_swatches_and_keep_selected_item() {
+    use crisp_core::{EventId, SessionId};
+    use crisp_ipc::{
+        Channel, Frame, HistoryHitDto, HistoryOriginDto, HistorySearchResultsDto, Message,
+    };
+    use crisp_ui::history_view::HistoryView;
+    struct History(HistoryView);
+    impl cpui::App for History {
+        fn ui(&mut self, ui: &mut cpui::Ui<'_>) {
+            self.0.show(ui).unwrap();
+        }
+    }
+    let (agent, client) = Channel::pair().unwrap();
+    let mut app = History(HistoryView::new(&client, SessionId(77)).unwrap());
+    let _status = Frame::read(&agent).unwrap();
+    let search = Frame::read(&agent).unwrap();
+    let hits = ["#f0a", "hello", "rgb(30, 192, 42)"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, text)| HistoryHitDto {
+            event_id: EventId(i as u64 + 1),
+            origin: HistoryOriginDto::Clipboard,
+            timestamp_ms: 0,
+            source_app: Some("Paint".into()),
+            preview_text: text.into(),
+            format_names: vec![],
+            favorite: false,
+            pinned: false,
+            use_count: 0,
+            has_image: false,
+            thumbnail_path: None,
+            ocr_highlights: vec![],
+        })
+        .collect();
+    app.0
+        .handle(
+            search.reply(Message::HistorySearchResults(HistorySearchResultsDto {
+                hits,
+                next_cursor: None,
+                paused: false,
+                total_events: 3,
+            })),
+        )
+        .unwrap();
+    let mut ctx = Context::new(Theme::light());
+    let mut screen = Offscreen::new(1100., 690., 1.).unwrap();
+    for cards in [false, true, false] {
+        assert_eq!(app.0.history_card_layout(), cards);
+        ctx.frame(&mut screen, &mut app);
+        assert!(screen.snapshot().pixels.contains(&0xffff00aa));
+        assert!(screen.snapshot().pixels.contains(&0xff1ec02a));
+        if cards {
+            ctx.input.push_key(cpui::Key::Down);
+            ctx.frame(&mut screen, &mut app);
+            assert_eq!(app.0.selected().unwrap().event_id, EventId(3));
+        }
+        let selected = app.0.selected().unwrap().event_id;
+        app.0.toggle_card_layout();
+        assert_eq!(app.0.selected().unwrap().event_id, selected);
+    }
+}
