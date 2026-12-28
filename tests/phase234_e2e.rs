@@ -542,6 +542,52 @@ fn file_workers_trim_before_encoding_and_exit() {
     );
 }
 
+#[cfg(feature = "media")]
+#[test]
+fn mp4_worker_respects_build_and_hardware_capability() {
+    use crisp_media::HardwareVideoEncoder::{H264, Hevc};
+
+    let a = Agent::start();
+    let path = a.dir.path().join("frame.png");
+    png(&path);
+    let frame = path.to_str().unwrap();
+    let size = crisp_core::SizeU32 {
+        width: 320,
+        height: 240,
+    };
+    for (codec, name, tag) in [(H264, "h264", b"avc1"), (Hevc, "hevc", b"hvc1")] {
+        let output = a.dir.path().join(format!("{name}.mp4"));
+        let result = a
+            .command(&[
+                "media",
+                name,
+                output.to_str().unwrap(),
+                "40",
+                frame,
+                frame,
+                frame,
+                "--trim",
+                "40",
+                "120",
+            ])
+            .output()
+            .unwrap();
+        let available = codec.availability(size) == crisp_core::Availability::Available;
+        eprintln!("{name} hardware available = {available}");
+        if !available {
+            assert!(!result.status.success() && !output.exists());
+            assert!(String::from_utf8_lossy(&result.stderr).contains("Unsupported"));
+            continue;
+        }
+        assert!(result.status.success(), "{result:?}");
+        let bytes = std::fs::read(output).unwrap();
+        assert_eq!(&bytes[4..8], b"ftyp");
+        assert!(bytes.windows(4).any(|w| w == tag));
+        let table = bytes.windows(4).position(|w| w == b"stsz").unwrap();
+        assert_eq!(&bytes[table + 12..table + 16], &2u32.to_be_bytes());
+    }
+}
+
 #[test]
 fn idle_live_status_and_invalid_jobs_do_not_capture() {
     let a = Agent::start();
