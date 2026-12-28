@@ -3,3 +3,10 @@ name = "crisp-media"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+
+[dependencies]
+crisp-core.workspace = true
+lz4_flex = { version = "0.13", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
+memmap2.workspace = true
+tempfile = "3"
+thiserror = "2"

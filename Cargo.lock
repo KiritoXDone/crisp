@@ -810,6 +810,13 @@ dependencies = [
 [[package]]
 name = "crisp-media"
 version = "0.1.0"
+dependencies = [
+ "crisp-core",
+ "lz4_flex",
+ "memmap2",
+ "tempfile",
+ "thiserror 2.0.27",
+]
 
 [[package]]
 name = "crisp-platform"
@@ -1535,6 +1542,12 @@ name = "lru"
 version = "0.19.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a73e2c2d89a95379363dcc3c623d9775d3b198f7c381291b665d6976a3828b8a"
+
+[[package]]
+name = "lz4_flex"
+version = "0.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a027efd2ad3c4dbb4123b5c018e3efbe7f6236da7c7612f122dad030f5d2de5"
 
 [[package]]
 name = "memchr"
