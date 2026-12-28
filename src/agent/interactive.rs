@@ -97,6 +97,16 @@ impl Agent {
         if let Some(host) = &self.desktop.host {
             let _ = host.send(0, Message::HistoryChanged);
         }
+        if let Some(tray) = self.tray {
+            tray.update(crisp_platform::TrayMenuState {
+                history_paused: self.paused,
+                history_count: self
+                    .db
+                    .as_ref()
+                    .and_then(|db| db.count().ok())
+                    .unwrap_or_default(),
+            });
+        }
     }
 
     pub fn stop_desktop(&mut self, reason: Option<Message>) {

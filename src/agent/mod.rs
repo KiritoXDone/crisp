@@ -4,6 +4,7 @@ mod clipboard;
 mod history;
 mod interactive;
 mod peer;
+mod tray;
 mod vision;
 use clipboard::Clipboard;
 use std::{env, path::PathBuf};
@@ -57,6 +58,7 @@ enum Event {
     ),
     #[cfg(target_os = "macos")]
     Foreground,
+    Tray(Message),
     Pressure,
     ListenFailed(io::Error),
 }
@@ -119,6 +121,7 @@ struct Agent {
     clipboard: Option<Clipboard>,
     paused: bool,
     desktop: interactive::Desktop,
+    tray: Option<crisp_platform::TrayHandle>,
     delayed: Option<(Instant, Client)>,
 }
 
@@ -377,6 +380,19 @@ impl Agent {
                 }
                 #[cfg(target_os = "macos")]
                 Event::Foreground => refresh = Instant::now(),
+                Event::Tray(message) => {
+                    let reply = match message {
+                        Message::Shutdown => return Ok(()),
+                        Message::HistoryOpen => self.open_history().unwrap_or_else(failure),
+                        Message::CaptureWithMode(mode) => {
+                            self.capture_live(mode).unwrap_or_else(Message::Error)
+                        }
+                        _ => self.history_request(&message).unwrap_or_else(failure),
+                    };
+                    if let Message::Error(code) = reply {
+                        eprintln!("tray action failed: {code:?}");
+                    }
+                }
                 Event::Disconnected(session) if self.desktop.session() == Some(session) => {
                     self.stop_desktop(None)
                 }
@@ -430,6 +446,7 @@ fn data_dir() -> io::Result<PathBuf> {
 }
 
 pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
+    let mut with_tray = false;
     let mut idle = None;
     let mut directory = None;
     let mut monitor = env::var("CRISP_NO_CLIPBOARD").as_deref() != Ok("1")
@@ -437,6 +454,10 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
             || env::var("CRISP_PASTEBOARD_NAME").is_ok_and(|v| !v.is_empty()));
     while !args.is_empty() {
         match args {
+            ["--tray", rest @ ..] => {
+                with_tray = true;
+                args = rest
+            }
             ["--no-clipboard", rest @ ..] => {
                 monitor = false;
                 args = rest
@@ -455,47 +476,56 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
     let data = directory.map_or_else(data_dir, Ok)?;
     let config = crate::config(idle)?;
     let (events, receiver) = mpsc::sync_channel(32);
-    let clipboard = if monitor {
-        match Clipboard::start(&data, events.clone()) {
-            Ok(board) => Some(board),
-            Err(e) if e.kind() == io::ErrorKind::Unsupported => {
-                eprintln!("clipboard unavailable: {e}");
-                None
+    let menu = events.clone();
+    let serve = move |tray| {
+        let clipboard = if monitor {
+            match Clipboard::start(&data, events.clone()) {
+                Ok(board) => Some(board),
+                Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+                    eprintln!("clipboard unavailable: {e}");
+                    None
+                }
+                Err(e) => return Err(e),
             }
-            Err(e) => return Err(e),
-        }
+        } else {
+            None
+        };
+        let requests = events.clone();
+        thread::Builder::new()
+            .name("control".into())
+            .spawn(move || accept_loop(listener, requests))?;
+        let pressure = events.clone();
+        let _monitor = crisp_platform::watch_pressure(move || {
+            let _ = pressure.send(Event::Pressure);
+        })
+        .map_err(|err| eprintln!("native memory pressure unavailable: {err}"))
+        .ok();
+        let mut agent = Agent {
+            config,
+            events,
+            data,
+            db: None,
+            paused: false,
+            desktop: Default::default(),
+            tray,
+            delayed: None,
+            clipboard,
+            ui: None,
+            pending: None,
+            vision: Default::default(),
+            generation: Generation(0),
+            stats: Status {
+                agent_pid: process::id(),
+                ..Status::default()
+            },
+        };
+        let result = agent.serve(receiver);
+        agent.stop_all(Message::Shutdown);
+        result
+    };
+    if with_tray {
+        tray::run(menu, move |handle| serve(Some(handle)))
     } else {
-        None
-    };
-    let requests = events.clone();
-    thread::Builder::new()
-        .name("control".into())
-        .spawn(move || accept_loop(listener, requests))?;
-    let pressure = events.clone();
-    let _monitor = crisp_platform::watch_pressure(move || {
-        let _ = pressure.send(Event::Pressure);
-    })
-    .map_err(|err| eprintln!("native memory pressure unavailable: {err}"))
-    .ok();
-    let mut agent = Agent {
-        config,
-        events,
-        data,
-        db: None,
-        paused: false,
-        desktop: Default::default(),
-        delayed: None,
-        clipboard,
-        ui: None,
-        pending: None,
-        vision: Default::default(),
-        generation: Generation(0),
-        stats: Status {
-            agent_pid: process::id(),
-            ..Status::default()
-        },
-    };
-    let result = agent.serve(receiver);
-    agent.stop_all(Message::Shutdown);
-    result
+        serve(None)
+    }
 }
