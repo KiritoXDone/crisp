@@ -9,9 +9,24 @@ use crisp_core::LifecycleConfig;
 use crisp_ipc::{CaptureCommitAction as Action, CaptureMode as Mode, ControlListener, Message};
 use std::{env, io, process::ExitCode, time::Duration};
 
-const USAGE: &str = "Usage: crisp [agent [--warm-idle-ms N] | ui | worker <vision|media|sync> |
-              capture | clip | mcp | status | ping | pressure | shutdown]
-Phase 0 capture transfers and verifies a synthetic 5K BGRA8 snapshot.";
+const USAGE: &str = "Usage: crisp [COMMAND]
+  agent [--tray] [--warm-idle-ms N] [--data-dir PATH] [--no-clipboard]
+  ui [--managed|--interactive]
+  capture                         Synthetic 5K transport probe
+  capture --live [--mode region|monitor|all|delay-ms N]
+  capture --file INPUT.png --action copy|path|pin|ocr|save
+  history
+  clip status|pause|resume|prune
+  clip list [--limit N]
+  clip search QUERY [--substring] [--favorites] [--limit N]
+  clip paste ID [--plain]
+  clip path|fav|pin|delete ID
+  pin INPUT.png | pin --text TEXT | pin --close ID
+  ocr INPUT.png
+  media apng OUTPUT.png FRAME_MS INPUT.png ...
+  worker vision [--idle-ms N] | worker media | worker sync
+  mcp [grant|revoke capture|history|ocr]
+  ping | status | pressure | shutdown";
 
 fn config(value: Option<&str>) -> io::Result<LifecycleConfig> {
     let mut config = LifecycleConfig::default();
