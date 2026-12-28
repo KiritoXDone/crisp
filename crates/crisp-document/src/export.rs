@@ -1,6 +1,9 @@
 use std::io::{self, Write};
 
-use crate::{AnnotationDocument, Error, Image, Quality, Snapshot, damage::rect, render_frame};
+use crate::{
+    AnnotationDocument, BeautifySpec, Error, Image, Quality, Snapshot, beautify, damage::rect,
+    render_frame,
+};
 use crisp_core::{PointI32, RectI32};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -78,6 +81,9 @@ pub struct SecureExport {
     image: Image,
     thumbnail: Image,
     ocr: Vec<OcrSpan>,
+    // Decorations can cover or soften opaque fills. Audit them before
+    // compositing and bind that audit to the exact immutable scene revision.
+    audited_revision: Option<u64>,
 }
 
 /// Flatten at full quality into new mappings. All outputs use crop-local pixels.
@@ -85,18 +91,36 @@ pub fn export_secure(
     doc: &AnnotationDocument,
     input: ExportInput<'_>,
 ) -> Result<SecureExport, Error> {
+    flatten(doc, input, None)
+}
+
+pub(crate) fn flatten(
+    doc: &AnnotationDocument,
+    input: ExportInput<'_>,
+    decoration: Option<&BeautifySpec>,
+) -> Result<SecureExport, Error> {
     let mut image = render_frame(doc, input.source, Quality::Full)?;
     image.bounds.origin = PointI32::default();
+    if let Some(spec) = decoration {
+        if !masks_match(doc, &image) {
+            return Err(Error::Annotation);
+        }
+        image = beautify(&image, spec)?;
+    }
     let thumbnail = thumbnail(&image)?;
+    let ocr = scrub(doc, input.ocr, &image);
     Ok(SecureExport {
         image,
         thumbnail,
-        ocr: scrub(doc, input.ocr),
+        ocr,
+        audited_revision: decoration.map(|_| doc.scene_revision()),
     })
 }
 
-fn scrub(doc: &AnnotationDocument, spans: &[OcrSpan]) -> Vec<OcrSpan> {
+fn scrub(doc: &AnnotationDocument, spans: &[OcrSpan], image: &Image) -> Vec<OcrSpan> {
     let crop = doc.crop();
+    let dx = ((image.bounds.size.width - crop.size.width) / 2) as i32;
+    let dy = ((image.bounds.size.height - crop.size.height) / 2) as i32;
     spans
         .iter()
         .filter_map(|span| {
@@ -110,8 +134,8 @@ fn scrub(doc: &AnnotationDocument, spans: &[OcrSpan]) -> Vec<OcrSpan> {
                 return None;
             }
             let local = rect(
-                r.origin.x - crop.origin.x,
-                r.origin.y - crop.origin.y,
+                r.origin.x - crop.origin.x + dx,
+                r.origin.y - crop.origin.y + dy,
                 r.size.width,
                 r.size.height,
             );
@@ -188,38 +212,23 @@ impl SecureExport {
 
     /// Check mask fills (last enabled mask wins), derived data and the exact
     /// canonical PNG stream. Reject unexpected chunks, changes or trailing bytes.
+    /// Beautified exports require the same scene revision whose opaque mask
+    /// fills were checked immediately before applying presentation effects.
     pub fn verify(
         &self,
         doc: &AnnotationDocument,
         spans: &[OcrSpan],
         png: &[u8],
     ) -> Result<bool, Error> {
-        let crop = doc.crop();
-        if self.image.bounds.size != crop.size
-            || scrub(doc, spans) != self.ocr
+        let audited = match self.audited_revision {
+            Some(revision) => doc.scene_revision() == revision,
+            None => self.image.bounds.size == doc.crop().size && masks_match(doc, &self.image),
+        };
+        if !audited
+            || scrub(doc, spans, &self.image) != self.ocr
             || thumbnail(&self.image)?.bytes() != self.thumbnail.bytes()
         {
             return Ok(false);
-        }
-        let masks: Vec<_> = doc
-            .layers()
-            .iter()
-            .filter_map(|n| Some((n.bounds.intersection(crop)?, n.redaction()?)))
-            .collect();
-        for (i, &(area, fill)) in masks.iter().enumerate() {
-            let end = area.end().unwrap();
-            for y in area.origin.y..end.y {
-                let row = self.image.row(y.abs_diff(crop.origin.y));
-                for x in area.origin.x..end.x {
-                    if row[x.abs_diff(crop.origin.x) as usize] != fill
-                        && !masks[i + 1..]
-                            .iter()
-                            .any(|(r, _)| r.contains(PointI32 { x, y }))
-                    {
-                        return Ok(false);
-                    }
-                }
-            }
         }
         let mut compare = Compare {
             remaining: png,
@@ -228,6 +237,31 @@ impl SecureExport {
         self.write_png(&mut compare)?;
         Ok(compare.matches && compare.remaining.is_empty())
     }
+}
+
+fn masks_match(doc: &AnnotationDocument, image: &Image) -> bool {
+    let crop = doc.crop();
+    let masks: Vec<_> = doc
+        .layers()
+        .iter()
+        .filter_map(|n| Some((n.bounds.intersection(crop)?, n.redaction()?)))
+        .collect();
+    for (i, &(area, fill)) in masks.iter().enumerate() {
+        let end = area.end().unwrap();
+        for y in area.origin.y..end.y {
+            let row = image.row(y.abs_diff(crop.origin.y));
+            for x in area.origin.x..end.x {
+                if row[x.abs_diff(crop.origin.x) as usize] != fill
+                    && !masks[i + 1..]
+                        .iter()
+                        .any(|(r, _)| r.contains(PointI32 { x, y }))
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 
 struct Compare<'a> {

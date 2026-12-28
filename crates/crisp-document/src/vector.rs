@@ -180,7 +180,7 @@ fn rasterize(
 
 // A deterministic bitmap fallback, including full-width CJK, without a
 // platform font service. Layout and clipping are relative to the text box.
-fn draw_text(dst: &mut Image, bounds: RectI32, text: &str, height: u32, ink: [u8; 4]) {
+pub(crate) fn draw_text(dst: &mut Image, bounds: RectI32, text: &str, height: u32, ink: [u8; 4]) {
     let Some(clip) = bounds.intersection(dst.bounds) else {
         return;
     };
