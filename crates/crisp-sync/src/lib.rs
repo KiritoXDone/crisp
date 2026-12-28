@@ -36,6 +36,7 @@
 
 mod handshake;
 mod item;
+pub mod storage;
 pub mod tailscale;
 mod transfer;
 mod wire;
@@ -44,6 +45,7 @@ pub use handshake::{DeviceId, DeviceIdentity, Role, TrustStore};
 pub use item::{
     BlobHash, BlobRef, ClipboardSyncItem, Origin, PortableFormat, Representation, prepare_sync_item,
 };
+pub use storage::{PairedPeer, SyncStateDir};
 pub use tailscale::{
     TailscaleDiscovery, TailscalePeer, TailscaleStatus, discover_tailscale_peers,
     is_private_or_loopback, is_tailscale_ip, parse_status_json, validate_bind_addr,
@@ -55,6 +57,8 @@ pub const NAME: &str = "sync";
 
 #[derive(Debug, thiserror::Error)]
 pub enum SyncError {
+    #[error("invalid or insecure sync state")]
+    InvalidState,
     #[error("refusing a wildcard or non-private sync address")]
     UnsafeBindAddress,
     #[error("invalid Tailscale status")]
@@ -89,14 +93,15 @@ pub type Result<T> = std::result::Result<T, SyncError>;
 
 /// Exists only after both peers have confirmed possession of their keys.
 pub struct SyncSession {
-    peer: DeviceId,
+    local_id: DeviceId,
+    peer_key: [u8; 32],
     channel: Option<wire::Channel>,
 }
 
 impl SyncSession {
     /// Namespace received event IDs and provenance by this authenticated device.
     pub fn peer_id(&self) -> DeviceId {
-        self.peer
+        DeviceId::from_public_key(&self.peer_key)
     }
 
     pub fn goodbye(mut self) -> Result<()> {

@@ -52,6 +52,12 @@ pub struct TrustStore {
 }
 
 impl TrustStore {
+    pub(crate) fn from_keys(keys: impl Iterator<Item = [u8; 32]>) -> Self {
+        Self {
+            pins: keys.collect(),
+        }
+    }
+
     pub fn is_trusted(&self, key: &[u8; 32]) -> bool {
         self.pins.contains(key)
     }
@@ -166,6 +172,7 @@ impl SyncSession {
 }
 
 struct Pending {
+    local_id: DeviceId,
     peer: DeviceId,
     key: [u8; 32],
     sas: String,
@@ -181,7 +188,8 @@ impl Pending {
             return Err(SyncError::Protocol);
         }
         Ok(SyncSession {
-            peer: self.peer,
+            local_id: self.local_id,
+            peer_key: self.key,
             channel: Some(self.channel),
         })
     }
@@ -230,6 +238,7 @@ fn handshake(
 
     let keys = derive_keys(identity, &ephemeral, &hello, &peer)?;
     Ok(Pending {
+        local_id: DeviceId::from_public_key(&hello.identity),
         peer: id,
         key: peer.identity,
         sas: keys.sas,
