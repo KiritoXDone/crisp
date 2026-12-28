@@ -1,6 +1,52 @@
 #![forbid(unsafe_code)]
 
+use crate::Availability;
 use serde::{Deserialize, Serialize};
+use std::io;
+
+/// Borrowed BGRA8 rows, including any padding at the end of each row.
+/// Serde carries only the layout. Reattach the mapped pixels and validate
+/// after deserialization. Pixel buffers must never enter control messages.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct BgraImageRef<'a> {
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    #[serde(skip)]
+    pub pixels: &'a [u8],
+}
+
+impl<'a> BgraImageRef<'a> {
+    pub fn new(width: u32, height: u32, stride: u32, pixels: &'a [u8]) -> io::Result<Self> {
+        let image = Self {
+            width,
+            height,
+            stride,
+            pixels,
+        };
+        image.validate()?;
+        Ok(image)
+    }
+
+    pub fn validate(&self) -> io::Result<()> {
+        if self.width == 0
+            || self.height == 0
+            || self
+                .width
+                .checked_mul(4)
+                .is_none_or(|row| row > self.stride)
+            || (self.height as usize)
+                .checked_mul(self.stride as usize)
+                .is_none_or(|len| len > self.pixels.len())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid BGRA dimensions, stride or mapping length",
+            ));
+        }
+        Ok(())
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OcrSpan {
@@ -21,5 +67,27 @@ impl OcrSpan {
             && self.x + self.w <= 1.0
             && self.y + self.h <= 1.0
             && !self.text.trim().is_empty()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VisionCapabilities {
+    pub ocr: Availability,
+    pub barcode: Availability,
+    pub pii_redaction: Availability,
+    pub table_extract: Availability,
+}
+
+pub const fn capabilities() -> VisionCapabilities {
+    let native = if cfg!(target_os = "macos") {
+        Availability::Available
+    } else {
+        Availability::Unsupported
+    };
+    VisionCapabilities {
+        ocr: native,
+        barcode: native,
+        pii_redaction: Availability::Available,
+        table_extract: Availability::Available,
     }
 }

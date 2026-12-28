@@ -1,13 +1,33 @@
 //! Local vision worker. Coordinates are fractions of the original image,
 //! measured from its top-left corner. No image or detection leaves the device.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
+#![cfg_attr(not(target_os = "macos"), forbid(unsafe_code))]
 
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod macos;
 mod model;
 mod pii;
+mod qr;
 mod table;
 
-pub use model::OcrSpan;
+pub use crisp_core::Availability;
+pub use model::{BgraImageRef, OcrSpan, VisionCapabilities, capabilities};
 pub use pii::{PiiDetection, PiiKind, detect_pii};
+pub use qr::{BarcodeKind, QrContent, QrPayload};
 pub use table::{ExtractedTable, extract_table};
 
 pub const NAME: &str = "vision";
+
+#[cfg(target_os = "macos")]
+pub use macos::{detect_barcodes, recognize_text};
+
+#[cfg(not(target_os = "macos"))]
+pub fn recognize_text(_: BgraImageRef<'_>, _: &[&str]) -> std::io::Result<Vec<OcrSpan>> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn detect_barcodes(_: BgraImageRef<'_>) -> std::io::Result<Vec<QrPayload>> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}

@@ -846,6 +846,10 @@ dependencies = [
 name = "crisp-vision"
 version = "0.1.0"
 dependencies = [
+ "cc",
+ "crisp-core",
+ "memmap2",
+ "postcard",
  "regex-lite",
  "serde",
 ]

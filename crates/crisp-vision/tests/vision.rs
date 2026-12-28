@@ -1,6 +1,10 @@
 #![forbid(unsafe_code)]
 
-use crisp_vision::{OcrSpan, PiiKind, detect_pii, extract_table};
+use crisp_vision::{
+    Availability, BgraImageRef, OcrSpan, PiiKind, QrContent, capabilities, detect_pii,
+    extract_table,
+};
+use std::io::ErrorKind;
 
 fn line(text: &str) -> OcrSpan {
     OcrSpan {
@@ -290,4 +294,135 @@ fn malformed_spans_and_utf8_input_do_not_panic_or_produce_invalid_boxes() {
     assert!(extract_table(&input).is_none());
     assert!(detect_pii(&[]).is_empty());
     assert!(extract_table(&[]).is_none());
+}
+
+#[test]
+fn image_layout_is_checked_even_for_public_fields_and_deserialization() {
+    let pixels = [123; 32];
+    let padded = BgraImageRef::new(3, 2, 16, &pixels).unwrap();
+    let bytes = postcard::to_stdvec(&padded).unwrap();
+    assert_eq!(bytes, [3, 2, 16]);
+    let mut decoded: BgraImageRef<'_> = postcard::from_bytes(&bytes).unwrap();
+    assert!(decoded.validate().is_err());
+    decoded.pixels = &pixels;
+    decoded.validate().unwrap();
+
+    for (w, h, stride) in [
+        (0, 1, 4),
+        (1, 0, 4),
+        (2, 2, 7),
+        (3, 3, 12),
+        (u32::MAX, 1, 4),
+        (1, u32::MAX, u32::MAX),
+    ] {
+        assert_eq!(
+            BgraImageRef::new(w, h, stride, &pixels).unwrap_err().kind(),
+            ErrorKind::InvalidInput
+        );
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let invalid = BgraImageRef {
+            pixels: &pixels[..31],
+            ..padded
+        };
+        assert_eq!(
+            crisp_vision::recognize_text(invalid, &[])
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            crisp_vision::detect_barcodes(invalid).unwrap_err().kind(),
+            ErrorKind::InvalidInput
+        );
+    }
+}
+
+#[test]
+fn capabilities_reflect_the_target_and_serde_roundtrips_results() {
+    let caps = capabilities();
+    let native = if cfg!(target_os = "macos") {
+        Availability::Available
+    } else {
+        Availability::Unsupported
+    };
+    assert_eq!(caps.ocr, native);
+    assert_eq!(caps.barcode, native);
+    assert_eq!(caps.pii_redaction, Availability::Available);
+    assert_eq!(caps.table_extract, Availability::Available);
+    let detections = detect_pii(&[line("alice@example.com")]);
+    let encoded = postcard::to_stdvec(&detections).unwrap();
+    assert_eq!(
+        postcard::from_bytes::<Vec<crisp_vision::PiiDetection>>(&encoded).unwrap(),
+        detections
+    );
+    #[cfg(not(target_os = "macos"))]
+    {
+        let image = BgraImageRef::new(1, 1, 4, &[0; 4]).unwrap();
+        assert_eq!(
+            crisp_vision::recognize_text(image, &[]).unwrap_err().kind(),
+            ErrorKind::Unsupported
+        );
+        assert_eq!(
+            crisp_vision::detect_barcodes(image).unwrap_err().kind(),
+            ErrorKind::Unsupported
+        );
+    }
+}
+
+#[test]
+fn wifi_escaping_and_raw_qr_fallback_are_lossless() {
+    assert_eq!(
+        QrContent::parse(r"WIFI:T:WPA;S:My\;Wifi;P:pass\:123;H:true;;"),
+        QrContent::Wifi {
+            ssid: "My;Wifi".into(),
+            password: "pass:123".into(),
+            security: "WPA".into(),
+            hidden: true
+        }
+    );
+    assert_eq!(
+        QrContent::parse(r#"WIFI:S:网络\\Home;P:\"\;\,\\;T:WPA2;;"#),
+        QrContent::Wifi {
+            ssid: r"网络\Home".into(),
+            password: "\";,\\".into(),
+            security: "WPA2".into(),
+            hidden: false
+        }
+    );
+    assert_eq!(
+        QrContent::parse("WIFI:S:Guest;;"),
+        QrContent::Wifi {
+            ssid: "Guest".into(),
+            password: String::new(),
+            security: "nopass".into(),
+            hidden: false
+        }
+    );
+    for text in [
+        "WIFI:T:WPA;;",
+        "WIFI:S:abc;P:broken\\",
+        "https://",
+        "  文本\n🙂  ",
+        "",
+    ] {
+        assert_eq!(QrContent::parse(text), QrContent::Text(text.into()));
+    }
+}
+
+#[test]
+fn qr_actions_are_classified_without_running_them() {
+    let url = "https://example.org/path?a=1&b=2";
+    assert_eq!(QrContent::parse(url), QrContent::Url(url.into()));
+    for email in ["mailto:info@example.org?subject=Hello", "info@example.org"] {
+        assert_eq!(
+            QrContent::parse(email),
+            QrContent::Email("info@example.org".into())
+        );
+    }
+    assert_eq!(
+        QrContent::parse("tel:+14155550100"),
+        QrContent::Phone("+14155550100".into())
+    );
 }

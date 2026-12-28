@@ -74,6 +74,12 @@ static RESIDENT_ID: LazyLock<Regex> = LazyLock::new(|| {
 static SSN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b\d{3}-\d{2}-\d{4}\b").unwrap());
 static IP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(?:\d{1,3}\.){3}\d{1,3}\b").unwrap());
 
+pub(crate) fn is_email(text: &str) -> bool {
+    EMAIL
+        .find(text)
+        .is_some_and(|m| m.range() == (0..text.len()))
+}
+
 fn luhn(card: &str) -> bool {
     let mut sum = 0;
     for (i, digit) in card.bytes().rev().filter(u8::is_ascii_digit).enumerate() {
