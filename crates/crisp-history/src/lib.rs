@@ -22,6 +22,7 @@ mod semantic;
 mod storage;
 mod timeline;
 pub mod vault;
+mod vault_db;
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::Path;
@@ -60,6 +61,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 pub struct History {
     db: Connection,
+    vault: Option<vault_db::VaultDb>,
     blobs: Store,
     thumbnails: Store,
     blob_threshold: usize,
@@ -74,7 +76,18 @@ impl History {
 
     /// Native payloads at or above the threshold go to the blob store.
     pub fn with_blob_threshold(directory: impl AsRef<Path>, bytes: usize) -> Result<Self> {
-        let root = directory.as_ref();
+        Self::open_inner(directory.as_ref(), bytes, None)
+    }
+
+    /// Open or create a separate opt-in vault. Never silently mix plain
+    /// and encrypted histories. While unlocked the logical SQLite image
+    /// lives in RAM. Writes hash this image and persist only changed pages.
+    /// Use read_blob/read_thumbnail to get authenticated anonymous mappings.
+    pub fn open_vault(directory: impl AsRef<Path>, passphrase: impl AsRef<[u8]>) -> Result<Self> {
+        Self::open_inner(directory.as_ref(), 16 * 1024, Some(passphrase.as_ref()))
+    }
+
+    fn open_inner(root: &Path, bytes: usize, passphrase: Option<&[u8]>) -> Result<Self> {
         blobs::private_dir(root)?;
         let lock = OpenOptions::new()
             .read(true)
@@ -86,18 +99,33 @@ impl History {
             TryLockError::WouldBlock => Error::WriterBusy,
             TryLockError::Error(e) => e.into(),
         })?;
-        let mut db = Connection::open(root.join("history.sqlite3"))?;
-        db.execute_batch(
-            "PRAGMA journal_mode=WAL;
-             PRAGMA synchronous=NORMAL;
-             PRAGMA foreign_keys=ON;
-             PRAGMA cache_size=-896;
-             PRAGMA mmap_size=0;",
-        )?;
-        let journal: String = db.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
-        if journal != "wal" {
-            return Err(Error::Invalid("WAL unavailable"));
-        }
+        let path = root.join("history.sqlite3");
+        let (mut db, mut vault) = if let Some(password) = passphrase {
+            if path.try_exists()? || root.join("history.sqlite3-wal").try_exists()? {
+                return Err(Error::Invalid(
+                    "vault requires a separate history directory",
+                ));
+            }
+            let (vault, db) = vault_db::VaultDb::open(root, password)?;
+            (db, Some(vault))
+        } else {
+            if root.join("vault.meta").try_exists()? || root.join("history.vault").try_exists()? {
+                return Err(Error::Invalid("vault passphrase required"));
+            }
+            let db = Connection::open(path)?;
+            db.execute_batch(
+                "PRAGMA journal_mode=WAL;
+                 PRAGMA synchronous=NORMAL;
+                 PRAGMA foreign_keys=ON;
+                 PRAGMA cache_size=-896;
+                 PRAGMA mmap_size=0;",
+            )?;
+            let journal: String = db.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
+            if journal != "wal" {
+                return Err(Error::Invalid("WAL unavailable"));
+            }
+            (db, None)
+        };
         match db.query_row("PRAGMA user_version", [], |r| r.get(0))? {
             version @ (0 | 1) => {
                 let tx = db.transaction()?;
@@ -111,13 +139,53 @@ impl History {
             2 => (),
             other => return Err(Error::Schema(other)),
         }
+        if let Some(vault) = &mut vault {
+            vault.save(&mut db)?;
+        }
+        let store = |domain| match &vault {
+            Some(v) => Store::encrypted(root.join(domain), v.key.clone(), domain),
+            None => Store::new(root.join(domain)),
+        };
         Ok(Self {
             db,
-            blobs: Store::new(root.join("blobs"))?,
-            thumbnails: Store::new(root.join("thumbnails"))?,
+            blobs: store("blobs")?,
+            thumbnails: store("thumbnails")?,
+            vault,
             blob_threshold: bytes,
             _lock: lock,
         })
+    }
+
+    // Every mutation must cross this boundary before returning success or
+    // starting orphan collection. Restore the last committed image on a
+    // failed encrypted write, discarding the dirty image even if reload fails.
+    fn write<T>(&mut self, change: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
+        let result = change(&mut self.db)?;
+        if let Some(vault) = &mut self.vault
+            && let Err(error) = vault.save(&mut self.db)
+        {
+            self.db = Connection::open_in_memory()?;
+            self.db = vault.load()?;
+            return Err(error);
+        }
+        Ok(result)
+    }
+
+    fn execute(&mut self, sql: &str, params: impl rusqlite::Params) -> Result<usize> {
+        self.write(|db| Ok(db.execute(sql, params)?))
+    }
+
+    /// Read both plain and vaulted originals without a plaintext temp file.
+    pub fn read_blob(&self, hash: Hash) -> Result<BlobBytes> {
+        self.blobs.read(hash)
+    }
+
+    pub fn read_thumbnail(&self, hash: Hash) -> Result<Option<BlobBytes>> {
+        match self.thumbnails.read(hash) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     /// Read back SQLite's actual setting, in KiB (negative PRAGMA units).
@@ -128,11 +196,13 @@ impl History {
             .ok_or(Error::Invalid("invalid cache size"))
     }
 
+    /// Plain history only. For a vault use [Self::read_blob].
     /// Verify the entire file before returning it, rewound, for mapping.
     pub fn open_blob(&self, hash: Hash) -> Result<File> {
         self.blobs.open(hash)
     }
 
+    /// Plain history only. For a vault use [Self::read_thumbnail].
     /// A missing cache entry is a normal miss, independent of the original.
     pub fn open_thumbnail(&self, hash: Hash) -> Result<Option<File>> {
         match self.thumbnails.open(hash) {

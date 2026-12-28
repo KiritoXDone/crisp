@@ -23,25 +23,25 @@ impl History {
     /// Repetitions are meaningful in a paste sequence.
     pub fn enqueue(&mut self, id: EventId) -> Result<()> {
         require_live(&self.db, id)?;
-        self.db
-            .execute("INSERT INTO paste_queue(event_id) VALUES (?)", [id.0])?;
+        self.execute("INSERT INTO paste_queue(event_id) VALUES (?)", [id.0])?;
         Ok(())
     }
 
     /// Claim one live item atomically, including when stale entries remain
     /// until the next retention pass.
     pub fn pop_next(&mut self) -> Result<Option<EventId>> {
-        Ok(self
-            .db
-            .query_row(
-                "DELETE FROM paste_queue WHERE position=(
+        self.write(|db| {
+            Ok(db
+                .query_row(
+                    "DELETE FROM paste_queue WHERE position=(
                 SELECT position FROM paste_queue JOIN events USING(event_id)
                 WHERE expiry_ms IS NULL OR expiry_ms>unixepoch('subsec')*1000
                 ORDER BY position LIMIT 1) RETURNING event_id",
-                [],
-                |r| Ok(EventId(r.get(0)?)),
-            )
-            .optional()?)
+                    [],
+                    |r| Ok(EventId(r.get(0)?)),
+                )
+                .optional()?)
+        })
     }
 
     pub fn peek_all(&self) -> Result<Vec<EventId>> {
@@ -50,24 +50,21 @@ impl History {
 
     /// Clear the paste queue only. History and the shelf are independent.
     pub fn clear(&mut self) -> Result<()> {
-        self.db.execute("DELETE FROM paste_queue", [])?;
+        self.execute("DELETE FROM paste_queue", [])?;
         Ok(())
     }
 
     /// Adding a staged event again leaves its position unchanged.
     pub fn shelf_add(&mut self, id: EventId) -> Result<bool> {
         require_live(&self.db, id)?;
-        Ok(self.db.execute(
+        Ok(self.execute(
             "INSERT INTO staging_shelf(event_id) VALUES (?) ON CONFLICT DO NOTHING",
             [id.0],
         )? != 0)
     }
 
     pub fn shelf_remove(&mut self, id: EventId) -> Result<bool> {
-        Ok(self
-            .db
-            .execute("DELETE FROM staging_shelf WHERE event_id=?", [id.0])?
-            != 0)
+        Ok(self.execute("DELETE FROM staging_shelf WHERE event_id=?", [id.0])? != 0)
     }
 
     pub fn shelf_list(&self) -> Result<Vec<EventId>> {
@@ -75,7 +72,7 @@ impl History {
     }
 
     pub fn shelf_clear(&mut self) -> Result<()> {
-        self.db.execute("DELETE FROM staging_shelf", [])?;
+        self.execute("DELETE FROM staging_shelf", [])?;
         Ok(())
     }
 
@@ -95,22 +92,25 @@ impl History {
         if !valid_label(name, 256) || pins.len() > 1024 {
             return Err(Error::Invalid("invalid workspace name or pin count"));
         }
-        let tx = self.db.transaction()?;
-        tx.execute(
-            "INSERT INTO pin_workspaces VALUES (?) ON CONFLICT DO NOTHING",
-            [name],
-        )?;
-        tx.execute("DELETE FROM workspace_pins WHERE name=?", [name])?;
-        for (ordinal, pin) in pins.iter().enumerate() {
-            pin.validate()?;
-            require_live(&tx, pin.event_id)?;
-            let data = postcard::to_stdvec(pin).map_err(|_| Error::Invalid("invalid saved pin"))?;
-            tx.prepare_cached(
-                "INSERT INTO workspace_pins(name,ordinal,event_id,pin) VALUES (?,?,?,?)",
-            )?
-            .execute(params![name, ordinal, pin.event_id.0, data])?;
-        }
-        Ok(tx.commit()?)
+        self.write(|db| {
+            let tx = db.transaction()?;
+            tx.execute(
+                "INSERT INTO pin_workspaces VALUES (?) ON CONFLICT DO NOTHING",
+                [name],
+            )?;
+            tx.execute("DELETE FROM workspace_pins WHERE name=?", [name])?;
+            for (ordinal, pin) in pins.iter().enumerate() {
+                pin.validate()?;
+                require_live(&tx, pin.event_id)?;
+                let data =
+                    postcard::to_stdvec(pin).map_err(|_| Error::Invalid("invalid saved pin"))?;
+                tx.prepare_cached(
+                    "INSERT INTO workspace_pins(name,ordinal,event_id,pin) VALUES (?,?,?,?)",
+                )?
+                .execute(params![name, ordinal, pin.event_id.0, data])?;
+            }
+            Ok(tx.commit()?)
+        })
     }
 
     /// Distinguish a missing workspace from an empty saved layout.
@@ -151,10 +151,7 @@ impl History {
     }
 
     pub fn delete_workspace(&mut self, name: &str) -> Result<bool> {
-        Ok(self
-            .db
-            .execute("DELETE FROM pin_workspaces WHERE name=?", [name])?
-            != 0)
+        Ok(self.execute("DELETE FROM pin_workspaces WHERE name=?", [name])? != 0)
     }
 
     pub fn set_action_rule(&mut self, rule: &ActionRule) -> Result<()> {
@@ -166,7 +163,7 @@ impl History {
         {
             return Err(Error::Invalid("invalid action rule"));
         }
-        self.db.execute(
+        self.execute(
             "INSERT INTO action_rules(id,trigger,match_pattern,action,enabled,priority) VALUES (?,?,?,?,?,?)
              ON CONFLICT(id) DO UPDATE SET trigger=excluded.trigger, match_pattern=excluded.match_pattern,
                 action=excluded.action, enabled=excluded.enabled, priority=excluded.priority",
@@ -189,10 +186,7 @@ impl History {
     }
 
     pub fn delete_action_rule(&mut self, id: &str) -> Result<bool> {
-        Ok(self
-            .db
-            .execute("DELETE FROM action_rules WHERE id=?", [id])?
-            != 0)
+        Ok(self.execute("DELETE FROM action_rules WHERE id=?", [id])? != 0)
     }
 }
 

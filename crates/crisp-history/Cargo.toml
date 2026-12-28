@@ -14,6 +14,6 @@ zeroize = "1"
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 serde.workspace = true
 # Bundled SQLite enables FTS5. Hooks allow cancelling a running query.
-rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache", "fallible_uint", "hooks"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache", "fallible_uint", "hooks", "serialize"] }
 tempfile = "3"
 thiserror = "2"
