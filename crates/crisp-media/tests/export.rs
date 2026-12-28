@@ -1,0 +1,257 @@
+#![forbid(unsafe_code)]
+
+use crisp_core::PointI32;
+use crisp_media::{
+    CursorHighlight, Error, ExportOptions, FrameSpool, InkStroke, InkTool, LiveInkCanvas,
+    Persistence, TrimRange, export_apng, export_gif, export_webp,
+};
+use std::io::{self, Cursor, Write};
+
+const W: u32 = 21;
+const H: u32 = 13;
+const SIZE: usize = (W * H * 4) as usize;
+const RANGE: TrimRange = TrimRange {
+    start_ms: 200,
+    end_ms: 331,
+};
+const TIMES: [u64; 3] = [200, 233, 301];
+const DELAYS: [u32; 3] = [33, 68, 30];
+
+fn pixels(ms: u64, alpha: bool) -> Vec<u8> {
+    let mut rgba = Vec::new();
+    for i in 0..W * H {
+        let a = if alpha {
+            (i as u8).wrapping_add(ms as u8)
+        } else {
+            255
+        };
+        rgba.extend([i as u8 % 5, ms as u8, 200 - (i % 17) as u8, a]);
+    }
+    rgba
+}
+
+fn recording(alpha: bool) -> FrameSpool {
+    let mut spool = FrameSpool::new(W, H).unwrap();
+    for ms in [170, 200, 233, 301, 400] {
+        let mut bgra = pixels(ms, alpha);
+        for pixel in bgra.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        spool.push(ms, &bgra, W * 4).unwrap();
+    }
+    spool
+}
+
+fn contains(bytes: &[u8], chunk: &[u8; 4]) -> bool {
+    bytes.windows(4).any(|w| w == chunk)
+}
+
+#[test]
+fn gif89a_exact_small_palette_and_rounded_boundaries() {
+    let mut spool = recording(false);
+    let mut output = Vec::new();
+    export_gif(
+        &mut spool.trim(RANGE).unwrap(),
+        &mut output,
+        ExportOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(&output[..6], b"GIF89a");
+    assert_eq!(output.last(), Some(&0x3b));
+    let mut decoder = gif::DecodeOptions::new();
+    decoder.set_color_output(gif::ColorOutput::RGBA);
+    let mut reader = decoder.read_info(Cursor::new(&output)).unwrap();
+    for (ms, delay) in TIMES.into_iter().zip([3, 7, 3]) {
+        let frame = reader.read_next_frame().unwrap().unwrap();
+        assert_eq!(frame.delay, delay);
+        assert_eq!(frame.buffer.as_ref(), pixels(ms, false));
+    }
+    assert!(reader.read_next_frame().unwrap().is_none());
+}
+
+#[test]
+fn gif_quantizes_more_than_256_colors_and_carries_rounding() {
+    let mut spool = FrameSpool::new(32, 32).unwrap();
+    let bgra: Vec<_> = (0..1024)
+        .flat_map(|i| [(i % 32 * 8) as u8, (i / 32 * 8) as u8, 24, 255])
+        .collect();
+    for t in [0, 33, 66] {
+        spool.push(t, &bgra, 128).unwrap();
+    }
+    let mut output = Vec::new();
+    export_gif(
+        &mut spool.timeline().unwrap(),
+        &mut output,
+        ExportOptions::default(),
+    )
+    .unwrap();
+    let mut decoder = gif::Decoder::new(&*output).unwrap();
+    for delay in [3, 4, 3] {
+        let frame = decoder.read_next_frame().unwrap().unwrap();
+        assert_eq!(frame.delay, delay);
+        assert_eq!(frame.palette.as_ref().unwrap().len(), 256 * 3);
+        assert_eq!(frame.buffer.len(), 1024);
+    }
+}
+
+#[test]
+fn apng_lossless_rgba_and_exact_timing() {
+    let mut spool = recording(true);
+    let mut output = Vec::new();
+    export_apng(
+        &mut spool.trim(RANGE).unwrap(),
+        &mut output,
+        ExportOptions::default(),
+    )
+    .unwrap();
+    for chunk in [b"acTL", b"fcTL", b"IDAT", b"fdAT", b"IEND"] {
+        assert!(contains(&output, chunk));
+    }
+    let mut reader = png::Decoder::new(Cursor::new(output)).read_info().unwrap();
+    assert_eq!(reader.info().animation_control.unwrap().num_frames, 3);
+    let mut rgba = [0; SIZE];
+    for (ms, delay) in TIMES.into_iter().zip(DELAYS) {
+        reader.next_frame(&mut rgba).unwrap();
+        let ctl = reader.info().frame_control.unwrap();
+        assert_eq!(
+            u32::from(ctl.delay_num) * 1000,
+            u32::from(ctl.delay_den) * delay
+        );
+        assert_eq!(ctl.blend_op, png::BlendOp::Source);
+        assert_eq!(rgba.as_slice(), pixels(ms, true));
+    }
+    reader.finish().unwrap();
+}
+
+#[test]
+fn webp_lossless_rgba_riff_length_padding_and_exact_timing() {
+    let mut spool = recording(true);
+    let mut output = Cursor::new(vec![42; 7]);
+    output.set_position(7);
+    export_webp(
+        &mut spool.trim(RANGE).unwrap(),
+        &mut output,
+        ExportOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(output.position(), output.get_ref().len() as u64);
+    let data = &output.get_ref()[7..];
+    assert_eq!(&data[..4], b"RIFF");
+    assert_eq!(&data[8..16], b"WEBPVP8X");
+    assert_eq!(
+        u32::from_le_bytes(data[4..8].try_into().unwrap()) as usize + 8,
+        data.len()
+    );
+    assert!(contains(data, b"ANIM"));
+    assert!(contains(data, b"ANMF"));
+    assert!(contains(data, b"VP8L"));
+    let mut decoder = image_webp::WebPDecoder::new(Cursor::new(data)).unwrap();
+    assert!(decoder.is_animated());
+    assert_eq!(decoder.num_frames(), 3);
+    let mut rgba = [0; SIZE];
+    for (ms, delay) in TIMES.into_iter().zip(DELAYS) {
+        assert_eq!(decoder.read_frame(&mut rgba).unwrap(), delay);
+        assert_eq!(rgba.as_slice(), pixels(ms, true));
+    }
+}
+
+#[test]
+fn trimmed_overlays_use_capture_clock_and_replay_without_changing_source() {
+    let mut spool = recording(false);
+    let mut ink = LiveInkCanvas::new();
+    ink.push(InkStroke {
+        tool: InkTool::Pen(vec![PointI32 { x: 0, y: 0 }]),
+        timestamp_ms: 200,
+        persistence: Persistence::Fade { duration_ms: 30 },
+        color_bgra: [5, 15, 255, 255],
+        width: 4,
+    })
+    .unwrap();
+    let cursor = |ms| {
+        (ms == 233).then_some(CursorHighlight {
+            center: PointI32 { x: 0, y: 0 },
+            radius: 3,
+            color_bgra: [255, 0, 0, 255],
+        })
+    };
+    let options = ExportOptions {
+        ink: Some(&ink),
+        cursor: Some(&cursor),
+    };
+    let mut clip = spool.trim(RANGE).unwrap();
+    for _ in 0..2 {
+        let mut output = Vec::new();
+        export_apng(&mut clip, &mut output, options).unwrap();
+        let mut decoder = png::Decoder::new(Cursor::new(output)).read_info().unwrap();
+        let mut rgba = [0; SIZE];
+        for expected in [[255, 15, 5, 255], [0, 0, 255, 255], [0, 45, 200, 255]] {
+            decoder.next_frame(&mut rgba).unwrap();
+            assert_eq!(rgba[..4], expected);
+        }
+    }
+    assert_eq!(ink.len(), 1);
+    assert_eq!(spool.read(1).unwrap().bgra[..4], [200, 200, 0, 255]);
+}
+
+#[test]
+fn invalid_limits_and_output_failures_are_reported() {
+    struct Fail;
+    impl Write for Fail {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::Error::other("full disk"))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut spool = recording(false);
+    let opts = ExportOptions::default();
+    let mut clip = spool.timeline().unwrap();
+    assert!(export_gif(&mut clip, Fail, opts).is_err());
+    assert!(export_apng(&mut clip, Fail, opts).is_err());
+    let mut spool = FrameSpool::new(1, 1).unwrap();
+    spool.push(0, &[0; 4], 4).unwrap();
+    spool.set_end_ms(16_777_217).unwrap();
+    let mut clip = spool.timeline().unwrap();
+    assert!(matches!(
+        export_gif(&mut clip, io::sink(), opts),
+        Err(Error::FormatLimit)
+    ));
+    assert!(matches!(
+        export_apng(&mut clip, io::sink(), opts),
+        Err(Error::FormatLimit)
+    ));
+    assert!(matches!(
+        export_webp(&mut clip, Cursor::new(Vec::new()), opts),
+        Err(Error::FormatLimit)
+    ));
+}
+
+#[test]
+fn gif_transparency_never_hides_opaque_black_or_quantized_pixels() {
+    for count in [2, 256, 320] {
+        let mut spool = FrameSpool::new(count, 1).unwrap();
+        let mut pixels: Vec<u8> = (0..count)
+            .flat_map(|i| [i as u8, (i / 256) as u8, 0, 255])
+            .collect();
+        pixels[(count as usize - 1) * 4..].fill(0);
+        spool.push(0, &pixels, count * 4).unwrap();
+        let mut output = Vec::new();
+        export_gif(
+            &mut spool.timeline().unwrap(),
+            &mut output,
+            ExportOptions::default(),
+        )
+        .unwrap();
+        let mut decoder = gif::DecodeOptions::new();
+        decoder.set_color_output(gif::ColorOutput::RGBA);
+        let mut reader = decoder.read_info(Cursor::new(&output)).unwrap();
+        let frame = reader.read_next_frame().unwrap().unwrap();
+        for (i, pixel) in frame.buffer.as_chunks::<4>().0.iter().enumerate() {
+            assert_eq!(pixel[3], pixels[4 * i + 3]);
+            if count <= 256 {
+                assert_eq!(pixel[2], pixels[4 * i]);
+            }
+        }
+    }
+}
