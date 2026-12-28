@@ -38,6 +38,8 @@ both startup activation calls, uses accessory policy and constructs an NSPanel
 with NonactivatingPanel, CanJoinAllSpaces and FullScreenAuxiliary. Delegate and
 view retain the common NSWindow base. Win32 stores the policy in WindowFlags,
 regenerates NOACTIVATE and TOOLWINDOW and shows without activating.
+The CPUI app error type accepts I/O failures so a host can propagate platform
+or transport errors through the existing run entry point.
 
 On Wayland check `ActiveEventLoopExtWayland::supports_layer_shell`.
 `Options::layer_overlay(output)` requests a separate SCTK layer role on an

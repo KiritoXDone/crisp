@@ -1355,6 +1355,12 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+impl From<std::io::Error> for Error {
+    fn from(error: std::io::Error) -> Self {
+        Self(error.to_string())
+    }
+}
+
 /// Opens the main window and runs `app` until it quits: by default once all windows close (see
 /// [`App::update`]), or with [`Ui::quit`].
 ///

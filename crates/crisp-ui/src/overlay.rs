@@ -166,14 +166,21 @@ impl Overlay {
 
     /// Explicit benchmark fixture. Never used as a capture fallback.
     pub fn fixture() -> io::Result<Self> {
-        let desc = crisp_ipc::probe::descriptor(Generation(1));
+        Self::fixture_for(crisp_ipc::probe::descriptor(Generation(1)))
+    }
+
+    pub(crate) fn fixture_for(desc: SnapshotDesc) -> io::Result<Self> {
         let mut map = MmapMut::map_anon(desc.validate()?)?;
-        for (y, row) in map.chunks_exact_mut(desc.stride as usize).enumerate() {
+        Self::paint_fixture(&mut map, desc.stride);
+        Self::from_pixels(desc, Pixels::Fixture(map.make_read_only()?))
+    }
+
+    pub(crate) fn paint_fixture(pixels: &mut [u8], stride: u32) {
+        for (y, row) in pixels.chunks_exact_mut(stride as usize).enumerate() {
             for (x, p) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 *p = [(x ^ y) as u8, (x >> 4) as u8, (y >> 3) as u8, 255];
             }
         }
-        Self::from_pixels(desc, Pixels::Fixture(map.make_read_only()?))
     }
 
     pub fn options(&self) -> Options {
@@ -383,7 +390,7 @@ impl Overlay {
     fn draw_loupe(&self, frame: &mut Frame<'_>, r: Rect, s: f32) {
         let (x, y) = self.state.pointer;
         let clip = scaled(r, s);
-        frame.rounded(clip, 12. / s, Color::hex(0x17191f));
+        frame.rounded(clip, 12. / s, self.space.ui_color(Color::hex(0x17191f)));
         let [red, green, blue] = self.sample((x, y));
         let text = format!("#{red:02X}{green:02X}{blue:02X}");
         let coords = format!(
@@ -422,7 +429,7 @@ impl Overlay {
 
     fn draw_bar(&self, frame: &mut Frame<'_>, r: Rect, s: f32, accent: Color) {
         let clip = scaled(r, s);
-        frame.rounded(clip, 12. / s, Color::hex(0x17191f));
+        frame.rounded(clip, 12. / s, self.space.ui_color(Color::hex(0x17191f)));
         for (i, label) in ["Select", "Pen", "Close"].iter().enumerate() {
             let x = r.x + i as f32 * 88.;
             if i == usize::from(self.state.pen) {
@@ -524,6 +531,20 @@ mod tests {
             assert_eq!(between(drag.fixed, drag.endpoint(grab)), r);
             assert_eq!(between(drag.fixed, drag.endpoint(end)), expected);
         }
+    }
+
+    #[test]
+    fn last_scene_releases_the_page_backed_source() {
+        let mut desc = crisp_ipc::probe::descriptor(Generation(1));
+        desc.height = 1;
+        desc.byte_len = desc.stride.into();
+        let scene = Overlay::fixture_for(desc).unwrap();
+        let weak = Arc::downgrade(&scene.source);
+        let second = scene.clone();
+        drop(scene);
+        assert!(weak.upgrade().is_some());
+        drop(second);
+        assert!(weak.upgrade().is_none());
     }
 
     #[test]

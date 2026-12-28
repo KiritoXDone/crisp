@@ -735,6 +735,7 @@ dependencies = [
  "cpui",
  "crisp-core",
  "crisp-ipc",
+ "crisp-platform",
  "memmap2",
 ]
 
