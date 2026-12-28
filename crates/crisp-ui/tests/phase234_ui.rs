@@ -253,6 +253,55 @@ mod history {
     }
 
     #[test]
+    fn jump_reframes_real_thumbnail_and_late_details_cannot_follow_selection() {
+        struct Window(HistoryView);
+        impl cpui::App for Window {
+            fn ui(&mut self, ui: &mut cpui::Ui<'_>) {
+                self.0.show(ui).unwrap();
+            }
+            fn paint(&mut self, _: u32, frame: &mut cpui::Frame<'_>, rect: cpui::Rect) {
+                self.0.draw_preview(frame, rect);
+            }
+        }
+        let png = pin()
+            .editor()
+            .unwrap()
+            .export(CaptureCommitAction::CopyImage)
+            .unwrap();
+        let mut p = Pair::new();
+        let mut first = hit(2);
+        first.thumbnail_path = png.dto.sanitized_png_path;
+        let mut second = first.clone();
+        second.event_id = EventId(3);
+        p.view.set_query("ocr".into(), Filter::Semantic).unwrap();
+        p.read();
+        let search = p.read();
+        p.reply(search, S::SemanticHits(vec![first, second]));
+        p.view.organize(R::GetTimeline(EventId(2))).unwrap();
+        let old = p.read();
+        p.view.move_selection(1);
+        p.reply(
+            old,
+            S::Timeline(vec![TimelineNodeDto {
+                event_id: EventId(2),
+                provenance_parent_id: None,
+                origin: HistoryOriginDto::Capture,
+                timestamp_ms: 0,
+                preview: "old".into(),
+            }]),
+        );
+        assert!(p.view.organization().timeline.is_empty());
+        let mut win = Window(p.view);
+        let mut ctx = cpui::Context::new(cpui::Theme::dark());
+        let mut screen = cpui::Offscreen::new(1100., 690., 1.).unwrap();
+        ctx.frame(&mut screen, &mut win);
+        assert!(screen.snapshot().pixels.contains(&0xff33d37d));
+        win.0.jump_ocr(0).unwrap();
+        ctx.frame(&mut screen, &mut win);
+        assert!(screen.snapshot().pixels.contains(&0xffc93700));
+    }
+
+    #[test]
     fn organization_search_and_inspection_share_the_private_channel() {
         let mut p = Pair::new();
         let event_id = EventId(42);

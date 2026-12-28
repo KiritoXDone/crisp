@@ -430,17 +430,29 @@ impl HistoryView {
                     if let Some(index) = select {
                         self.select(index);
                     }
-                    ui.scroll()
+                    let mut jump = None;
+                    let (result, preview) = ui
+                        .scroll()
                         .fill()
                         .p(12)
                         .gap(10)
                         .bg_muted()
                         .rounded_md()
-                        .children(|ui| -> io::Result<()> {
+                        .children_with_response(|ui| -> io::Result<()> {
+                            if self.preview.image.is_some() {
+                                ui.custom_area(tag, Sizing::FILL, 180)
+                                    .revision(self.preview.revision);
+                                if self.preview.focus.is_some()
+                                    && ui.button("Show all matches").small().clicked()
+                                {
+                                    jump = Some(None);
+                                }
+                            } else if self.selected().is_some_and(|h| h.has_image) {
+                                ui.text("Preview unavailable").muted().text_sm();
+                            }
                             if let Some(event_id) = self.selected().map(|h| h.event_id) {
                                 self.inspector(ui, event_id)?;
                             }
-                            let mut jump = None;
                             if let Some(hit) = self.selected() {
                                 if let Some(source) = &hit.source_app {
                                     ui.text(source).font_semibold();
@@ -451,17 +463,6 @@ impl HistoryView {
                                     }
                                 });
                                 ui.text(&hit.preview_text).w_fill().selectable();
-                                if self.preview.image.is_some() {
-                                    ui.custom_area(tag, Sizing::FILL, 180)
-                                        .revision(self.preview.revision);
-                                    if self.preview.focus.is_some()
-                                        && ui.button("Show all matches").small().clicked()
-                                    {
-                                        jump = Some(None);
-                                    }
-                                } else if hit.has_image {
-                                    ui.text("Preview unavailable").muted().text_sm();
-                                }
                                 if !hit.ocr_highlights.is_empty() {
                                     ui.text("OCR matches").font_semibold();
                                 }
@@ -478,12 +479,15 @@ impl HistoryView {
                             } else if self.search.is_none() {
                                 ui.text("No matches").muted();
                             }
-                            if let Some(focus) = jump {
-                                self.preview.focus = focus;
-                                self.preview.revision += 1;
-                            }
                             Ok(())
-                        })
+                        });
+                    if let Some(focus) = jump {
+                        self.preview.focus = focus;
+                        self.preview.revision += 1;
+                        ui.set_scroll_offset(&preview, 0);
+                        ui.request_repaint();
+                    }
+                    result
                 })?;
                 if more {
                     self.load_more()?;
