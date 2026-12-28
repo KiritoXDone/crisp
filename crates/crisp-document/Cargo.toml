@@ -3,3 +3,13 @@ name = "crisp-document"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+
+[dependencies]
+crisp-core.workspace = true
+lru = { version = "0.19", default-features = false }
+memmap2.workspace = true
+png = "0.18"
+rstar = "0.12"
+thiserror = "2"
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+unifont-bitmap = "1"
