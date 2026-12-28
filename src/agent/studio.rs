@@ -6,7 +6,7 @@ use crisp_document::{
     self as doc, Align, BeautifyPreset as Preset, CollageLayout as Layout, CollageOptions,
     SplitMode,
 };
-use crisp_ipc::{Message, OverlayResultDto, PdfPageSizeDto};
+use crisp_ipc::{BatchScaleDto, Message, OverlayResultDto, PdfPageSizeDto};
 use std::{io, path::Path};
 
 fn options(layout: &str) -> io::Result<CollageOptions> {
@@ -98,9 +98,58 @@ fn publish(
     Ok(())
 }
 
+fn numbered_pngs(
+    root: &Path,
+    prefix: &str,
+    count: usize,
+    write: impl FnOnce(&dyn Fn(usize) -> io::Result<std::fs::File>) -> io::Result<()>,
+) -> io::Result<()> {
+    std::fs::create_dir_all(root)?;
+    if !root.symlink_metadata()?.is_dir() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let stage = tempfile::tempdir_in(root)?;
+    let name = |i: usize| format!("{prefix}-{:04}.png", i + 1);
+    for i in 0..count {
+        match root.join(name(i)).symlink_metadata() {
+            Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    write(&|i| std::fs::File::create_new(stage.path().join(name(i))))?;
+    for i in 0..count {
+        std::fs::hard_link(stage.path().join(name(i)), root.join(name(i)))?;
+    }
+    Ok(())
+}
+
 pub fn export(message: &Message) -> io::Result<Message> {
-    let mut budget = 128 << 20;
+    const BUDGET: usize = 128 << 20;
+    let mut budget = BUDGET;
     let (saved, message) = match message {
+        Message::ExportBatchPngs {
+            inputs,
+            output_dir,
+            scale,
+        } => {
+            let scale = match *scale {
+                BatchScaleDto::Original => doc::BatchScale::Original,
+                BatchScaleDto::Percent(n) => doc::BatchScale::Percent(n),
+                BatchScaleDto::MaxDimension(n) => doc::BatchScale::MaxDimension(n),
+            };
+            numbered_pngs(Path::new(output_dir), "batch", inputs.len(), |open| {
+                // Keep just one input and its resized mapping live at a time.
+                for (i, path) in inputs.iter().enumerate() {
+                    let mut remaining = BUDGET;
+                    let image = decode(path, &mut remaining)?;
+                    doc::export_batch_pngs(&[&image], scale, |_| open(i))
+                        .map_err(io::Error::other)?;
+                }
+                Ok(())
+            })?;
+            (output_dir, format!("Saved {} PNGs", inputs.len()))
+        }
         Message::ExportPdfRequest {
             inputs,
             output,
@@ -160,22 +209,11 @@ pub fn export(message: &Message) -> io::Result<Message> {
             } else {
                 SplitMode::EqualHorizontal((*slices).into())
             };
-            let root = Path::new(output_dir);
-            std::fs::create_dir_all(root)?;
-            let stage = tempfile::tempdir_in(root)?;
-            let name = |index: usize| format!("slice-{:04}.png", index + 1);
-            for i in 0..usize::from(*slices) {
-                if root.join(name(i)).try_exists()? {
-                    return Err(io::ErrorKind::AlreadyExists.into());
-                }
-            }
-            let count = doc::write_split_pngs(&image, mode, |i| {
-                std::fs::File::create_new(stage.path().join(name(i)))
-            })
-            .map_err(io::Error::other)?;
-            for i in 0..count {
-                std::fs::hard_link(stage.path().join(name(i)), root.join(name(i)))?;
-            }
+            let count = usize::from(*slices);
+            numbered_pngs(Path::new(output_dir), "slice", count, |open| {
+                doc::write_split_pngs(&image, mode, open).map_err(io::Error::other)?;
+                Ok(())
+            })?;
             (output_dir, format!("Saved {count} slices"))
         }
         _ => return Err(io::ErrorKind::InvalidInput.into()),

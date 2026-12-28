@@ -294,6 +294,22 @@ impl Message {
                 "invalid PDF export",
             )?,
             Self::PinOpenFile(pin) => pin.validate()?,
+            Self::ExportBatchPngs {
+                inputs,
+                output_dir,
+                scale,
+            } => require(
+                (1..=MAX_BATCH_INPUTS).contains(&inputs.len())
+                    && inputs.iter().all(|input| path(input))
+                    && path(output_dir)
+                    && matches!(
+                        scale,
+                        BatchScaleDto::Original
+                            | BatchScaleDto::Percent(1..=100)
+                            | BatchScaleDto::MaxDimension(1..)
+                    ),
+                "invalid batch PNG export",
+            )?,
             Self::UpdateUiPreferences(prefs) | Self::UiPreferencesState(prefs) => require(
                 prefs.hidden_tools.len() <= MAX_HIDDEN_TOOLS
                     && prefs.hidden_tools.iter().all(|tool| name(tool)),

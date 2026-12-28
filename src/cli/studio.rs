@@ -1,5 +1,5 @@
 use super::absolute;
-use crisp_ipc::{Message, PdfPageSizeDto};
+use crisp_ipc::{BatchScaleDto, Message, PdfPageSizeDto};
 use std::io;
 
 fn inputs(paths: &[&str]) -> io::Result<Vec<String>> {
@@ -38,5 +38,24 @@ pub fn pdf(output: &str, mut args: &[&str]) -> io::Result<Message> {
         inputs: inputs(args)?,
         page_size: page_size.unwrap_or(PdfPageSizeDto::FitImage),
         split_tall_height,
+    })
+}
+
+pub fn batch(dir: &str, args: &[&str]) -> io::Result<Message> {
+    let (scale, paths) = match args {
+        ["--scale-percent", n, rest @ ..] => (
+            BatchScaleDto::Percent(n.parse().map_err(io::Error::other)?),
+            rest,
+        ),
+        ["--max-dim", n, rest @ ..] => (
+            BatchScaleDto::MaxDimension(n.parse().map_err(io::Error::other)?),
+            rest,
+        ),
+        _ => (BatchScaleDto::Original, args),
+    };
+    Ok(Message::ExportBatchPngs {
+        output_dir: absolute(dir)?,
+        inputs: inputs(paths)?,
+        scale,
     })
 }

@@ -149,14 +149,18 @@ crisp split strip.png 2 vertical slices
 
 The shelf stages history items by ID. Bare `collage` opens the studio. A collage made from history thumbnails uses preview resolution. Supply original PNGs for full resolution. Layouts include horizontal and vertical strips (`h` and `v`), a two-column grid and a left-hand hero in `bento`. Backdrops include `Transparent`, `Sunset`, `Ocean`, `Slate`, `Emerald`, `CleanLight` and `CleanDark`. Total decoded input is limited to 128 MiB. Vertical cuts divide width and horizontal cuts divide height. Numbered outputs start at `slice-0001.png`. Choose new filenames for exports.
 
-### PDF export
+### PDF and batch PNG export
 
 ```sh
 crisp pdf report.pdf --page a4 first.png second.png
 crisp pdf scroll.pdf --split-height 1800 tall.png
+crisp batch-export previews --scale-percent 50 first.png second.png
+crisp batch-export thumbnails --max-dim 256 first.png second.png
 ```
 
 The agent writes an image-only PDF 1.4 in input order. Use `--page fit` (the default, 144 dpi), `a4` or `letter`. With one PNG, `--split-height N` starts a new page every N pixels and keeps the final partial page. Supply up to 256 static PNGs totaling at most 128 MiB decoded. Transparent pixels are composited over white. Choose a new file in an existing directory. The agent publishes the finished PDF atomically and refuses existing files and links.
+
+`batch-export` writes metadata-free PNGs in input order, starting at `batch-0001.png`. Choose one of `--scale-percent 1` through `100` or `--max-dim N` to cap the longest edge without enlarging small images. Omit both for original dimensions. Each of up to 256 inputs may use 128 MiB decoded. The agent stages the batch before publishing and never replaces existing outputs.
 
 ## MCP over stdio
 

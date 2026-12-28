@@ -1374,6 +1374,33 @@ fn snowair_wire_tags_and_inner_discriminants() {
 }
 
 #[test]
+fn batch_png_paths_and_scaling_are_bounded() {
+    let request = |(inputs, output_dir, scale)| Message::ExportBatchPngs {
+        inputs,
+        output_dir,
+        scale,
+    };
+    let valid = (
+        vec!["a".to_owned()],
+        "b".to_owned(),
+        BatchScaleDto::Percent(50),
+    );
+    golden(95, request(valid.clone()), &[1, 1, b'a', 1, b'b', 1, 50]);
+    for scale in [
+        BatchScaleDto::Percent(0),
+        BatchScaleDto::Percent(101),
+        BatchScaleDto::MaxDimension(0),
+    ] {
+        reject(95, (valid.0.clone(), valid.1.clone(), scale), request);
+    }
+    reject(
+        95,
+        (vec!["a".into(); MAX_BATCH_INPUTS + 1], valid.1, valid.2),
+        request,
+    );
+}
+
+#[test]
 fn snowair_rejects_invalid_metadata_in_both_directions() {
     reject(89, 256_u16, |offset| Message::CaptureRecall { offset });
     for (inputs, output, split) in [

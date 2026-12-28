@@ -81,6 +81,16 @@ impl Agent {
         serde_json::from_str(&self.run(args)).unwrap()
     }
 
+    #[track_caller]
+    fn fails(&self, args: &[&str]) -> String {
+        let out = self.command(args).output().unwrap();
+        assert!(
+            !out.status.success() && out.stdout.is_empty(),
+            "{args:?} {out:?}"
+        );
+        String::from_utf8(out.stderr).unwrap()
+    }
+
     fn copy(&mut self, text: &str, concealed: bool) {
         let rep = |name: &str, data: &str| {
             NativeRepresentation::new(
@@ -497,6 +507,43 @@ fn pdf_merges_or_splits_pngs_without_replacing_files() {
         );
         assert!(!trap.exists());
     }
+}
+
+#[test]
+fn batch_export_scales_each_input_and_stages_before_publishing() {
+    use std::fs;
+    let a = Agent::start();
+    let input = a.dir.path().join("source.png");
+    let small = a.dir.path().join("small.png");
+    png(&input);
+    png_size(&small, 40, 24);
+    let (input, small) = (input.to_str().unwrap(), small.to_str().unwrap());
+    let out = a.dir.path().join("output");
+    let dir = out.to_str().unwrap();
+    let args = ["batch-export", dir, "--scale-percent", "50", input, small];
+    assert_eq!(a.json(&args)["saved_path"], dir);
+    let first = out.join("batch-0001.png");
+    let second = out.join("batch-0002.png");
+    assert_eq!(dimensions(&first), (160, 120));
+    assert_eq!(dimensions(&second), (20, 12));
+    let bytes = fs::read(&first).unwrap();
+    let mut reader = png::Decoder::new(std::io::Cursor::new(&bytes))
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    reader.next_frame(&mut pixels).unwrap();
+    reader.finish().unwrap();
+    assert!(pixels.iter().all(|&v| v == 255));
+    a.fails(&args);
+    assert_eq!(fs::read(&first).unwrap(), bytes);
+    fs::remove_file(&first).unwrap();
+    fs::remove_file(&second).unwrap();
+    a.fails(&["batch-export", dir, "--scale-percent", "101", input]);
+    a.fails(&["batch-export", dir, input, "does-not-exist.png"]);
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+    a.run(&["batch-export", dir, "--max-dim", "80", input, small]);
+    assert_eq!(dimensions(&first), (80, 60));
+    assert_eq!(dimensions(&second), (40, 24));
 }
 
 #[test]

@@ -291,6 +291,7 @@ impl Agent {
             | Message::CollageOpen(_)
             | Message::SettingsOpen => self.open_view(message).unwrap_or_else(failure),
             Message::CollageExport { .. }
+            | Message::ExportBatchPngs { .. }
             | Message::ExportPdfRequest { .. }
             | Message::SplitImageRequest { .. } => studio::export(message).unwrap_or_else(failure),
             #[cfg(feature = "sync")]
