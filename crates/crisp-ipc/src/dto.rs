@@ -229,3 +229,231 @@ pub struct McpCallResultDto {
     /// Structured response metadata only, never encoded image data.
     pub json_body: String,
 }
+
+// Phase 2–4 control metadata. Limits are in UTF-8 bytes or number of items.
+// Individual limits never relax the aggregate frame cap.
+pub const MAX_NAME_BYTES: usize = 256;
+pub const MAX_PATH_BYTES: usize = 32 * 1024;
+pub const MAX_PREVIEW_BYTES: usize = 16 * 1024;
+pub const MAX_TEXT_BYTES: usize = 256 * 1024;
+pub const MAX_ORG_ITEMS: usize = 1024;
+pub const MAX_ACTION_RULES: usize = 256;
+pub const MAX_SYNC_PEERS: usize = 256;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderDto {
+    pub id: i64,
+    pub parent_id: Option<i64>,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnippetDto {
+    pub event_id: EventId,
+    pub shortcut: String,
+    pub preview: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimelineNodeDto {
+    pub event_id: EventId,
+    pub provenance_parent_id: Option<EventId>,
+    pub origin: HistoryOriginDto,
+    pub timestamp_ms: i64,
+    pub preview: String,
+}
+
+/// Native representation metadata only. The agent retains the payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FormatDetailDto {
+    pub platform: String,
+    pub format_name: String,
+    pub item_order: u32,
+    pub transfer_semantics: String,
+    pub byte_len: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TextTransformKind {
+    Trim,
+    PlainText,
+    JsonPretty,
+    JsonMinify,
+    UrlEncode,
+    UrlDecode,
+    Base64Encode,
+    Base64Decode,
+    Uppercase,
+    Lowercase,
+    TitleCase,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HistoryOrgRequest {
+    ListFolders,
+    CreateFolder {
+        parent_id: Option<i64>,
+        name: String,
+    },
+    DeleteFolder(i64),
+    MoveToFolder {
+        event_id: EventId,
+        folder_id: Option<i64>,
+    },
+    AddTag {
+        event_id: EventId,
+        tag: String,
+    },
+    RemoveTag {
+        event_id: EventId,
+        tag: String,
+    },
+    ListSnippets,
+    SetSnippet {
+        event_id: EventId,
+        shortcut: String,
+    },
+    RemoveSnippet(EventId),
+    GetTimeline(EventId),
+    GetFormats(EventId),
+    ApplyTransform {
+        event_id: EventId,
+        transform: TextTransformKind,
+    },
+    QueueEnqueue(EventId),
+    QueuePopNext,
+    QueueClear,
+    QueueStatus,
+    SemanticSearch {
+        query: String,
+        limit: u16,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum HistoryOrgResponse {
+    Folders(#[serde(deserialize_with = "bounded_vec::<_, _, MAX_ORG_ITEMS>")] Vec<FolderDto>),
+    Snippets(#[serde(deserialize_with = "bounded_vec::<_, _, MAX_ORG_ITEMS>")] Vec<SnippetDto>),
+    Timeline(
+        #[serde(deserialize_with = "bounded_vec::<_, _, MAX_ORG_ITEMS>")] Vec<TimelineNodeDto>,
+    ),
+    Formats(#[serde(deserialize_with = "bounded_vec::<_, _, MAX_FORMATS>")] Vec<FormatDetailDto>),
+    Transformed {
+        event_id: EventId,
+        preview: String,
+    },
+    Queue(#[serde(deserialize_with = "bounded_vec::<_, _, MAX_ORG_ITEMS>")] Vec<EventId>),
+    QueueNext(Option<EventId>),
+    SemanticHits(#[serde(deserialize_with = "bounded_vec::<_, _, MAX_HITS>")] Vec<HistoryHitDto>),
+    Ack(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PinWorkspaceRequest {
+    Save(String),
+    Restore(String),
+    List,
+}
+
+/// Restored pins arrive separately via PinOpen and their snapshot leases.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PinWorkspaceResponse {
+    Workspaces(#[serde(deserialize_with = "bounded_vec::<_, _, MAX_ORG_ITEMS>")] Vec<String>),
+    Ack(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecordFormat {
+    Gif,
+    Apng,
+    Webp,
+    Mp4H264,
+    Mp4Hevc,
+}
+
+/// Coordinates follow the same normalized convention as OcrHighlightDto.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TranslatedBlockDto {
+    pub source: String,
+    pub translated: String,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MathExprDto {
+    pub latex: String,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionRuleDto {
+    pub id: String,
+    pub trigger: String,
+    pub match_pattern: String,
+    pub action: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SettingsRequest {
+    ListActionRules,
+    SetActionRule(ActionRuleDto),
+    RemoveActionRule(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SettingsResponse {
+    ActionRules(
+        #[serde(deserialize_with = "bounded_vec::<_, _, MAX_ACTION_RULES>")] Vec<ActionRuleDto>,
+    ),
+    Ack(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncPeerDto {
+    pub device_id_hex: String,
+    pub name: String,
+    pub address: String,
+    pub via_tailscale: bool,
+    pub online: bool,
+    pub paired: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SyncControlRequest {
+    Status,
+    ListPeers,
+    Pair {
+        address: String,
+    },
+    ConfirmSas {
+        address: String,
+        accepted: bool,
+    },
+    /// The hex-encoded device ID of the peer to remove.
+    Unpair(String),
+    SetEnabled(bool),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SyncControlResponse {
+    Status {
+        enabled: bool,
+        device_id_hex: String,
+        listen_addr: Option<String>,
+        paired_count: u32,
+        tailscale_available: bool,
+    },
+    Peers(#[serde(deserialize_with = "bounded_vec::<_, _, MAX_SYNC_PEERS>")] Vec<SyncPeerDto>),
+    SasPrompt {
+        peer_id_hex: String,
+        sas: String,
+    },
+    Ack(String),
+}

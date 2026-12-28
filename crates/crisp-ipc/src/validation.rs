@@ -1,5 +1,5 @@
 use crate::{Message, dto::*, invalid};
-use crisp_core::RectI32;
+use crisp_core::{EventId, RectI32};
 use serde::{
     Deserialize, Deserializer,
     de::{Error, SeqAccess, Visitor},
@@ -72,6 +72,176 @@ fn validate_qrs(qrs: &[QrDto]) -> io::Result<()> {
         return Err(invalid("invalid QR payloads"));
     }
     Ok(())
+}
+
+fn require(valid: bool, reason: &'static str) -> io::Result<()> {
+    if valid { Ok(()) } else { Err(invalid(reason)) }
+}
+
+fn valid_event(id: EventId) -> bool {
+    (1..=i64::MAX as u64).contains(&id.0)
+}
+
+fn label(value: &str, limit: usize) -> bool {
+    value.len() <= limit && !value.trim().is_empty() && !value.chars().any(char::is_control)
+}
+
+fn name(value: &str) -> bool {
+    label(value, MAX_NAME_BYTES)
+}
+
+fn path(value: &str) -> bool {
+    label(value, MAX_PATH_BYTES)
+}
+
+fn valid_org_request(request: &HistoryOrgRequest) -> bool {
+    use HistoryOrgRequest::*;
+    match request {
+        ListFolders | ListSnippets | QueuePopNext | QueueClear | QueueStatus => true,
+        CreateFolder {
+            parent_id,
+            name: title,
+        } => parent_id.is_none_or(|id| id > 0) && name(title),
+        DeleteFolder(id) => *id > 0,
+        MoveToFolder {
+            event_id,
+            folder_id,
+        } => valid_event(*event_id) && folder_id.is_none_or(|id| id > 0),
+        AddTag { event_id, tag } | RemoveTag { event_id, tag } => {
+            valid_event(*event_id) && name(tag)
+        }
+        SetSnippet { event_id, shortcut } => valid_event(*event_id) && name(shortcut),
+        RemoveSnippet(id)
+        | GetTimeline(id)
+        | GetFormats(id)
+        | QueueEnqueue(id)
+        | ApplyTransform { event_id: id, .. } => valid_event(*id),
+        SemanticSearch { query, limit } => {
+            (1..=MAX_HITS).contains(&usize::from(*limit)) && label(query, MAX_QUERY_BYTES)
+        }
+    }
+}
+
+fn validate_highlights(spans: &[OcrHighlightDto]) -> io::Result<()> {
+    validate_spans(spans)?;
+    require(
+        spans.iter().all(|s| s.text.len() <= MAX_PREVIEW_BYTES),
+        "oversized OCR text",
+    )
+}
+
+fn validate_hits(hits: &[HistoryHitDto]) -> io::Result<()> {
+    require(hits.len() <= MAX_HITS, "too many history hits")?;
+    for hit in hits {
+        require(
+            valid_event(hit.event_id)
+                && hit
+                    .source_app
+                    .as_ref()
+                    .is_none_or(|app| app.len() <= MAX_WINDOW_TITLE_BYTES)
+                && hit.preview_text.len() <= MAX_PREVIEW_BYTES
+                && hit.format_names.len() <= MAX_FORMATS
+                && hit
+                    .format_names
+                    .iter()
+                    .all(|f| label(f, MAX_WINDOW_TITLE_BYTES))
+                && hit.thumbnail_path.as_deref().is_none_or(path),
+            "invalid history hit metadata",
+        )?;
+        validate_highlights(&hit.ocr_highlights)?;
+    }
+    Ok(())
+}
+
+fn validate_org_response(response: &HistoryOrgResponse) -> io::Result<()> {
+    use HistoryOrgResponse::*;
+    let valid = match response {
+        Folders(items) => {
+            items.len() <= MAX_ORG_ITEMS
+                && items.iter().all(|f| {
+                    f.id > 0 && f.parent_id.is_none_or(|p| p > 0 && p != f.id) && name(&f.name)
+                })
+        }
+        Snippets(items) => {
+            items.len() <= MAX_ORG_ITEMS
+                && items.iter().all(|s| {
+                    valid_event(s.event_id)
+                        && name(&s.shortcut)
+                        && s.preview.len() <= MAX_PREVIEW_BYTES
+                })
+        }
+        Timeline(items) => {
+            items.len() <= MAX_ORG_ITEMS
+                && items.iter().all(|node| {
+                    valid_event(node.event_id)
+                        && node
+                            .provenance_parent_id
+                            .is_none_or(|p| valid_event(p) && p < node.event_id)
+                        && node.preview.len() <= MAX_PREVIEW_BYTES
+                })
+        }
+        Formats(items) => {
+            items.len() <= MAX_FORMATS
+                && items.iter().all(|f| {
+                    name(&f.platform)
+                        && label(&f.format_name, MAX_WINDOW_TITLE_BYTES)
+                        && name(&f.transfer_semantics)
+                })
+        }
+        Transformed { event_id, preview } => {
+            valid_event(*event_id) && preview.len() <= MAX_PREVIEW_BYTES
+        }
+        Queue(ids) => ids.len() <= MAX_ORG_ITEMS && ids.iter().copied().all(valid_event),
+        QueueNext(id) => id.is_none_or(valid_event),
+        SemanticHits(hits) => return validate_hits(hits),
+        Ack(text) => text.len() <= MAX_PREVIEW_BYTES,
+    };
+    require(valid, "invalid history organization response")
+}
+
+fn valid_rule(rule: &ActionRuleDto) -> bool {
+    name(&rule.id)
+        && name(&rule.trigger)
+        && rule.match_pattern.len() <= MAX_QUERY_BYTES
+        && !rule.match_pattern.contains('\0')
+        && label(&rule.action, MAX_QUERY_BYTES)
+}
+
+// Match crisp-sync's 32-byte device IDs and six decimal SAS digits without
+// importing the optional sync implementation into the core binary.
+fn device_id(hex: &str) -> bool {
+    hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn address(value: &str) -> bool {
+    // Allow both numeric endpoints and Tailscale DNS names. Resolution and
+    // connection policy belong to the sync worker.
+    !value.is_empty()
+        && value.len() <= MAX_NAME_BYTES
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-_:[]%".contains(&b))
+}
+
+fn valid_sync_response(response: &SyncControlResponse) -> bool {
+    use SyncControlResponse::*;
+    match response {
+        Status {
+            device_id_hex,
+            listen_addr,
+            ..
+        } => device_id(device_id_hex) && listen_addr.as_deref().is_none_or(address),
+        Peers(peers) => {
+            peers.len() <= MAX_SYNC_PEERS
+                && peers
+                    .iter()
+                    .all(|p| device_id(&p.device_id_hex) && name(&p.name) && address(&p.address))
+        }
+        SasPrompt { peer_id_hex, sas } => {
+            device_id(peer_id_hex) && sas.len() == 6 && sas.bytes().all(|b| b.is_ascii_digit())
+        }
+        Ack(text) => text.len() <= MAX_PREVIEW_BYTES,
+    }
 }
 
 impl Message {
@@ -150,6 +320,145 @@ impl Message {
                     return Err(invalid("invalid PII boxes"));
                 }
             }
+            Self::HistoryOrgRequest(request) => {
+                require(
+                    valid_org_request(request),
+                    "invalid history organization request",
+                )?;
+            }
+            Self::HistoryOrgResponse(response) => validate_org_response(response)?,
+            Self::PinWorkspaceRequest(request) => match request {
+                PinWorkspaceRequest::Save(title) | PinWorkspaceRequest::Restore(title) => {
+                    require(name(title), "invalid workspace name")?;
+                }
+                PinWorkspaceRequest::List => {}
+            },
+            Self::PinWorkspaceResponse(response) => {
+                let valid = match response {
+                    PinWorkspaceResponse::Workspaces(items) => {
+                        items.len() <= MAX_ORG_ITEMS && items.iter().all(|s| name(s))
+                    }
+                    PinWorkspaceResponse::Ack(text) => text.len() <= MAX_PREVIEW_BYTES,
+                };
+                require(valid, "invalid pin workspace response")?;
+            }
+            Self::ShelfAdd(id) | Self::ShelfRemove(id) => {
+                require(valid_event(*id), "invalid shelf event")?;
+            }
+            Self::ShelfState(hits) => validate_hits(hits)?,
+            Self::CollageOpen(ids) => require(
+                ids.len() <= MAX_HITS && ids.iter().copied().all(valid_event),
+                "invalid collage events",
+            )?,
+            Self::CollageExport {
+                paths,
+                layout,
+                output,
+            } => require(
+                !paths.is_empty()
+                    && paths.len() <= MAX_HITS
+                    && paths.iter().all(|p| path(p))
+                    && name(layout)
+                    && path(output),
+                "invalid collage export",
+            )?,
+            Self::SplitImageRequest {
+                input,
+                slices,
+                output_dir,
+                ..
+            } => require(
+                *slices > 0 && path(input) && path(output_dir),
+                "invalid image split",
+            )?,
+            Self::ScrollCaptureStart { region, .. } => {
+                require(valid_rect(*region), "invalid scroll capture region")?;
+            }
+            Self::ScrollCaptureStatus { output_path, .. }
+            | Self::RecordStatus { output_path, .. } => {
+                require(
+                    output_path.as_deref().is_none_or(path),
+                    "invalid output path",
+                )?;
+            }
+            Self::RecordStart {
+                region,
+                fps,
+                output_path,
+                ..
+            } => require(
+                valid_rect(*region) && *fps > 0 && path(output_path),
+                "invalid recording settings",
+            )?,
+            Self::RecordStop {
+                trim_start_ms,
+                trim_end_ms,
+            } => require(
+                trim_end_ms.is_none_or(|end| end > trim_start_ms.unwrap_or(0)),
+                "invalid recording trim interval",
+            )?,
+            Self::TranslateRequest {
+                spans, target_lang, ..
+            } => {
+                require(label(target_lang, 64), "invalid target language")?;
+                validate_highlights(spans)?;
+            }
+            Self::TranslateResponse { blocks, markdown } => require(
+                markdown.len() <= MAX_TEXT_BYTES
+                    && blocks.len() <= MAX_SPANS
+                    && blocks.iter().all(|b| {
+                        normalized(b.x, b.y, b.w, b.h)
+                            && b.source.len() <= MAX_PREVIEW_BYTES
+                            && b.translated.len() <= MAX_PREVIEW_BYTES
+                    }),
+                "invalid translation result",
+            )?,
+            Self::MathRequest { spans } => validate_highlights(spans)?,
+            Self::MathResponse { expressions } => require(
+                expressions.len() <= MAX_SPANS
+                    && expressions.iter().all(|e| {
+                        normalized(e.x, e.y, e.w, e.h) && e.latex.len() <= MAX_PREVIEW_BYTES
+                    }),
+                "invalid math result",
+            )?,
+            Self::SettingsRequest(request) => match request {
+                SettingsRequest::ListActionRules => {}
+                SettingsRequest::SetActionRule(rule) => {
+                    require(valid_rule(rule), "invalid action rule")?
+                }
+                SettingsRequest::RemoveActionRule(id) => {
+                    require(name(id), "invalid action rule id")?
+                }
+            },
+            Self::SettingsResponse(response) => {
+                let valid = match response {
+                    SettingsResponse::ActionRules(rules) => {
+                        rules.len() <= MAX_ACTION_RULES && rules.iter().all(valid_rule)
+                    }
+                    SettingsResponse::Ack(text) => text.len() <= MAX_PREVIEW_BYTES,
+                };
+                require(valid, "invalid settings response")?;
+            }
+            Self::SyncControlRequest(request) => match request {
+                SyncControlRequest::Pair { address: addr }
+                | SyncControlRequest::ConfirmSas { address: addr, .. } => {
+                    require(address(addr), "invalid sync address")?;
+                }
+                SyncControlRequest::Unpair(id) => require(device_id(id), "invalid device id")?,
+                SyncControlRequest::Status
+                | SyncControlRequest::ListPeers
+                | SyncControlRequest::SetEnabled(_) => {}
+            },
+            Self::SyncControlResponse(response) => {
+                require(valid_sync_response(response), "invalid sync response")?;
+            }
+            // Unit messages admit only the empty payload checked by decode_payload.
+            Self::ShelfOpen
+            | Self::ShelfClear
+            | Self::FullScreenDrawOpen
+            | Self::FullScreenDrawClose
+            | Self::ScrollCaptureStop
+            | Self::SettingsOpen => {}
             _ => {}
         }
         Ok(())

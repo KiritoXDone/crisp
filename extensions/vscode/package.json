@@ -1,31 +1,56 @@
 {
   "name": "crisp-terminal",
   "displayName": "Crisp Terminal Paste",
-  "description": "Insert an owned Crisp screenshot path into a focused integrated terminal.",
+  "description": "Capture regions, open Crisp history and paste an owned screenshot path in the focused terminal.",
   "publisher": "crisp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "engines": { "vscode": "^1.85.0" },
   "extensionKind": ["ui"],
   "main": "./extension.js",
   "contributes": {
+    "configuration": {
+      "title": "Crisp",
+      "properties": {
+        "crisp.binaryPath": {
+          "type": "string",
+          "scope": "machine",
+          "default": "crisp",
+          "description": "Use crisp from PATH or the absolute path to your local Crisp executable."
+        }
+      }
+    },
     "commands": [
       {
-        "command": "crisp.pasteTerminalPath",
+        "command": "crisp.pasteScreenshotPath",
         "title": "Crisp: Paste Screenshot Path",
+        "enablement": "terminalFocus"
+      },
+      {
+        "command": "crisp.captureRegion",
+        "title": "Crisp: Capture Region"
+      },
+      {
+        "command": "crisp.openClipboardHistory",
+        "title": "Crisp: Open Clipboard History"
+      },
+      {
+        "command": "crisp.pasteTerminalPath",
+        "title": "Crisp: Paste Screenshot Path via Adapter",
         "enablement": "terminalFocus && crisp.pathProvider"
       }
     ],
     "keybindings": [
       {
-        "command": "crisp.pasteTerminalPath",
+        "command": "crisp.pasteScreenshotPath",
         "key": "ctrl+alt+shift+v",
         "mac": "cmd+alt+shift+v",
-        "when": "terminalFocus && crisp.pathProvider",
+        "when": "terminalFocus",
         "args": { "terminalFocus": true }
       }
     ],
     "menus": {
       "commandPalette": [
+        { "command": "crisp.pasteScreenshotPath", "when": "false" },
         { "command": "crisp.pasteTerminalPath", "when": "false" }
       ]
     }

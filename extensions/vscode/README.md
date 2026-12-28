@@ -1,26 +1,39 @@
-# Crisp Terminal Paste
+# Crisp for VS Code and Cursor
 
-This optional VS Code / Cursor extension inserts a screenshot path into the focused integrated terminal with `terminal.sendText(path, false)`. It leaves the command line unsubmitted and never reads or replaces clipboard content.
+This optional extension runs the local Crisp executable from the UI extension host. It uses Node built-ins, opens no listener and never reads or rewrites the clipboard.
 
-## Local bridge
+## Setup
 
-A trusted local adapter activates `crisp.crisp-terminal` and calls the exported `registerPathProvider` once. It supplies a synchronous function returning an absolute Crisp PNG path for the current, verified clipboard generation, or `undefined` if ownership or focus is uncertain. Dispose the registration on disconnect. The skeleton has no native transport or external listener. Without a provider the shortcut stays disabled.
+Start the Crisp agent. Put `crisp` on the editor's `PATH` or set `crisp.binaryPath` in machine settings to the absolute executable path, without arguments. For example, on macOS you can use the following setting if Crisp is installed there.
 
-```js
-const bridge = await vscode.extensions.getExtension("crisp.crisp-terminal").activate();
-context.subscriptions.push(
-  bridge.registerPathProvider(() => agent.currentOwnedPngPath())
-);
+```json
+{ "crisp.binaryPath": "/Applications/Crisp.app/Contents/MacOS/crisp" }
 ```
 
-Here `agent` stands for the integrating local adapter. On the Rust side, call `SmartPasteCoordinator::bridge_path` with the exact ownership token and freshly confirmed IDE identity. Do not cache a past ownership decision or return a promise.
+If the agent uses a custom `CRISP_RUNTIME_DIR`, launch the editor with that same environment variable. The extension passes it through to each child process. The executable and screenshot must be accessible on the local machine. Remote terminals may use a different filesystem.
 
-The path must end in `crisp-paste[-uid]/crisp-<32 lowercase hex digits>.png`. Windows drive paths and WSL paths are supported. Shell operators and control characters are rejected. The path is sent verbatim, so quote it in the shell when needed.
+## Commands
 
-## Focus and testing
+| Command | How to run it | Local CLI |
+| --- | --- | --- |
+| `crisp.pasteScreenshotPath` | **Cmd+Option+Shift+V** on macOS or **Ctrl+Alt+Shift+V** elsewhere, in the focused terminal | `crisp clip path --json` |
+| `crisp.captureRegion` | **Crisp: Capture Region** in the Command Palette | `crisp capture --live --mode region` |
+| `crisp.openClipboardHistory` | **Crisp: Open Clipboard History** in the Command Palette | `crisp history` |
 
-Use **Cmd+Option+Shift+V** on macOS or **Ctrl+Alt+Shift+V** elsewhere. Keep the [terminalFocus when clause](https://code.visualstudio.com/api/references/when-clause-contexts) on any remapped binding. VS Code evaluates it for the gesture and passes the one-shot focus signal to `crisp.pasteTerminalPath`. The handler also checks the focused window and target terminal before sending. [VS Code's activeTerminal](https://code.visualstudio.com/api/references/vscode-api#window) can still identify the last terminal while an editor or chat has focus.
+**Paste requires a CLI with the current-screenshot JSON command.** Builds that only accept `crisp clip path ID` cannot provide this operation. The extension reports a failure and leaves the terminal unchanged. It never picks the newest history item as a fallback.
 
-Use the keybinding to dispatch this command. A programmatic caller could supply its own gesture arguments, so the local adapter must verify ownership and focus independently. No path or focus state is retained between commands.
+The CLI must verify ownership of the current clipboard generation and the intended IDE, then return one JSON object on stdout, for example `{"path":"/tmp/crisp-paste-501/crisp-0123456789abcdef0123456789abcdef.png"}`. It should fail if ownership is uncertain. Optional `ok` and `owned` fields must be true when present. Each lookup has a five-second timeout and a 64 KiB output limit. Failures never display command output or paths in notifications.
 
-Run `node --test extension.test.js` in this directory. The tests use a stub extension host. For an interactive check, open this directory in an Extension Development Host, register a local provider, and try the shortcut in a terminal, editor, and chat. Only the focused terminal should receive the path.
+The path must be absolute, end in `.png` and point to an existing local regular file. The extension rejects symlink files, parent traversal, network paths, control characters and shell operators. It inserts the path verbatim with [`terminal.sendText(path, false)`](https://code.visualstudio.com/api/references/vscode-api#Terminal). It never presses Enter. Quote paths containing spaces as needed in your shell.
+
+## Terminal focus and optional adapters
+
+Keep both the [`terminalFocus` condition](https://code.visualstudio.com/api/references/when-clause-contexts) and `"args": { "terminalFocus": true }` when remapping the shortcut. Paste is hidden from the Command Palette. A focused window and a terminal are required. Switching windows, active editors or terminals during a lookup invalidates its result, as does starting a newer lookup.
+
+The keybinding checks focus at dispatch. [`activeTerminal`](https://code.visualstudio.com/api/references/vscode-api#window) can remember a previously focused terminal. Programmatic callers can supply their own arguments, so the CLI or adapter must independently verify ownership and focus. No path or authorization is cached.
+
+A trusted local adapter can still call the exported `registerPathProvider` with a synchronous function returning a verified path or `undefined`. Registered adapters take precedence over the CLI and retain the private `crisp-paste[-uid]/crisp-<32 lowercase hex digits>.png` naming requirement. Dispose the registration on disconnect. Existing `crisp.pasteTerminalPath` bindings work while an adapter is registered.
+
+## Verification
+
+Run `node --test extensions/vscode/extension.test.js` from the repository root. The tests use a stub editor host, temporary files and a real child process implementing the CLI contract. To check interactively, open this directory in an Extension Development Host, run both palette commands, and try the shortcut in a terminal, editor and chat. Only the focused terminal should receive a path, with the command line left unsubmitted.
