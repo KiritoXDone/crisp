@@ -59,7 +59,11 @@ pub fn run() -> io::Result<()> {
                     .reply(Message::SnapshotReleased(desc.key()))
                     .write(&mut channel)?;
             }
-            Message::OverlayOpen { .. } | Message::HistoryOpen | Message::PinOpen(_) => {
+            Message::OverlayOpen { .. }
+            | Message::HistoryOpen
+            | Message::PinOpen(_)
+            | Message::ShelfOpen
+            | Message::ShelfState(_) => {
                 return crate::interactive::run(channel, session_id, ttl, generations, Some(frame))
                     .map_err(io::Error::other);
             }

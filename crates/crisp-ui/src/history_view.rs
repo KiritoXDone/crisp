@@ -26,6 +26,7 @@ pub enum Filter {
 }
 
 pub struct HistoryView {
+    pub(crate) open_view: Option<(u64, Message)>,
     org: Organization,
     preview: preview::Preview,
     writer: Channel,
@@ -48,6 +49,7 @@ pub struct HistoryView {
 impl HistoryView {
     pub fn new(channel: &Channel, session: SessionId) -> io::Result<Self> {
         let mut view = Self {
+            open_view: None,
             org: Organization::default(),
             preview: preview::Preview::default(),
             writer: channel.try_clone()?,
@@ -103,10 +105,14 @@ impl HistoryView {
         .write(&self.writer)
     }
 
-    fn send(&self, message: Message) -> io::Result<u64> {
+    fn next_id() -> u64 {
         // Never reuse an outstanding ID when history is closed and reopened.
         static NEXT: AtomicU64 = AtomicU64::new(1 << 63);
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn send(&self, message: Message) -> io::Result<u64> {
+        let id = Self::next_id();
         self.write(id, message)?;
         Ok(id)
     }
@@ -328,6 +334,11 @@ impl HistoryView {
                             filter = mode;
                         }
                     }
+                    for (title, message) in [("Shelf", Message::ShelfOpen)] {
+                        if ui.button(title).small().clicked() {
+                            self.open_view = Some((Self::next_id(), message));
+                        }
+                    }
                     ui.text(format_args!("{} entries", self.total))
                         .muted()
                         .text_sm();
@@ -477,10 +488,12 @@ impl HistoryView {
                 {
                     let event_id = hit.event_id;
                     let mut chosen = None;
+                    let mut stage = false;
                     ui.row()
                         .gap(6)
                         .disabled(self.action.is_some())
                         .children(|ui| {
+                            stage = ui.button("Stage").clicked();
                             for (title, action) in [
                                 (
                                     "Paste",
@@ -521,6 +534,9 @@ impl HistoryView {
                                 }
                             }
                         });
+                    if stage {
+                        self.send(crate::shelf::Shelf::add(event_id))?;
+                    }
                     if let Some(action) = chosen {
                         self.act(action)?;
                     }

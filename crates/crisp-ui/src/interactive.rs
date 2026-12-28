@@ -10,6 +10,7 @@
 //! echoes the snapshot request ID and generation (job ID) on the response.
 //! A pin may borrow a live lease by exact descriptor. Pin OCR/QR updates use
 //! VisionResponse with the PinOpen request and snapshot generation.
+mod views;
 use crate::{
     editor::{EditorOutcome, EditorOverlay, PreparedCommit},
     history_view::HistoryView,
@@ -31,6 +32,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+pub use views::WindowActivity;
 
 pub fn run_interactive_host() -> Result<(), cpui::Error> {
     let (channel, session, ttl) = managed::negotiate()?;
@@ -184,6 +186,8 @@ struct Host {
     editing_pin: bool,
     pending_pins: Vec<(u64, PinOpenDto)>,
     history: Option<Panel<HistoryView>>,
+    views: views::Views,
+    open_view: Option<(u64, Message)>,
     encoding: Option<Encoding>,
     imports: Vec<Receiver<io::Result<()>>>,
     exports: Vec<(u64, PreparedCommit)>,
@@ -223,6 +227,9 @@ impl Host {
     fn receive(&mut self, app: &mut AppControl<'_>, frame: Control) -> io::Result<()> {
         if frame.session_id != self.session {
             return Err(io::Error::other("wrong UI session"));
+        }
+        if self.view_reply(&frame) {
+            return Ok(());
         }
         let request = frame.request_id;
         match frame.message {
@@ -305,6 +312,9 @@ impl Host {
                 if let Some(pin) = self.pins.iter_mut().find(|p| p.request == request) {
                     pin.view.notice = format!("Pin request failed ({code:?})");
                 }
+            }
+            Message::ShelfOpen | Message::ShelfState(_) => {
+                self.view_message(app, request, frame.message)?;
             }
             Message::HistoryOpen => {
                 if let Some(history) = &self.history {
@@ -657,6 +667,7 @@ impl Host {
 
     fn update_host(&mut self, app: &mut AppControl<'_>) -> io::Result<()> {
         self.outcomes(app)?;
+        self.view_outcomes(app)?;
         if self.reader.is_none() {
             self.reader = Some(listen(ipc::reply_reader(&self.channel)?, app.waker())?);
             if let Some(frame) = self.initial.take() {
@@ -687,16 +698,8 @@ impl Host {
         });
         self.finish_export(app)?;
         let now = Instant::now();
-        let deadline = self.idle.deadline(
-            now,
-            self.ttl,
-            self.editors.len(),
-            self.pins.len(),
-            self.history.is_some()
-                || !self.imports.is_empty()
-                || !self.exports.is_empty()
-                || self.batch.is_some(),
-        );
+        let windows = self.activity();
+        let deadline = self.idle.deadline_for(now, self.ttl, windows);
         match deadline {
             None => {
                 self.timer = None;
@@ -746,9 +749,18 @@ impl App for Host {
                 self.error.replace(Some(e));
                 ui.quit();
             }
+            if let Some(open) = h.view.open_view.take() {
+                self.open_view = Some(open);
+                ui.waker().wake();
+            }
             if h.view.closed() {
                 ui.close_window();
             }
+        } else if let Some((id, message)) = self.view_ui(ui)
+            && let Err(e) = self.send(id, message)
+        {
+            self.error.replace(Some(e));
+            ui.quit();
         }
     }
 
@@ -788,6 +800,8 @@ pub(crate) fn run(
         editing_pin: false,
         pending_pins: vec![],
         history: None,
+        views: views::Views::default(),
+        open_view: None,
         encoding: None,
         imports: Vec::new(),
         exports: vec![],

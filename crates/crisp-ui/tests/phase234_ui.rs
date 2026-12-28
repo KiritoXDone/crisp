@@ -384,3 +384,64 @@ mod history {
         assert_eq!(p.read().message, Message::HistoryOrgRequest(R::QueueStatus));
     }
 }
+
+use crisp_ui::{
+    interactive::{WarmIdle, WindowActivity},
+    shelf::Shelf,
+};
+use std::time::{Duration, Instant};
+
+#[test]
+fn shelf_stays_below_the_notch_and_waits_for_agent_state() {
+    let r = Shelf::placement(cpui::Rect::new(-1600., -240., 1600., 900.), 38.);
+    assert_eq!(r.x + r.w / 2., -800.);
+    assert!(r.y >= -202.);
+    let options = Shelf::options(r, 0.);
+    assert!(options.always_on_top && options.nonactivating && !options.focused);
+    let mut shelf = Shelf::default();
+    assert_eq!(Shelf::add(EventId(1)), Message::ShelfAdd(EventId(1)));
+    shelf.set_state(vec![hit(1), hit(2)]);
+    assert_eq!(Shelf::remove(EventId(1)), Message::ShelfRemove(EventId(1)));
+    assert_eq!(shelf.items().len(), 2);
+    shelf.set_state(vec![hit(2)]);
+    assert_eq!(shelf.items()[0].event_id, EventId(2));
+    assert_eq!(Shelf::clear(), Message::ShelfClear);
+    shelf.set_state(vec![]);
+    assert!(shelf.items().is_empty());
+}
+
+#[test]
+fn every_open_window_resets_the_idle_interval() {
+    let ttl = Duration::from_secs(25);
+    let mut idle = WarmIdle::default();
+    let mut now = Instant::now();
+    for windows in [
+        WindowActivity {
+            overlays: 1,
+            ..Default::default()
+        },
+        WindowActivity {
+            pins: 1,
+            ..Default::default()
+        },
+        WindowActivity {
+            history: true,
+            ..Default::default()
+        },
+        WindowActivity {
+            shelf: true,
+            ..Default::default()
+        },
+    ] {
+        assert_eq!(
+            idle.deadline_for(now, ttl, Default::default()),
+            Some(now + ttl)
+        );
+        now += ttl;
+        assert_eq!(idle.deadline_for(now, ttl, windows), None);
+    }
+    assert_eq!(
+        idle.deadline_for(now, ttl, Default::default()),
+        Some(now + ttl)
+    );
+}
