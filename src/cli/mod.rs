@@ -1,5 +1,6 @@
 //! One bounded request per authenticated connection. No direct platform,
 //! clipboard history or capture access from CLI/MCP.
+pub mod clip;
 use crisp_core::SessionId;
 use crisp_ipc::{self as ipc, Frame, Message};
 use std::{
@@ -7,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub fn run(message: Message) -> io::Result<()> {
+pub fn call(message: Message) -> io::Result<Message> {
     // A concurrent default launch can hold the singleton lock a moment
     // before its socket becomes connectable.
     let deadline = Instant::now() + Duration::from_secs(1);
@@ -37,7 +38,14 @@ pub fn run(message: Message) -> io::Result<()> {
     if response.request_id != request.request_id || response.session_id != request.session_id {
         return Err(io::Error::other("mismatched control response"));
     }
-    match response.message {
+    Ok(response.message)
+}
+
+pub fn run(message: Message) -> io::Result<()> {
+    match call(message)? {
+        Message::ClipboardStatusResponse(s) => println!("{}", serde_json::to_string(&s)?),
+        Message::HistorySearchResults(s) => println!("{}", serde_json::to_string(&s)?),
+        Message::HistoryActionResult(s) => println!("{}", serde_json::to_string(&s)?),
         Message::Pong => println!("pong"),
         Message::StatusResponse(s) => println!(
             "agent_pid={} ui_pid={} leases={} mapped={} released={} clean_exits={} failed_exits={} handoff_ns={} release_ns={}",
@@ -52,7 +60,7 @@ pub fn run(message: Message) -> io::Result<()> {
             s.last_release_ns,
         ),
         Message::Error(code) => {
-            return Err(io::Error::other(format!("{:?}: {code:?}", request.message)));
+            return Err(io::Error::other(format!("{code:?}")));
         }
         _ => return Err(io::Error::other("unexpected control response")),
     }

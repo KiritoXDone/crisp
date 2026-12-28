@@ -1,0 +1,168 @@
+#![forbid(unsafe_code)]
+#![cfg(target_os = "macos")]
+
+use crisp_clipboard::{
+    Bytes, ClipboardBackend, ClipboardSnapshot, NativeRepresentation, Platform,
+    macos::MacPasteboard,
+};
+use serde_json::Value;
+use std::{
+    os::unix::fs::PermissionsExt,
+    process::{Child, Command},
+    thread,
+    time::{Duration, Instant},
+};
+
+const BIN: &str = env!("CARGO_BIN_EXE_crisp");
+
+fn until(mut condition: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !condition() {
+        assert!(start.elapsed() < Duration::from_secs(10), "timed out");
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+struct Agent {
+    child: Child,
+    board: MacPasteboard,
+    dir: tempfile::TempDir,
+}
+
+impl Agent {
+    fn start() -> Self {
+        let dir = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp")
+            .unwrap();
+        let board = MacPasteboard::unique();
+        let child = Command::new(BIN)
+            .args(["agent", "--warm-idle-ms", "800"])
+            .env("CRISP_RUNTIME_DIR", dir.path())
+            .env_remove("CRISP_DATA_DIR")
+            .env_remove("CRISP_NO_CLIPBOARD")
+            .env("CRISP_PASTEBOARD_NAME", board.name())
+            .spawn()
+            .unwrap();
+        let mut me = Self { child, board, dir };
+        until(|| {
+            assert!(me.child.try_wait().unwrap().is_none());
+            me.command(&["ping"]).output().unwrap().status.success()
+        });
+        assert!(!me.dir.path().join("data/history.sqlite3").exists());
+        me
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(BIN);
+        cmd.args(args)
+            .env("CRISP_RUNTIME_DIR", self.dir.path())
+            .env_remove("CRISP_DATA_DIR")
+            .env("CRISP_PASTEBOARD_NAME", self.board.name());
+        cmd
+    }
+
+    fn run(&self, args: &[&str]) -> String {
+        let out = self.command(args).output().unwrap();
+        assert!(out.status.success(), "{args:?} {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        serde_json::from_str(&self.run(args)).unwrap()
+    }
+
+    fn copy(&mut self, text: &str, concealed: bool) {
+        let rep = |name: &str, data: &str| {
+            NativeRepresentation::new(
+                Platform::MacOs,
+                0,
+                name,
+                Bytes::copy_from_slice(data.as_bytes()),
+            )
+        };
+        let mut native = vec![
+            rep("public.utf8-plain-text", text),
+            rep("public.html", &format!("<b>{text}</b>")),
+        ];
+        if concealed {
+            native.push(rep("org.nspasteboard.ConcealedType", "1"))
+        }
+        assert!(
+            self.board
+                .write(&ClipboardSnapshot { native }, None)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    fn seed(&mut self) {
+        self.copy("微信截图 RustExample", false);
+        until(|| self.json(&["clip", "status"])["total_events"] == 1);
+    }
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        let _ = self.command(&["shutdown"]).output();
+        for _ in 0..100 {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn private_monitor_search_privacy_and_native_restore() {
+    let mut agent = Agent::start();
+    agent.seed();
+    for term in ["图", "截图", "微信"] {
+        let page = agent.json(&["clip", "search", term, "--limit", "1"]);
+        assert_eq!(page["hits"][0]["preview_text"], "微信截图 RustExample");
+        assert_eq!(page["next_cursor"]["id"], 1);
+    }
+    assert_eq!(
+        agent.json(&["clip", "search", "Exam", "--substring"])["hits"][0]["event_id"],
+        1
+    );
+    agent.copy("secret", true);
+    thread::sleep(Duration::from_millis(250));
+    assert_eq!(agent.json(&["clip", "pause"])["paused"], true);
+    agent.copy("paused", false);
+    thread::sleep(Duration::from_millis(250));
+    agent.copy("racing resume", false);
+    agent.run(&["clip", "resume"]);
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(agent.json(&["clip", "list"])["total_events"], 1);
+    agent.run(&["clip", "fav", "1"]);
+    agent.run(&["clip", "pin", "1"]);
+    assert_eq!(
+        agent.json(&["clip", "search", "截图", "--favorites"])["hits"][0]["pinned"],
+        true
+    );
+    agent.run(&["clip", "paste", "1"]);
+    let rich = agent.board.read().unwrap();
+    assert_eq!(rich.native.len(), 2);
+    assert_eq!(
+        &rich.native[1].bytes[..],
+        "<b>微信截图 RustExample</b>".as_bytes()
+    );
+    agent.run(&["clip", "paste", "1", "--plain"]);
+    let plain = agent.board.read().unwrap();
+    assert_eq!(plain.native.len(), 1);
+    assert_eq!(
+        &plain.native[0].bytes[..],
+        "微信截图 RustExample".as_bytes()
+    );
+    thread::sleep(Duration::from_millis(200));
+    let page = agent.json(&["clip", "list"]);
+    assert_eq!(page["total_events"], 1);
+    assert_eq!(page["hits"][0]["use_count"], 2);
+    agent.run(&["clip", "delete", "1"]);
+    agent.run(&["clip", "prune"]);
+    assert_eq!(agent.json(&["clip", "status"])["total_events"], 0);
+}

@@ -1,0 +1,100 @@
+//! Decode untrusted PNGs into bounded, page-backed straight BGRA8.
+use crisp_core::{PixelFormat, SizeU32};
+use memmap2::MmapMut;
+use std::{
+    fs::File,
+    io::{self, BufRead, Read, Seek},
+};
+
+const MAX_BYTES: usize = 256 << 20;
+
+pub fn read(mut file: File) -> io::Result<crisp_clipboard::Bytes> {
+    let meta = file.metadata()?;
+    if !meta.is_file() || !(1..=MAX_BYTES as u64).contains(&meta.len()) {
+        return Err(io::Error::other("invalid payload size"));
+    }
+    let mut bytes = MmapMut::map_anon(meta.len() as usize)?;
+    file.read_exact(&mut bytes)?;
+    Ok(crisp_clipboard::Bytes::from_owner(bytes.make_read_only()?))
+}
+
+pub struct Image {
+    pub size: SizeU32,
+    pub pixels: MmapMut,
+}
+
+impl Image {
+    pub fn decode(input: impl BufRead + Seek) -> io::Result<Self> {
+        let mut decoder = png::Decoder::new(input);
+        decoder.set_transformations(png::Transformations::normalize_to_color8());
+        let mut reader = decoder.read_info().map_err(io::Error::other)?;
+        let info = reader.info();
+        let size = SizeU32 {
+            width: info.width,
+            height: info.height,
+        };
+        let length = size
+            .byte_len(PixelFormat::Bgra8)
+            .filter(|&n| n <= MAX_BYTES)
+            .ok_or_else(|| io::Error::other("PNG exceeds 256 MiB decoded"))?;
+        if info.animation_control.is_some()
+            || reader.output_buffer_size().is_none_or(|n| n > length)
+        {
+            return Err(io::Error::other("expected a static PNG"));
+        }
+        let mut pixels = MmapMut::map_anon(length)?;
+        let output = reader.next_frame(&mut pixels).map_err(io::Error::other)?;
+        reader.finish().map_err(io::Error::other)?;
+        let channels = output.color_type.samples();
+        // Expand backwards so grayscale/RGB rows never overwrite unread samples.
+        for index in (0..length / 4).rev() {
+            let start = index * channels;
+            let bgra = match pixels[start..start + channels] {
+                [v] => [v, v, v, 255],
+                [v, a] => [v, v, v, a],
+                [r, g, b] => [b, g, r, 255],
+                [r, g, b, a] => [b, g, r, a],
+                _ => return Err(io::Error::other("invalid PNG format")),
+            };
+            pixels[index * 4..index * 4 + 4].copy_from_slice(&bgra);
+        }
+        Ok(Self { size, pixels })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn tiff(&self) -> io::Result<crisp_clipboard::Bytes> {
+        // Baseline little-endian TIFF. One uncompressed strip, unassociated alpha.
+        const BITS: u32 = 8 + 2 + 11 * 12 + 4;
+        const DATA: u32 = BITS + 8;
+        let mut map = MmapMut::map_anon(DATA as usize + self.pixels.len())?;
+        map[..10].copy_from_slice(b"II*\0\x08\0\0\0\x0b\0");
+        for (entry, (tag, ty, count, value)) in map[10..].as_chunks_mut::<12>().0.iter_mut().zip([
+            (256u16, 4u16, 1u32, self.size.width),
+            (257, 4, 1, self.size.height),
+            (258, 3, 4, BITS),
+            (259, 3, 1, 1),
+            (262, 3, 1, 2),
+            (273, 4, 1, DATA),
+            (277, 3, 1, 4),
+            (278, 4, 1, self.size.height),
+            (279, 4, 1, self.pixels.len() as u32),
+            (284, 3, 1, 1),
+            (338, 3, 1, 2),
+        ]) {
+            entry[..2].copy_from_slice(&tag.to_le_bytes());
+            entry[2..4].copy_from_slice(&ty.to_le_bytes());
+            entry[4..8].copy_from_slice(&count.to_le_bytes());
+            entry[8..].copy_from_slice(&value.to_le_bytes());
+        }
+        map[BITS as usize..DATA as usize].copy_from_slice(&[8, 0, 8, 0, 8, 0, 8, 0]);
+        for (out, &[b, g, r, a]) in map[DATA as usize..]
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(self.pixels.as_chunks::<4>().0)
+        {
+            *out = [r, g, b, a];
+        }
+        Ok(crisp_clipboard::Bytes::from_owner(map.make_read_only()?))
+    }
+}

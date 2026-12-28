@@ -1,0 +1,315 @@
+//! One lazy SQLite writer. Only bounded previews, cursors and OCR matches cross IPC.
+use super::{Agent, clipboard::Clipboard};
+use crisp_clipboard::{
+    Bytes, ClipboardSnapshot, ForegroundAppIdentity, NativeRepresentation, Platform,
+};
+use crisp_core::{EventId, PrivacyPolicy, SnapshotId};
+use crisp_history::{self as db, History, Origin};
+use crisp_ipc::{self as ipc, HistoryActionDto as Action, Message};
+use std::{
+    io,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+impl Agent {
+    fn history(&mut self) -> io::Result<&mut History> {
+        if self.db.is_none() {
+            self.db = Some(History::open(&self.data).map_err(io::Error::other)?);
+        }
+        Ok(self.db.as_mut().unwrap())
+    }
+
+    pub fn clipboard(&mut self) -> io::Result<&mut Clipboard> {
+        self.clipboard
+            .as_mut()
+            .ok_or_else(|| io::ErrorKind::Unsupported.into())
+    }
+
+    pub fn record(
+        &mut self,
+        origin: Origin,
+        source: &ForegroundAppIdentity,
+        snapshot: &ClipboardSnapshot,
+        spans: &[ipc::OcrHighlightDto],
+    ) -> io::Result<Option<EventId>> {
+        let policy = snapshot.privacy_policy(PrivacyPolicy::default(), source);
+        if self.paused || !policy.allow_history || snapshot.native.is_empty() {
+            return Ok(None);
+        }
+        let mut event = db::NewEvent::new(now(), origin);
+        event.privacy_policy = policy;
+        event.source_app.bundle_id.clone_from(&source.bundle_id);
+        event.source_app.exe = (!source.executable.is_empty()).then(|| source.executable.clone());
+        for item in &snapshot.native {
+            event.native.push(db::NativeRepresentation {
+                platform: format!("{:?}", item.platform),
+                format_name: item.format.clone(),
+                item_order: item.item_index.try_into().map_err(io::Error::other)?,
+                transfer_semantics: format!("{:?}", item.transfer),
+                payload: &item.bytes,
+            });
+        }
+        for item in snapshot.derive() {
+            event.derived.push(db::DerivedRepresentation {
+                searchable_text: item.searchable_text,
+                plain_text: item.plain_text,
+                html_preview: item.html_fragment,
+                ..Default::default()
+            });
+        }
+        event.derived[0].ocr = spans
+            .iter()
+            .map(|s| db::OcrSpan {
+                text: s.text.clone(),
+                x: s.x,
+                y: s.y,
+                w: s.w,
+                h: s.h,
+                confidence: s.confidence.into(),
+            })
+            .collect();
+        let id = self.history()?.insert(&event).map_err(io::Error::other)?;
+        Ok(Some(id))
+    }
+
+    pub fn search(
+        &mut self,
+        query: &ipc::HistorySearchDto,
+    ) -> io::Result<ipc::HistorySearchResultsDto> {
+        let paused = self.paused;
+        let thumbnails = self.data.join("thumbnails");
+        let history = self.history()?;
+        let mut search = db::Search::new(&query.query);
+        search.limit = query.limit.into();
+        search.folder_id = query.folder_id;
+        search.tag = query.tag.as_deref();
+        search.favorites_only = query.favorites_only;
+        if query.substring {
+            search.mode = db::SearchMode::Substring
+        }
+        search.after = query.cursor.map(|c| db::Cursor {
+            quality: c.quality,
+            uses: c.uses,
+            recency: c.recency,
+            id: c.id,
+        });
+        let rows = history.search(search).map_err(io::Error::other)?;
+        let mut page = ipc::HistorySearchResultsDto {
+            hits: Vec::new(),
+            next_cursor: None,
+            paused,
+            total_events: history.count().map_err(io::Error::other)?,
+        };
+        let mut remaining = ipc::MAX_FRAME - 1024;
+        let mut cursor = None;
+        for row in rows {
+            let Some(event) = history.get(row.event_id).map_err(io::Error::other)? else {
+                continue;
+            };
+            let preview = event
+                .derived
+                .iter()
+                .flat_map(|d| {
+                    std::iter::once(&d.searchable_text).chain(d.ocr.iter().map(|s| &s.text))
+                })
+                .find(|s| !s.is_empty());
+            let hit = ipc::HistoryHitDto {
+                event_id: row.event_id,
+                timestamp_ms: row.timestamp_ms,
+                origin: match row.origin {
+                    Origin::Capture => ipc::HistoryOriginDto::Capture,
+                    Origin::Clipboard => ipc::HistoryOriginDto::Clipboard,
+                    Origin::Remote => ipc::HistoryOriginDto::Remote,
+                    Origin::Pin => ipc::HistoryOriginDto::Pin,
+                },
+                source_app: event.source_app.bundle_id.or(event.source_app.exe),
+                preview_text: preview
+                    .map_or_else(String::new, |text| text.chars().take(512).collect()),
+                has_image: event.native.iter().any(|n| {
+                    matches!(
+                        n.format_name.as_str(),
+                        "public.png"
+                            | "public.tiff"
+                            | "public.jpeg"
+                            | "PNG"
+                            | "CF_DIB"
+                            | "CF_DIBV5"
+                    ) || n.format_name.starts_with("image/")
+                }),
+                format_names: event
+                    .native
+                    .into_iter()
+                    .take(ipc::MAX_FORMATS)
+                    .map(|n| n.format_name)
+                    .collect(),
+                favorite: event.favorite,
+                pinned: event.pinned,
+                use_count: event.use_count,
+                thumbnail_path: event.derived.iter().find_map(|d| d.thumbnail).map(|hash| {
+                    thumbnails
+                        .join(hash.to_hex().as_str())
+                        .to_string_lossy()
+                        .into_owned()
+                }),
+                ocr_highlights: row
+                    .highlights
+                    .into_iter()
+                    .take(ipc::MAX_SPANS)
+                    .map(|(_, s)| ipc::OcrHighlightDto {
+                        text: s.text,
+                        x: s.x,
+                        y: s.y,
+                        w: s.w,
+                        h: s.h,
+                        confidence: s.confidence as f32,
+                    })
+                    .collect(),
+            };
+            let bytes = 128
+                + hit.preview_text.len()
+                + hit.source_app.as_ref().map_or(0, String::len)
+                + hit.thumbnail_path.as_ref().map_or(0, String::len)
+                + hit.format_names.iter().map(|s| s.len() + 5).sum::<usize>()
+                + hit
+                    .ocr_highlights
+                    .iter()
+                    .map(|s| s.text.len() + 42)
+                    .sum::<usize>();
+            if bytes > remaining {
+                if cursor.is_none() {
+                    return Err(io::Error::other("history hit exceeds frame limit"));
+                }
+                page.next_cursor = cursor;
+                break;
+            }
+            remaining -= bytes;
+            let c = row.cursor;
+            cursor = Some(ipc::HistoryCursorDto {
+                quality: c.quality,
+                uses: c.uses,
+                recency: c.recency,
+                id: c.id,
+            });
+            page.hits.push(hit);
+        }
+        if page.hits.len() == usize::from(query.limit) {
+            page.next_cursor = cursor;
+        }
+        Ok(page)
+    }
+
+    fn paste(&mut self, id: EventId, plain: bool, path: bool) -> io::Result<()> {
+        let db = self.history()?;
+        let event = db
+            .get(id)
+            .map_err(io::Error::other)?
+            .ok_or(io::ErrorKind::NotFound)?;
+        let mut snapshot = ClipboardSnapshot::default();
+        for item in event.native {
+            let bytes = match item.payload {
+                db::Payload::Inline(v) => Bytes::from(v),
+                db::Payload::Blob { hash, .. } => {
+                    crate::image::read(db.open_blob(hash).map_err(io::Error::other)?)?
+                }
+            };
+            snapshot.native.push(NativeRepresentation::new(
+                Platform::MacOs,
+                item.item_order as usize,
+                item.format_name,
+                bytes,
+            ));
+        }
+        if path || (event.origin == Origin::Capture && !plain) {
+            let png = snapshot
+                .native
+                .into_iter()
+                .find(|n| matches!(n.format.as_str(), "public.png" | "PNG" | "image/png"))
+                .ok_or(io::ErrorKind::Unsupported)?
+                .bytes;
+            let image = crate::image::Image::decode(io::Cursor::new(&png))?;
+            self.clipboard()?
+                .copy_image(SnapshotId(id.0), png, &image, path)?;
+        } else {
+            self.clipboard()?.restore(snapshot, plain)?;
+        }
+        self.history()?
+            .record_use(id, now())
+            .map_err(io::Error::other)?;
+        Ok(())
+    }
+
+    fn act(&mut self, action: Action) -> io::Result<Message> {
+        match action {
+            Action::SetPaused(paused) => {
+                if self.paused != paused
+                    && let Some(clipboard) = &self.clipboard
+                {
+                    clipboard.checkpoint(paused)?;
+                }
+                self.paused = paused;
+            }
+            Action::Paste {
+                event_id,
+                plain_text,
+            } => self.paste(event_id, plain_text, false)?,
+            Action::CopyPath { event_id } => self.paste(event_id, false, true)?,
+            Action::ToggleFavorite { event_id } | Action::TogglePin { event_id } => {
+                let db = self.history()?;
+                let event = db
+                    .get(event_id)
+                    .map_err(io::Error::other)?
+                    .ok_or(io::ErrorKind::NotFound)?;
+                if matches!(action, Action::ToggleFavorite { .. }) {
+                    db.set_favorite(event_id, !event.favorite)
+                } else {
+                    db.set_pinned(event_id, !event.pinned)
+                }
+                .map_err(io::Error::other)?;
+            }
+            Action::Delete { event_id } => {
+                if !self.history()?.delete(event_id).map_err(io::Error::other)? {
+                    return Err(io::ErrorKind::NotFound.into());
+                }
+            }
+            Action::PruneExpired => {
+                self.history()?
+                    .prune(now(), None)
+                    .map_err(io::Error::other)?;
+            }
+        }
+        Ok(Message::HistoryActionResult(ipc::HistoryActionResultDto {
+            ok: true,
+            paused: self.paused,
+            message: "ok".into(),
+        }))
+    }
+
+    pub fn history_request(&mut self, message: &Message) -> io::Result<Message> {
+        match message {
+            Message::HistorySearch(query) => self.search(query).map(Message::HistorySearchResults),
+            Message::HistoryAction(action) => self.act(*action),
+            Message::ClipboardStatusRequest => {
+                let mut dto = ipc::ClipboardStatusDto {
+                    total_events: self.history()?.count().map_err(io::Error::other)?,
+                    paused: self.paused,
+                    smart_paste_owned: false,
+                    projection: Default::default(),
+                    last_app: None,
+                };
+                if let Some(board) = &mut self.clipboard {
+                    (dto.smart_paste_owned, dto.projection) = board.status()?;
+                    dto.last_app.clone_from(&board.last_app);
+                }
+                Ok(Message::ClipboardStatusResponse(dto))
+            }
+            _ => Err(io::ErrorKind::InvalidInput.into()),
+        }
+    }
+}

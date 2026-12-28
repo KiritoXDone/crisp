@@ -218,6 +218,15 @@ impl<B: ClipboardBackend> SmartPasteCoordinator<B> {
         Ok(Some(token))
     }
 
+    /// Return only the text actually published under the current ownership token.
+    pub fn projected_path(&mut self) -> io::Result<Option<&str>> {
+        self.ownership()?;
+        Ok(self
+            .owned
+            .as_ref()
+            .and_then(|o| o.published_text.as_deref()))
+    }
+
     fn automatic_mode(&self, app: &ForegroundAppIdentity) -> Mode {
         if self.availability == Availability::Available {
             app.projection()

@@ -1,6 +1,20 @@
 //! The coordinator alone owns the UI, capture state and counters. A separate
 //! accept loop keeps status and eviction available while a lease is in flight.
+mod clipboard;
+mod history;
 mod ui;
+use clipboard::Clipboard;
+use std::{env, path::PathBuf};
+
+fn failure(err: io::Error) -> Message {
+    eprintln!("agent request failed: {err}");
+    Message::Error(match err.kind() {
+        io::ErrorKind::Unsupported => ErrorCode::Unsupported,
+        io::ErrorKind::PermissionDenied => ErrorCode::PermissionDenied,
+        io::ErrorKind::WouldBlock => ErrorCode::Busy,
+        _ => ErrorCode::InvalidRequest,
+    })
+}
 
 use crisp_core::{Generation, LifecycleConfig, SessionId};
 use crisp_ipc::{Channel, ControlListener, ErrorCode, Frame, Message, Snapshot, Status, probe};
@@ -31,6 +45,14 @@ enum Event {
     Request(Client),
     Reply(SessionId, Frame),
     Disconnected(SessionId),
+    #[cfg(target_os = "macos")]
+    Copied(
+        u64,
+        crisp_clipboard::ForegroundAppIdentity,
+        crisp_clipboard::ClipboardSnapshot,
+    ),
+    #[cfg(target_os = "macos")]
+    Foreground,
     Pressure,
     ListenFailed(io::Error),
 }
@@ -86,6 +108,10 @@ struct Agent {
     pending: Option<Pending>,
     generation: Generation,
     stats: Status,
+    data: PathBuf,
+    db: Option<crisp_history::History>,
+    clipboard: Option<Clipboard>,
+    paused: bool,
 }
 
 impl Agent {
@@ -184,6 +210,9 @@ impl Agent {
                     Message::Error(ErrorCode::CaptureFailed)
                 }
             },
+            Message::ClipboardStatusRequest
+            | Message::HistoryAction(_)
+            | Message::HistorySearch(_) => self.history_request(message).unwrap_or_else(failure),
             Message::Clip => Message::Error(ErrorCode::Unsupported),
             Message::Mcp => Message::Error(ErrorCode::PermissionDenied),
             _ => Message::Error(ErrorCode::InvalidRequest),
@@ -219,7 +248,16 @@ impl Agent {
     }
 
     fn serve(&mut self, receiver: mpsc::Receiver<Event>) -> io::Result<()> {
+        let mut refresh = Instant::now();
         loop {
+            if let Some(board) = &mut self.clipboard
+                && Instant::now() >= refresh
+            {
+                if let Err(e) = board.refresh() {
+                    eprintln!("foreground projection: {e}");
+                }
+                refresh = Instant::now() + Duration::from_millis(100);
+            }
             let event = if let Some(pending) = &self.pending {
                 let remaining = CAPTURE_TIMEOUT.saturating_sub(pending.start.elapsed());
                 if remaining.is_zero() {
@@ -233,6 +271,12 @@ impl Agent {
                         continue;
                     }
                 }
+            } else if self.clipboard.is_some() {
+                match receiver.recv_timeout(refresh.saturating_duration_since(Instant::now())) {
+                    Ok(e) => e,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(e) => return Err(io::Error::other(e)),
+                }
             } else {
                 receiver.recv().map_err(io::Error::other)?
             };
@@ -243,6 +287,17 @@ impl Agent {
                         return Ok(());
                     }
                 }
+                #[cfg(target_os = "macos")]
+                Event::Copied(seq, source, snapshot) => {
+                    if self.clipboard.as_mut().is_some_and(|b| b.external(seq))
+                        && let Err(e) =
+                            self.record(crisp_history::Origin::Clipboard, &source, &snapshot, &[])
+                    {
+                        eprintln!("history: {e}");
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                Event::Foreground => refresh = Instant::now(),
                 Event::Pressure => self.stop_ui(Some(Message::MemoryPressure)),
                 Event::Disconnected(session) if Some(session) == current => self.stop_ui(None),
                 Event::Reply(session, frame) if Some(session) == current => {
@@ -258,8 +313,64 @@ impl Agent {
     }
 }
 
-pub fn run(listener: ControlListener, config: LifecycleConfig) -> io::Result<()> {
+fn data_dir() -> io::Result<PathBuf> {
+    if let Some(dir) = env::var_os("CRISP_DATA_DIR") {
+        return std::path::absolute(dir);
+    }
+    if let Some(dir) = env::var_os("CRISP_RUNTIME_DIR") {
+        return Ok(std::path::absolute(dir)?.join("data"));
+    }
+    #[cfg(target_os = "macos")]
+    let path =
+        env::var_os("HOME").map(|v| PathBuf::from(v).join("Library/Application Support/Crisp"));
+    #[cfg(windows)]
+    let path = env::var_os("LOCALAPPDATA").map(|v| PathBuf::from(v).join("Crisp"));
+    #[cfg(target_os = "linux")]
+    let path = env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|v| PathBuf::from(v).join(".local/share")))
+        .map(|p| p.join("crisp"));
+    path.ok_or_else(|| io::Error::other("set CRISP_DATA_DIR"))
+}
+
+pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
+    let mut idle = None;
+    let mut directory = None;
+    let mut monitor = env::var("CRISP_NO_CLIPBOARD").as_deref() != Ok("1")
+        && (env::var_os("CRISP_RUNTIME_DIR").is_none()
+            || env::var("CRISP_PASTEBOARD_NAME").is_ok_and(|v| !v.is_empty()));
+    while !args.is_empty() {
+        match args {
+            ["--no-clipboard", rest @ ..] => {
+                monitor = false;
+                args = rest
+            }
+            ["--data-dir", path, rest @ ..] => {
+                directory = Some(std::path::absolute(path)?);
+                args = rest
+            }
+            ["--warm-idle-ms", n, rest @ ..] => {
+                idle = Some(*n);
+                args = rest
+            }
+            _ => return Err(io::Error::other(crate::USAGE)),
+        }
+    }
+    let data = directory.map_or_else(data_dir, Ok)?;
+    let config = crate::config(idle)?;
     let (events, receiver) = mpsc::sync_channel(32);
+    let clipboard = if monitor {
+        match Clipboard::start(&data, events.clone()) {
+            Ok(board) => Some(board),
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+                eprintln!("clipboard unavailable: {e}");
+                None
+            }
+            Err(e) => return Err(e),
+        }
+    } else {
+        None
+    };
     let requests = events.clone();
     thread::Builder::new()
         .name("control".into())
@@ -273,6 +384,10 @@ pub fn run(listener: ControlListener, config: LifecycleConfig) -> io::Result<()>
     let mut agent = Agent {
         config,
         events,
+        data,
+        db: None,
+        paused: false,
+        clipboard,
         ui: None,
         pending: None,
         generation: Generation(0),

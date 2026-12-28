@@ -47,10 +47,10 @@ impl<'a> Search<'a> {
 /// query or recording a use, which can move an event in the ranking.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cursor {
-    quality: i64,
-    uses: u64,
-    recency: i64,
-    id: EventId,
+    pub quality: i64,
+    pub uses: u64,
+    pub recency: i64,
+    pub id: EventId,
 }
 
 #[derive(Debug, PartialEq)]
@@ -166,6 +166,14 @@ fn expression(terms: &[(bool, &str)]) -> String {
 }
 
 impl History {
+    /// Count the same visible events as an unfiltered browse, without loading payloads.
+    pub fn count(&self) -> Result<u64> {
+        Ok(self.db.query_row(
+            "SELECT count(*) FROM events WHERE expiry_ms IS NULL OR expiry_ms > unixepoch('subsec') * 1000",
+            [], |row| row.get(0),
+        )?)
+    }
+
     /// Empty text browses history. Search never reads native bytes or images.
     pub fn search(&mut self, request: Search<'_>) -> Result<Vec<SearchHit>> {
         if !(1..=256).contains(&request.limit)

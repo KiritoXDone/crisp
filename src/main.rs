@@ -2,6 +2,7 @@
 
 mod agent;
 mod cli;
+mod image;
 mod workers;
 
 use crisp_core::LifecycleConfig;
@@ -29,12 +30,11 @@ fn config(value: Option<&str>) -> io::Result<LifecycleConfig> {
 fn dispatch(args: &[&str]) -> io::Result<()> {
     match args {
         [] => match ControlListener::bind() {
-            Ok(listener) => agent::run(listener, config(None)?),
+            Ok(listener) => agent::run(listener, &[]),
             Err(e) if e.kind() == io::ErrorKind::AddrInUse => cli::run(Message::Activate),
             Err(e) => Err(e),
         },
-        ["agent"] => agent::run(ControlListener::bind()?, config(None)?),
-        ["agent", "--warm-idle-ms", ms] => agent::run(ControlListener::bind()?, config(Some(ms))?),
+        ["agent", options @ ..] => agent::run(ControlListener::bind()?, options),
         ["ui"] => crisp_ui::run().map_err(|e| io::Error::other(e.to_string())),
         ["ui", "--managed"] => match crisp_ui::run_managed() {
             Err(e)
@@ -51,7 +51,7 @@ fn dispatch(args: &[&str]) -> io::Result<()> {
         },
         ["worker", name] => workers::run(name),
         ["capture"] => cli::run(Message::CaptureRequest),
-        ["clip"] => cli::run(Message::Clip),
+        ["clip", args @ ..] => cli::run(cli::clip::request(args)?),
         ["mcp"] => cli::run(Message::Mcp),
         ["status"] => cli::run(Message::StatusRequest),
         ["ping"] => cli::run(Message::Ping),
