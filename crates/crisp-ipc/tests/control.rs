@@ -516,3 +516,769 @@ fn frame_limit_includes_header_and_rejects_oversize_before_body_io() {
         ErrorKind::InvalidData
     );
 }
+
+#[test]
+fn file_export_and_grant_tags_precede_organization() {
+    golden(45, Message::OcrFile("a".into()), &[1, b'a']);
+    golden(46, Message::PinFile("a".into()), &[1, b'a']);
+    golden(47, Message::PinOpened(1), &[1]);
+    golden(
+        48,
+        Message::ImportPng {
+            path: "a".into(),
+            action: CaptureCommitAction::Pin,
+        },
+        &[1, b'a', 3],
+    );
+    golden(
+        49,
+        Message::OverlayExport(CaptureCommitAction::RunOcr),
+        &[4],
+    );
+    golden(50, Message::McpRevokeRequest(McpCapability::Ocr), &[3]);
+    golden(
+        51,
+        Message::ExportApng {
+            output: "a".into(),
+            frame_ms: 10,
+            frames: vec!["b".into()],
+        },
+        &[1, b'a', 10, 1, 1, b'b'],
+    );
+}
+
+#[test]
+fn history_organization_tags_and_transform_discriminants() {
+    use HistoryOrgRequest::*;
+    use HistoryOrgResponse::*;
+    use TextTransformKind::*;
+
+    let event_id = EventId(5);
+    let request = |value, body: &[u8]| golden(52, Message::HistoryOrgRequest(value), body);
+    request(ListFolders, &[0]);
+    request(
+        CreateFolder {
+            parent_id: Some(3),
+            name: "a".into(),
+        },
+        &[1, 1, 6, 1, b'a'],
+    );
+    request(DeleteFolder(2), &[2, 4]);
+    request(
+        MoveToFolder {
+            event_id,
+            folder_id: None,
+        },
+        &[3, 5, 0],
+    );
+    request(
+        AddTag {
+            event_id,
+            tag: "a".into(),
+        },
+        &[4, 5, 1, b'a'],
+    );
+    request(
+        RemoveTag {
+            event_id,
+            tag: "a".into(),
+        },
+        &[5, 5, 1, b'a'],
+    );
+    request(ListSnippets, &[6]);
+    request(
+        SetSnippet {
+            event_id,
+            shortcut: "s".into(),
+        },
+        &[7, 5, 1, b's'],
+    );
+    request(RemoveSnippet(event_id), &[8, 5]);
+    request(GetTimeline(event_id), &[9, 5]);
+    request(GetFormats(event_id), &[10, 5]);
+    for (i, transform) in [
+        Trim,
+        PlainText,
+        JsonPretty,
+        JsonMinify,
+        UrlEncode,
+        UrlDecode,
+        Base64Encode,
+        Base64Decode,
+        Uppercase,
+        Lowercase,
+        TitleCase,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        request(
+            ApplyTransform {
+                event_id,
+                transform,
+            },
+            &[11, 5, i as u8],
+        );
+    }
+    request(QueueEnqueue(event_id), &[12, 5]);
+    request(QueuePopNext, &[13]);
+    request(QueueClear, &[14]);
+    request(QueueStatus, &[15]);
+    request(
+        SemanticSearch {
+            query: "a".into(),
+            limit: 256,
+        },
+        &[16, 1, b'a', 128, 2],
+    );
+
+    let response = |value, body: &[u8]| golden(53, Message::HistoryOrgResponse(value), body);
+    response(
+        Folders(vec![FolderDto {
+            id: 2,
+            parent_id: Some(1),
+            name: "f".into(),
+        }]),
+        &[0, 1, 4, 1, 2, 1, b'f'],
+    );
+    response(
+        Snippets(vec![SnippetDto {
+            event_id,
+            shortcut: "s".into(),
+            preview: "p".into(),
+        }]),
+        &[1, 1, 5, 1, b's', 1, b'p'],
+    );
+    response(
+        Timeline(vec![TimelineNodeDto {
+            event_id,
+            provenance_parent_id: Some(EventId(2)),
+            origin: HistoryOriginDto::Pin,
+            timestamp_ms: -1,
+            preview: "p".into(),
+        }]),
+        &[2, 1, 5, 1, 2, 2, 1, 1, b'p'],
+    );
+    response(
+        Formats(vec![FormatDetailDto {
+            platform: "w".into(),
+            format_name: "f".into(),
+            item_order: 2,
+            transfer_semantics: "t".into(),
+            byte_len: 128,
+        }]),
+        &[3, 1, 1, b'w', 1, b'f', 2, 1, b't', 128, 1],
+    );
+    response(
+        Transformed {
+            event_id,
+            preview: "t".into(),
+        },
+        &[4, 5, 1, b't'],
+    );
+    response(Queue(vec![event_id, EventId(3)]), &[5, 2, 5, 3]);
+    response(QueueNext(Some(event_id)), &[6, 1, 5]);
+    response(SemanticHits(vec![]), &[7, 0]);
+    response(Ack("ok".into()), &[8, 2, b'o', b'k']);
+}
+
+#[test]
+fn workspace_shelf_draw_and_studio_tags() {
+    golden(
+        54,
+        Message::PinWorkspaceRequest(PinWorkspaceRequest::Save("x".into())),
+        &[0, 1, b'x'],
+    );
+    golden(
+        54,
+        Message::PinWorkspaceRequest(PinWorkspaceRequest::Restore("x".into())),
+        &[1, 1, b'x'],
+    );
+    golden(
+        54,
+        Message::PinWorkspaceRequest(PinWorkspaceRequest::List),
+        &[2],
+    );
+    golden(
+        55,
+        Message::PinWorkspaceResponse(PinWorkspaceResponse::Workspaces(vec!["x".into()])),
+        &[0, 1, 1, b'x'],
+    );
+    golden(
+        55,
+        Message::PinWorkspaceResponse(PinWorkspaceResponse::Ack("".into())),
+        &[1, 0],
+    );
+    golden(56, Message::ShelfOpen, &[]);
+    golden(57, Message::ShelfAdd(EventId(5)), &[5]);
+    golden(58, Message::ShelfRemove(EventId(6)), &[6]);
+    golden(59, Message::ShelfClear, &[]);
+    golden(
+        60,
+        Message::ShelfState(page().hits),
+        &[
+            1, 5, 1, 1, 1, 1, b'a', 1, b'p', 1, 1, b'f', 1, 0, 3, 1, 1, 1, b't', 0,
+        ],
+    );
+    golden(61, Message::FullScreenDrawOpen, &[]);
+    golden(62, Message::FullScreenDrawClose, &[]);
+    golden(
+        63,
+        Message::CollageOpen(vec![EventId(2), EventId(1)]),
+        &[2, 2, 1],
+    );
+    golden(
+        64,
+        Message::CollageExport {
+            paths: vec!["a".into(), "b".into()],
+            layout: "h".into(),
+            output: "o".into(),
+        },
+        &[2, 1, b'a', 1, b'b', 1, b'h', 1, b'o'],
+    );
+    golden(
+        65,
+        Message::SplitImageRequest {
+            input: "a".into(),
+            slices: 2,
+            vertical: true,
+            output_dir: "d".into(),
+        },
+        &[1, b'a', 2, 1, 1, b'd'],
+    );
+}
+
+#[test]
+fn scroll_and_recording_tags() {
+    use RecordFormat::*;
+    let region = window().bounds;
+    golden(
+        66,
+        Message::ScrollCaptureStart {
+            region,
+            auto_scroll: true,
+        },
+        &[1, 4, 3, 4, 1],
+    );
+    golden(67, Message::ScrollCaptureStop, &[]);
+    golden(
+        68,
+        Message::ScrollCaptureStatus {
+            frames: 3,
+            height: 300,
+            active: false,
+            output_path: Some("s".into()),
+        },
+        &[3, 172, 2, 0, 1, 1, b's'],
+    );
+    for (i, format) in [Gif, Apng, Webp, Mp4H264, Mp4Hevc].into_iter().enumerate() {
+        golden(
+            69,
+            Message::RecordStart {
+                region,
+                fps: 120,
+                format,
+                output_path: "o".into(),
+            },
+            &[1, 4, 3, 4, 120, i as u8, 1, b'o'],
+        );
+    }
+    golden(
+        70,
+        Message::RecordStop {
+            trim_start_ms: Some(10),
+            trim_end_ms: Some(500),
+        },
+        &[1, 10, 1, 244, 3],
+    );
+    golden(
+        71,
+        Message::RecordStatus {
+            active: true,
+            frames: 5,
+            duration_ms: 100,
+            output_path: None,
+        },
+        &[1, 5, 100, 0],
+    );
+}
+
+fn translation() -> TranslatedBlockDto {
+    TranslatedBlockDto {
+        source: "x".into(),
+        translated: "y".into(),
+        x: 0.25,
+        y: 0.5,
+        w: 0.75,
+        h: 0.5,
+    }
+}
+
+fn expression() -> MathExprDto {
+    MathExprDto {
+        latex: "x".into(),
+        x: 0.25,
+        y: 0.5,
+        w: 0.75,
+        h: 0.5,
+    }
+}
+
+#[test]
+fn translation_and_math_tags() {
+    let bounds = [0.25, 0.5, 0.75, 0.5].map(f64::to_le_bytes);
+    let mut expr = vec![1, 1, b'x'];
+    expr.extend(bounds.as_flattened());
+    let mut span = expr.clone();
+    span.extend(1.0f32.to_le_bytes());
+    let mut request = span.clone();
+    request.extend([2, b'e', b'n', 1]);
+    golden(
+        72,
+        Message::TranslateRequest {
+            spans: vision().spans,
+            target_lang: "en".into(),
+            side_by_side: true,
+        },
+        &request,
+    );
+    let mut result = vec![1, 1, b'x', 1, b'y'];
+    result.extend(bounds.as_flattened());
+    result.extend([1, b'm']);
+    golden(
+        73,
+        Message::TranslateResponse {
+            blocks: vec![translation()],
+            markdown: "m".into(),
+        },
+        &result,
+    );
+    golden(
+        74,
+        Message::MathRequest {
+            spans: vision().spans,
+        },
+        &span,
+    );
+    golden(
+        75,
+        Message::MathResponse {
+            expressions: vec![expression()],
+        },
+        &expr,
+    );
+}
+
+fn rule() -> ActionRuleDto {
+    ActionRuleDto {
+        id: "a".into(),
+        trigger: "t".into(),
+        match_pattern: ".".into(),
+        action: "x".into(),
+        enabled: true,
+    }
+}
+
+#[test]
+fn settings_and_sync_tags() {
+    golden(76, Message::SettingsOpen, &[]);
+    golden(
+        77,
+        Message::SettingsRequest(SettingsRequest::ListActionRules),
+        &[0],
+    );
+    golden(
+        77,
+        Message::SettingsRequest(SettingsRequest::SetActionRule(rule())),
+        &[1, 1, b'a', 1, b't', 1, b'.', 1, b'x', 1],
+    );
+    golden(
+        77,
+        Message::SettingsRequest(SettingsRequest::RemoveActionRule("a".into())),
+        &[2, 1, b'a'],
+    );
+    golden(
+        78,
+        Message::SettingsResponse(SettingsResponse::ActionRules(vec![rule()])),
+        &[0, 1, 1, b'a', 1, b't', 1, b'.', 1, b'x', 1],
+    );
+    golden(
+        78,
+        Message::SettingsResponse(SettingsResponse::Ack("".into())),
+        &[1, 0],
+    );
+
+    let id = "ab".repeat(32);
+    let request = |value, body: &[u8]| golden(79, Message::SyncControlRequest(value), body);
+    request(SyncControlRequest::Status, &[0]);
+    request(SyncControlRequest::ListPeers, &[1]);
+    request(
+        SyncControlRequest::Pair {
+            address: "a:1".into(),
+        },
+        &[2, 3, b'a', b':', b'1'],
+    );
+    request(
+        SyncControlRequest::ConfirmSas {
+            address: "a:1".into(),
+            accepted: true,
+        },
+        &[3, 3, b'a', b':', b'1', 1],
+    );
+    request(
+        SyncControlRequest::Unpair(id.clone()),
+        &[&[4, 64][..], id.as_bytes()].concat(),
+    );
+    request(SyncControlRequest::SetEnabled(false), &[5, 0]);
+
+    let response = |value, body: &[u8]| golden(80, Message::SyncControlResponse(value), body);
+    response(
+        SyncControlResponse::Status {
+            enabled: true,
+            device_id_hex: id.clone(),
+            listen_addr: None,
+            paired_count: 2,
+            tailscale_available: true,
+        },
+        &[&[0, 1, 64][..], id.as_bytes(), &[0, 2, 1]].concat(),
+    );
+    response(
+        SyncControlResponse::Peers(vec![SyncPeerDto {
+            device_id_hex: id.clone(),
+            name: "x".into(),
+            address: "a:1".into(),
+            via_tailscale: true,
+            online: false,
+            paired: true,
+        }]),
+        &[
+            &[1, 1, 64][..],
+            id.as_bytes(),
+            &[1, b'x', 3, b'a', b':', b'1', 1, 0, 1],
+        ]
+        .concat(),
+    );
+    response(
+        SyncControlResponse::SasPrompt {
+            peer_id_hex: id.clone(),
+            sas: "012345".into(),
+        },
+        &[&[2, 64][..], id.as_bytes(), b"\x06012345"].concat(),
+    );
+    response(SyncControlResponse::Ack("ok".into()), &[3, 2, b'o', b'k']);
+}
+
+#[test]
+fn reject_bad_organization_metadata_and_nested_hits() {
+    use HistoryOrgRequest::*;
+    use HistoryOrgResponse::*;
+    for request in [
+        CreateFolder {
+            parent_id: None,
+            name: " ".into(),
+        },
+        DeleteFolder(-1),
+        MoveToFolder {
+            event_id: EventId(1),
+            folder_id: Some(0),
+        },
+        AddTag {
+            event_id: EventId(3),
+            tag: "图".repeat(MAX_NAME_BYTES / 3 + 1),
+        },
+        SetSnippet {
+            event_id: EventId(1),
+            shortcut: "a\nb".into(),
+        },
+        QueueEnqueue(EventId(0)),
+        SemanticSearch {
+            query: "x".into(),
+            limit: 0,
+        },
+        SemanticSearch {
+            query: "x".into(),
+            limit: 257,
+        },
+        SemanticSearch {
+            query: "x".repeat(MAX_QUERY_BYTES + 1),
+            limit: 1,
+        },
+    ] {
+        reject(52, request, Message::HistoryOrgRequest);
+    }
+    for response in [
+        Folders(vec![FolderDto {
+            id: 1,
+            parent_id: Some(1),
+            name: "a".into(),
+        }]),
+        Snippets(vec![SnippetDto {
+            event_id: EventId(2),
+            shortcut: "".into(),
+            preview: "".into(),
+        }]),
+        Timeline(vec![TimelineNodeDto {
+            event_id: EventId(2),
+            provenance_parent_id: Some(EventId(3)),
+            origin: HistoryOriginDto::Capture,
+            timestamp_ms: 0,
+            preview: "".into(),
+        }]),
+        Formats(vec![FormatDetailDto {
+            platform: "w".into(),
+            format_name: "".into(),
+            item_order: 0,
+            transfer_semantics: "t".into(),
+            byte_len: 0,
+        }]),
+        Transformed {
+            event_id: EventId(2),
+            preview: "x".repeat(MAX_PREVIEW_BYTES + 1),
+        },
+        Queue(vec![EventId(3); MAX_ORG_ITEMS + 1]),
+        QueueNext(Some(EventId(u64::MAX))),
+        Ack("x".repeat(MAX_PREVIEW_BYTES + 1)),
+    ] {
+        reject(53, response, Message::HistoryOrgResponse);
+    }
+    let mut hits = page().hits;
+    hits[0].ocr_highlights = vision().spans;
+    hits[0].ocr_highlights[0].x = f64::NAN;
+    reject(53, SemanticHits(hits.clone()), Message::HistoryOrgResponse);
+    reject(60, hits, Message::ShelfState);
+    reject(
+        60,
+        vec![page().hits.remove(0); MAX_HITS + 1],
+        Message::ShelfState,
+    );
+}
+
+#[test]
+fn reject_bad_workspaces_shelf_and_studio_jobs() {
+    reject(
+        54,
+        PinWorkspaceRequest::Restore("".into()),
+        Message::PinWorkspaceRequest,
+    );
+    reject(
+        55,
+        PinWorkspaceResponse::Workspaces(vec!["x".repeat(MAX_NAME_BYTES + 1)]),
+        Message::PinWorkspaceResponse,
+    );
+    reject(57, EventId(0), Message::ShelfAdd);
+    reject(58, EventId(0), Message::ShelfRemove);
+    reject(63, vec![EventId(1); MAX_HITS + 1], Message::CollageOpen);
+    reject(63, vec![EventId(0)], Message::CollageOpen);
+    for paths in [vec![], vec!["\0".into()], vec!["a".into(); MAX_HITS + 1]] {
+        reject(
+            64,
+            (paths, "h".into(), "o".into()),
+            |(paths, layout, output)| Message::CollageExport {
+                paths,
+                layout,
+                output,
+            },
+        );
+    }
+    reject(
+        65,
+        ("a".into(), 0, true, "d".into()),
+        |(input, slices, vertical, output_dir)| Message::SplitImageRequest {
+            input,
+            slices,
+            vertical,
+            output_dir,
+        },
+    );
+}
+
+#[test]
+fn reject_invalid_scroll_and_recording_parameters() {
+    let start = |(region, fps, format, output_path)| Message::RecordStart {
+        region,
+        fps,
+        format,
+        output_path,
+    };
+    let mut overflow = window().bounds;
+    overflow.origin.y = i32::MAX;
+    for rect in [RectI32::default(), overflow] {
+        reject(66, (rect, false), |(region, auto_scroll)| {
+            Message::ScrollCaptureStart {
+                region,
+                auto_scroll,
+            }
+        });
+        reject(69, (rect, 60, RecordFormat::Gif, "o".into()), start);
+    }
+    reject(
+        68,
+        (1, 2, false, Some("".into())),
+        |(frames, height, active, output_path)| Message::ScrollCaptureStatus {
+            frames,
+            height,
+            active,
+            output_path,
+        },
+    );
+    reject(
+        69,
+        (window().bounds, 0, RecordFormat::Mp4H264, "o".into()),
+        start,
+    );
+    reject(
+        69,
+        (window().bounds, 1, RecordFormat::Apng, "o\n".into()),
+        start,
+    );
+    for interval in [(Some(1), Some(1)), (Some(2), Some(1)), (None, Some(0))] {
+        reject(70, interval, |(trim_start_ms, trim_end_ms)| {
+            Message::RecordStop {
+                trim_start_ms,
+                trim_end_ms,
+            }
+        });
+    }
+    reject(
+        71,
+        (false, 0, 0, Some("p".repeat(MAX_PATH_BYTES + 1))),
+        |(active, frames, duration_ms, output_path)| Message::RecordStatus {
+            active,
+            frames,
+            duration_ms,
+            output_path,
+        },
+    );
+}
+
+#[test]
+fn reject_bad_translation_and_math_metadata() {
+    let translate = |(spans, target_lang, side_by_side)| Message::TranslateRequest {
+        spans,
+        target_lang,
+        side_by_side,
+    };
+    let translated = |(blocks, markdown)| Message::TranslateResponse { blocks, markdown };
+    let mut spans = vision().spans;
+    spans[0].confidence = f32::NAN;
+    reject(72, (spans.clone(), "en".into(), true), translate);
+    reject(74, spans, |spans| Message::MathRequest { spans });
+    reject(72, (vision().spans, "".into(), false), translate);
+    reject(73, (vec![], "m".repeat(MAX_TEXT_BYTES + 1)), translated);
+    for w in [0.0, f64::NAN, f64::INFINITY, 0.9] {
+        reject(
+            73,
+            (vec![TranslatedBlockDto { w, ..translation() }], "".into()),
+            translated,
+        );
+        reject(75, vec![MathExprDto { w, ..expression() }], |expressions| {
+            Message::MathResponse { expressions }
+        });
+    }
+    reject(75, vec![expression(); MAX_SPANS + 1], |expressions| {
+        Message::MathResponse { expressions }
+    });
+}
+
+#[test]
+fn reject_bad_settings_sync_identifiers_and_sas() {
+    let bad = ActionRuleDto {
+        match_pattern: "a".repeat(MAX_QUERY_BYTES + 1),
+        ..rule()
+    };
+    reject(
+        77,
+        SettingsRequest::SetActionRule(bad.clone()),
+        Message::SettingsRequest,
+    );
+    reject(
+        78,
+        SettingsResponse::ActionRules(vec![bad]),
+        Message::SettingsResponse,
+    );
+    reject(
+        78,
+        SettingsResponse::ActionRules(vec![rule(); MAX_ACTION_RULES + 1]),
+        Message::SettingsResponse,
+    );
+    for request in [
+        SyncControlRequest::Pair { address: "".into() },
+        SyncControlRequest::ConfirmSas {
+            address: "x\n".into(),
+            accepted: false,
+        },
+        SyncControlRequest::Unpair("z".repeat(64)),
+    ] {
+        reject(79, request, Message::SyncControlRequest);
+    }
+    for response in [
+        SyncControlResponse::Status {
+            enabled: false,
+            device_id_hex: "a".repeat(63),
+            listen_addr: None,
+            paired_count: 0,
+            tailscale_available: false,
+        },
+        SyncControlResponse::Peers(vec![
+            SyncPeerDto {
+                device_id_hex: "a".repeat(64),
+                name: "x".into(),
+                address: "x:1".into(),
+                via_tailscale: false,
+                online: false,
+                paired: false,
+            };
+            MAX_SYNC_PEERS + 1
+        ]),
+        SyncControlResponse::SasPrompt {
+            peer_id_hex: "a".repeat(64),
+            sas: "12345a".into(),
+        },
+    ] {
+        reject(80, response, Message::SyncControlResponse);
+    }
+}
+
+#[test]
+fn forged_counts_and_aggregate_oversize_are_rejected() {
+    let count = postcard::to_stdvec(&usize::MAX).unwrap();
+    // Sequence prefixes follow an inner discriminant for enum payloads.
+    for (tag, variants) in [
+        (53, &[0, 1, 2, 3, 5, 7][..]),
+        (55, &[0]),
+        (78, &[0]),
+        (80, &[1]),
+    ] {
+        for &variant in variants {
+            let body = [&[variant][..], &count].concat();
+            assert_eq!(
+                Frame::read(&wire(tag, &body)[..]).unwrap_err().kind(),
+                ErrorKind::InvalidData
+            );
+        }
+    }
+    for tag in [60, 63, 64, 72, 73, 74, 75] {
+        assert_eq!(
+            Frame::read(&wire(tag, &count)[..]).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+    }
+
+    // Every field fits individually. The combined message cannot be sent.
+    let mut output = vec![];
+    let msg = Message::TranslateResponse {
+        blocks: vec![
+            TranslatedBlockDto {
+                source: "s".repeat(MAX_PREVIEW_BYTES),
+                ..translation()
+            };
+            64
+        ],
+        markdown: String::new(),
+    };
+    assert_eq!(
+        frame(msg).write(&mut output).unwrap_err().kind(),
+        ErrorKind::InvalidData
+    );
+    assert!(output.is_empty());
+}

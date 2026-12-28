@@ -1,7 +1,7 @@
 use crate::{dto::*, invalid, validation::bounded_vec};
 use crisp_core::{
-    ColorSpaceRef, Generation, PixelFormat, PointI32, Rational, RectI32, SessionId, SizeU32,
-    SnapshotId,
+    ColorSpaceRef, EventId, Generation, PixelFormat, PointI32, Rational, RectI32, SessionId,
+    SizeU32, SnapshotId,
 };
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
@@ -138,7 +138,7 @@ pub enum ErrorCode {
 macro_rules! messages {
     ($(
         $(#[$doc:meta])*
-        $tag:literal => $name:ident $(($ty:ty))?
+        $tag:literal => $name:ident $(($(#[$tuple_attr:meta])* $ty:ty))?
         $({ $($(#[$attr:meta])* $field:ident: $ft:ty),+ $(,)? })?
     ),* $(,)?) => {
         #[derive(Debug, Clone, PartialEq)]
@@ -161,7 +161,7 @@ macro_rules! messages {
 
             fn decode(tag: u16, payload: &[u8]) -> io::Result<Self> {
                 let message = match tag {
-                    $($tag => messages!(@decode payload, $name $(($ty))?
+                    $($tag => messages!(@decode payload, $name $(($(#[$tuple_attr])* $ty))?
                         $({ $($(#[$attr])* $field: $ft),+ })?
                     )),*,
                     _ => return Err(invalid("unknown message kind")),
@@ -175,6 +175,12 @@ macro_rules! messages {
     (@payload ($ty:ty, $value:ident)) => { encode_payload($value)? };
     (@payload { $($field:ident),+ }) => { encode_payload(&($($field,)+))? };
     (@payload) => { Vec::new() };
+    (@decode $payload:ident, $name:ident ($(#[$attr:meta])+ $ty:ty)) => {{
+        #[derive(Deserialize)]
+        struct Field($(#[$attr])+ $ty);
+        let Field(value) = decode_payload($payload)?;
+        Self::$name(value)
+    }};
     (@decode $payload:ident, $name:ident ($ty:ty)) => {
         Self::$name(decode_payload::<$ty>($payload)?)
     };
@@ -294,6 +300,68 @@ messages! {
         #[serde(deserialize_with="bounded_vec::<_, _, 4096>")]
         frames:Vec<String>,
     },
+
+    52 => HistoryOrgRequest(HistoryOrgRequest),
+    53 => HistoryOrgResponse(HistoryOrgResponse),
+    54 => PinWorkspaceRequest(PinWorkspaceRequest),
+    55 => PinWorkspaceResponse(PinWorkspaceResponse),
+    56 => ShelfOpen,
+    57 => ShelfAdd(EventId),
+    58 => ShelfRemove(EventId),
+    59 => ShelfClear,
+    60 => ShelfState(#[serde(deserialize_with = "bounded_vec::<_, _, MAX_HITS>")] Vec<HistoryHitDto>),
+    61 => FullScreenDrawOpen,
+    62 => FullScreenDrawClose,
+    63 => CollageOpen(#[serde(deserialize_with = "bounded_vec::<_, _, MAX_HITS>")] Vec<EventId>),
+    64 => CollageExport {
+        #[serde(deserialize_with = "bounded_vec::<_, _, MAX_HITS>")]
+        paths: Vec<String>,
+        layout: String,
+        output: String,
+    },
+    65 => SplitImageRequest { input: String, slices: u16, vertical: bool, output_dir: String },
+
+    66 => ScrollCaptureStart { region: RectI32, auto_scroll: bool },
+    67 => ScrollCaptureStop,
+    68 => ScrollCaptureStatus {
+        frames: u32,
+        height: u32,
+        active: bool,
+        output_path: Option<String>,
+    },
+    69 => RecordStart { region: RectI32, fps: u8, format: RecordFormat, output_path: String },
+    70 => RecordStop { trim_start_ms: Option<u64>, trim_end_ms: Option<u64> },
+    71 => RecordStatus {
+        active: bool,
+        frames: u32,
+        duration_ms: u64,
+        output_path: Option<String>,
+    },
+
+    72 => TranslateRequest {
+        #[serde(deserialize_with = "bounded_vec::<_, _, MAX_SPANS>")]
+        spans: Vec<OcrHighlightDto>,
+        target_lang: String,
+        side_by_side: bool,
+    },
+    73 => TranslateResponse {
+        #[serde(deserialize_with = "bounded_vec::<_, _, MAX_SPANS>")]
+        blocks: Vec<TranslatedBlockDto>,
+        markdown: String,
+    },
+    74 => MathRequest {
+        #[serde(deserialize_with = "bounded_vec::<_, _, MAX_SPANS>")]
+        spans: Vec<OcrHighlightDto>,
+    },
+    75 => MathResponse {
+        #[serde(deserialize_with = "bounded_vec::<_, _, MAX_SPANS>")]
+        expressions: Vec<MathExprDto>,
+    },
+    76 => SettingsOpen,
+    77 => SettingsRequest(SettingsRequest),
+    78 => SettingsResponse(SettingsResponse),
+    79 => SyncControlRequest(SyncControlRequest),
+    80 => SyncControlResponse(SyncControlResponse),
 }
 
 #[derive(Debug, Clone, PartialEq)]
