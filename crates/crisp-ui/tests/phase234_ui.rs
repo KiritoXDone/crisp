@@ -65,10 +65,7 @@ fn decorated_export_only_composes_sanitized_pixels() {
     );
 }
 
-use crisp_ipc::{
-    Message, OcrHighlightDto, PinOpenDto, PinWorkspaceRequest, PinWorkspaceResponse,
-    TranslatedBlockDto,
-};
+use crisp_ipc::{Message, OcrHighlightDto, PinOpenDto, TranslatedBlockDto};
 use crisp_ui::pin::{PinCommand, PinWindowState, Preview};
 
 fn span(x: f64, text: &str) -> OcrHighlightDto {
@@ -144,6 +141,7 @@ fn pin_selection_translation_edit_and_file_lifetime() {
 #[cfg(unix)]
 #[test]
 fn pin_workspaces_roundtrip() {
+    use crisp_ipc::{PinWorkspaceRequest, PinWorkspaceResponse};
     let mut pin = pin();
     let (mut client, mut server) = crisp_ipc::Channel::pair().unwrap();
     for request in [
@@ -674,4 +672,60 @@ fn collage_layout_preview_split_and_ipc_export() {
     );
     view.split = Some((101, false));
     assert!(view.export_request("out".into()).is_err());
+}
+
+#[test]
+fn pin_pointer_drag_then_copy_uses_zoomed_image_coordinates() {
+    let mut pin = pin();
+    pin.set_highlights(vec![span(0.1, "Hello"), span(0.6, "世界")]);
+    pin.set_zoom(2.);
+    let mut ctx = cpui::Context::new(cpui::Theme::dark());
+    let mut target = cpui::Offscreen::new_transparent(600., 360., 1.).unwrap();
+    ctx.frame(&mut target, &mut pin);
+    ctx.input.pointer = Some((80., 120.));
+    ctx.input.pressed = true;
+    ctx.input.down = true;
+    ctx.frame(&mut target, &mut pin);
+    assert_eq!(pin.selected_text(), "Hello");
+    ctx.input.pointer = Some((280., 120.));
+    ctx.frame(&mut target, &mut pin);
+    ctx.input.released = true;
+    ctx.input.down = false;
+    ctx.frame(&mut target, &mut pin);
+    assert_eq!(pin.selected_text(), "Hello\n世界");
+    ctx.input.push_shortcut(cpui::Shortcut::new('c'));
+    assert_eq!(
+        ctx.frame(&mut target, &mut pin).clipboard.as_deref(),
+        Some("Hello\n世界")
+    );
+}
+
+#[test]
+fn editor_style_panel_consumes_keys_without_committing_the_crop() {
+    let mut d = crisp_ipc::probe::descriptor(Generation(5));
+    d.width = 900;
+    d.height = 520;
+    d.stride = 3600;
+    d.byte_len = u64::from(d.stride * d.height);
+    let pixels = memmap2::MmapMut::map_anon(d.validate().unwrap()).unwrap();
+    let mut editor = EditorOverlay::from_overlay(
+        Overlay::from_mapping(d, pixels.make_read_only().unwrap()).unwrap(),
+        vec![],
+    )
+    .unwrap();
+    editor.select_monitor();
+    let mut ctx = cpui::Context::new(cpui::Theme::dark());
+    let mut target = cpui::Offscreen::new(900., 520., 1.).unwrap();
+    ctx.frame(&mut target, &mut editor);
+    ctx.input.pointer = Some((876., 460.));
+    ctx.input.pressed = true;
+    ctx.input.released = true;
+    ctx.frame(&mut target, &mut editor);
+    assert!(editor.beautify.open);
+    ctx.input.push_key(cpui::Key::Enter);
+    ctx.frame(&mut target, &mut editor);
+    assert!(!editor.has_outcome());
+    ctx.input.push_key(cpui::Key::Escape);
+    ctx.frame(&mut target, &mut editor);
+    assert!(!editor.beautify.open && !editor.has_outcome());
 }

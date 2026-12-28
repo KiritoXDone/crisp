@@ -128,6 +128,38 @@ fn probe_host(end: Exit) -> io::Result<()> {
     Ok(())
 }
 
+// Start the managed child with an auxiliary window as the first message.
+// No capture, actual recording, clipboard access or persistent storage.
+fn probe_view(messages: Vec<Message>) -> io::Result<()> {
+    let mut command = Command::new(env::current_exe()?);
+    command.arg("managed");
+    let (mut child, mut channel) = ipc::spawn_ui(&mut command)?;
+    ipc::set_timeout(&channel, Some(Duration::from_secs(5)))?;
+    assert_eq!(
+        Frame::read(&mut channel)?.message,
+        Message::Hello(child.id())
+    );
+    frame(0, Message::Negotiated(250)).write(&mut channel)?;
+    for message in messages {
+        frame(10, message).write(&mut channel)?;
+    }
+    thread::sleep(Duration::from_millis(450));
+    frame(11, Message::Ping).write(&mut channel)?;
+    assert_eq!(Frame::read(&mut channel)?, frame(11, Message::Pong));
+    frame(12, Message::MemoryPressure).write(&mut channel)?;
+    let start = Instant::now();
+    while child.try_wait()?.is_none() {
+        if start.elapsed() > Duration::from_secs(2) {
+            child.kill()?;
+            child.wait()?;
+            return Err(io::Error::other("auxiliary panel eviction timeout"));
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(child.wait()?.success());
+    Ok(())
+}
+
 fn main() -> io::Result<()> {
     match env::args().nth(1).as_deref() {
         Some("interactive") => crisp_ui::run_interactive_host().map_err(io::Error::other),
@@ -136,7 +168,35 @@ fn main() -> io::Result<()> {
             for end in [Exit::Idle, Exit::Pressure, Exit::Shutdown, Exit::Disconnect] {
                 probe_host(end)?;
             }
-            println!("Interactive lease sharing, warm idle, pressure, shutdown and EOF passed");
+            println!("Checking auxiliary panels in isolation");
+            for messages in [
+                vec![Message::ShelfOpen, Message::ShelfState(vec![])],
+                vec![Message::FullScreenDrawOpen],
+                vec![Message::CollageOpen(vec![])],
+                vec![Message::RecordStatus {
+                    frames: 20,
+                    duration_ms: 333,
+                    active: true,
+                    output_path: None,
+                }],
+                vec![Message::ScrollCaptureStatus {
+                    frames: 3,
+                    height: 1200,
+                    active: true,
+                    output_path: None,
+                }],
+                vec![
+                    Message::SettingsOpen,
+                    Message::SettingsResponse(ipc::SettingsResponse::ActionRules(vec![])),
+                    Message::SyncControlResponse(ipc::SyncControlResponse::Peers(vec![])),
+                ],
+            ] {
+                println!("Checking {:?}", messages[0]);
+                probe_view(messages)?;
+            }
+            println!(
+                "Interactive panels, lease sharing, warm idle, pressure, shutdown and EOF passed"
+            );
             Ok(())
         }
     }
