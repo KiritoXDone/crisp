@@ -257,6 +257,31 @@ mod tests {
     }
 
     #[test]
+    fn live_vision_keeps_table_boxes_during_offline_translation() {
+        let pixels = fixture(false);
+        let image = BgraImageRef::new(WIDTH, HEIGHT, STRIDE, &pixels).unwrap();
+        let spans = recognize_text(image, &["zh-Hans", "en-US"]).unwrap();
+        let translated =
+            crate::translate_paragraphs(&spans, &crate::OfflineGlossaryProvider, None, "zh")
+                .unwrap();
+        let source = spans
+            .iter()
+            .find(|s| s.text.eq_ignore_ascii_case("Project"))
+            .unwrap();
+        let result = translated
+            .blocks
+            .iter()
+            .find(|b| b.original == source.text)
+            .unwrap();
+        assert_eq!(result.translated, "项目");
+        assert_eq!(
+            (result.x, result.y, result.w, result.h),
+            (source.x, source.y, source.w, source.h)
+        );
+        assert!(crate::extract_math(&spans).is_empty());
+    }
+
+    #[test]
     fn live_vision_selects_languages_when_no_hints_are_supplied() {
         let pixels = fixture(false);
         let image = BgraImageRef::new(WIDTH, HEIGHT, STRIDE, &pixels).unwrap();

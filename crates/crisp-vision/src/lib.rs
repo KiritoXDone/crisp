@@ -1,21 +1,31 @@
 //! Local vision worker. Coordinates are fractions of the original image,
-//! measured from its top-left corner. No image or detection leaves the device.
+//! measured from its top-left corner. OCR runs locally. Translation sends
+//! masked text only to the provider explicitly supplied by the caller.
 #![deny(unsafe_code)]
 #![cfg_attr(not(target_os = "macos"), forbid(unsafe_code))]
 
+mod layout;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 mod macos;
+pub mod math;
 mod model;
 mod pii;
 mod qr;
 mod table;
+pub mod translate;
 
 pub use crisp_core::Availability;
+pub use math::{MathExpression, extract_math, render_latex_svg};
 pub use model::{BgraImageRef, OcrSpan, VisionCapabilities, capabilities};
 pub use pii::{PiiDetection, PiiKind, detect_pii};
 pub use qr::{BarcodeKind, QrContent, QrPayload};
 pub use table::{ExtractedTable, extract_table};
+pub use translate::{
+    BlockKind, FnProvider, OfflineGlossaryProvider, SideBySideTranslation, TextBlock,
+    TranslatedBlock, TranslationProvider, segment_paragraphs, translate_blocks,
+    translate_paragraphs,
+};
 
 pub const NAME: &str = "vision";
 
