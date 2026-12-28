@@ -33,7 +33,9 @@ const USAGE: &str = "Usage: crisp [COMMAND]
   pin INPUT.png | pin --text TEXT | pin --close ID
   translate en|zh TEXT [--side-by-side] | math TEXT [--svg]
   ocr INPUT.png
-  media apng OUTPUT.png FRAME_MS INPUT.png ...
+  media gif|apng|webp|h264|hevc OUTPUT FRAME_MS INPUT.png ... [--trim START_MS END_MS]
+  record start FORMAT OUTPUT FPS X Y W H | record status|stop [--trim START_MS END_MS]
+  scroll start X Y W H [--auto] | scroll status|stop
   worker vision [--idle-ms N] | worker media | worker sync
   mcp [grant|revoke capture|history|ocr]
   ping | status | pressure | shutdown";
@@ -76,15 +78,8 @@ fn dispatch(args: &[&str]) -> io::Result<()> {
             result => result,
         },
         ["worker", name, options @ ..] => workers::run(name, options),
-        ["media", "apng", output, ms, frames @ ..] => {
-            let absolute =
-                |p: &&str| std::path::absolute(p).map(|path| path.to_string_lossy().into_owned());
-            cli::run(Message::ExportApng {
-                output: absolute(output)?,
-                frame_ms: ms.parse().map_err(io::Error::other)?,
-                frames: frames.iter().map(absolute).collect::<io::Result<_>>()?,
-            })
-        }
+        ["media", args @ ..] => cli::run(cli::media::export(args)?),
+        ["record" | "scroll", ..] => cli::run(cli::media::live(args)?),
         ["translate", target, text] | ["translate", target, text, "--side-by-side"] => {
             cli::run(Message::TranslateRequest {
                 spans: cli::lines(text)?,

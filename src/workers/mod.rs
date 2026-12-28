@@ -1,4 +1,5 @@
 //! Feature-gated entry points for disposable jobs.
+mod live;
 #[cfg(feature = "media")]
 mod media;
 #[cfg(feature = "vision")]
@@ -8,6 +9,7 @@ use std::io;
 pub fn run(name: &str, options: &[&str]) -> io::Result<()> {
     let _ = options;
     match name {
+        "scroll" if options.is_empty() => live::run(),
         #[cfg(feature = "vision")]
         crisp_vision::NAME => vision::run(options),
         #[cfg(feature = "media")]
@@ -42,7 +44,6 @@ fn disabled(name: &str) -> io::Error {
     )
 }
 
-#[cfg(any(feature = "vision", feature = "media"))]
 fn negotiate() -> io::Result<Option<(crisp_ipc::Channel, crisp_core::SessionId, u32)>> {
     use crisp_core::SessionId;
     use crisp_ipc::{self as ipc, Frame, Message};

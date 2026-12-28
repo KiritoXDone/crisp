@@ -403,3 +403,106 @@ fn shelf_and_workspace_survive_host_eviction() {
     a.run(&["pressure"]);
     assert!(a.run(&["status"]).contains("leases=0"));
 }
+
+#[cfg(feature = "media")]
+#[test]
+fn file_workers_trim_before_encoding_and_exit() {
+    let a = Agent::start();
+    let mut files = Vec::new();
+    for i in 0..3 {
+        let path = a.dir.path().join(format!("frame{i}.png"));
+        let file = std::fs::File::create(&path).unwrap();
+        let mut encoder = png::Encoder::new(file, 16, 16);
+        encoder.set_color(png::ColorType::Rgba);
+        let mut writer = encoder.write_header().unwrap();
+        writer
+            .write_image_data(&[i * 70, 128, 32, 255].repeat(16 * 16))
+            .unwrap();
+        writer.finish().unwrap();
+        files.push(path.to_str().unwrap().to_owned());
+    }
+    for format in ["gif", "apng", "webp"] {
+        for direct in [false, true] {
+            let output = a.dir.path().join(format!("out{direct}.{format}"));
+            let mut args = vec![
+                "media",
+                format,
+                output.to_str().unwrap(),
+                "50",
+                &files[0],
+                &files[1],
+                &files[2],
+                "--trim",
+                "50",
+                "130",
+            ];
+            if direct {
+                args.insert(0, "worker");
+            }
+            a.run(&args);
+            let bytes = std::fs::read(&output).unwrap();
+            match format {
+                "gif" => {
+                    assert!(bytes.starts_with(b"GIF89a"));
+                    let times: Vec<_> = bytes
+                        .windows(8)
+                        .filter(|w| w.starts_with(&[0x21, 0xf9, 4]))
+                        .map(|w| u16::from_le_bytes([w[4], w[5]]))
+                        .collect();
+                    assert_eq!(times.len(), 2);
+                    assert_eq!(times.iter().sum::<u16>(), 8);
+                }
+                "apng" => {
+                    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes))
+                        .read_info()
+                        .unwrap();
+                    assert_eq!(decoder.info().animation_control.unwrap().num_frames, 2);
+                    for (red, ms) in [(70, 50), (140, 30)] {
+                        let mut rgba = [0; 16 * 16 * 4];
+                        decoder.next_frame(&mut rgba).unwrap();
+                        let control = decoder.info().frame_control.unwrap();
+                        assert_eq!(
+                            u32::from(control.delay_num) * 1000,
+                            ms * u32::from(control.delay_den)
+                        );
+                        assert_eq!(rgba[0], red);
+                    }
+                }
+                "webp" => {
+                    assert_eq!(&bytes[8..12], b"WEBP");
+                    let times: Vec<_> = bytes
+                        .windows(24)
+                        .filter(|w| w.starts_with(b"ANMF"))
+                        .map(|w| w[20])
+                        .collect();
+                    assert_eq!(times, [50, 30]);
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+    assert!(
+        Command::new("pgrep")
+            .args(["-P", &a.child.id().to_string()])
+            .output()
+            .unwrap()
+            .stdout
+            .is_empty()
+    );
+}
+
+#[test]
+fn idle_live_status_and_invalid_jobs_do_not_capture() {
+    let a = Agent::start();
+    for cmd in ["record", "scroll"] {
+        assert_eq!(a.json(&[cmd, "status"])["active"], false);
+        assert!(!a.command(&[cmd, "stop"]).output().unwrap().status.success());
+    }
+    assert!(
+        !a.command(&["scroll", "start", "0", "0", "0", "1"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}

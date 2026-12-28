@@ -577,6 +577,9 @@ impl Agent {
                 let reply = self.shelf(&frame.message).unwrap_or_else(failure);
                 self.desktop.send(id, reply)?;
             }
+            Message::RecordStop { .. } | Message::ScrollCaptureStop => {
+                self.finish_media(None, Some((id, frame.message)))
+            }
             Message::FullScreenDrawClose | Message::Pong => {}
             Message::CaptureWithMode(CaptureMode::FullMonitor) => {
                 if let Err(code) = self.capture_for(CaptureMode::FullMonitor, Some(id)) {

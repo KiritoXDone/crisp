@@ -3,6 +3,7 @@
 mod clipboard;
 mod history;
 mod interactive;
+mod live;
 mod mcp;
 mod organization;
 mod peer;
@@ -119,7 +120,9 @@ struct Agent {
     ui: Option<Peer>,
     pending: Option<Pending>,
     vision: vision::Supervisor,
-    media: Option<(Peer, Client)>,
+    media: Option<live::Job>,
+    recording: Option<Message>,
+    scrolling: Option<Message>,
     generation: Generation,
     stats: Status,
     data: PathBuf,
@@ -214,12 +217,7 @@ impl Agent {
         if let Some((_, client)) = self.delayed.take() {
             client.reply(Message::Error(ErrorCode::Cancelled));
         }
-        if let Some((peer, client)) = self.media.take() {
-            // Encoders are synchronous. Terminate the one-shot process within
-            // the shared pressure deadline, after asking for a clean exit.
-            peer.reap(Some(reason.clone()), Duration::from_millis(100));
-            client.reply(Message::Error(ErrorCode::Cancelled));
-        }
+        self.stop_media(Some(reason.clone()));
         self.stop_desktop(Some(reason.clone()));
         self.stop_vision(Some(reason.clone()));
         self.stop_ui(Some(reason));
@@ -312,25 +310,35 @@ impl Agent {
             }
             Message::PinFile(path) => self.pin_input(None, Some(path)).unwrap_or_else(failure),
             Message::PinClose(id) => self.close_pin(*id).unwrap_or_else(failure),
-            Message::ExportApng { .. } if !cfg!(feature = "media") => {
-                Message::Error(ErrorCode::Unsupported)
+            Message::ExportApng { .. }
+            | Message::ExportMedia { .. }
+            | Message::RecordStart { .. }
+            | Message::ScrollCaptureStart { .. } => {
+                self.start_media(client);
+                return true;
             }
-            Message::ExportApng { .. } if self.media.is_some() => Message::Error(ErrorCode::Busy),
-            Message::ExportApng { .. } => match Peer::spawn(["worker", "media"]) {
-                Ok(mut peer) => {
-                    if let Err(e) = peer
-                        .negotiate(self.config, self.events.clone())
-                        .and_then(|_| peer.send(client.request.request_id, message.clone()))
-                    {
-                        peer.reap(Some(Message::Shutdown), self.config.pressure_eviction);
-                        failure(e)
-                    } else {
-                        self.media = Some((peer, client));
-                        return true;
-                    }
-                }
-                Err(e) => failure(e),
-            },
+            Message::RecordStop { .. } | Message::ScrollCaptureStop => {
+                self.finish_media(Some(client), None);
+                return true;
+            }
+            Message::ScrollCaptureStatus { .. } => {
+                self.scrolling
+                    .clone()
+                    .unwrap_or(Message::ScrollCaptureStatus {
+                        frames: 0,
+                        height: 0,
+                        active: false,
+                        output_path: None,
+                    })
+            }
+            Message::RecordStatus { .. } => {
+                self.recording.clone().unwrap_or(Message::RecordStatus {
+                    frames: 0,
+                    duration_ms: 0,
+                    active: false,
+                    output_path: None,
+                })
+            }
             Message::TranslateRequest { .. }
             | Message::MathRequest { .. }
             | Message::MathSvgRequest(_) => {
@@ -433,7 +441,7 @@ impl Agent {
             } else {
                 receiver.recv().map_err(io::Error::other)?
             };
-            let media = self.media.as_ref().map(|(peer, _)| peer.session);
+            let media = self.media.as_ref().map(|job| job.peer.session);
             let current = self.ui.as_ref().map(|ui| ui.session);
             match event {
                 Event::Request(client) => {
@@ -474,25 +482,8 @@ impl Agent {
                         self.stop_desktop(Some(Message::Shutdown));
                     }
                 }
-                Event::Disconnected(session) if Some(session) == media => {
-                    let (peer, client) = self.media.take().unwrap();
-                    peer.reap(None, self.config.pressure_eviction);
-                    client.reply(Message::Error(ErrorCode::CaptureFailed));
-                }
-                Event::Reply(session, frame) if Some(session) == media => {
-                    let (peer, client) = self.media.take().unwrap();
-                    let clean = peer.reap(None, self.config.pressure_eviction);
-                    let reply = if clean
-                        && frame.session_id == session
-                        && frame.request_id == client.request.request_id
-                        && matches!(frame.message, Message::Pong | Message::Error(_))
-                    {
-                        frame.message
-                    } else {
-                        Message::Error(ErrorCode::CaptureFailed)
-                    };
-                    client.reply(reply);
-                }
+                Event::Disconnected(session) if Some(session) == media => self.stop_media(None),
+                Event::Reply(session, frame) if Some(session) == media => self.media_reply(frame),
                 Event::Pressure => self.stop_all(Message::MemoryPressure),
                 Event::Disconnected(session) if self.vision.session() == Some(session) => {
                     self.stop_vision(None)
@@ -632,6 +623,8 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
             pending: None,
             vision: Default::default(),
             media: None,
+            recording: None,
+            scrolling: None,
             generation: Generation(0),
             stats: Status {
                 agent_pid: process::id(),

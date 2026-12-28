@@ -2,6 +2,7 @@
 //! clipboard history or capture access from CLI/MCP.
 pub mod clip;
 pub mod mcp;
+pub mod media;
 use crisp_core::SessionId;
 use crisp_ipc::{self as ipc, Frame, Message};
 use std::{
@@ -35,6 +36,12 @@ pub fn call(message: Message) -> io::Result<Message> {
         _ => Duration::ZERO,
     };
     ipc::set_timeout(&stream, Some(Duration::from_secs(60) + delay))?;
+    if matches!(
+        message,
+        Message::ExportMedia { .. } | Message::RecordStop { .. } | Message::ScrollCaptureStop
+    ) {
+        ipc::set_timeout(&stream, None)?;
+    }
     let request = Frame {
         request_id: 1,
         session_id: SessionId(0),
@@ -87,6 +94,24 @@ pub fn run(message: Message) -> io::Result<()> {
                 serde_json::json!({"expressions":expressions,"svg":svg})
             );
         }
+        Message::ScrollCaptureStatus {
+            frames,
+            height,
+            active,
+            output_path,
+        } => println!(
+            "{}",
+            serde_json::json!({"frames":frames,"height":height,"active":active,"output_path":output_path})
+        ),
+        Message::RecordStatus {
+            frames,
+            duration_ms,
+            active,
+            output_path,
+        } => println!(
+            "{}",
+            serde_json::json!({"frames":frames,"duration_ms":duration_ms,"active":active,"output_path":output_path})
+        ),
         Message::OwnedImagePath(path) => println!("{}", serde_json::json!({"path":path})),
         Message::ShelfState(s) => println!("{}", serde_json::to_string(&s)?),
         Message::PinWorkspaceResponse(s) => println!("{}", serde_json::to_string(&s)?),
