@@ -64,3 +64,6 @@ The test-only use of `MappedOffscreen` rotates page-backed mappings through
 the same CPUI renderer, buffer ages and layout as a window. It reports actual
 pixels without retaining a heap screenshot. Tracked custom areas also receive
 primary drag samples in arrival order, cleared when input is consumed.
+
+See the [reproduction commands and host measurements](../benchmarks/spike345.md)
+for the 5K rendering oracle, signed native teardown checks and release gates.
