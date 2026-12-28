@@ -30,6 +30,8 @@ pub use macos::{HostStatus, host_status};
 mod linux;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub use windows::{clipboard_exclusion_flags, clipboard_sequence_number};
 
 use crisp_core::{
     Availability, ColorSpaceRef, Generation, PixelFormat, PlatformCapabilities, Rational, RectI32,

@@ -1,4 +1,6 @@
 mod capture;
+mod clipboard;
+pub use clipboard::{clipboard_exclusion_flags, clipboard_sequence_number};
 pub(crate) mod events;
 mod window;
 use super::*;
@@ -58,6 +60,7 @@ unsafe extern "system" fn collect(monitor: HMONITOR, _: HDC, _: *mut RECT, data:
 impl Platform for Native {
     fn capabilities(&self) -> PlatformCapabilities {
         let mut caps = PlatformCapabilities {
+            clipboard_monitor: Availability::Available,
             global_hotkeys: Availability::Available,
             smart_terminal_paste: Availability::Available,
             ..Default::default()

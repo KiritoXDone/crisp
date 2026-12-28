@@ -17,6 +17,7 @@ fn advertised_services_match_the_native_backends() {
     #[cfg(windows)]
     {
         expected.screen_capture = expected.fullscreen_overlay;
+        expected.clipboard_monitor = Available;
     }
     #[cfg(target_os = "macos")]
     {
