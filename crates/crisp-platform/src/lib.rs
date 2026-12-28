@@ -1,4 +1,9 @@
 //! Native platform adapters. Pressure notification is process-scoped.
+mod focus;
+pub use focus::{
+    accessibility_availability, restore_focus, send_paste_keystroke,
+    send_paste_keystroke as paste_to_frontmost,
+};
 mod foreground;
 pub use foreground::{ForegroundWatcher, watch_foreground};
 mod hotkey;
@@ -86,6 +91,7 @@ pub struct WindowInfo {
 pub trait Platform {
     fn capabilities(&self) -> PlatformCapabilities;
     fn displays(&self) -> io::Result<Vec<DisplayInfo>>;
+    /// On macOS, also remember this exact application for `restore_focus`.
     fn frontmost(&self) -> io::Result<Option<FrontmostApp>>;
     /// Front to back, without requesting screen recording permission.
     fn windows(&self) -> io::Result<Vec<WindowInfo>> {
