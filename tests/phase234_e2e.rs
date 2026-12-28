@@ -617,8 +617,21 @@ fn recall_maps_the_saved_capture_without_reopening_export_files() {
     assert!(status.contains("leases=1") && !status.contains("ui_pid=0"));
     until(|| a.run(&["status"]).contains("leases=1 mapped=3 "));
     assert!(a.fails(&["recall"]).contains("Busy"));
+    assert!(a.fails(&["translate", "--live"]).contains("Busy"));
     assert_eq!(a.json(&["clip", "status"])["total_events"], 2);
     assert!(a.run(&["pressure"]).contains("ui_pid=0 leases=0"));
+}
+
+#[test]
+fn live_translation_reports_missing_screen_recording_access() {
+    use crisp_platform::{Native, Platform};
+    // Never start a real capture on an authorized development machine.
+    if Native.capabilities().screen_capture == crisp_core::Availability::NeedsPermission {
+        let a = Agent::start();
+        let error = a.fails(&["translate", "--live"]);
+        assert!(error.contains("NeedsPermission") && error.contains("Screen Recording"));
+        assert!(a.run(&["status"]).contains("ui_pid=0 leases=0"));
+    }
 }
 
 #[test]

@@ -17,6 +17,7 @@ impl Generations {
 }
 
 struct Lease {
+    request_id: u64,
     snapshot: Snapshot,
     mapped: bool,
 }
@@ -31,6 +32,11 @@ pub struct Leases {
 
 impl Leases {
     pub fn issue(&mut self, snapshot: Snapshot) -> io::Result<&Snapshot> {
+        self.issue_for(snapshot.desc().generation.0, snapshot)
+    }
+
+    /// An overlay request can own multiple displays, each with its own generation.
+    pub fn issue_for(&mut self, request_id: u64, snapshot: Snapshot) -> io::Result<&Snapshot> {
         let desc = snapshot.desc();
         if self.active.contains_key(&desc.id) {
             return Err(invalid("duplicate lease"));
@@ -40,10 +46,18 @@ impl Leases {
             .active
             .entry(desc.id)
             .or_insert(Lease {
+                request_id,
                 snapshot,
                 mapped: false,
             })
             .snapshot)
+    }
+
+    pub fn request_id(&self, key: LeaseKey) -> Option<u64> {
+        self.active
+            .get(&key.id)
+            .filter(|lease| lease.snapshot.desc().key() == key)
+            .map(|lease| lease.request_id)
     }
 
     fn lookup(&mut self, key: LeaseKey) -> io::Result<&mut Lease> {

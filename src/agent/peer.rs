@@ -73,10 +73,14 @@ impl Peer {
     }
 
     pub fn snapshot(&mut self, snapshot: ipc::Snapshot) -> io::Result<()> {
+        self.snapshot_for(snapshot.desc().generation.0, snapshot)
+    }
+
+    pub fn snapshot_for(&mut self, request_id: u64, snapshot: ipc::Snapshot) -> io::Result<()> {
         let desc = snapshot.desc();
-        let lease = self.leases.issue(snapshot)?;
+        let lease = self.leases.issue_for(request_id, snapshot)?;
         Frame {
-            request_id: desc.generation.0,
+            request_id,
             session_id: self.session,
             message: Message::SnapshotReady(desc),
         }

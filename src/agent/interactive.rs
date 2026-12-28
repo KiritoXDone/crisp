@@ -32,6 +32,7 @@ enum OverlayIntent {
     Draw(u64),
     Import(Action),
     Recall(u16),
+    QuickTranslate,
 }
 
 #[derive(Default)]
@@ -236,6 +237,11 @@ impl Agent {
     pub fn capture_live(&mut self, mode: CaptureMode) -> Result<Message, ErrorCode> {
         self.capture_for(mode, OverlayIntent::Select)
     }
+
+    pub(super) fn quick_translate(&mut self) -> Result<Message, ErrorCode> {
+        self.capture_for(CaptureMode::Region, OverlayIntent::QuickTranslate)
+    }
+
     fn capture_for(
         &mut self,
         mode: CaptureMode,
@@ -257,6 +263,9 @@ impl Agent {
         let access = Native.capabilities().screen_capture;
         if access != Availability::Available {
             return Err(unavailable(access));
+        }
+        if matches!(intent, OverlayIntent::QuickTranslate) && !cfg!(feature = "vision") {
+            return Err(ErrorCode::Unsupported);
         }
         let mut displays = Native.displays().map_err(|_| ErrorCode::CaptureFailed)?;
         if mode == CaptureMode::FullMonitor {
@@ -365,7 +374,6 @@ impl Agent {
     ) -> io::Result<()> {
         let id = match intent {
             OverlayIntent::Draw(id) => id,
-            OverlayIntent::Recall(_) => frames[0].desc().generation.0,
             _ => self.next()?.0,
         };
         let displays = frames.iter().map(Snapshot::desc).collect::<Vec<_>>();
@@ -380,11 +388,15 @@ impl Agent {
                     windows,
                 },
             )?;
-            if let OverlayIntent::Recall(offset) = intent {
-                peer.send(id, Message::CaptureRecall { offset })?;
+            match intent {
+                OverlayIntent::Recall(offset) => {
+                    peer.send(id, Message::CaptureRecall { offset })?
+                }
+                OverlayIntent::QuickTranslate => peer.send(id, Message::QuickTranslateCapture)?,
+                _ => {}
             }
             for frame in frames {
-                peer.snapshot(frame)?;
+                peer.snapshot_for(id, frame)?;
             }
             if let OverlayIntent::Import(action) = intent {
                 peer.send(id, Message::OverlayExport(action))?;
@@ -596,13 +608,19 @@ impl Agent {
             return Err(io::ErrorKind::InvalidData.into());
         }
         match frame.message {
-            Message::SnapshotMapped(key) if key.generation.0 == id => {
-                self.desktop.host.as_mut().unwrap().leases.mapped(key)?;
-                self.stats.mapped += 1;
-            }
-            Message::SnapshotReleased(key) if key.generation.0 == id => {
-                self.desktop.host.as_mut().unwrap().leases.release(key)?;
-                self.stats.released += 1;
+            Message::SnapshotMapped(key) | Message::SnapshotReleased(key) => {
+                // An encoder can release its lease after OverlayClosed.
+                let leases = &mut self.desktop.host.as_mut().unwrap().leases;
+                if leases.request_id(key) != Some(id) {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                if matches!(frame.message, Message::SnapshotMapped(_)) {
+                    leases.mapped(key)?;
+                    self.stats.mapped += 1;
+                } else {
+                    leases.release(key)?;
+                    self.stats.released += 1;
+                }
             }
             Message::HistoryOrgRequest(ref request) => {
                 // The history UI follows QueueNext with an explicit paste.
@@ -711,11 +729,12 @@ impl Agent {
                 job_id,
                 kind,
                 languages,
-            } if job_id == id => {
+            } => {
                 let key = self
                     .desktop
                     .overlay
                     .as_ref()
+                    .filter(|o| o.id == id)
                     .and_then(|o| o.displays.iter().find(|d| d.generation.0 == job_id))
                     .ok_or(io::ErrorKind::InvalidData)?
                     .key();
@@ -760,7 +779,9 @@ impl Agent {
                 );
             }
             Message::VisionCancel(job_id) => {
-                if self.desktop.pii_scan == Some(job_id) && id == job_id {
+                if self.desktop.pii_scan == Some(job_id)
+                    && self.desktop.overlay.as_ref().is_some_and(|o| o.id == id)
+                {
                     self.desktop.pii_scan = None;
                     self.stop_vision(Some(Message::Shutdown));
                 }

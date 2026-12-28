@@ -157,6 +157,7 @@ fn reject_stale_generations_and_out_of_order_acknowledgements() {
     let mut leases = Leases::default();
     let snapshot = |desc| Snapshot::create(desc, |buf| buf.fill(4)).unwrap();
     leases.issue(snapshot(d)).unwrap();
+    assert_eq!(leases.request_id(d.key()), Some(d.generation.0));
     assert!(leases.issue(snapshot(d)).is_err());
     assert!(leases.release(d.key()).is_err());
     assert!(
@@ -170,11 +171,23 @@ fn reject_stale_generations_and_out_of_order_acknowledgements() {
     leases.mapped(d.key()).unwrap();
     assert!(leases.mapped(d.key()).is_err());
     leases.release(d.key()).unwrap();
+    assert_eq!(leases.request_id(d.key()), None);
     assert!(leases.release(d.key()).is_err());
     assert_eq!(leases.count(), 0);
     assert!(leases.issue(snapshot(d)).is_err());
+    let stale = d.key();
     d.generation = Generation(11);
-    leases.issue(snapshot(d)).unwrap();
+    leases.issue_for(42, snapshot(d)).unwrap();
+    assert_eq!(leases.request_id(stale), None);
+    assert_eq!(leases.request_id(d.key()), Some(42));
+    let mut second = d;
+    second.generation = Generation(12);
+    second.id = SnapshotId(d.id.0 + 1);
+    leases.issue_for(42, snapshot(second)).unwrap();
+    assert_eq!(leases.request_id(second.key()), Some(42));
+    leases.mapped(second.key()).unwrap();
+    leases.release(second.key()).unwrap();
+    assert_eq!(leases.request_id(d.key()), Some(42));
     let mut seen = Generations::default();
     seen.accept(&d).unwrap();
     assert!(seen.accept(&d).is_err());

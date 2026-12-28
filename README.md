@@ -197,10 +197,13 @@ The default features are `vision` and `media`. The offline vision worker exits a
 ```sh
 crisp translate zh 'Hello world' --side-by-side
 crisp translate en '截图'
+crisp translate --live
 crisp math 'x² + y² = z²' --svg
 ```
 
 Translation accepts text or pin OCR spans. It returns structured blocks and Markdown, preserves code fences and supports in-place and side-by-side previews. The bundled offline provider translates a 12-entry English–Chinese glossary. Other words pass through. Math extraction returns recognized expressions with LaTeX. `--svg` adds standalone SVG strings rendered locally without a browser.
+
+With `translate --live`, drag over text to run OCR and show a code-preserving translation in the overlay. The temporary crop goes to the offline vision worker and stays out of clipboard history. This requires the `vision` feature and native screen capture and OCR support. On macOS, `NeedsPermission` means Screen Recording access is missing.
 
 ### Live jobs
 

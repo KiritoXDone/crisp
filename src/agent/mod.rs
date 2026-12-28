@@ -303,6 +303,7 @@ impl Agent {
             Message::SyncControlRequest(_) => Message::Error(ErrorCode::Unsupported),
             Message::HistoryOpen => self.open_history().unwrap_or_else(failure),
             Message::CaptureRecall { offset } => self.recall(*offset).unwrap_or_else(failure),
+            Message::QuickTranslateCapture => self.quick_translate().unwrap_or_else(Message::Error),
             Message::CaptureWithMode(ipc::CaptureMode::DelayedMs(ms)) => {
                 if self.delayed.is_some() {
                     Message::Error(ErrorCode::Busy)

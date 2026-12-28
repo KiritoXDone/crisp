@@ -83,7 +83,9 @@ pub fn run(message: Message) -> io::Result<()> {
     let recall = matches!(message, Message::CaptureRecall { .. });
     let live = matches!(
         message,
-        Message::ScrollCaptureStart { .. } | Message::RecordStart { .. }
+        Message::ScrollCaptureStart { .. }
+            | Message::RecordStart { .. }
+            | Message::QuickTranslateCapture
     );
     let auto = matches!(
         message,
