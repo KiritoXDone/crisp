@@ -6,7 +6,7 @@
 #import <IOSurface/IOSurface.h>
 
 typedef struct {
-    uint32_t id, width, height, points;
+    uint32_t id, width, height, points, height_points;
     int32_t x, y;
     double hz;
     bool primary, p3;
@@ -50,7 +50,8 @@ int crisp_displays(Display *out, uint32_t capacity) {
             size_t temp = w; w = h; h = temp;
         }
         CGColorSpaceRef color = CGDisplayCopyColorSpace(id);
-        out[used++] = (Display){id, w, h, bounds.size.width, bounds.origin.x, bounds.origin.y,
+        out[used++] = (Display){id, w, h, bounds.size.width, bounds.size.height,
+                           bounds.origin.x, bounds.origin.y,
                            CGDisplayModeGetRefreshRate(mode), CGDisplayIsMain(id),
                            color && CGColorSpaceIsWideGamutRGB(color)};
         if (color) CGColorSpaceRelease(color);
@@ -58,6 +59,34 @@ int crisp_displays(Display *out, uint32_t capacity) {
     }
     free(ids);
     return used;
+}
+
+// Metadata only. Quartz omits kCGWindowName when the caller lacks access.
+bool crisp_windows(void (^visit)(uint32_t, uint32_t, const char *, const char *,
+                                 double, double, double, double)) {
+    @autoreleasepool {
+        NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
+            kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+            kCGNullWindowID));
+        if (!windows) return false;
+        for (NSDictionary *window in windows) {
+            if ([window[(__bridge id)kCGWindowLayer] intValue] != kCGNormalWindowLevel ||
+                ![window[(__bridge id)kCGWindowIsOnscreen] boolValue] ||
+                [window[(__bridge id)kCGWindowAlpha] doubleValue] <= 0) continue;
+            CGRect rect;
+            NSDictionary *bounds = window[(__bridge id)kCGWindowBounds];
+            if (!bounds || !CGRectMakeWithDictionaryRepresentation(
+                    (__bridge CFDictionaryRef)bounds, &rect)) continue;
+            uint32_t number = [window[(__bridge id)kCGWindowNumber] unsignedIntValue];
+            int pid = [window[(__bridge id)kCGWindowOwnerPID] intValue];
+            if (!number || pid <= 0) continue;
+            NSString *owner = window[(__bridge id)kCGWindowOwnerName];
+            NSString *title = window[(__bridge id)kCGWindowName];
+            visit(number, pid, owner.UTF8String ?: "", title.UTF8String ?: "",
+                  rect.origin.x, rect.origin.y, rect.size.width, rect.size.height);
+        }
+        return true;
+    }
 }
 
 int crisp_frontmost(char *bundle, char *title, size_t capacity) {
