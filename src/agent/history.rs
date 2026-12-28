@@ -305,7 +305,7 @@ impl Agent {
                 .ok_or(io::ErrorKind::Unsupported)?
                 .bytes;
             let image = crate::image::Image::decode(io::Cursor::new(&png))?;
-            self.clipboard()?
+            self.image_clipboard()?
                 .copy_image(SnapshotId(id.0), png, &image, path)?;
         } else {
             self.clipboard()?.restore(snapshot, plain)?;

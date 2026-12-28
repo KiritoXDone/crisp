@@ -135,6 +135,31 @@ fn png(path: &std::path::Path) {
 }
 
 #[test]
+fn agent_start_does_not_open_existing_history() {
+    let mut a = Agent::start();
+    let database = a.dir.path().join("data/history.sqlite3");
+    std::fs::write(&database, b"unreadable history fixture").unwrap();
+    a.run(&["shutdown"]);
+    assert!(a.child.wait().unwrap().success());
+    a.child = a
+        .command(&["agent"])
+        .env_remove("CRISP_NO_CLIPBOARD")
+        .spawn()
+        .unwrap();
+    until(|| {
+        assert!(a.child.try_wait().unwrap().is_none());
+        a.command(&["ping"]).output().unwrap().status.success()
+    });
+    assert!(
+        !a.command(&["clip", "list"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
+#[test]
 fn organization_rules_and_queue_over_ipc() {
     let mut a = Agent::start();
     a.json(&[

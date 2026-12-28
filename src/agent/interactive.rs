@@ -401,7 +401,7 @@ impl Agent {
             let mut ocr = None;
             match dto.action {
                 Action::CopyImage | Action::CopyPath => {
-                    result.pasted_path = self.clipboard()?.copy_image(
+                    result.pasted_path = self.image_clipboard()?.copy_image(
                         dto.display_id,
                         png.clone(),
                         &image,

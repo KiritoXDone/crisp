@@ -134,6 +134,7 @@ struct Agent {
     data: PathBuf,
     db: Option<crisp_history::History>,
     vault: bool,
+    image_rules_loaded: bool,
     clipboard: Option<Clipboard>,
     paused: bool,
     grants: mcp::Grants,
@@ -642,6 +643,7 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
             data,
             db,
             vault,
+            image_rules_loaded: false,
             paused: false,
             grants: Default::default(),
             desktop: Default::default(),
@@ -662,9 +664,6 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
                 ..Status::default()
             },
         };
-        if agent.clipboard.is_some() && (vault || agent.data.join("history.sqlite3").is_file()) {
-            agent.refresh_rules()?;
-        }
         let result = agent.serve(receiver);
         agent.stop_all(Message::Shutdown);
         result

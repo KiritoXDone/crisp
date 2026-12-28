@@ -105,10 +105,23 @@ impl Agent {
         }
         Ok(rules)
     }
-    pub fn refresh_rules(&mut self) -> io::Result<()> {
+    // An idle agent with an existing profile need not open SQLite until
+    // the first image projection. Later rule edits refresh the live owner.
+    pub(super) fn image_clipboard(&mut self) -> io::Result<&mut super::Clipboard> {
+        if !self.image_rules_loaded && self.clipboard.is_some() {
+            if self.db.is_some() || self.data.join("history.sqlite3").is_file() {
+                self.refresh_rules()?;
+            }
+            self.image_rules_loaded = true;
+        }
+        self.clipboard()
+    }
+
+    fn refresh_rules(&mut self) -> io::Result<()> {
         let rules = self.rules()?;
         if let Some(board) = &mut self.clipboard {
             board.set_rules(rules.paste)?;
+            self.image_rules_loaded = true;
         }
         Ok(())
     }
