@@ -3,3 +3,18 @@ name = "crisp-sync"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+
+[dependencies]
+blake3 = { version = "1", features = ["zeroize"] }
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+crisp-core.workspace = true
+getrandom = "0.3"
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+serde.workspace = true
+serde_bytes = "0.11"
+thiserror = "2"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+zeroize = "1"
+
+[dev-dependencies]
+png = "0.18"

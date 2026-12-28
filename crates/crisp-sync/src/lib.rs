@@ -1,4 +1,99 @@
-//! Opt-in paired-device sync worker.
+//! Opt-in, blocking, one-transfer-at-a-time LAN sync.
+//!
+//! The agent supplies a connected TCP stream (set read/write timeouts before
+//! handing it over), the device secret, verified pins and scoped blob access.
+//! Only enter [SyncSession::pair] on an explicit user action at both ends.
+//! Use [SyncSession::authenticate] for every subsequent connection. The two
+//! endpoints take turns calling [SyncSession::send_item] and
+//! [SyncSession::receive_item]. No background listener or persistent storage
+//! is started by this crate.
+//!
+//! A sender offers up to 256 representations and 1 GiB of unique blob data
+//! per item. The receiver replies with the hashes it already holds and the
+//! sorted complement it needs. Each missing blob arrives in [CHUNK_BYTES]
+//! blocks with an exact final remainder. An acknowledgement covers the entire
+//! item. After any mid-transfer error, reconnect with a fresh handshake.
+//!
+//! ```no_run
+//! use crisp_sync::{BlobSink, DeviceId, DeviceIdentity, Result, Role, SyncSession, TrustStore};
+//! use std::{net::TcpListener, time::Duration};
+//!
+//! fn receive(listener: &TcpListener, me: &DeviceIdentity, pins: &TrustStore,
+//!            expected: DeviceId, sink: &mut impl BlobSink) -> Result<()> {
+//!     let (socket, _) = listener.accept()?;
+//!     let timeout = Some(Duration::from_secs(15));
+//!     socket.set_read_timeout(timeout)?;
+//!     socket.set_write_timeout(timeout)?;
+//!     let mut peer = SyncSession::authenticate(socket, Role::Responder, me, pins, expected)?;
+//!     while let Some(item) = peer.receive_item(sink)? {
+//!         // Forward to the agent with peer.peer_id() and item.policy intact.
+//!         assert!(item.policy.allow_sync);
+//!     }
+//!     Ok(())
+//! }
+//! ```
 #![forbid(unsafe_code)]
 
+mod handshake;
+mod item;
+mod transfer;
+mod wire;
+
+pub use handshake::{DeviceId, DeviceIdentity, Role, TrustStore};
+pub use item::{
+    BlobHash, BlobRef, ClipboardSyncItem, Origin, PortableFormat, Representation, prepare_sync_item,
+};
+pub use transfer::{BlobSink, CHUNK_BYTES, TransferStats};
+pub use wire::MAX_FRAME_BYTES;
+
 pub const NAME: &str = "sync";
+
+#[derive(Debug, thiserror::Error)]
+pub enum SyncError {
+    #[error("clipboard item excluded from sync")]
+    SyncExcluded,
+    #[error("peer is not pinned for this device ID")]
+    UntrustedPeer,
+    #[error("pairing code not verified")]
+    PairingRejected,
+    #[error("peer or message authentication failed")]
+    Authentication,
+    #[error("invalid or oversized frame")]
+    FrameSize,
+    #[error("unexpected or exhausted frame counter")]
+    Sequence,
+    #[error("unexpected sync message or invalid metadata")]
+    Protocol,
+    #[error("blob failed integrity verification")]
+    Integrity,
+    #[error("sync session has ended")]
+    Closed,
+    #[error("device randomness unavailable")]
+    Randomness,
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Codec(#[from] postcard::Error),
+}
+
+pub type Result<T> = std::result::Result<T, SyncError>;
+
+/// Exists only after both peers have confirmed possession of their keys.
+pub struct SyncSession {
+    peer: DeviceId,
+    channel: Option<wire::Channel>,
+}
+
+impl SyncSession {
+    /// Namespace received event IDs and provenance by this authenticated device.
+    pub fn peer_id(&self) -> DeviceId {
+        self.peer
+    }
+
+    pub fn goodbye(mut self) -> Result<()> {
+        self.channel
+            .take()
+            .ok_or(SyncError::Closed)?
+            .send(&wire::Message::Goodbye)
+    }
+}
