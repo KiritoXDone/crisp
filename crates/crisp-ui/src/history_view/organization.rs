@@ -307,16 +307,32 @@ impl HistoryView {
             {
                 folder = None;
             }
+            // Moving the current hit must not switch the search into the
+            // destination folder before we have captured its event ID.
             for (level, f) in self.org.tree() {
-                if ui
-                    .button(format_args!("{}{}", "  ".repeat(level.min(6)), f.name))
-                    .small()
-                    .w_fill()
-                    .when(folder == Some(f.id), |b| b.primary())
-                    .clicked()
-                {
-                    folder = Some(f.id);
-                }
+                ui.row().w_fill().gap(3).children(|ui| {
+                    if ui
+                        .button(format_args!("{}{}", "  ".repeat(level.min(6)), f.name))
+                        .small()
+                        .w_fill()
+                        .when(folder == Some(f.id), |b| b.primary())
+                        .clicked()
+                    {
+                        folder = Some(f.id);
+                    }
+                    if let Some(hit) = self.selected()
+                        && ui
+                            .button("→")
+                            .small()
+                            .tooltip("Move selected item here")
+                            .clicked()
+                    {
+                        request = Some(MoveToFolder {
+                            event_id: hit.event_id,
+                            folder_id: Some(f.id),
+                        });
+                    }
+                });
             }
             ui.text_input(&mut self.org.name)
                 .w_fill()
@@ -338,10 +354,10 @@ impl HistoryView {
                 }
                 if let Some(hit) = self.selected() {
                     let event_id = hit.event_id;
-                    if ui.button("Move here").small().clicked() {
+                    if ui.button("Move to root").small().clicked() {
                         request = Some(MoveToFolder {
                             event_id,
-                            folder_id: folder,
+                            folder_id: None,
                         });
                     }
                     if ui.button("+ Snippet").small().disabled(!valid).clicked() {
