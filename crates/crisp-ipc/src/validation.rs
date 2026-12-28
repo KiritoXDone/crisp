@@ -252,6 +252,28 @@ fn valid_sync_response(response: &SyncControlResponse) -> bool {
 }
 
 impl PinFileDto {
+    /// Build fresh metadata at each trust boundary without reading the file.
+    pub fn from_path(target: &std::path::Path) -> io::Result<Self> {
+        let metadata = target.metadata()?;
+        if !metadata.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected a regular file",
+            ));
+        }
+        let file = Self {
+            path: target.to_str().ok_or(io::ErrorKind::InvalidInput)?.into(),
+            file_name: target
+                .file_name()
+                .and_then(|s| s.to_str())
+                .ok_or(io::ErrorKind::InvalidInput)?
+                .into(),
+            byte_len: metadata.len(),
+        };
+        file.validate()?;
+        Ok(file)
+    }
+
     /// Do not allow the displayed file name to disguise the drag target.
     /// File existence is checked at gesture time, outside the wire decoder.
     pub fn validate(&self) -> io::Result<()> {

@@ -54,6 +54,7 @@ crisp recall
 crisp recall 1
 crisp ocr input.png
 crisp pin input.png
+crisp pin --file report.pdf
 crisp pin --text "Remember this"
 crisp pin --close 42
 crisp pin workspace save desk
@@ -68,6 +69,8 @@ Live capture defaults to `region`. The interactive host receives read-only displ
 `recall [OFFSET]` reopens a stored PNG capture in the editor without reading the live screen. Offset 0 (the default) selects the newest, 1 selects the previous capture, and 255 is the maximum. Expired events, clipboard images and standalone pins are skipped. Opening a capture leaves history unchanged.
 
 The editor offers regions and window selection, annotation layers, filters, crop, backgrounds and redaction. Blur and mosaic are cosmetic. Use secure redaction to flatten the covered pixels before export. Check automatic PII matches before sharing. `draw` opens a full-screen ink surface. Open pins keep the UI alive. Saving a named workspace stores its history references, text, zoom, opacity and the last window geometry reported by the host. Restore opens surviving pins alongside current windows. Positioning depends on the window system.
+
+`pin --file PATH` opens a card for an existing regular file. You can drag the file, reveal it or copy its path. File cards are temporary references and stay out of history and saved workspaces. Closing a card with `pin --close ID` leaves the source file untouched.
 
 `crisp ocr` returns JSON with recognized text and boxes, barcodes, sensitive fields and table extraction. It sends the PNG to the agent for processing in the offline vision worker and leaves history unchanged. The editor's OCR action records the sanitized capture with searchable text and boxes when history is enabled.
 

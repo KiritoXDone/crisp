@@ -635,6 +635,31 @@ fn live_translation_reports_missing_screen_recording_access() {
 }
 
 #[test]
+fn file_pins_track_distinct_ids_without_copying_the_original() {
+    let a = Agent::start();
+    let source = a.dir.path().join("报告 notes.txt");
+    let path = source.to_str().unwrap();
+    let args = ["pin", "--file", path];
+    a.fails(&args);
+    a.fails(&["pin", "--file", a.dir.path().to_str().unwrap()]);
+    assert!(a.run(&["status"]).contains("ui_pid=0"));
+    std::fs::write(&source, "original").unwrap();
+    let first = a.run(&args);
+    let second = a.run(&args);
+    assert_ne!(first, second);
+    assert!(!a.run(&["status"]).contains("ui_pid=0"));
+    for reply in [first, second] {
+        let id = reply.trim().strip_prefix("pin_id=").unwrap();
+        assert_ne!(id, "0");
+        let close = ["pin", "--close", id];
+        assert_eq!(a.run(&close), "pong\n");
+        until(|| !a.command(&close).output().unwrap().status.success());
+    }
+    assert_eq!(std::fs::read_to_string(source).unwrap(), "original");
+    assert!(!a.dir.path().join("data/history.sqlite3").exists());
+}
+
+#[test]
 fn shelf_and_workspace_survive_host_eviction() {
     let a = Agent::start();
     a.run(&["pin", "--text", "memo"]);

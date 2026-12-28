@@ -12,7 +12,7 @@ use crisp_ipc::{
 };
 use crisp_platform::{CaptureError, Native, Platform};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -40,6 +40,8 @@ pub(super) struct Desktop {
     pub host: Option<Peer>,
     overlay: Option<Overlay>,
     pub(super) pins: BTreeMap<u64, Option<crisp_history::SavedPin>>,
+    // File cards borrow a path for this session and have no history event.
+    file_pins: BTreeSet<u64>,
     pub(super) queue_next: Option<crisp_core::EventId>,
     pii_scan: Option<u64>,
 }
@@ -226,8 +228,16 @@ impl Agent {
         Ok(Message::PinOpened(id))
     }
 
+    pub(super) fn pin_file(&mut self, file: &ipc::PinFileDto) -> io::Result<Message> {
+        let file = ipc::PinFileDto::from_path(Path::new(&file.path))?;
+        let id = self.next()?.0;
+        self.interactive()?.send(id, Message::PinOpenFile(file))?;
+        self.desktop.file_pins.insert(id);
+        Ok(Message::PinOpened(id))
+    }
+
     pub fn close_pin(&mut self, id: u64) -> io::Result<Message> {
-        if !self.desktop.pins.contains_key(&id) {
+        if !self.desktop.pins.contains_key(&id) && !self.desktop.file_pins.contains(&id) {
             return Err(io::ErrorKind::NotFound.into());
         }
         self.desktop.send(id, Message::PinClose(id))?;
@@ -699,6 +709,11 @@ impl Agent {
                     client.reply(Message::Error(ErrorCode::Cancelled));
                 }
             }
+            Message::PinOpenFile(file) => {
+                if let Err(e) = self.pin_file(&file) {
+                    self.desktop.send(id, failure(e))?;
+                }
+            }
             Message::PinLayout(layout) => {
                 if let Some(Some(pin)) = self.desktop.pins.get_mut(&id) {
                     pin.x = layout.bounds.origin.x;
@@ -712,6 +727,7 @@ impl Agent {
             }
             Message::PinClose(pin) if pin == id => {
                 self.desktop.pins.remove(&pin);
+                self.desktop.file_pins.remove(&pin);
             }
             Message::TranslateRequest { .. }
             | Message::MathRequest { .. }

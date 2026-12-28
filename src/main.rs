@@ -36,7 +36,7 @@ const USAGE: &str = "Usage: crisp [COMMAND]
   batch-export OUTPUT_DIR [--scale-percent N | --max-dim N] INPUT.png ...
   split INPUT.png SLICES vertical|horizontal OUTPUT_DIR
   pin workspace list|save NAME|restore NAME
-  pin INPUT.png | pin --text TEXT | pin --close ID
+  pin INPUT.png | pin --file PATH | pin --text TEXT | pin --close ID
   translate --live | translate en|zh TEXT [--side-by-side] | math TEXT [--svg]
   ocr INPUT.png
   media gif|apng|webp|h264|hevc OUTPUT FRAME_MS INPUT.png ... [--trim START_MS END_MS]
@@ -199,6 +199,9 @@ fn dispatch(args: &[&str]) -> io::Result<()> {
             }))
         }
         ["history"] => cli::run(Message::HistoryOpen),
+        ["pin", "--file", path] => cli::run(Message::PinOpenFile(
+            crisp_ipc::PinFileDto::from_path(&std::path::absolute(path)?)?,
+        )),
         ["pin", "--text", text] => cli::run(Message::PinOpen(crisp_ipc::PinOpenDto {
             pin_id: 0,
             title: String::new(),

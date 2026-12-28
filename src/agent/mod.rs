@@ -328,6 +328,7 @@ impl Agent {
                     .unwrap_or_else(failure)
             }
             Message::PinFile(path) => self.pin_input(None, Some(path)).unwrap_or_else(failure),
+            Message::PinOpenFile(file) => self.pin_file(file).unwrap_or_else(failure),
             Message::PinClose(id) => self.close_pin(*id).unwrap_or_else(failure),
             Message::ExportApng { .. }
             | Message::ExportMedia { .. }
