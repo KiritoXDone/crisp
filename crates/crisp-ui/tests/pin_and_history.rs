@@ -4,6 +4,7 @@ use crisp_core::{ColorSpaceRef, PixelFormat, PointI32, RectI32, SizeU32};
 use crisp_document::{AnnotationDocument, Quality, Snapshot, render_frame};
 use crisp_ipc::{Message, OcrHighlightDto, PinOpenDto, QrDto};
 use crisp_ui::pin::PinWindowState;
+use std::time::Duration;
 
 fn codes() -> Vec<QrDto> {
     [
@@ -107,4 +108,207 @@ fn image_pin_handles_zoom_opacity_ocr_and_multiple_codes() {
     assert!(!screen.snapshot().pixels.contains(&0xffe6140a));
     assert_eq!(pin.close(), Some(Message::PinClose(9)));
     assert!(pin.highlights().is_empty());
+}
+
+#[cfg(unix)]
+mod history {
+    use super::*;
+    use cpui::{App, Key, Ui};
+    use crisp_core::{ClipboardProjectionMode, EventId, SessionId};
+    use crisp_ipc::{
+        Channel, ClipboardStatusDto, Frame, HistoryActionDto as Action, HistoryActionResultDto,
+        HistoryCursorDto, HistoryHitDto, HistoryOriginDto, HistorySearchResultsDto,
+    };
+    use crisp_ui::history_view::{Filter, HistoryView};
+
+    const SESSION: SessionId = SessionId(72);
+    struct Window(HistoryView);
+    impl App for Window {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            self.0.show(ui).unwrap();
+        }
+    }
+
+    fn receive(agent: &Channel) -> Frame {
+        let frame = Frame::read(agent).unwrap();
+        assert_eq!(frame.session_id, SESSION);
+        frame
+    }
+
+    fn reply(
+        agent: &Channel,
+        client: &Channel,
+        view: &mut HistoryView,
+        request: &Frame,
+        message: Message,
+    ) {
+        request.reply(message).write(agent).unwrap();
+        view.handle(receive(client)).unwrap();
+    }
+
+    fn page(id: u64, next_cursor: Option<HistoryCursorDto>) -> Message {
+        Message::HistorySearchResults(HistorySearchResultsDto {
+            hits: vec![HistoryHitDto {
+                event_id: EventId(id),
+                origin: HistoryOriginDto::Capture,
+                timestamp_ms: 10,
+                source_app: Some("Editor".into()),
+                preview_text: format!("微信截图 {id}\nSecond line"),
+                format_names: vec!["public.png".into(), "public.utf8-plain-text".into()],
+                favorite: false,
+                pinned: false,
+                use_count: 1,
+                has_image: true,
+                thumbnail_path: None,
+                ocr_highlights: vec![highlight()],
+            }],
+            next_cursor,
+            paused: false,
+            total_events: 2,
+        })
+    }
+
+    fn action(
+        agent: &Channel,
+        client: &Channel,
+        view: &mut HistoryView,
+        expected: Action,
+        paused: bool,
+    ) {
+        let frame = receive(agent);
+        assert_eq!(frame.message, Message::HistoryAction(expected));
+        reply(
+            agent,
+            client,
+            view,
+            &frame,
+            Message::HistoryActionResult(HistoryActionResultDto {
+                ok: true,
+                paused,
+                message: "Done".into(),
+            }),
+        );
+    }
+
+    fn open() -> (Channel, Channel, HistoryView, Frame) {
+        let (agent, client) = Channel::pair().unwrap();
+        for c in [&agent, &client] {
+            crisp_ipc::set_timeout(c, Some(Duration::from_secs(2))).unwrap();
+        }
+        let mut view = HistoryView::new(&client, SESSION).unwrap();
+        let status = receive(&agent);
+        assert_eq!(status.message, Message::ClipboardStatusRequest);
+        reply(
+            &agent,
+            &client,
+            &mut view,
+            &status,
+            Message::ClipboardStatusResponse(ClipboardStatusDto {
+                total_events: 2,
+                paused: true,
+                smart_paste_owned: false,
+                projection: ClipboardProjectionMode::ImageOnly,
+                last_app: None,
+            }),
+        );
+        assert!(view.paused());
+        let initial = receive(&agent);
+        assert!(
+            matches!(&initial.message,Message::HistorySearch(s) if s.query.is_empty() && s.cursor.is_none())
+        );
+        (agent, client, view, initial)
+    }
+
+    #[test]
+    fn cjk_search_ignores_cancelled_pages_and_uses_exact_keyset() {
+        let (agent, client, mut view, initial) = open();
+        view.set_query("微信截图".into(), Filter::Favorites)
+            .unwrap();
+        assert_eq!(receive(&agent), initial.reply(Message::HistorySearchCancel));
+        let search = receive(&agent);
+        assert!(
+            matches!(&search.message,Message::HistorySearch(s) if s.query=="微信截图" && s.favorites_only && !s.substring)
+        );
+        let cursor = HistoryCursorDto {
+            quality: 12,
+            uses: 5,
+            recency: 123,
+            id: EventId(9),
+        };
+        reply(&agent, &client, &mut view, &search, page(9, Some(cursor)));
+        reply(&agent, &client, &mut view, &initial, page(1, None));
+        assert_eq!(view.next_cursor(), Some(cursor));
+        assert_eq!(view.selected().unwrap().event_id, EventId(9));
+        assert_eq!(view.selected().unwrap().ocr_highlights, [highlight()]);
+        assert_eq!(view.selected().unwrap().format_names.len(), 2);
+        view.load_more().unwrap();
+        let more = receive(&agent);
+        assert!(
+            matches!(&more.message,Message::HistorySearch(s) if s.cursor==Some(cursor) && s.query=="微信截图" && s.favorites_only)
+        );
+        reply(&agent, &client, &mut view, &more, page(8, None));
+        assert_eq!(view.hits().len(), 2);
+        let mut win = Window(view);
+        let mut ctx = Context::new(Theme::dark());
+        let mut target = Offscreen::new(920., 590., 1.).unwrap();
+        ctx.frame(&mut target, &mut win);
+        ctx.input.push_key(Key::Down);
+        ctx.frame(&mut target, &mut win);
+        assert_eq!(win.0.selected().unwrap().event_id, EventId(8));
+        win.0
+            .act(Action::CopyPath {
+                event_id: EventId(8),
+            })
+            .unwrap();
+        action(
+            &agent,
+            &client,
+            &mut win.0,
+            Action::CopyPath {
+                event_id: EventId(8),
+            },
+            false,
+        );
+        win.0.toggle_paused().unwrap();
+        action(&agent, &client, &mut win.0, Action::SetPaused(true), true);
+        assert!(win.0.paused());
+        win.0.toggle_paused().unwrap();
+        action(&agent, &client, &mut win.0, Action::SetPaused(false), false);
+        assert!(!win.0.paused());
+        win.0.set_query("OCR".into(), Filter::Substring).unwrap();
+        let search = receive(&agent);
+        assert!(
+            matches!(&search.message,Message::HistorySearch(s) if s.substring && !s.favorites_only && s.cursor.is_none())
+        );
+        ctx.input.push_key(Key::Escape);
+        ctx.frame(&mut target, &mut win);
+        assert!(win.0.closed());
+        assert_eq!(receive(&agent), search.reply(Message::HistorySearchCancel));
+    }
+
+    #[test]
+    fn enter_and_shift_enter_send_distinct_paste_actions_over_the_channel() {
+        for plain_text in [false, true] {
+            let (agent, client, mut view, initial) = open();
+            reply(&agent, &client, &mut view, &initial, page(41, None));
+            let mut win = Window(view);
+            let mut ctx = Context::new(Theme::dark());
+            let mut target = Offscreen::new(920., 590., 1.).unwrap();
+            ctx.frame(&mut target, &mut win);
+            ctx.input.shift = plain_text;
+            ctx.input.push_key(Key::Enter);
+            ctx.frame(&mut target, &mut win);
+            action(
+                &agent,
+                &client,
+                &mut win.0,
+                Action::Paste {
+                    event_id: EventId(41),
+                    plain_text,
+                },
+                false,
+            );
+            assert!(win.0.closed());
+        }
+    }
 }

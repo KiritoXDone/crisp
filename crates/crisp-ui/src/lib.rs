@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 pub mod editor;
+pub mod history_view;
 mod host;
 mod managed;
 pub mod overlay;
