@@ -1,0 +1,34 @@
+{
+  "name": "crisp-terminal",
+  "displayName": "Crisp Terminal Paste",
+  "description": "Insert an owned Crisp screenshot path into a focused integrated terminal.",
+  "publisher": "crisp",
+  "version": "0.1.0",
+  "engines": { "vscode": "^1.85.0" },
+  "extensionKind": ["ui"],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "crisp.pasteTerminalPath",
+        "title": "Crisp: Paste Screenshot Path",
+        "enablement": "terminalFocus && crisp.pathProvider"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "crisp.pasteTerminalPath",
+        "key": "ctrl+alt+shift+v",
+        "mac": "cmd+alt+shift+v",
+        "when": "terminalFocus && crisp.pathProvider",
+        "args": { "terminalFocus": true }
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        { "command": "crisp.pasteTerminalPath", "when": "false" }
+      ]
+    }
+  },
+  "scripts": { "test": "node --test extension.test.js" }
+}

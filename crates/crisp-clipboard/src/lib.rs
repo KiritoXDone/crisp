@@ -1,2 +1,42 @@
-//! Native representations, clipboard ownership and projection.
-#![forbid(unsafe_code)]
+//! Ordered native clipboard payloads and foreground-aware screenshot projection.
+//! The agent serializes clipboard, foreground and confirmed IDE focus events here.
+//!
+//! Apply [ClipboardSnapshot::privacy_policy] before persisting, deriving or
+//! syncing content. Feed OS sequence notifications to [SmartPasteCoordinator::ownership]
+//! and app activations or IDE focus changes to [SmartPasteCoordinator::on_foreground_changed].
+//! Each notification needs a fresh identity. For extension-only dispatch use
+//! [SmartPasteCoordinator::bridge_path] with the exact token from the copy.
+//!
+//! AppKit exposes separate change-count and clear operations. A competing write
+//! in that window can be detected only after clearing. The backend stages data
+//! first, checks the sequence on both sides and never retries a lost claim.
+#![deny(unsafe_code)]
+
+#[forbid(unsafe_code)]
+mod backend;
+#[forbid(unsafe_code)]
+mod model;
+#[forbid(unsafe_code)]
+mod privacy;
+#[forbid(unsafe_code)]
+mod projection;
+#[forbid(unsafe_code)]
+mod store;
+#[forbid(unsafe_code)]
+mod transform;
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub mod macos;
+
+pub use backend::{ClipboardBackend, MemoryClipboard};
+pub use bytes::Bytes;
+pub use model::{
+    ClipboardSnapshot, DerivedRepresentation, ForegroundAppIdentity, IdeFocus, ImageMetadata,
+    NativeRepresentation, Platform, Transfer, payload,
+};
+pub use projection::{
+    ClipboardOwnershipToken, PasteOutcome, PathStyle, Screenshot, SmartPasteCoordinator,
+};
+pub use store::{PNG_TTL, TempPngStore};
+pub use transform::{Transform, transform};
