@@ -1,0 +1,357 @@
+//! The control socket and the inherited UI socket are distinct trust boundaries.
+use crate::{SnapshotDesc, invalid};
+use memmap2::{Mmap, MmapOptions};
+use rustix::{
+    fs::{self, OFlags},
+    net::{
+        self, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
+        SendAncillaryMessage, SendFlags,
+    },
+    process::geteuid,
+};
+use std::{
+    fs::{DirBuilder, File},
+    io::{self, IoSlice, IoSliceMut},
+    mem::MaybeUninit,
+    os::{
+        fd::{AsFd, AsRawFd, OwnedFd},
+        unix::{
+            fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt},
+            net::{UnixListener, UnixStream},
+        },
+    },
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    time::Duration,
+};
+
+pub type Channel = UnixStream;
+
+fn endpoint_dir() -> io::Result<PathBuf> {
+    let uid = geteuid().as_raw();
+    let dir = std::env::var_os("CRISP_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(format!("/tmp/crisp-{uid}")));
+    match DirBuilder::new().mode(0o700).create(&dir) {
+        Err(err) if err.kind() != io::ErrorKind::AlreadyExists => return Err(err),
+        _ => {}
+    }
+    let meta = dir.symlink_metadata()?;
+    if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "unsafe runtime directory",
+        ));
+    }
+    Ok(dir)
+}
+
+fn check_peer(stream: &UnixStream) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    let uid = {
+        let (mut uid, mut gid) = (0, 0);
+        // SAFETY: The connected socket and both output addresses live for this call.
+        if unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        uid
+    };
+    #[cfg(target_os = "linux")]
+    let uid = net::sockopt::socket_peercred(stream)?.uid.as_raw();
+    if uid != geteuid().as_raw() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "unexpected peer uid",
+        ));
+    }
+    Ok(())
+}
+
+pub struct ControlListener {
+    listener: UnixListener,
+    path: PathBuf,
+    _lock: File,
+}
+
+impl ControlListener {
+    pub fn bind() -> io::Result<Self> {
+        let dir = endpoint_dir()?;
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(dir.join("agent.lock"))?;
+        lock.try_lock().map_err(|err| match err {
+            std::fs::TryLockError::WouldBlock => io::ErrorKind::AddrInUse.into(),
+            std::fs::TryLockError::Error(e) => e,
+        })?;
+        let path = dir.join("agent.sock");
+        if let Ok(meta) = path.symlink_metadata() {
+            if !meta.file_type().is_socket() {
+                return Err(invalid("control path is not a socket"));
+            }
+            std::fs::remove_file(&path)?;
+        }
+        let listener = UnixListener::bind(&path)?;
+        Ok(Self {
+            listener,
+            path,
+            _lock: lock,
+        })
+    }
+
+    pub fn accept(&self) -> io::Result<Channel> {
+        let (stream, _) = self.listener.accept()?;
+        check_peer(&stream)?;
+        Ok(stream)
+    }
+}
+
+impl Drop for ControlListener {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+pub fn connect() -> io::Result<Channel> {
+    let stream = UnixStream::connect(endpoint_dir()?.join("agent.sock"))?;
+    check_peer(&stream)?;
+    Ok(stream)
+}
+
+pub fn spawn_ui(command: &mut Command) -> io::Result<(Child, Channel)> {
+    let (parent, child) = UnixStream::pair()?;
+    // Command duplicates only the child endpoint onto stdin, preserving CLOEXEC
+    // on the parent and all unrelated descriptors. No post-fork Rust callbacks.
+    check_peer(&parent)?;
+    let process = command.stdin(Stdio::from(OwnedFd::from(child))).spawn();
+    // Command retains its Stdio for reuse. Keeping that copy open would hide
+    // EOF if the caller kept the builder alive longer than the UI.
+    command.stdin(Stdio::null());
+    Ok((process?, parent))
+}
+
+pub fn inherited() -> io::Result<Channel> {
+    let stream = UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?);
+    check_peer(&stream)?;
+    Ok(stream)
+}
+
+/// A reply reader may wait through the entire warm period. The coordinator
+/// must still be able to abandon a stalled write and evict the child.
+pub fn reply_reader(channel: &Channel) -> io::Result<Channel> {
+    channel.set_read_timeout(None)?;
+    channel.set_write_timeout(Some(Duration::from_millis(250)))?;
+    channel.try_clone()
+}
+
+pub fn set_timeout(channel: &Channel, timeout: Option<Duration>) -> io::Result<()> {
+    let result = channel
+        .set_read_timeout(timeout)
+        .and_then(|_| channel.set_write_timeout(timeout));
+    // Darwin can reject setsockopt with EINVAL when the agent has already
+    // closed its end. Translate only a confirmed EOF, not an invalid timeout.
+    #[cfg(target_os = "macos")]
+    if result.is_err()
+        && matches!(
+            net::recv(
+                channel,
+                &mut [0u8; 1],
+                RecvFlags::PEEK | RecvFlags::DONTWAIT
+            ),
+            Ok((0, _))
+        )
+    {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    result
+}
+
+#[cfg(target_os = "macos")]
+fn allocate(len: usize) -> io::Result<(OwnedFd, OwnedFd)> {
+    use rustix::{fs::Mode, shm};
+    let name = format!("/crisp-{:016x}", crate::nonce()?);
+    let writer = shm::open(
+        &name,
+        shm::OFlags::CREATE | shm::OFlags::EXCL | shm::OFlags::RDWR,
+        Mode::RUSR | Mode::WUSR,
+    )?;
+    let reader = shm::open(&name, shm::OFlags::RDONLY, Mode::empty());
+    shm::unlink(&name)?;
+    let reader = reader?;
+    fs::ftruncate(&writer, len as u64)?;
+    Ok((writer, reader))
+}
+
+#[cfg(target_os = "linux")]
+fn allocate(len: usize) -> io::Result<(OwnedFd, OwnedFd)> {
+    let writer = fs::memfd_create(
+        c"crisp",
+        fs::MemfdFlags::CLOEXEC | fs::MemfdFlags::ALLOW_SEALING,
+    )?;
+    fs::ftruncate(&writer, len as u64)?;
+    let reader = fs::open(
+        format!("/proc/self/fd/{}", writer.as_raw_fd()),
+        OFlags::RDONLY | OFlags::CLOEXEC,
+        fs::Mode::empty(),
+    )?;
+    Ok((writer, reader))
+}
+
+#[cfg(target_os = "linux")]
+const SEALS: fs::SealFlags = fs::SealFlags::WRITE
+    .union(fs::SealFlags::GROW)
+    .union(fs::SealFlags::SHRINK)
+    .union(fs::SealFlags::SEAL);
+
+pub struct Snapshot {
+    desc: SnapshotDesc,
+    reader: OwnedFd,
+}
+
+impl Snapshot {
+    /// Publish only after the writer has returned and relinquished its mutable view.
+    pub fn create(desc: SnapshotDesc, write: impl FnOnce(&mut [u8])) -> io::Result<Self> {
+        let len = desc.validate()?;
+        let (writer, reader) = allocate(len)?;
+        {
+            // SAFETY: Fresh private object of exactly len bytes. No aliases or
+            // exported handles until this exclusive mapping is dropped.
+            let mut view = unsafe { MmapOptions::new().len(len).map_mut(&writer)? };
+            write(&mut view);
+        }
+        #[cfg(target_os = "linux")]
+        fs::fcntl_add_seals(&writer, SEALS)?;
+        Ok(Self { desc, reader })
+    }
+
+    pub fn desc(&self) -> SnapshotDesc {
+        self.desc
+    }
+
+    pub fn send(&self, channel: &Channel, _child: &Child) -> io::Result<()> {
+        send_fd(channel, &self.reader)
+    }
+}
+
+// Attach rights to one dedicated marker byte after the frame. read_exact on
+// the header and payload must never consume the marker (and drop its rights).
+fn send_fd(channel: &Channel, reader: &OwnedFd) -> io::Result<()> {
+    let fds = [reader.as_fd()];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut control = SendAncillaryBuffer::new(&mut space);
+    if !control.push(SendAncillaryMessage::ScmRights(&fds)) {
+        return Err(invalid("ancillary buffer too small"));
+    }
+    let sent = net::sendmsg(
+        channel,
+        &[IoSlice::new(&[1])],
+        &mut control,
+        SendFlags::empty(),
+    )?;
+    if sent != 1 {
+        return Err(invalid("missing fd marker"));
+    }
+    Ok(())
+}
+
+fn recv_fd(channel: &Channel) -> io::Result<OwnedFd> {
+    let mut marker = [0];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut control = RecvAncillaryBuffer::new(&mut space);
+    #[cfg(target_os = "linux")]
+    let flags = RecvFlags::CMSG_CLOEXEC;
+    #[cfg(target_os = "macos")]
+    let flags = RecvFlags::empty();
+    let result = net::recvmsg(
+        channel,
+        &mut [IoSliceMut::new(&mut marker)],
+        &mut control,
+        flags,
+    )?;
+    if result.bytes == 0 {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    if result.bytes != 1 || marker != [1] || result.flags.contains(net::ReturnFlags::CTRUNC) {
+        return Err(invalid("truncated handle transfer"));
+    }
+    let mut received = None;
+    for message in control.drain() {
+        if let RecvAncillaryMessage::ScmRights(fds) = message {
+            for fd in fds {
+                if received.replace(fd).is_some() {
+                    return Err(invalid("multiple handles for one snapshot"));
+                }
+            }
+        }
+    }
+    let fd = received.ok_or_else(|| invalid("missing handle"))?;
+    #[cfg(target_os = "macos")]
+    rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC)?;
+    Ok(fd)
+}
+
+pub struct ReadOnlySnapshot(Mmap);
+
+impl ReadOnlySnapshot {
+    pub fn receive(channel: &Channel, desc: &SnapshotDesc) -> io::Result<Self> {
+        let len = desc.validate()?;
+        let reader = recv_fd(channel)?;
+        if fs::fcntl_getfl(&reader)?.intersection(OFlags::ACCMODE) != OFlags::RDONLY {
+            return Err(invalid("snapshot descriptor is writable"));
+        }
+        #[cfg(target_os = "linux")]
+        if !fs::fcntl_get_seals(&reader)?.contains(SEALS) {
+            return Err(invalid("unsealed snapshot"));
+        }
+        let size = fs::fstat(&reader)?.st_size;
+        // Darwin reports the page-rounded object size even for a short final row.
+        #[cfg(target_os = "macos")]
+        let backing = len
+            .checked_next_multiple_of(rustix::param::page_size())
+            .ok_or_else(|| invalid("page rounding overflow"))?;
+        #[cfg(target_os = "linux")]
+        let backing = len;
+        if size != backing as i64 {
+            return Err(invalid("backing size mismatch"));
+        }
+        // SAFETY: This is an immutable publication by the private agent. Linux
+        // seals prevent mutation/truncation; Darwin shm is sized once and the
+        // only writable descriptor has already been closed. Mmap owns munmap.
+        Ok(Self(unsafe { MmapOptions::new().len(len).map(&reader)? }))
+    }
+
+    pub fn pixels(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::probe;
+    use crisp_core::Generation;
+
+    #[test]
+    fn rights_are_read_only_and_backing_is_checked() -> io::Result<()> {
+        let (a, b) = Channel::pair()?;
+        check_peer(&a)?;
+        let mut desc = probe::descriptor(Generation(1));
+        desc.height = 1;
+        desc.byte_len = desc.stride.into();
+        let snapshot = Snapshot::create(desc, |pixels| pixels.fill(42))?;
+        send_fd(&a, &snapshot.reader)?;
+        let mapped = ReadOnlySnapshot::receive(&b, &desc)?;
+        assert!(mapped.pixels().iter().all(|v| *v == 42));
+        send_fd(&a, &snapshot.reader)?;
+        desc.height = 4;
+        desc.byte_len *= 4;
+        assert!(ReadOnlySnapshot::receive(&b, &desc).is_err());
+        let (writer, _) = allocate(desc.byte_len as usize)?;
+        send_fd(&a, &writer)?;
+        assert!(ReadOnlySnapshot::receive(&b, &desc).is_err());
+        Ok(())
+    }
+}

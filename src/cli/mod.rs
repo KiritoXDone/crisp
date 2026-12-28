@@ -1,0 +1,58 @@
+//! One bounded request per authenticated connection. No direct platform,
+//! clipboard history or capture access from CLI/MCP.
+use crisp_core::SessionId;
+use crisp_ipc::{self as ipc, Frame, Message};
+use std::{
+    io, thread,
+    time::{Duration, Instant},
+};
+
+pub fn run(message: Message) -> io::Result<()> {
+    // A concurrent default launch can hold the singleton lock a moment
+    // before its socket becomes connectable.
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let mut stream = loop {
+        match ipc::connect() {
+            Err(e)
+                if message == Message::Activate
+                    && Instant::now() < deadline
+                    && matches!(
+                        e.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                    ) =>
+            {
+                thread::sleep(Duration::from_millis(10));
+            }
+            result => break result?,
+        }
+    };
+    ipc::set_timeout(&stream, Some(Duration::from_secs(10)))?;
+    let request = Frame {
+        request_id: 1,
+        session_id: SessionId(0),
+        message,
+    };
+    request.write(&mut stream)?;
+    let response = Frame::read(&mut stream)?;
+    if response != request.reply(response.message) {
+        return Err(io::Error::other("mismatched control response"));
+    }
+    match response.message {
+        Message::Pong => println!("pong"),
+        Message::StatusResponse(s) => println!(
+            "agent_pid={} ui_pid={} leases={} mapped={} released={} clean_exits={} failed_exits={} handoff_ns={} release_ns={}",
+            s.agent_pid,
+            s.ui_pid.unwrap_or(0),
+            s.leases,
+            s.mapped,
+            s.released,
+            s.clean_exits,
+            s.failed_exits,
+            s.last_handoff_ns,
+            s.last_release_ns,
+        ),
+        Message::Error(code) => return Err(io::Error::other(format!("{message:?}: {code:?}"))),
+        _ => return Err(io::Error::other("unexpected control response")),
+    }
+    Ok(())
+}

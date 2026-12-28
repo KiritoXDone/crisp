@@ -1,0 +1,293 @@
+//! Each test uses its own private endpoint. No global environment mutation,
+//! display server, keyboard events, or screen-capture permission needed.
+#![forbid(unsafe_code)]
+use crisp_core::SessionId;
+use crisp_ipc::{Frame, Message};
+use std::{
+    collections::HashMap,
+    process::{Child, Command, Output},
+    thread,
+    time::{Duration, Instant},
+};
+
+const BIN: &str = env!("CARGO_BIN_EXE_crisp");
+type Stats = HashMap<String, u64>;
+
+struct Agent {
+    dir: tempfile::TempDir,
+    child: Child,
+}
+
+fn parse(output: Output) -> Stats {
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .split_whitespace()
+        .map(|part| {
+            let (key, value) = part.split_once('=').unwrap();
+            (key.to_owned(), value.parse().unwrap())
+        })
+        .collect()
+}
+
+fn until(mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !condition() {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for process transition"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+impl Agent {
+    fn start(ttl: u32) -> Self {
+        // Darwin's sockaddr_un is short. Its default TMPDIR can exceed it.
+        #[cfg(unix)]
+        let dir = {
+            use std::os::unix::fs::PermissionsExt;
+            tempfile::Builder::new()
+                .permissions(std::fs::Permissions::from_mode(0o700))
+                .tempdir_in("/tmp")
+                .unwrap()
+        };
+        #[cfg(windows)]
+        let dir = tempfile::tempdir().unwrap();
+        let child = Command::new(BIN)
+            .args(["agent", "--warm-idle-ms", &ttl.to_string()])
+            .env("CRISP_RUNTIME_DIR", dir.path())
+            .spawn()
+            .unwrap();
+        let mut agent = Self { dir, child };
+        until(|| {
+            assert!(
+                agent.child.try_wait().unwrap().is_none(),
+                "agent exited on startup"
+            );
+            agent.command("ping").output().unwrap().stdout == b"pong\n"
+        });
+        agent
+    }
+
+    fn command(&self, subcommand: &str) -> Command {
+        let mut command = Command::new(BIN);
+        command.env("CRISP_RUNTIME_DIR", self.dir.path());
+        if !subcommand.is_empty() {
+            command.arg(subcommand);
+        }
+        command
+    }
+
+    fn run(&self, subcommand: &str) -> Stats {
+        parse(self.command(subcommand).output().unwrap())
+    }
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        let _ = self.command("shutdown").output();
+        for _ in 0..100 {
+            if let Ok(Some(_)) = self.child.try_wait() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn full_5k_handoff_reuses_ui_and_releases_every_lease() {
+    let agent = Agent::start(25_000);
+    let cold = agent.run("status");
+    assert_eq!(cold["agent_pid"], u64::from(agent.child.id()));
+    assert_eq!(cold["ui_pid"], 0);
+    let first = agent.run("capture");
+    assert_ne!(first["ui_pid"], 0);
+    assert_eq!(first["leases"], 0);
+    assert_eq!((first["mapped"], first["released"]), (1, 1));
+    assert!(first["handoff_ns"] > 0 && first["release_ns"] >= first["handoff_ns"]);
+    let second = agent.run("capture");
+    assert_eq!(first["ui_pid"], second["ui_pid"]);
+    assert_eq!(
+        (second["mapped"], second["released"], second["leases"]),
+        (2, 2, 0)
+    );
+    assert_eq!(agent.run("status"), second);
+}
+
+#[cfg(unix)]
+#[test]
+fn kill_with_outstanding_lease_then_recover() {
+    let agent = Agent::start(25_000);
+    let pid = agent.run("capture")["ui_pid"];
+    let signal = |sig| {
+        assert!(
+            Command::new("kill")
+                .arg(sig)
+                .arg(pid.to_string())
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    // Suspend a real warm child before issuing the next descriptor. Wait
+    // for the agent to publish the lease before killing its recipient.
+    signal("-STOP");
+    let capture = agent
+        .command("capture")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    until(|| agent.run("status")["leases"] == 1);
+    let busy = agent.command("capture").output().unwrap();
+    assert!(!busy.status.success() && String::from_utf8_lossy(&busy.stderr).contains("Busy"));
+    signal("-KILL");
+    let failed = capture.wait_with_output().unwrap();
+    assert!(
+        !failed.status.success()
+            && String::from_utf8_lossy(&failed.stderr).contains("UiDisconnected")
+    );
+    let cold = agent.run("status");
+    assert_eq!(
+        (cold["ui_pid"], cold["leases"], cold["failed_exits"]),
+        (0, 0, 1)
+    );
+    let next = agent.run("capture");
+    assert_ne!(next["ui_pid"], pid);
+    assert_eq!(
+        (next["mapped"], next["released"], next["leases"]),
+        (2, 2, 0)
+    );
+}
+
+#[test]
+fn idle_exits_without_polling_and_pressure_evicts_immediately() {
+    let agent = Agent::start(350);
+    let warm = agent.run("capture");
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(agent.run("status")["ui_pid"], warm["ui_pid"]);
+    thread::sleep(Duration::from_millis(400));
+    until(|| agent.run("status")["ui_pid"] == 0);
+    assert_eq!(agent.run("status")["clean_exits"], 1);
+    let long_ttl = Agent::start(25_000);
+    assert_ne!(long_ttl.run("capture")["ui_pid"], 0);
+    let start = Instant::now();
+    let cold = long_ttl.run("pressure");
+    assert!(start.elapsed() <= Duration::from_secs(2));
+    assert_eq!(
+        (cold["ui_pid"], cold["leases"], cold["clean_exits"]),
+        (0, 0, 1)
+    );
+}
+
+#[test]
+fn existing_instance_activates_and_privileged_commands_fail_closed() {
+    let agent = Agent::start(25_000);
+    let status = agent.run("");
+    assert_eq!(status["agent_pid"], u64::from(agent.child.id()));
+    assert_ne!(status["ui_pid"], 0);
+    for (cmd, code) in [("clip", "Unsupported"), ("mcp", "PermissionDenied")] {
+        let output = agent.command(cmd).output().unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(code));
+    }
+    assert_eq!(agent.run("status")["mapped"], 0);
+}
+
+#[test]
+fn ui_exits_on_agent_disconnect() {
+    let (mut child, mut socket) =
+        crisp_ipc::spawn_ui(Command::new(BIN).args(["ui", "--managed"])).unwrap();
+    crisp_ipc::set_timeout(&socket, Some(Duration::from_secs(3))).unwrap();
+    assert_eq!(
+        Frame::read(&mut socket).unwrap().message,
+        Message::Hello(child.id())
+    );
+    Frame {
+        request_id: 0,
+        session_id: SessionId(1),
+        message: Message::Negotiated(25_000),
+    }
+    .write(&mut socket)
+    .unwrap();
+    drop(socket);
+    until(|| child.try_wait().unwrap().is_some());
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn worker_features_are_enforced() {
+    for (name, enabled) in [
+        ("vision", cfg!(feature = "vision")),
+        ("media", cfg!(feature = "media")),
+        ("sync", cfg!(feature = "sync")),
+    ] {
+        let output = Command::new(BIN)
+            .args(["worker", name])
+            .env("CRISP_WARM_IDLE_MS", "10")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.success(), enabled, "{output:?}");
+        if !enabled {
+            assert!(String::from_utf8_lossy(&output.stderr).contains("disabled"));
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn pressure_cancels_a_lease_even_when_the_ui_is_suspended() {
+    let agent = Agent::start(25_000);
+    let pid = agent.run("capture")["ui_pid"];
+    assert!(
+        Command::new("kill")
+            .args(["-STOP", &pid.to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let capture = agent
+        .command("capture")
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    until(|| agent.run("status")["leases"] == 1);
+    let start = Instant::now();
+    let cold = agent.run("pressure");
+    assert!(start.elapsed() <= Duration::from_secs(2));
+    assert_eq!((cold["ui_pid"], cold["leases"]), (0, 0));
+    let result = capture.wait_with_output().unwrap();
+    assert!(
+        !result.status.success() && String::from_utf8_lossy(&result.stderr).contains("Cancelled")
+    );
+    assert_eq!(agent.run("capture")["released"], 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn malformed_control_connections_do_not_disturb_the_agent() {
+    use crisp_ipc::{Envelope, MAX_FRAME, VERSION};
+    use std::{io::Write, os::unix::net::UnixStream};
+    let agent = Agent::start(25_000);
+    for (kind, payload_len) in [(10, MAX_FRAME as u32), (0xffff, 0)] {
+        let mut connection = UnixStream::connect(agent.dir.path().join("agent.sock")).unwrap();
+        connection
+            .write_all(
+                &Envelope {
+                    version: VERSION,
+                    kind,
+                    request_id: 1,
+                    session_id: 0,
+                    payload_len,
+                }
+                .encode(),
+            )
+            .unwrap();
+        drop(connection);
+        assert_eq!(agent.run("status")["ui_pid"], 0);
+    }
+}

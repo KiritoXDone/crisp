@@ -1,0 +1,195 @@
+use super::*;
+use crisp_core::{Generation, SessionId, SnapshotId};
+use std::io::ErrorKind;
+
+fn frame(message: Message) -> Frame {
+    Frame {
+        request_id: 0x1020_3040_5060_7080,
+        session_id: SessionId(0x1122_3344_5566_7788),
+        message,
+    }
+}
+
+#[test]
+fn exact_wire_layout_and_message_roundtrips() {
+    let desc = probe::descriptor(Generation(9));
+    let ping = frame(Message::Ping);
+    let mut buf = vec![];
+    ping.write(&mut buf).unwrap();
+    assert_eq!(
+        buf,
+        [
+            1, 0, 10, 0, 0x80, 0x70, 0x60, 0x50, 0x40, 0x30, 0x20, 0x10, 0x88, 0x77, 0x66, 0x55,
+            0x44, 0x33, 0x22, 0x11, 0, 0, 0, 0,
+        ]
+    );
+    assert_eq!(buf.len(), HEADER_LEN);
+    for message in [
+        Message::Hello(123),
+        Message::Negotiated(25_000),
+        Message::CaptureRequest,
+        Message::SnapshotReady(desc),
+        Message::SnapshotMapped(desc.key()),
+        Message::SnapshotReleased(desc.key()),
+        Message::Error(ErrorCode::PermissionDenied),
+        Message::StatusResponse(Status::default()),
+        Message::MemoryPressure,
+        Message::Shutdown,
+    ] {
+        let f = frame(message);
+        buf.clear();
+        f.write(&mut buf).unwrap();
+        assert!(buf.len() < 150);
+        assert_eq!(Frame::read(buf.as_slice()).unwrap(), f);
+    }
+}
+
+#[test]
+fn reject_oversized_unknown_or_invalid_frames_before_reading_body() {
+    let mut env = Envelope {
+        version: VERSION,
+        kind: 10,
+        request_id: 1,
+        session_id: 0,
+        payload_len: (MAX_FRAME - HEADER_LEN) as u32,
+    };
+    assert_eq!(Envelope::decode(env.encode()).unwrap(), env);
+    env.payload_len += 1;
+    let invalid_header = |env: &Envelope| {
+        assert_eq!(
+            Frame::read(&env.encode()[..]).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        )
+    };
+    invalid_header(&env);
+    env.payload_len = 100;
+    env.kind = u16::MAX;
+    invalid_header(&env);
+    env.kind = 10;
+    env.version += 1;
+    invalid_header(&env);
+    env.version = VERSION;
+    env.payload_len = 1;
+    assert_eq!(
+        Frame::read(&env.encode()[..]).unwrap_err().kind(),
+        ErrorKind::UnexpectedEof
+    );
+    let mut bytes = env.encode().to_vec();
+    bytes.push(0);
+    assert_eq!(
+        Frame::read(&bytes[..]).unwrap_err().kind(),
+        ErrorKind::InvalidData
+    );
+}
+
+#[test]
+fn validate_bgra_layout_before_allocation_and_after_decode() {
+    let d = probe::descriptor(Generation(1));
+    assert_eq!(d.validate().unwrap(), 58_982_400);
+    for bad in [
+        SnapshotDesc { width: 0, ..d },
+        SnapshotDesc {
+            height: 0,
+            byte_len: 0,
+            ..d
+        },
+        SnapshotDesc {
+            width: u32::MAX,
+            ..d
+        },
+        SnapshotDesc {
+            height: u32::MAX,
+            ..d
+        },
+        SnapshotDesc {
+            stride: d.stride - 4,
+            byte_len: u64::from(d.stride - 4) * u64::from(d.height),
+            ..d
+        },
+        SnapshotDesc {
+            stride: d.stride + 1,
+            byte_len: u64::from(d.stride + 1) * u64::from(d.height),
+            ..d
+        },
+        SnapshotDesc {
+            physical_origin: crisp_core::PointI32 { x: i32::MAX, y: 0 },
+            ..d
+        },
+        SnapshotDesc {
+            id: SnapshotId(0),
+            ..d
+        },
+        SnapshotDesc {
+            generation: Generation(0),
+            ..d
+        },
+        SnapshotDesc {
+            handle_slot: 1,
+            ..d
+        },
+        SnapshotDesc {
+            byte_len: d.byte_len + 1,
+            ..d
+        },
+    ] {
+        assert!(Snapshot::create(bad, |_| panic!("allocated invalid snapshot")).is_err());
+        let body = postcard::to_stdvec(&bad).unwrap();
+        let mut bytes = Envelope {
+            version: VERSION,
+            kind: 4,
+            request_id: 1,
+            session_id: 1,
+            payload_len: body.len() as u32,
+        }
+        .encode()
+        .to_vec();
+        bytes.extend(body);
+        assert!(Frame::read(&bytes[..]).is_err());
+    }
+    assert!(postcard::from_bytes::<crisp_core::Rational>(&[1, 0]).is_err());
+}
+
+#[test]
+fn reject_stale_generations_and_out_of_order_acknowledgements() {
+    let mut d = probe::descriptor(Generation(10));
+    d.height = 1;
+    d.byte_len = d.stride.into();
+    let mut leases = Leases::default();
+    let snapshot = |desc| Snapshot::create(desc, |buf| buf.fill(4)).unwrap();
+    leases.issue(snapshot(d)).unwrap();
+    assert!(leases.issue(snapshot(d)).is_err());
+    assert!(leases.release(d.key()).is_err());
+    assert!(
+        leases
+            .mapped(LeaseKey {
+                generation: Generation(9),
+                ..d.key()
+            })
+            .is_err()
+    );
+    leases.mapped(d.key()).unwrap();
+    assert!(leases.mapped(d.key()).is_err());
+    leases.release(d.key()).unwrap();
+    assert!(leases.release(d.key()).is_err());
+    assert_eq!(leases.count(), 0);
+    assert!(leases.issue(snapshot(d)).is_err());
+    d.generation = Generation(11);
+    leases.issue(snapshot(d)).unwrap();
+    let mut seen = Generations::default();
+    seen.accept(&d).unwrap();
+    assert!(seen.accept(&d).is_err());
+    d.generation = Generation(8);
+    assert!(seen.accept(&d).is_err());
+}
+
+#[test]
+fn probe_rejects_corruption_in_an_interior_pixel() {
+    let desc = probe::descriptor(Generation(5));
+    Snapshot::create(desc, |pixels| {
+        probe::paint(desc.generation, pixels);
+        probe::verify(&desc, pixels).unwrap();
+        pixels[1234 * desc.stride as usize + 1024] ^= 1;
+        assert!(probe::verify(&desc, pixels).is_err());
+    })
+    .unwrap();
+}

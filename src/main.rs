@@ -1,43 +1,76 @@
-use cpui::{App, Options, Ui};
+#![forbid(unsafe_code)]
 
-struct CrispApp {
-    status: String,
+mod agent;
+mod cli;
+mod workers;
+
+use crisp_core::LifecycleConfig;
+use crisp_ipc::{ControlListener, Message};
+use std::{env, io, process::ExitCode, time::Duration};
+
+const USAGE: &str = "Usage: crisp [agent [--warm-idle-ms N] | ui | worker <vision|media|sync> |
+              capture | clip | mcp | status | ping | pressure | shutdown]
+Phase 0 capture transfers and verifies a synthetic 5K BGRA8 snapshot.";
+
+fn config(value: Option<&str>) -> io::Result<LifecycleConfig> {
+    let mut config = LifecycleConfig::default();
+    let from_env = env::var("CRISP_WARM_IDLE_MS").ok();
+    if let Some(ms) = value.or(from_env.as_deref()) {
+        let ms = ms
+            .parse::<u32>()
+            .ok()
+            .filter(|ms| *ms != 0)
+            .ok_or_else(|| io::Error::other("expected a positive 32-bit millisecond timeout"))?;
+        config.warm_idle = Duration::from_millis(ms.into());
+    }
+    Ok(config)
 }
 
-impl Default for CrispApp {
-    fn default() -> Self {
-        Self {
-            status: String::from("Ready"),
+fn dispatch(args: &[&str]) -> io::Result<()> {
+    match args {
+        [] => match ControlListener::bind() {
+            Ok(listener) => agent::run(listener, config(None)?),
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse => cli::run(Message::Activate),
+            Err(e) => Err(e),
+        },
+        ["agent"] => agent::run(ControlListener::bind()?, config(None)?),
+        ["agent", "--warm-idle-ms", ms] => agent::run(ControlListener::bind()?, config(Some(ms))?),
+        ["ui"] => crisp_ui::run().map_err(|e| io::Error::other(e.to_string())),
+        ["ui", "--managed"] => match crisp_ui::run_managed() {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::UnexpectedEof
+                        | io::ErrorKind::BrokenPipe
+                        | io::ErrorKind::ConnectionReset
+                ) =>
+            {
+                Ok(())
+            }
+            result => result,
+        },
+        ["worker", name] => workers::run(name),
+        ["capture"] => cli::run(Message::CaptureRequest),
+        ["clip"] => cli::run(Message::Clip),
+        ["mcp"] => cli::run(Message::Mcp),
+        ["status"] => cli::run(Message::StatusRequest),
+        ["ping"] => cli::run(Message::Ping),
+        ["pressure"] => cli::run(Message::MemoryPressure),
+        ["shutdown"] => cli::run(Message::Shutdown),
+        ["--help" | "-h"] => {
+            println!("{USAGE}");
+            Ok(())
         }
+        _ => Err(io::Error::other(USAGE)),
     }
 }
 
-impl App for CrispApp {
-    fn ui(&mut self, ui: &mut Ui<'_>) {
-        ui.column().w_fill().p(24).gap(14).children(|ui| {
-            ui.heading("Crisp");
-            ui.text("Lightweight screenshot and clipboard manager built with CPUI.")
-                .muted();
-
-            ui.row().gap(8).children(|ui| {
-                if ui.button("Capture Screenshot").primary().clicked() {
-                    self.status = String::from("Screenshot capture coming soon.");
-                }
-                if ui.button("Clipboard History").clicked() {
-                    self.status = String::from("Clipboard history coming soon.");
-                }
-            });
-
-            ui.text(format_args!("Status: {}", self.status)).muted();
-        });
+fn main() -> ExitCode {
+    let args: Vec<_> = env::args().skip(1).collect();
+    if let Err(err) = dispatch(&args.iter().map(String::as_str).collect::<Vec<_>>()) {
+        eprintln!("crisp: {err}");
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     }
-}
-
-fn main() -> Result<(), cpui::Error> {
-    let options = Options::new("Crisp")
-        .size(800, 560)
-        .min_size(560, 400)
-        .centered();
-
-    cpui::run(options, CrispApp::default())
 }

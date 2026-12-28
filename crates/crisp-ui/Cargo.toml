@@ -1,0 +1,10 @@
+[package]
+name = "crisp-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+crisp-core.workspace = true
+cpui = "=0.4.3"
+crisp-ipc.workspace = true
