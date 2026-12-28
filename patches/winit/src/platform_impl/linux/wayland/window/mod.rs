@@ -38,10 +38,36 @@ pub(crate) mod state;
 
 pub use state::WindowState;
 
+use sctk::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerSurface};
+
+#[derive(Clone)]
+pub enum Role {
+    Xdg(SctkWindow),
+    Layer(LayerSurface),
+}
+
+impl Role {
+    fn xdg(&self) -> Option<&SctkWindow> {
+        match self {
+            Self::Xdg(window) => Some(window),
+            Self::Layer(_) => None,
+        }
+    }
+}
+
+impl WaylandSurface for Role {
+    fn wl_surface(&self) -> &WlSurface {
+        match self {
+            Self::Xdg(window) => window.wl_surface(),
+            Self::Layer(layer) => layer.wl_surface(),
+        }
+    }
+}
+
 /// The Wayland window.
 pub struct Window {
     /// Reference to the underlying SCTK window.
-    window: SctkWindow,
+    window: Role,
 
     /// Window id.
     window_id: WindowId,
@@ -104,8 +130,30 @@ impl Window {
             WindowDecorations::RequestClient
         };
 
-        let window =
-            state.xdg_shell.create_window(surface.clone(), default_decorations, &queue_handle);
+        let window = if let Some(output) = attributes.platform_specific.layer_overlay {
+            let missing = || os_error!(OsError::WaylandError(Arc::new(WaylandError::Bind(
+                sctk::reexports::client::globals::BindError::NotPresent,
+            ))));
+            let shell = state.layer_shell.as_ref().ok_or_else(missing)?;
+            let monitors = monitors.lock().unwrap();
+            let output = output.map(|id| {
+                monitors.iter().find(|m| m.native_identifier() == id)
+                    .map(|m| &m.proxy).ok_or_else(missing)
+            }).transpose()?;
+            let namespace = attributes.platform_specific.name.as_ref().map(|n| n.general.clone());
+            let layer = shell.create_layer_surface(
+                &queue_handle, surface.clone(), Layer::Overlay, namespace, output,
+            );
+            layer.set_anchor(Anchor::all());
+            layer.set_size(0, 0);
+            layer.set_exclusive_zone(-1);
+            layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            Role::Layer(layer)
+        } else {
+            Role::Xdg(state.xdg_shell.create_window(
+                surface.clone(), default_decorations, &queue_handle,
+            ))
+        };
 
         let mut window_state = WindowState::new(
             event_loop_window_target.connection.clone(),
@@ -126,7 +174,7 @@ impl Window {
 
         // Set the app_id.
         if let Some(name) = attributes.platform_specific.name.map(|name| name.general) {
-            window.set_app_id(name);
+            if let Some(xdg) = window.xdg() { xdg.set_app_id(name); }
         }
 
         // Set the window title.
@@ -155,9 +203,9 @@ impl Window {
                     PlatformMonitorHandle::X(_) => None,
                 });
 
-                window.set_fullscreen(output.as_ref())
+                if let Some(xdg) = window.xdg() { xdg.set_fullscreen(output.as_ref()); }
             },
-            _ if attributes.maximized => window.set_maximized(),
+            _ if attributes.maximized => if let Some(xdg) = window.xdg() { xdg.set_maximized(); },
             _ => (),
         };
 
@@ -176,7 +224,7 @@ impl Window {
         if let (Some(xdg_activation), Some(token)) =
             (xdg_activation.as_ref(), attributes.platform_specific.activation_token)
         {
-            xdg_activation.activate(token.token, &surface);
+            if window.xdg().is_some() { xdg_activation.activate(token.token, &surface); }
         }
 
         // XXX Do initial commit.
@@ -233,7 +281,7 @@ impl Window {
     }
 
     pub(crate) fn xdg_toplevel(&self) -> Option<NonNull<c_void>> {
-        NonNull::new(self.window.xdg_toplevel().id().as_ptr().cast())
+        NonNull::new(self.window.xdg()?.xdg_toplevel().id().as_ptr().cast())
     }
 }
 
@@ -440,7 +488,7 @@ impl Window {
             return;
         }
 
-        self.window.set_minimized();
+        if let Some(xdg) = self.window.xdg() { xdg.set_minimized(); }
     }
 
     #[inline]
@@ -456,10 +504,11 @@ impl Window {
 
     #[inline]
     pub fn set_maximized(&self, maximized: bool) {
+        let Some(xdg) = self.window.xdg() else { return };
         if maximized {
-            self.window.set_maximized()
+            xdg.set_maximized()
         } else {
-            self.window.unset_maximized()
+            xdg.unset_maximized()
         }
     }
 
@@ -484,6 +533,7 @@ impl Window {
 
     #[inline]
     pub(crate) fn set_fullscreen(&self, fullscreen: Option<Fullscreen>) {
+        let Some(xdg) = self.window.xdg() else { return };
         match fullscreen {
             Some(Fullscreen::Exclusive(_)) => {
                 warn!("`Fullscreen::Exclusive` is ignored on Wayland");
@@ -496,9 +546,9 @@ impl Window {
                     PlatformMonitorHandle::X(_) => None,
                 });
 
-                self.window.set_fullscreen(output.as_ref())
+                xdg.set_fullscreen(output.as_ref())
             },
-            None => self.window.unset_fullscreen(),
+            None => xdg.unset_fullscreen(),
         }
     }
 

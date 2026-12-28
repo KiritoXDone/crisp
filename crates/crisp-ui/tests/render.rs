@@ -52,3 +52,12 @@ fn overlapping_strips_do_not_trigger_the_sixty_percent_fallback() {
             .all(|a| app.drawn.iter().any(|b| a.intersect(*b) == *a))
     );
 }
+
+#[test]
+fn native_overlay_policy_is_explicit() {
+    let normal = cpui::Options::new("Normal");
+    assert!(normal.focused && !normal.nonactivating && normal.layer_overlay.is_none());
+    let overlay = normal.nonactivating().layer_overlay(Some(7));
+    assert!(overlay.nonactivating && !overlay.focused && overlay.skip_taskbar);
+    assert_eq!(overlay.layer_overlay, Some(Some(7)));
+}

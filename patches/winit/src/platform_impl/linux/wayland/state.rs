@@ -62,6 +62,7 @@ pub struct WinitState {
 
     /// The XDG shell that is used for windows.
     pub xdg_shell: XdgShell,
+    pub layer_shell: Option<LayerShell>,
 
     /// The currently present windows.
     pub windows: RefCell<AHashMap<WindowId, Arc<Mutex<WindowState>>>>,
@@ -167,6 +168,7 @@ impl WinitState {
             shm,
             custom_cursor_pool,
 
+            layer_shell: LayerShell::bind(globals, queue_handle).ok(),
             xdg_shell: XdgShell::bind(globals, queue_handle).map_err(WaylandError::Bind)?,
             xdg_activation: XdgActivationState::bind(globals, queue_handle).ok(),
 
@@ -254,6 +256,40 @@ impl WinitState {
 impl ShmHandler for WinitState {
     fn shm_state(&mut self) -> &mut Shm {
         &mut self.shm
+    }
+}
+
+use sctk::shell::wlr_layer::{LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure};
+
+sctk::delegate_layer!(WinitState);
+
+impl LayerShellHandler for WinitState {
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
+        let id = super::make_wid(layer.wl_surface());
+        if let Some(state) = self.windows.get_mut().get(&id) {
+            state.lock().unwrap().layer_configured = true;
+            Self::queue_close(&mut self.window_compositor_updates, id);
+            self.dispatched_events = true;
+        }
+    }
+
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        layer: &LayerSurface,
+        configure: LayerSurfaceConfigure,
+        _: u32,
+    ) {
+        // SCTK has acknowledged the configure. No xdg_surface geometry or decorations.
+        let id = super::make_wid(layer.wl_surface());
+        let Some(state) = self.windows.get_mut().get(&id) else { return };
+        state.lock().unwrap().configure_layer(configure.new_size);
+        let mut update = WindowCompositorUpdate::new(id);
+        update.resized = true;
+        self.window_compositor_updates.push(update);
+        self.window_requests.get_mut()[&id].redraw_requested.store(true, Ordering::Relaxed);
+        self.dispatched_events = true;
     }
 }
 

@@ -22,7 +22,7 @@ use crate::window::WindowId as RootWindowId;
 pub(super) struct AppState {
     activation_policy: Option<NSApplicationActivationPolicy>,
     default_menu: bool,
-    activate_ignoring_other_apps: bool,
+    activate_ignoring_other_apps: Option<bool>,
     run_loop: RunLoop,
     event_handler: EventHandler,
     stop_on_launch: Cell<bool>,
@@ -78,7 +78,7 @@ impl ApplicationDelegate {
         mtm: MainThreadMarker,
         activation_policy: Option<NSApplicationActivationPolicy>,
         default_menu: bool,
-        activate_ignoring_other_apps: bool,
+        activate_ignoring_other_apps: Option<bool>,
     ) -> Retained<Self> {
         let this = mtm.alloc().set_ivars(AppState {
             activation_policy,
@@ -132,9 +132,11 @@ impl ApplicationDelegate {
             }
         }
 
-        window_activation_hack(&app);
-        #[allow(deprecated)]
-        app.activateIgnoringOtherApps(self.ivars().activate_ignoring_other_apps);
+        if let Some(ignore) = self.ivars().activate_ignoring_other_apps {
+            window_activation_hack(&app);
+            #[allow(deprecated)]
+            app.activateIgnoringOtherApps(ignore);
+        }
 
         if self.ivars().default_menu {
             // The menubar initialization should be before the `NewEvents` event, to allow

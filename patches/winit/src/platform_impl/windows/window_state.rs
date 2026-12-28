@@ -16,7 +16,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, WINDOWPLACEMENT,
     WINDOW_EX_STYLE, WINDOW_STYLE, WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
     WS_CLIPSIBLINGS, WS_EX_ACCEPTFILES, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZE,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZE,
     WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SIZEBOX, WS_SYSMENU, WS_VISIBLE,
 };
 
@@ -123,6 +123,7 @@ bitflags! {
         const MARKER_ACTIVATE = 1 << 21;
 
         const CLIP_CHILDREN = 1 << 22;
+        const NONACTIVATING_TOOL = 1 << 23;
 
         const EXCLUSIVE_FULLSCREEN_OR_MASK = WindowFlags::ALWAYS_ON_TOP.bits();
     }
@@ -270,7 +271,9 @@ impl WindowFlags {
         if self.contains(WindowFlags::VISIBLE) {
             style |= WS_VISIBLE;
         }
-        if self.contains(WindowFlags::ON_TASKBAR) {
+        if self.contains(WindowFlags::NONACTIVATING_TOOL) {
+            style_ex |= WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        } else if self.contains(WindowFlags::ON_TASKBAR) {
             style_ex |= WS_EX_APPWINDOW;
         }
         if self.contains(WindowFlags::ALWAYS_ON_TOP) {
@@ -325,7 +328,9 @@ impl WindowFlags {
         }
 
         if new.contains(WindowFlags::VISIBLE) {
-            let flag = if !self.contains(WindowFlags::MARKER_ACTIVATE) {
+            let flag = if new.contains(WindowFlags::NONACTIVATING_TOOL)
+                || !self.contains(WindowFlags::MARKER_ACTIVATE)
+            {
                 self.set(WindowFlags::MARKER_ACTIVATE, true);
                 SW_SHOWNOACTIVATE
             } else {
@@ -541,5 +546,18 @@ impl CursorFlags {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn tool_style_survives_updates() {
+    let mut flags = WindowFlags::NONACTIVATING_TOOL | WindowFlags::ON_TASKBAR;
+    let mask = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+    for change in [WindowFlags::VISIBLE, WindowFlags::ALWAYS_ON_TOP, WindowFlags::RESIZABLE] {
+        flags.toggle(change);
+        let (_, ex) = flags.to_window_styles();
+        assert_eq!(ex & mask, mask);
+        assert_eq!(ex & WS_EX_APPWINDOW, 0);
     }
 }

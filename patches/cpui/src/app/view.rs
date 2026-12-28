@@ -481,20 +481,27 @@ impl View {
                     .with_title_hidden(true);
             }
             // The system would draw a shadow around what the first frame showed.
-            attributes = attributes.with_has_shadow(!transparent);
+            attributes = attributes.with_has_shadow(!transparent && !options.nonactivating)
+                .with_nonactivating_panel(options.nonactivating)
+                .with_accepts_first_mouse(options.nonactivating);
         }
         #[cfg(windows)]
         {
             use winit::platform::windows::WindowAttributesExtWindows;
             // The window takes drops of its own, which also tell where the pointer is.
             attributes =
-                attributes.with_skip_taskbar(options.skip_taskbar).with_drag_and_drop(false);
+                attributes.with_skip_taskbar(options.skip_taskbar)
+                    .with_nonactivating_tool(options.nonactivating)
+                    .with_drag_and_drop(false);
         }
         #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
         {
             // Both the Wayland and the X11 name. X11 would take the executable's without one, so
             // Wayland takes it too.
             use winit::platform::wayland::WindowAttributesExtWayland;
+            if let Some(output) = options.layer_overlay {
+                attributes = attributes.with_layer_overlay(output);
+            }
             let executable = || {
                 let path = std::env::args_os().next()?;
                 Some(std::path::Path::new(&path).file_name()?.to_str()?.to_owned())

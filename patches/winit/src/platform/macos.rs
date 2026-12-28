@@ -292,6 +292,9 @@ pub trait WindowAttributesExtMacOS {
     fn with_fullsize_content_view(self, fullsize_content_view: bool) -> Self;
     fn with_disallow_hidpi(self, disallow_hidpi: bool) -> Self;
     fn with_has_shadow(self, has_shadow: bool) -> Self;
+
+    /// Use an NSPanel that can appear over full-screen spaces without activation.
+    fn with_nonactivating_panel(self, panel: bool) -> Self;
     /// Window accepts click-through mouse events.
     fn with_accepts_first_mouse(self, accepts_first_mouse: bool) -> Self;
     /// Defines the window tabbing identifier.
@@ -350,6 +353,11 @@ impl WindowAttributesExtMacOS for WindowAttributes {
     }
 
     #[inline]
+    fn with_nonactivating_panel(mut self, panel: bool) -> Self {
+        self.platform_specific.nonactivating_panel = panel;
+        self
+    }
+
     fn with_has_shadow(mut self, has_shadow: bool) -> Self {
         self.platform_specific.has_shadow = has_shadow;
         self
@@ -433,6 +441,9 @@ pub trait EventLoopBuilderExtMacOS {
     ///
     /// The default behavior is to ignore other applications and activate when launched.
     fn with_activate_ignoring_other_apps(&mut self, ignore: bool) -> &mut Self;
+
+    /// Skip both launch-time activation and reordering of visible windows.
+    fn with_skip_startup_activation(&mut self, skip: bool) -> &mut Self;
 }
 
 impl<T> EventLoopBuilderExtMacOS for EventLoopBuilder<T> {
@@ -449,6 +460,11 @@ impl<T> EventLoopBuilderExtMacOS for EventLoopBuilder<T> {
     }
 
     #[inline]
+    fn with_skip_startup_activation(&mut self, skip: bool) -> &mut Self {
+        self.platform_specific.skip_startup_activation = skip;
+        self
+    }
+
     fn with_activate_ignoring_other_apps(&mut self, ignore: bool) -> &mut Self {
         self.platform_specific.activate_ignoring_other_apps = ignore;
         self

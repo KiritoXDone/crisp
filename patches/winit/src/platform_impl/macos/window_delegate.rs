@@ -31,7 +31,8 @@ use super::cursor::cursor_from_icon;
 use super::monitor::{self, flip_window_screen_coordinates, get_display_id};
 use super::observer::RunLoop;
 use super::view::WinitView;
-use super::window::WinitWindow;
+use super::window::{WindowIdentity, WinitWindow};
+use objc2_app_kit::{NSPanel, NSWindow, NSWindowCollectionBehavior};
 use super::{ffi, Fullscreen, MonitorHandle, OsError, WindowId};
 use crate::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, Position, Size};
 use crate::error::{ExternalError, NotSupportedError, OsError as RootOsError};
@@ -52,6 +53,7 @@ pub struct PlatformSpecificWindowAttributes {
     pub fullsize_content_view: bool,
     pub disallow_hidpi: bool,
     pub has_shadow: bool,
+    pub nonactivating_panel: bool,
     pub accepts_first_mouse: bool,
     pub tabbing_identifier: Option<String>,
     pub option_as_alt: OptionAsAlt,
@@ -70,6 +72,7 @@ impl Default for PlatformSpecificWindowAttributes {
             fullsize_content_view: false,
             disallow_hidpi: false,
             has_shadow: true,
+            nonactivating_panel: false,
             accepts_first_mouse: true,
             tabbing_identifier: None,
             option_as_alt: Default::default(),
@@ -83,7 +86,7 @@ pub(crate) struct State {
     /// Strong reference to the global application state.
     app_delegate: Retained<ApplicationDelegate>,
 
-    window: Retained<WinitWindow>,
+    window: Retained<NSWindow>,
 
     // During `windowDidResize`, we use this to only send Moved if the position changed.
     //
@@ -494,7 +497,7 @@ fn new_window(
     app_delegate: &ApplicationDelegate,
     attrs: &WindowAttributes,
     mtm: MainThreadMarker,
-) -> Option<Retained<WinitWindow>> {
+) -> Option<Retained<NSWindow>> {
     autoreleasepool(|_| {
         let screen = match attrs.fullscreen.clone().map(Into::into) {
             Some(Fullscreen::Borderless(Some(monitor)))
@@ -566,16 +569,35 @@ fn new_window(
             masks |= NSWindowStyleMask::FullSizeContentView;
         }
 
-        let window: Option<Retained<WinitWindow>> = unsafe {
-            msg_send_id![
-                super(mtm.alloc().set_ivars(())),
-                initWithContentRect: frame,
-                styleMask: masks,
-                backing: NSBackingStoreType::NSBackingStoreBuffered,
-                defer: false,
-            ]
+        let window = if attrs.platform_specific.nonactivating_panel {
+            // SAFETY: AppKit main thread, freshly allocated panel, valid content rect.
+            let panel = unsafe {
+                let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
+                    mtm.alloc(), frame, masks | NSWindowStyleMask::NonactivatingPanel,
+                    NSBackingStoreType::NSBackingStoreBuffered, false,
+                );
+                panel.setHidesOnDeactivate(false);
+                panel.setBecomesKeyOnlyIfNeeded(true);
+                panel.setCollectionBehavior(
+                    NSWindowCollectionBehavior::CanJoinAllSpaces
+                        | NSWindowCollectionBehavior::FullScreenAuxiliary,
+                );
+                panel
+            };
+            Retained::into_super(panel)
+        } else {
+            // SAFETY: WinitWindow has no ivars and delegates to NSWindow's initializer.
+            let window: Option<Retained<WinitWindow>> = unsafe {
+                msg_send_id![
+                    super(mtm.alloc().set_ivars(())),
+                    initWithContentRect: frame,
+                    styleMask: masks,
+                    backing: NSBackingStoreType::NSBackingStoreBuffered,
+                    defer: false,
+                ]
+            };
+            Retained::into_super(window?)
         };
-        let window = window?;
 
         // It is very important for correct memory management that we
         // disable the extra release that would otherwise happen when
@@ -785,7 +807,7 @@ impl WindowDelegate {
         // state, since otherwise we'll briefly see the window at normal size
         // before it transitions.
         if attrs.visible {
-            if attrs.active {
+            if attrs.active && !attrs.platform_specific.nonactivating_panel {
                 // Tightly linked with `app_state::window_activation_hack`
                 window.makeKeyAndOrderFront(None);
             } else {
@@ -807,7 +829,7 @@ impl WindowDelegate {
     }
 
     #[track_caller]
-    pub(super) fn window(&self) -> &WinitWindow {
+    pub(super) fn window(&self) -> &NSWindow {
         &self.ivars().window
     }
 
@@ -857,7 +879,8 @@ impl WindowDelegate {
     }
 
     fn set_style_mask(&self, mask: NSWindowStyleMask) {
-        self.window().setStyleMask(mask);
+        let panel = self.window().styleMask() & NSWindowStyleMask::NonactivatingPanel;
+        self.window().setStyleMask(mask | panel);
         // If we don't do this, key handling will break
         // (at least until the window is clicked again/etc.)
         let _ = self.window().makeFirstResponder(Some(&self.view()));
@@ -1410,7 +1433,7 @@ impl WindowDelegate {
 
         self.ivars().fullscreen.replace(fullscreen.clone());
 
-        fn toggle_fullscreen(window: &WinitWindow) {
+        fn toggle_fullscreen(window: &NSWindow) {
             // Window level must be restored from `CGShieldingWindowLevel()
             // + 1` back to normal in order for `toggleFullScreen` to do
             // anything
@@ -1628,7 +1651,7 @@ impl WindowDelegate {
     #[inline]
     pub fn raw_window_handle_rwh_04(&self) -> rwh_04::RawWindowHandle {
         let mut window_handle = rwh_04::AppKitHandle::empty();
-        window_handle.ns_window = self.window() as *const WinitWindow as *mut _;
+        window_handle.ns_window = self.window() as *const NSWindow as *mut _;
         window_handle.ns_view = Retained::as_ptr(&self.view()) as *mut _;
         rwh_04::RawWindowHandle::AppKit(window_handle)
     }
@@ -1637,7 +1660,7 @@ impl WindowDelegate {
     #[inline]
     pub fn raw_window_handle_rwh_05(&self) -> rwh_05::RawWindowHandle {
         let mut window_handle = rwh_05::AppKitWindowHandle::empty();
-        window_handle.ns_window = self.window() as *const WinitWindow as *mut _;
+        window_handle.ns_window = self.window() as *const NSWindow as *mut _;
         window_handle.ns_view = Retained::as_ptr(&self.view()) as *mut _;
         rwh_05::RawWindowHandle::AppKit(window_handle)
     }

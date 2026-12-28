@@ -22,7 +22,8 @@ use super::event::{
     code_to_key, code_to_location, create_key_event, event_mods, lalt_pressed, ralt_pressed,
     scancode_to_physicalkey, KeyEventExtra,
 };
-use super::window::WinitWindow;
+use super::window::WindowIdentity;
+use objc2_app_kit::NSWindow;
 use super::DEVICE_ID;
 use crate::dpi::{LogicalPosition, LogicalSize};
 use crate::event::{
@@ -135,7 +136,7 @@ pub struct ViewState {
     accepts_first_mouse: bool,
 
     // Weak reference because the window keeps a strong reference to the view
-    _ns_window: WeakId<WinitWindow>,
+    _ns_window: WeakId<NSWindow>,
 
     /// The state of the `Option` as `Alt`.
     option_as_alt: Cell<OptionAsAlt>,
@@ -786,7 +787,7 @@ declare_class!(
 impl WinitView {
     pub(super) fn new(
         app_delegate: &ApplicationDelegate,
-        window: &WinitWindow,
+        window: &NSWindow,
         accepts_first_mouse: bool,
         option_as_alt: OptionAsAlt,
     ) -> Retained<Self> {
@@ -826,7 +827,7 @@ impl WinitView {
         this
     }
 
-    fn window(&self) -> Retained<WinitWindow> {
+    fn window(&self) -> Retained<NSWindow> {
         // TODO: Simply use `window` property on `NSView`.
         // That only returns a window _after_ the view has been attached though!
         // (which is incompatible with `frameDidChange:`)

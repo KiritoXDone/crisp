@@ -11,7 +11,7 @@ use crate::error::OsError as RootOsError;
 use crate::window::WindowAttributes;
 
 pub(crate) struct Window {
-    window: MainThreadBound<Retained<WinitWindow>>,
+    window: MainThreadBound<Retained<NSWindow>>,
     /// The window only keeps a weak reference to this, so we must keep it around here.
     delegate: MainThreadBound<Retained<WindowDelegate>>,
 }
@@ -119,8 +119,12 @@ declare_class!(
     }
 );
 
-impl WinitWindow {
-    pub(super) fn id(&self) -> WindowId {
+pub(super) trait WindowIdentity {
+    fn id(&self) -> WindowId;
+}
+
+impl WindowIdentity for NSWindow {
+    fn id(&self) -> WindowId {
         WindowId(self as *const Self as usize)
     }
 }

@@ -25,11 +25,24 @@ pub use crate::window::Theme;
 
 /// Additional methods on [`ActiveEventLoop`] that are specific to Wayland.
 pub trait ActiveEventLoopExtWayland {
+    /// Whether the compositor advertised zwlr_layer_shell_v1.
+    fn supports_layer_shell(&self) -> bool;
+
     /// True if the [`ActiveEventLoop`] uses Wayland.
     fn is_wayland(&self) -> bool;
 }
 
 impl ActiveEventLoopExtWayland for ActiveEventLoop {
+    fn supports_layer_shell(&self) -> bool {
+        match &self.p {
+            crate::platform_impl::ActiveEventLoop::Wayland(target) => {
+                target.state.borrow().layer_shell.is_some()
+            },
+            #[cfg(x11_platform)]
+            _ => false,
+        }
+    }
+
     #[inline]
     fn is_wayland(&self) -> bool {
         self.p.is_wayland()
@@ -98,6 +111,10 @@ impl WindowExtWayland for Window {
 
 /// Additional methods on [`WindowAttributes`] that are specific to Wayland.
 pub trait WindowAttributesExtWayland {
+    /// Request a keyboard-passive overlay on a native output (None lets
+    /// the compositor choose). Creation fails if layer shell is absent.
+    fn with_layer_overlay(self, output: Option<u32>) -> Self;
+
     /// Build window with the given name.
     ///
     /// The `general` name sets an application ID, which should match the `.desktop`
@@ -109,6 +126,11 @@ pub trait WindowAttributesExtWayland {
 }
 
 impl WindowAttributesExtWayland for WindowAttributes {
+    fn with_layer_overlay(mut self, output: Option<u32>) -> Self {
+        self.platform_specific.layer_overlay = Some(output);
+        self
+    }
+
     #[inline]
     fn with_name(mut self, general: impl Into<String>, instance: impl Into<String>) -> Self {
         self.platform_specific.name =

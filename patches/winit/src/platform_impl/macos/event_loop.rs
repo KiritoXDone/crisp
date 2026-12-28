@@ -205,11 +205,12 @@ pub(crate) struct PlatformSpecificEventLoopAttributes {
     pub(crate) activation_policy: Option<ActivationPolicy>,
     pub(crate) default_menu: bool,
     pub(crate) activate_ignoring_other_apps: bool,
+    pub(crate) skip_startup_activation: bool,
 }
 
 impl Default for PlatformSpecificEventLoopAttributes {
     fn default() -> Self {
-        Self { activation_policy: None, default_menu: true, activate_ignoring_other_apps: true }
+        Self { activation_policy: None, default_menu: true, activate_ignoring_other_apps: true, skip_startup_activation: false }
     }
 }
 
@@ -233,7 +234,7 @@ impl<T> EventLoop<T> {
             mtm,
             activation_policy,
             attributes.default_menu,
-            attributes.activate_ignoring_other_apps,
+            (!attributes.skip_startup_activation).then_some(attributes.activate_ignoring_other_apps),
         );
 
         autoreleasepool(|_| {

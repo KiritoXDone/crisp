@@ -630,6 +630,10 @@ pub struct Options {
     pub click_through: bool,
     /// Take the keyboard focus when opening. See [`Options::focused`].
     pub focused: bool,
+    /// Persistent native non-activating overlay policy.
+    pub nonactivating: bool,
+    /// Wayland layer shell overlay, optionally on a specific native output.
+    pub layer_overlay: Option<Option<u32>>,
     /// Show the window when it opens. See [`Options::visible`].
     pub visible: bool,
     /// Leave the window out of the taskbar. See [`Options::skip_taskbar`].
@@ -678,6 +682,8 @@ impl Default for Options {
             transparent: false,
             click_through: false,
             focused: true,
+            nonactivating: false,
+            layer_overlay: None,
             visible: true,
             skip_taskbar: false,
             parent: None,
@@ -698,6 +704,22 @@ impl Default for Options {
 }
 
 impl Options {
+    /// Request a layer-shell role on Wayland. Fails to open on compositors
+    /// without the protocol. Leaving this unset preserves ordinary xdg-shell.
+    pub fn layer_overlay(mut self, output: Option<u32>) -> Options {
+        self.layer_overlay = Some(output);
+        self
+    }
+
+    /// Request a non-activating host, including event-loop startup on macOS.
+    /// For background apps set this on both the application and overlay options.
+    pub fn nonactivating(mut self) -> Options {
+        self.nonactivating = true;
+        self.focused = false;
+        self.skip_taskbar = true;
+        self
+    }
+
     /// Creates default options with `title`.
     ///
     /// # Examples
@@ -1357,7 +1379,7 @@ impl std::error::Error for Error {}
 #[cfg(not(target_os = "android"))]
 pub fn run(options: Options, app: impl App) -> Result<(), Error> {
     let mut builder = EventLoop::<runner::Event>::with_user_event();
-    crate::platform::prepare_event_loop(&mut builder);
+    crate::platform::prepare_event_loop(&mut builder, options.nonactivating);
     let event_loop = builder.build().map_err(|e| Error(e.to_string()))?;
     drive(event_loop, options, app)
 }
@@ -1405,7 +1427,7 @@ pub fn run(options: Options, app: impl App) -> Result<(), Error> {
 #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 pub fn run_in_background(options: Options, app: impl App) -> Result<(), Error> {
     let mut builder = EventLoop::<runner::Event>::with_user_event();
-    crate::platform::prepare_event_loop(&mut builder);
+    crate::platform::prepare_event_loop(&mut builder, options.nonactivating);
     let event_loop = builder.build().map_err(|e| Error(e.to_string()))?;
     let runner = Runner::new(options, app, event_loop.create_proxy(), false);
     run_loop(event_loop, runner)

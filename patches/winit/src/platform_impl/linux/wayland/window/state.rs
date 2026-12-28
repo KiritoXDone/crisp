@@ -22,7 +22,8 @@ use sctk::reexports::protocols::xdg::shell::client::xdg_toplevel::ResizeEdge as 
 
 use sctk::compositor::{CompositorState, Region, SurfaceData, SurfaceDataExt};
 use sctk::seat::pointer::{PointerDataExt, ThemedPointer};
-use sctk::shell::xdg::window::{DecorationMode, Window, WindowConfigure};
+use sctk::shell::xdg::window::{DecorationMode, WindowConfigure};
+use super::Role as Window;
 use sctk::shell::xdg::XdgSurface;
 use sctk::shell::WaylandSurface;
 use sctk::shm::slot::SlotPool;
@@ -153,6 +154,7 @@ pub struct WindowState {
 
     /// The underlying SCTK window.
     pub window: Window,
+    pub layer_configured: bool,
 
     // NOTE: The spec says that destroying parent(`window` in our case), will unmap the
     // subsurfaces. Thus to achieve atomic unmap of the client, drop the decorations
@@ -220,6 +222,7 @@ impl WindowState {
             transparent: false,
             viewport,
             window,
+            layer_configured: false,
         }
     }
 
@@ -261,6 +264,15 @@ impl WindowState {
         }
     }
 
+    pub fn configure_layer(&mut self, (width, height): (u32, u32)) {
+        let mut size = self.initial_size.take()
+            .map(|s| s.to_logical(self.scale_factor())).unwrap_or(self.size);
+        if width != 0 { size.width = width; }
+        if height != 0 { size.height = height; }
+        self.resize(size);
+        self.layer_configured = true;
+    }
+
     pub fn configure(
         &mut self,
         configure: WindowConfigure,
@@ -281,7 +293,7 @@ impl WindowState {
                 && !self.csd_fails
         }) {
             match WinitFrame::new(
-                &self.window,
+                self.window.xdg().expect("xdg configure"),
                 shm,
                 #[cfg(feature = "sctk-adwaita")]
                 self.compositor.clone(),
@@ -430,7 +442,8 @@ impl WindowState {
 
     /// Start interacting drag resize.
     pub fn drag_resize_window(&self, direction: ResizeDirection) -> Result<(), ExternalError> {
-        let xdg_toplevel = self.window.xdg_toplevel();
+        let xdg_toplevel = self.window.xdg()
+            .ok_or_else(|| ExternalError::NotSupported(NotSupportedError::new()))?.xdg_toplevel();
 
         // TODO(kchibisov) handle touch serials.
         self.apply_on_pointer(|_, data| {
@@ -444,7 +457,8 @@ impl WindowState {
 
     /// Start the window drag.
     pub fn drag_window(&self) -> Result<(), ExternalError> {
-        let xdg_toplevel = self.window.xdg_toplevel();
+        let xdg_toplevel = self.window.xdg()
+            .ok_or_else(|| ExternalError::NotSupported(NotSupportedError::new()))?.xdg_toplevel();
         // TODO(kchibisov) handle touch serials.
         self.apply_on_pointer(|_, data| {
             let serial = data.latest_button_serial();
@@ -468,9 +482,9 @@ impl WindowState {
         updates: &mut Vec<WindowCompositorUpdate>,
     ) -> Option<bool> {
         match self.frame.as_mut()?.on_click(timestamp, click, pressed)? {
-            FrameAction::Minimize => self.window.set_minimized(),
-            FrameAction::Maximize => self.window.set_maximized(),
-            FrameAction::UnMaximize => self.window.unset_maximized(),
+            FrameAction::Minimize => self.window.xdg()?.set_minimized(),
+            FrameAction::Maximize => self.window.xdg()?.set_maximized(),
+            FrameAction::UnMaximize => self.window.xdg()?.unset_maximized(),
             FrameAction::Close => WinitState::queue_close(updates, window_id),
             FrameAction::Move => self.has_pending_move = Some(serial),
             FrameAction::Resize(edge) => {
@@ -486,9 +500,9 @@ impl WindowState {
                     ResizeEdge::BottomRight => XdgResizeEdge::BottomRight,
                     _ => return None,
                 };
-                self.window.resize(seat, serial, edge);
+                self.window.xdg()?.resize(seat, serial, edge);
             },
-            FrameAction::ShowMenu(x, y) => self.window.show_window_menu(seat, serial, (x, y)),
+            FrameAction::ShowMenu(x, y) => self.window.xdg()?.show_window_menu(seat, serial, (x, y)),
             _ => (),
         };
 
@@ -518,7 +532,7 @@ impl WindowState {
             // If we have a cursor change, that means that cursor is over the decorations,
             // so try to apply move.
             if let Some(serial) = cursor.is_some().then_some(serial).flatten() {
-                self.window.move_(seat, serial);
+                self.window.xdg()?.move_(seat, serial);
                 None
             } else {
                 cursor
@@ -581,7 +595,7 @@ impl WindowState {
     /// Whether the window received initial configure event from the compositor.
     #[inline]
     pub fn is_configured(&self) -> bool {
-        self.last_configure.is_some()
+        self.layer_configured || self.last_configure.is_some()
     }
 
     #[inline]
@@ -705,12 +719,11 @@ impl WindowState {
         self.reload_transparency_hint();
 
         // Set the window geometry.
-        self.window.xdg_surface().set_window_geometry(
-            x,
-            y,
-            outer_size.width as i32,
-            outer_size.height as i32,
-        );
+        if let Some(xdg) = self.window.xdg() {
+            xdg.xdg_surface().set_window_geometry(
+                x, y, outer_size.width as i32, outer_size.height as i32,
+            );
+        }
 
         // Update the target viewport, this is used if and only if fractional scaling is in use.
         if let Some(viewport) = self.viewport.as_ref() {
@@ -826,7 +839,7 @@ impl WindowState {
             .unwrap_or(size);
 
         self.min_inner_size = size;
-        self.window.set_min_size(Some(size.into()));
+        if let Some(xdg) = self.window.xdg() { xdg.set_min_size(Some(size.into())); }
     }
 
     /// Set maximum inner window size.
@@ -839,7 +852,7 @@ impl WindowState {
         });
 
         self.max_inner_size = size;
-        self.window.set_max_size(size.map(Into::into));
+        if let Some(xdg) = self.window.xdg() { xdg.set_max_size(size.map(Into::into)); }
     }
 
     /// Set the CSD theme.
@@ -936,7 +949,7 @@ impl WindowState {
         self.apply_on_pointer(|_, data| {
             let serial = data.latest_button_serial();
             let seat = data.seat();
-            self.window.show_window_menu(seat, serial, position.into());
+            if let Some(xdg) = self.window.xdg() { xdg.show_window_menu(seat, serial, position.into()); }
         });
     }
 
@@ -981,6 +994,7 @@ impl WindowState {
     /// Whether show or hide client side decorations.
     #[inline]
     pub fn set_decorate(&mut self, decorate: bool) {
+        let Some(xdg) = self.window.xdg() else { return };
         if decorate == self.decorate {
             return;
         }
@@ -990,9 +1004,9 @@ impl WindowState {
         match self.last_configure.as_ref().map(|configure| configure.decoration_mode) {
             Some(DecorationMode::Server) if !self.decorate => {
                 // To disable decorations we should request client and hide the frame.
-                self.window.request_decoration_mode(Some(DecorationMode::Client))
+                xdg.request_decoration_mode(Some(DecorationMode::Client))
             },
-            _ if self.decorate => self.window.request_decoration_mode(Some(DecorationMode::Server)),
+            _ if self.decorate => xdg.request_decoration_mode(Some(DecorationMode::Server)),
             _ => (),
         }
 
@@ -1113,7 +1127,7 @@ impl WindowState {
             frame.set_title(&title);
         }
 
-        self.window.set_title(&title);
+        if let Some(xdg) = self.window.xdg() { xdg.set_title(&title); }
         self.title = title;
     }
 

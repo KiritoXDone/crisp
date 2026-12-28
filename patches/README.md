@@ -28,3 +28,18 @@ native Destroyed, programmatic close and loop exit. Dropping the Apple presenter
 clears CALayer contents, detaches it with animations disabled and releases the
 IOSurface pool. The other native presenters already drop their owned mappings.
 Use the signed bundle cycle probe below to check both live and post-close memory.
+
+## P3 · Host policies
+
+Opt into `Options::nonactivating()` on startup and per window. macOS skips
+both startup activation calls, uses accessory policy and constructs an NSPanel
+with NonactivatingPanel, CanJoinAllSpaces and FullScreenAuxiliary. Delegate and
+view retain the common NSWindow base. Win32 stores the policy in WindowFlags,
+regenerates NOACTIVATE and TOOLWINDOW and shows without activating.
+
+On Wayland check `ActiveEventLoopExtWayland::supports_layer_shell`.
+`Options::layer_overlay(output)` requests a separate SCTK layer role on an
+optional native output, never a second role on an xdg surface. It is anchored
+to all edges, ignores exclusive zones and takes no keyboard. SCTK acknowledges
+configure. Unsupported requests return a creation error. Omit this option
+for ordinary xdg windows (including a portal crop editor).

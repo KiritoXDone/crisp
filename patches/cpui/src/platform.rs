@@ -44,7 +44,17 @@ pub(crate) use windows::raise_file_dialog;
 
 /// Prepares the event loop: on Windows, to read the flags of wheel messages.
 #[cfg(not(target_os = "android"))]
-pub(crate) fn prepare_event_loop<T>(builder: &mut winit::event_loop::EventLoopBuilder<T>) {
+pub(crate) fn prepare_event_loop<T>(
+    builder: &mut winit::event_loop::EventLoopBuilder<T>,
+    _nonactivating: bool,
+) {
+    #[cfg(target_os = "macos")]
+    if _nonactivating {
+        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+        builder.with_activation_policy(ActivationPolicy::Accessory)
+            .with_skip_startup_activation(true)
+            .with_default_menu(false);
+    }
     #[cfg(windows)]
     winit::platform::windows::EventLoopBuilderExtWindows::with_msg_hook(
         builder,
