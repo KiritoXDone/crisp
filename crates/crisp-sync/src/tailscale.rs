@@ -175,6 +175,13 @@ fn drain(pipe: impl Read + Send + 'static, limit: u64) -> io::Result<Receiver<io
 fn probe(command: &mut Command, timeout: Duration) -> io::Result<(bool, String, String)> {
     let deadline = Instant::now() + timeout;
     let remaining = || deadline.saturating_duration_since(Instant::now());
+    // The macOS CLI may be a shell wrapper. Give this probe its own group so
+    // cancellation also stops the command holding the other end of the pipes.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -189,22 +196,29 @@ fn probe(command: &mut Command, timeout: Duration) -> io::Result<(bool, String, 
             child.stderr.take().ok_or(io::ErrorKind::BrokenPipe)?,
             64 << 10,
         )?;
-        let status = loop {
+        // Drain before reaping. The child PID cannot be reused for another
+        // process group while either reader can still time out.
+        let read = |rx: Receiver<io::Result<String>>| {
+            rx.recv_timeout(remaining())
+                .map_err(|_| io::ErrorKind::TimedOut)?
+        };
+        let (stdout, stderr) = (read(stdout)?, read(stderr)?);
+        loop {
             if let Some(status) = child.try_wait()? {
-                break status;
+                return Ok((status.success(), stdout, stderr));
             }
             if remaining().is_zero() {
                 return Err(io::ErrorKind::TimedOut.into());
             }
             thread::sleep(remaining().min(Duration::from_millis(10)));
-        };
-        let read = |rx: Receiver<io::Result<String>>| {
-            rx.recv_timeout(remaining())
-                .map_err(|_| io::ErrorKind::TimedOut)?
-        };
-        Ok((status.success(), read(stdout)?, read(stderr)?))
+        }
     })();
     if result.is_err() {
+        #[cfg(unix)]
+        {
+            use rustix::process::{Pid, Signal, kill_process_group};
+            let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
+        }
         let _ = child.kill();
         let _ = child.wait();
     }
@@ -216,7 +230,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cli_probe_handles_exit_status_offline_permissions_and_timeout() {
+    fn cli_probe_handles_exit_status_offline_and_permissions() {
         let check = |script: &str| {
             discover(
                 Command::new("sh").args(["-c", script]),
@@ -251,8 +265,15 @@ mod tests {
             .availability,
             Availability::Unsupported
         );
+    }
+
+    #[test]
+    fn timeout_cancels_a_wrapper_and_its_pipe_holding_child() {
         let start = Instant::now();
-        let result = probe(Command::new("sleep").arg("10"), Duration::from_millis(50));
+        let result = probe(
+            Command::new("sh").args(["-c", "sleep 10 & wait"]),
+            Duration::from_millis(100),
+        );
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
         assert!(start.elapsed() < Duration::from_secs(5));
     }
