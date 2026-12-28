@@ -32,7 +32,7 @@ use super::monitor::{self, flip_window_screen_coordinates, get_display_id};
 use super::observer::RunLoop;
 use super::view::WinitView;
 use super::window::{WindowIdentity, WinitWindow};
-use objc2_app_kit::{NSPanel, NSWindow, NSWindowCollectionBehavior};
+use objc2_app_kit::{NSPanel, NSWindow, NSWindowAnimationBehavior, NSWindowCollectionBehavior};
 use super::{ffi, Fullscreen, MonitorHandle, OsError, WindowId};
 use crate::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, Position, Size};
 use crate::error::{ExternalError, NotSupportedError, OsError as RootOsError};
@@ -576,6 +576,9 @@ fn new_window(
                     mtm.alloc(), frame, masks | NSWindowStyleMask::NonactivatingPanel,
                     NSBackingStoreType::NSBackingStoreBuffered, false,
                 );
+                // AppKit's closing animation holds the backing store and display
+                // link until the next refresh, which can stall on a sleeping screen.
+                panel.setAnimationBehavior(NSWindowAnimationBehavior::None);
                 panel.setHidesOnDeactivate(false);
                 panel.setBecomesKeyOnlyIfNeeded(true);
                 panel.setCollectionBehavior(

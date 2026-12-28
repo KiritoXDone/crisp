@@ -26,7 +26,9 @@ Workspace regression tests exercise the real CPUI paint callbacks.
 CPUI's Surface owns the occlusion transition, including failed opens, suspend,
 native Destroyed, programmatic close and loop exit. Dropping the Apple presenter
 clears CALayer contents, detaches it with animations disabled and releases the
-IOSurface pool. The other native presenters already drop their owned mappings.
+IOSurface pool. Nonactivating panels also disable the AppKit window animation.
+With a sleeping monitor, closing animations otherwise kept WindowServer backing
+stores and display link threads alive across rapid open/close cycles. The other native presenters already drop their owned mappings.
 Use the signed bundle cycle probe below to check both live and post-close memory.
 
 ## P3 · Host policies
