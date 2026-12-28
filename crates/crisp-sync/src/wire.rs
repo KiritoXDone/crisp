@@ -28,6 +28,8 @@ pub(crate) enum Message {
     },
     Ack,
     Goodbye,
+    // Initiator's return port, only after mutual SAS confirmation on a node.
+    ListenPort(u16),
 }
 
 pub(crate) fn decode<T: DeserializeOwned>(data: &[u8]) -> Result<T> {

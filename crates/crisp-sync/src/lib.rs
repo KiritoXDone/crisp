@@ -1,12 +1,15 @@
-//! Opt-in, blocking, one-transfer-at-a-time LAN sync.
+//! Opt-in, blocking LAN and Tailscale sync.
 //!
-//! The agent supplies a connected TCP stream (set read/write timeouts before
+//! Open a [SyncStateDir] and explicitly [bind](SyncNode::bind) a [SyncNode]
+//! for paired transfers. Pair only on user request and compare the six digits
+//! out of band. Discovery never grants trust. No background listener is started.
+//!
+//! For lower-level use, supply a connected TCP stream (set read/write timeouts before
 //! handing it over), the device secret, verified pins and scoped blob access.
 //! Only enter [SyncSession::pair] on an explicit user action at both ends.
 //! Use [SyncSession::authenticate] for every subsequent connection. The two
 //! endpoints take turns calling [SyncSession::send_item] and
-//! [SyncSession::receive_item]. No background listener or persistent storage
-//! is started by this crate.
+//! [SyncSession::receive_item].
 //!
 //! A sender offers up to 256 representations and 1 GiB of unique blob data
 //! per item. The receiver replies with the hashes it already holds and the
@@ -37,6 +40,7 @@
 pub mod echo;
 mod handshake;
 mod item;
+pub mod node;
 pub mod storage;
 pub mod tailscale;
 mod transfer;
@@ -47,6 +51,7 @@ pub use handshake::{DeviceId, DeviceIdentity, Role, TrustStore};
 pub use item::{
     BlobHash, BlobRef, ClipboardSyncItem, Origin, PortableFormat, Representation, prepare_sync_item,
 };
+pub use node::SyncNode;
 pub use storage::{PairedPeer, SyncStateDir};
 pub use tailscale::{
     TailscaleDiscovery, TailscalePeer, TailscaleStatus, discover_tailscale_peers,
@@ -67,6 +72,10 @@ pub enum SyncError {
     InvalidTailscaleStatus,
     #[error("clipboard item excluded from sync")]
     SyncExcluded,
+    #[error("clipboard item matches a recent remote transfer")]
+    EchoSuppressed,
+    #[error("unique blob data exceeds the automatic transfer limit")]
+    TransferTooLarge,
     #[error("peer is not pinned for this device ID")]
     UntrustedPeer,
     #[error("pairing code not verified")]

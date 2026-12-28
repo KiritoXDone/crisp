@@ -1,0 +1,293 @@
+use std::io;
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::Path;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+use crisp_core::{EventId, PrivacyPolicy};
+use crisp_sync::{
+    BlobRef, BlobSink, ClipboardSyncItem, Origin, PortableFormat, Representation, Result,
+    SyncError, SyncNode, SyncStateDir, SyncTransferPolicy, prepare_sync_item,
+};
+
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+fn local() -> SocketAddr {
+    ([127, 0, 0, 1], 0).into()
+}
+
+fn bind(path: &Path, address: SocketAddr) -> Result<SyncNode> {
+    SyncNode::bind(
+        address,
+        SyncStateDir::open(path)?,
+        SyncTransferPolicy {
+            io_timeout: TIMEOUT,
+            ..Default::default()
+        },
+    )
+}
+
+fn pair(a: &mut SyncNode, b: &mut SyncNode) -> Result<()> {
+    let (a_id, b_id) = (a.id(), b.id());
+    let address = b.local_addr()?;
+    // Simulate comparing the displays over an independent channel.
+    let (tx_a, rx_a) = mpsc::channel();
+    let (tx_b, rx_b) = mpsc::channel();
+    thread::scope(|scope| {
+        let client = scope.spawn(move || {
+            a.pair_with(address, "Desktop", |id, sas| {
+                assert_eq!(id, b_id);
+                assert_eq!(sas.len(), 6);
+                assert!(sas.bytes().all(|byte| byte.is_ascii_digit()));
+                tx_a.send(sas.to_owned()).unwrap();
+                rx_b.recv_timeout(TIMEOUT).unwrap() == sas
+            })
+        });
+        let server = b.accept_pair("Laptop", |id, sas| {
+            assert_eq!(id, a_id);
+            tx_b.send(sas.to_owned()).unwrap();
+            rx_a.recv_timeout(TIMEOUT).unwrap() == sas
+        });
+        assert_eq!(client.join().unwrap()?, b_id);
+        assert_eq!(server?, a_id);
+        Ok(())
+    })
+}
+
+fn text(bytes: &[u8]) -> ClipboardSyncItem {
+    ClipboardSyncItem {
+        event_id: EventId(5),
+        timestamp_ms: 1700000000000,
+        origin: Origin::Clipboard,
+        provenance_parent_id: None,
+        policy: PrivacyPolicy {
+            allow_sync: true,
+            allow_history: true,
+        },
+        flags: Default::default(),
+        representations: vec![Representation {
+            item_order: 0,
+            format: PortableFormat::PlainTextUtf8,
+            blob: BlobRef::for_bytes(bytes),
+        }],
+    }
+}
+
+#[derive(Default)]
+struct Sink {
+    received: Vec<u8>,
+    policy: Option<PrivacyPolicy>,
+}
+
+impl BlobSink for Sink {
+    type Pending = Vec<u8>;
+
+    fn contains(&self, _: BlobRef) -> io::Result<bool> {
+        Ok(false)
+    }
+
+    fn begin(&mut self, _: BlobRef, policy: PrivacyPolicy) -> io::Result<Self::Pending> {
+        self.policy = Some(policy);
+        Ok(Vec::new())
+    }
+
+    fn commit(&mut self, blob: BlobRef, data: Self::Pending) -> io::Result<()> {
+        assert_eq!(blob, BlobRef::for_bytes(&data));
+        self.received = data;
+        Ok(())
+    }
+}
+
+fn transfer(
+    a: &SyncNode,
+    b: &SyncNode,
+    item: &ClipboardSyncItem,
+    bytes: &[u8],
+) -> Result<ClipboardSyncItem> {
+    let mut sink = Sink::default();
+    let target = b.id();
+    thread::scope(|scope| {
+        let sender = scope.spawn(|| a.push(target, item, |_| Ok(bytes)));
+        let (source, received) = b.receive(&mut sink)?;
+        let stats = sender.join().unwrap()?;
+        assert_eq!(stats.bytes, bytes.len() as u64);
+        assert_eq!(stats.blobs, 1);
+        assert_eq!(source, a.id());
+        assert_eq!(received, prepare_sync_item(item)?);
+        assert_eq!(sink.received, bytes);
+        assert_eq!(sink.policy, Some(received.policy));
+        Ok(received)
+    })
+}
+
+fn never_open(_: BlobRef) -> io::Result<io::Empty> {
+    panic!("rejected transfer opened a blob")
+}
+
+#[test]
+fn paired_nodes_restart_exchange_blobs_and_block_echoes_and_exclusions_before_tcp() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (left, right) = (root.path().join("a"), root.path().join("b"));
+    let (mut a, mut b) = (bind(&left, local())?, bind(&right, local())?);
+    let (a_id, b_id) = (a.id(), b.id());
+    let (a_addr, b_addr) = (a.local_addr()?, b.local_addr()?);
+    pair(&mut a, &mut b)?;
+    drop((a, b));
+
+    let (a, b) = (bind(&left, a_addr)?, bind(&right, b_addr)?);
+    assert_eq!((a.id(), b.id()), (a_id, b_id));
+    assert_eq!(a.peers()[0].last_address, b_addr);
+    assert_eq!(b.peers()[0].last_address, a_addr);
+    assert_eq!(b.peers()[0].name, "Laptop");
+    assert!(!a.peers()[0].via_tailscale);
+    let mut item = text(b"hello");
+    item.flags.exclude_history = true;
+    let mut local_copy = transfer(&a, &b, &item, b"hello")?;
+    assert!(!local_copy.policy.allow_history);
+    local_copy.event_id = EventId(42);
+    local_copy.timestamp_ms += 500;
+    local_copy.flags = Default::default();
+
+    // An independent listener at the persisted destination would see even a
+    // handshake-only connection. Every rejected call must leave its queue empty.
+    drop(a);
+    let observer = TcpListener::bind(a_addr)?;
+    observer.set_nonblocking(true)?;
+    assert!(matches!(
+        b.push(a_id, &local_copy, never_open),
+        Err(SyncError::EchoSuppressed)
+    ));
+    let mut excluded = text(b"secret");
+    excluded.policy.allow_sync = false;
+    assert!(matches!(
+        b.push(a_id, &excluded, never_open),
+        Err(SyncError::SyncExcluded)
+    ));
+    excluded.policy.allow_sync = true;
+    excluded.flags.exclude_sync = true;
+    excluded.representations.clear();
+    assert!(matches!(
+        b.push(a_id, &excluded, never_open),
+        Err(SyncError::SyncExcluded)
+    ));
+    let mut huge = text(b"image");
+    huge.representations[0].blob.byte_len = 50 * 1024 * 1024;
+    assert!(matches!(
+        b.push(a_id, &huge, never_open),
+        Err(SyncError::TransferTooLarge)
+    ));
+    assert_eq!(
+        observer.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    drop(observer);
+
+    let a = bind(&left, a_addr)?;
+    transfer(&b, &a, &text(b"local edit"), b"local edit")?;
+    Ok(())
+}
+
+#[test]
+fn accepts_multiple_pins_on_one_ip_and_remembers_revocations() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let hub = root.path().join("hub");
+    let mut a = bind(&hub, local())?;
+    let mut b = bind(&root.path().join("b"), local())?;
+    let mut c = bind(&root.path().join("c"), local())?;
+    pair(&mut b, &mut a)?;
+    pair(&mut c, &mut a)?;
+    assert_eq!(a.peers().len(), 2);
+    transfer(&b, &a, &text(b"B"), b"B")?;
+    transfer(&c, &a, &text(b"C"), b"C")?;
+    let (id, addr) = (a.id(), a.local_addr()?);
+    assert!(a.forget(b.id())?);
+    assert!(!a.forget(b.id())?);
+    drop(a);
+    let a = bind(&hub, addr)?;
+    assert_eq!(a.peers().len(), 1);
+    assert!(matches!(
+        a.push(b.id(), &text(b"new"), never_open),
+        Err(SyncError::UntrustedPeer)
+    ));
+    thread::scope(|scope| {
+        let revoked = scope.spawn(|| b.push(id, &text(b"again"), never_open));
+        let mut sink = Sink::default();
+        assert!(matches!(
+            a.receive(&mut sink),
+            Err(SyncError::UntrustedPeer)
+        ));
+        assert!(revoked.join().unwrap().is_err());
+        assert!(sink.policy.is_none());
+    });
+    transfer(&c, &a, &text(b"still trusted"), b"still trusted")?;
+    Ok(())
+}
+
+#[test]
+fn declined_sas_never_persists_a_pin() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (a_dir, b_dir) = (root.path().join("a"), root.path().join("b"));
+    let mut a = bind(&a_dir, local())?;
+    let mut b = bind(&b_dir, local())?;
+    let addr = b.local_addr()?;
+    thread::scope(|scope| {
+        let client = scope.spawn(|| a.pair_with(addr, "b", |_, _| true));
+        assert!(matches!(
+            b.accept_pair("a", |_, _| false),
+            Err(SyncError::PairingRejected)
+        ));
+        assert!(client.join().unwrap().is_err());
+    });
+    drop((a, b));
+    for path in [a_dir, b_dir] {
+        assert!(SyncStateDir::open(&path)?.peers().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn policy_counts_each_offered_blob_once_and_bounds_handshake_io() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut a = SyncNode::bind(
+        local(),
+        SyncStateDir::open(&root.path().join("a"))?,
+        SyncTransferPolicy {
+            max_auto_blob_bytes: 5,
+            io_timeout: Duration::from_secs(1),
+            ..Default::default()
+        },
+    )?;
+    let mut b = bind(&root.path().join("b"), local())?;
+    pair(&mut a, &mut b)?;
+    let mut item = text(b"12345");
+    item.representations.push(Representation {
+        item_order: 1,
+        ..item.representations[0]
+    });
+    transfer(&a, &b, &item, b"12345")?;
+    item.representations[1].blob = BlobRef::for_bytes(b"6");
+    assert!(matches!(
+        a.push(b.id(), &item, never_open),
+        Err(SyncError::TransferTooLarge)
+    ));
+
+    let _silent = TcpStream::connect(a.local_addr()?)?;
+    assert!(
+        matches!(a.receive(&mut Sink::default()), Err(SyncError::Io(e))
+        if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut))
+    );
+    Ok(())
+}
+
+#[test]
+fn wildcard_and_public_node_binds_fail_before_opening_a_socket() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    for addr in ["0.0.0.0:0", "[::]:0", "8.8.8.8:0"] {
+        assert!(matches!(
+            bind(root.path(), addr.parse().unwrap()),
+            Err(SyncError::UnsafeBindAddress)
+        ));
+    }
+    Ok(())
+}

@@ -36,6 +36,13 @@ struct SavedTrust {
     peers: Vec<PairedPeer>,
 }
 
+pub(crate) fn validate_name(name: &str) -> Result<()> {
+    if name.trim().is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
+        return Err(SyncError::InvalidState);
+    }
+    Ok(())
+}
+
 impl SavedTrust {
     fn validate(&self, local_id: DeviceId) -> Result<()> {
         if self.local_id != local_id || self.peers.len() > 256 {
@@ -44,12 +51,10 @@ impl SavedTrust {
         let mut seen = HashSet::new();
         for peer in &self.peers {
             validate_bind_addr(peer.last_address)?;
+            validate_name(&peer.name)?;
             if peer.device_id != DeviceId::from_public_key(&peer.public_key)
                 || peer.device_id == local_id
                 || !seen.insert(peer.device_id)
-                || peer.name.trim().is_empty()
-                || peer.name.len() > 256
-                || peer.name.chars().any(char::is_control)
                 || peer.last_address.port() == 0
                 || peer.via_tailscale != is_tailscale_ip(peer.last_address.ip())
             {

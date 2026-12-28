@@ -31,20 +31,45 @@ pub struct TransferStats {
     pub bytes: u64,
 }
 
+/// Own the exact checked offer across the node's connect and authenticate steps.
+pub(crate) struct Offer {
+    item: ClipboardSyncItem,
+    blobs: BTreeMap<BlobHash, u64>,
+}
+
+impl Offer {
+    pub(crate) fn prepare(item: &ClipboardSyncItem) -> Result<Self> {
+        let item = prepare_sync_item(item)?;
+        let blobs = manifest(&item)?;
+        Ok(Self { item, blobs })
+    }
+
+    pub(crate) fn bytes(&self) -> u64 {
+        // The manifest already bounds the sum to 1 GiB with checked arithmetic.
+        self.blobs.values().sum()
+    }
+}
+
 impl SyncSession {
     /// Supply an immutable, verified reader for each requested blob. A cache
     /// hit never calls `open`. Local exclusions leave the channel untouched.
     pub fn send_item<R: Read>(
         &mut self,
         item: &ClipboardSyncItem,
+        open: impl FnMut(BlobRef) -> io::Result<R>,
+    ) -> Result<TransferStats> {
+        self.send_offer(Offer::prepare(item)?, open)
+    }
+
+    pub(crate) fn send_offer<R: Read>(
+        &mut self,
+        offer: Offer,
         mut open: impl FnMut(BlobRef) -> io::Result<R>,
     ) -> Result<TransferStats> {
-        let item = prepare_sync_item(item)?;
-        let offered = manifest(&item)?;
         // Once a transaction begins, any failure drops the channel. Never
         // retry a partial write or interpret its remainder as another record.
         let mut channel = self.channel.take().ok_or(SyncError::Closed)?;
-        channel.send(&Message::ClipboardSyncItem(item))?;
+        channel.send(&Message::ClipboardSyncItem(offer.item))?;
         let Message::HaveBlobs(have) = channel.receive()? else {
             return Err(SyncError::Protocol);
         };
@@ -52,7 +77,7 @@ impl SyncSession {
             return Err(SyncError::Protocol);
         };
         let mut stats = TransferStats::default();
-        for (hash, byte_len) in requested_blobs(offered, have, need)? {
+        for (hash, byte_len) in requested_blobs(offer.blobs, have, need)? {
             let blob = BlobRef { hash, byte_len };
             let mut reader = open(blob)?;
             let mut offset = 0;
