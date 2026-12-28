@@ -52,6 +52,12 @@ pub struct TrustStore {
 }
 
 impl TrustStore {
+    pub(crate) fn from_keys(keys: impl Iterator<Item = [u8; 32]>) -> Self {
+        Self {
+            pins: keys.collect(),
+        }
+    }
+
     pub fn is_trusted(&self, key: &[u8; 32]) -> bool {
         self.pins.contains(key)
     }
@@ -143,14 +149,22 @@ impl SyncSession {
         trust: &mut TrustStore,
         verify: impl FnOnce(DeviceId, &str) -> bool,
     ) -> Result<Self> {
-        let pending = handshake(stream, role, identity, None)?;
+        let session = Self::pair_confirmed(stream, role, identity, verify)?;
+        trust.pins.insert(session.peer_key);
+        Ok(session)
+    }
+
+    pub(crate) fn pair_confirmed(
+        stream: TcpStream,
+        role: Role,
+        identity: &DeviceIdentity,
+        verify: impl FnOnce(DeviceId, &str) -> bool,
+    ) -> Result<Self> {
+        let pending = handshake(stream, role, identity, Mode::Pair)?;
         if !verify(pending.peer, &pending.sas) {
             return Err(SyncError::PairingRejected);
         }
-        let key = pending.key;
-        let session = pending.confirm()?;
-        trust.pins.insert(key);
-        Ok(session)
+        pending.confirm()
     }
 
     /// Reconnect to one specific pinned device. No fallback to pairing.
@@ -161,11 +175,27 @@ impl SyncSession {
         trust: &TrustStore,
         expected: DeviceId,
     ) -> Result<Self> {
-        handshake(stream, role, identity, Some((trust, expected)))?.confirm()
+        handshake(stream, role, identity, Mode::Pinned(trust, Some(expected)))?.confirm()
+    }
+
+    /// Inbound connections may be from any pinned device. The authenticated
+    /// key determines the sender even when multiple peers share a LAN address.
+    pub(crate) fn accept_pinned(
+        stream: TcpStream,
+        identity: &DeviceIdentity,
+        trust: &TrustStore,
+    ) -> Result<Self> {
+        handshake(stream, Role::Responder, identity, Mode::Pinned(trust, None))?.confirm()
     }
 }
 
+enum Mode<'a> {
+    Pair,
+    Pinned(&'a TrustStore, Option<DeviceId>),
+}
+
 struct Pending {
+    local_id: DeviceId,
     peer: DeviceId,
     key: [u8; 32],
     sas: String,
@@ -181,7 +211,8 @@ impl Pending {
             return Err(SyncError::Protocol);
         }
         Ok(SyncSession {
-            peer: self.peer,
+            local_id: self.local_id,
+            peer_key: self.key,
             channel: Some(self.channel),
         })
     }
@@ -191,14 +222,14 @@ fn handshake(
     mut stream: TcpStream,
     role: Role,
     identity: &DeviceIdentity,
-    pinned: Option<(&TrustStore, DeviceId)>,
+    mode: Mode<'_>,
 ) -> Result<Pending> {
     stream.set_nodelay(true)?;
     let ephemeral = DeviceIdentity::generate()?;
     let hello = HandshakeHello {
         version: 1,
         role,
-        pairing: pinned.is_none(),
+        pairing: matches!(mode, Mode::Pair),
         identity: identity.public_key(),
         ephemeral: ephemeral.public_key(),
     };
@@ -213,8 +244,8 @@ fn handshake(
     }
     let peer: HandshakeHello = decode(&remote)?;
     let id = DeviceId::from_public_key(&peer.identity);
-    if let Some((trust, expected)) = pinned
-        && (id != expected || !trust.is_trusted(&peer.identity))
+    if let Mode::Pinned(trust, expected) = mode
+        && (expected.is_some_and(|target| target != id) || !trust.is_trusted(&peer.identity))
     {
         return Err(SyncError::UntrustedPeer);
     }
@@ -230,6 +261,7 @@ fn handshake(
 
     let keys = derive_keys(identity, &ephemeral, &hello, &peer)?;
     Ok(Pending {
+        local_id: DeviceId::from_public_key(&hello.identity),
         peer: id,
         key: peer.identity,
         sas: keys.sas,

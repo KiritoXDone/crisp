@@ -1,12 +1,15 @@
-//! Opt-in, blocking, one-transfer-at-a-time LAN sync.
+//! Opt-in, blocking LAN and Tailscale sync.
 //!
-//! The agent supplies a connected TCP stream (set read/write timeouts before
+//! Open a [SyncStateDir] and explicitly [bind](SyncNode::bind) a [SyncNode]
+//! for paired transfers. Pair only on user request and compare the six digits
+//! out of band. Discovery never grants trust. No background listener is started.
+//!
+//! For lower-level use, supply a connected TCP stream (set read/write timeouts before
 //! handing it over), the device secret, verified pins and scoped blob access.
 //! Only enter [SyncSession::pair] on an explicit user action at both ends.
 //! Use [SyncSession::authenticate] for every subsequent connection. The two
 //! endpoints take turns calling [SyncSession::send_item] and
-//! [SyncSession::receive_item]. No background listener or persistent storage
-//! is started by this crate.
+//! [SyncSession::receive_item].
 //!
 //! A sender offers up to 256 representations and 1 GiB of unique blob data
 //! per item. The receiver replies with the hashes it already holds and the
@@ -34,14 +37,25 @@
 //! ```
 #![forbid(unsafe_code)]
 
+pub mod echo;
 mod handshake;
 mod item;
+pub mod node;
+pub mod storage;
+pub mod tailscale;
 mod transfer;
 mod wire;
 
+pub use echo::{EchoFilter, SyncTransferPolicy};
 pub use handshake::{DeviceId, DeviceIdentity, Role, TrustStore};
 pub use item::{
     BlobHash, BlobRef, ClipboardSyncItem, Origin, PortableFormat, Representation, prepare_sync_item,
+};
+pub use node::SyncNode;
+pub use storage::{PairedPeer, SyncStateDir};
+pub use tailscale::{
+    TailscaleDiscovery, TailscalePeer, TailscaleStatus, discover_tailscale_peers,
+    is_private_or_loopback, is_tailscale_ip, parse_status_json, validate_bind_addr,
 };
 pub use transfer::{BlobSink, CHUNK_BYTES, TransferStats};
 pub use wire::MAX_FRAME_BYTES;
@@ -50,8 +64,18 @@ pub const NAME: &str = "sync";
 
 #[derive(Debug, thiserror::Error)]
 pub enum SyncError {
+    #[error("invalid or insecure sync state")]
+    InvalidState,
+    #[error("refusing a wildcard or non-private sync address")]
+    UnsafeBindAddress,
+    #[error("invalid Tailscale status")]
+    InvalidTailscaleStatus,
     #[error("clipboard item excluded from sync")]
     SyncExcluded,
+    #[error("clipboard item matches a recent remote transfer")]
+    EchoSuppressed,
+    #[error("unique blob data exceeds the automatic transfer limit")]
+    TransferTooLarge,
     #[error("peer is not pinned for this device ID")]
     UntrustedPeer,
     #[error("pairing code not verified")]
@@ -80,14 +104,15 @@ pub type Result<T> = std::result::Result<T, SyncError>;
 
 /// Exists only after both peers have confirmed possession of their keys.
 pub struct SyncSession {
-    peer: DeviceId,
+    local_id: DeviceId,
+    peer_key: [u8; 32],
     channel: Option<wire::Channel>,
 }
 
 impl SyncSession {
     /// Namespace received event IDs and provenance by this authenticated device.
     pub fn peer_id(&self) -> DeviceId {
-        self.peer
+        DeviceId::from_public_key(&self.peer_key)
     }
 
     pub fn goodbye(mut self) -> Result<()> {

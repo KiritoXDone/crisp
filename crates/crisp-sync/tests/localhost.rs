@@ -10,8 +10,8 @@ use crisp_core::{
 };
 use crisp_sync::{
     BlobHash, BlobRef, BlobSink, CHUNK_BYTES, ClipboardSyncItem, DeviceIdentity, MAX_FRAME_BYTES,
-    Origin, PortableFormat, Representation, Result, Role, SyncError, SyncSession, TransferStats,
-    TrustStore, prepare_sync_item,
+    Origin, PortableFormat, Representation, Result, Role, SyncError, SyncSession, SyncStateDir,
+    TransferStats, TrustStore, prepare_sync_item,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -124,6 +124,51 @@ fn pair_restore_reconnect_then_revoke() -> Result<()> {
     let (left, right) = reconnect(&a, &b)?;
     assert!(matches!(left, Err(SyncError::UntrustedPeer)));
     assert!(right.is_err());
+    Ok(())
+}
+
+#[test]
+fn persistent_pins_belong_to_one_identity_and_match_the_confirmed_key() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut state = SyncStateDir::open(root.path())?;
+    let mut a = Device {
+        identity: DeviceIdentity::from_secret(*state.identity().secret_bytes()),
+        trust: state.trust_store(),
+    };
+    let mut b = Device::new()?;
+    let (left, right) = pair(sockets()?, &mut a, &mut b)?;
+    let addr = "[fd7a:115c:a1e0::42]:4242".parse().unwrap();
+    assert!(matches!(
+        state.save_peer(&right, "wrong identity", addr),
+        Err(SyncError::UntrustedPeer)
+    ));
+    state.save_peer(&left, "Phone", addr)?;
+    assert!(state.save_peer(&left, "", addr).is_err());
+    drop(state);
+    let path = root.path().join("trust.json");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(path.metadata()?.mode() & 0o777, 0o600);
+    }
+    let state = SyncStateDir::open(root.path())?;
+    assert_eq!(state.peers().len(), 1);
+    let peer = &state.peers()[0];
+    assert_eq!(peer.device_id, b.identity.id());
+    assert_eq!(peer.public_key, b.identity.public_key());
+    assert_eq!(peer.name, "Phone");
+    assert_eq!(peer.last_address, addr);
+    assert!(peer.via_tailscale);
+    assert!(state.trust_store().is_trusted(&b.identity.public_key()));
+    drop(state);
+
+    let mut saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?).unwrap();
+    saved["peers"][0]["public_key"] = serde_json::json!(a.identity.public_key());
+    std::fs::write(path, saved.to_string())?;
+    assert!(matches!(
+        SyncStateDir::open(root.path()),
+        Err(SyncError::InvalidState)
+    ));
     Ok(())
 }
 
