@@ -34,6 +34,7 @@
 //! ```
 #![forbid(unsafe_code)]
 
+pub mod echo;
 mod handshake;
 mod item;
 pub mod storage;
@@ -41,6 +42,7 @@ pub mod tailscale;
 mod transfer;
 mod wire;
 
+pub use echo::{EchoFilter, SyncTransferPolicy};
 pub use handshake::{DeviceId, DeviceIdentity, Role, TrustStore};
 pub use item::{
     BlobHash, BlobRef, ClipboardSyncItem, Origin, PortableFormat, Representation, prepare_sync_item,
