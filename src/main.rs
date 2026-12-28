@@ -3,6 +3,8 @@
 mod agent;
 mod cli;
 mod image;
+#[cfg(feature = "sync")]
+mod sync_data;
 mod workers;
 
 use crisp_core::LifecycleConfig;
@@ -26,6 +28,7 @@ const USAGE: &str = "Usage: crisp [COMMAND]
   clip queue [enqueue ID|pop|clear|status] | clip semantic QUERY [--limit N]
   clip transform ID KIND | clip timeline|formats ID
   clip rules [set ID TRIGGER PATTERN ACTION [off]|remove ID]
+  sync status|peers|enable|disable|pair ADDR|accept|confirm ADDR yes|no|unpair ID
   settings | shelf [add ID|remove ID|clear] | draw [close]
   collage [h|v|horizontal|vertical|grid|bento OUTPUT.png INPUT.png ...]
   split INPUT.png SLICES vertical|horizontal OUTPUT_DIR
@@ -120,6 +123,27 @@ fn dispatch(args: &[&str]) -> io::Result<()> {
                 _ => return Err(io::Error::other(USAGE)),
             },
         }),
+        ["sync", args @ ..] => {
+            use crisp_ipc::SyncControlRequest::*;
+            cli::run(Message::SyncControlRequest(match args {
+                ["status"] => Status,
+                ["peers"] => ListPeers,
+                ["enable"] => SetEnabled(true),
+                ["disable"] => SetEnabled(false),
+                ["pair", address] => Pair {
+                    address: (*address).into(),
+                },
+                ["accept"] => Pair {
+                    address: "listen".into(),
+                },
+                ["confirm", address, answer @ ("yes" | "no")] => ConfirmSas {
+                    address: (*address).into(),
+                    accepted: *answer == "yes",
+                },
+                ["unpair", id] => Unpair((*id).into()),
+                _ => return Err(io::Error::other(USAGE)),
+            }))
+        }
         ["settings"] => cli::run(Message::SettingsOpen),
         ["shelf"] => cli::run(Message::ShelfOpen),
         ["shelf", "add", n] => cli::run(Message::ShelfAdd(crisp_core::EventId(

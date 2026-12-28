@@ -248,6 +248,9 @@ impl Message {
     /// Apply identical constraints to locally constructed and decoded messages.
     pub(crate) fn validate(&self) -> io::Result<()> {
         match self {
+            Self::SyncManifest(metadata) => {
+                require(metadata.len() <= 128 * 1024, "oversized sync manifest")?
+            }
             Self::OwnedImagePath(value) => require(
                 path(value) && std::path::Path::new(value).is_absolute(),
                 "invalid owned path",

@@ -9,6 +9,8 @@ mod organization;
 mod peer;
 mod rules;
 mod studio;
+#[cfg(feature = "sync")]
+mod sync;
 mod tray;
 mod vision;
 mod workspace;
@@ -54,6 +56,8 @@ impl Client {
 
 enum Event {
     Request(Client),
+    #[cfg(feature = "sync")]
+    Remote(SessionId, Box<crate::sync_data::Transfer>),
     Reply(SessionId, Frame),
     Disconnected(SessionId),
     #[cfg(target_os = "macos")]
@@ -121,6 +125,8 @@ struct Agent {
     pending: Option<Pending>,
     vision: vision::Supervisor,
     media: Option<live::Job>,
+    #[cfg(feature = "sync")]
+    sync: sync::Supervisor,
     recording: Option<Message>,
     scrolling: Option<Message>,
     generation: Generation,
@@ -217,6 +223,8 @@ impl Agent {
         if let Some((_, client)) = self.delayed.take() {
             client.reply(Message::Error(ErrorCode::Cancelled));
         }
+        #[cfg(feature = "sync")]
+        self.stop_sync();
         self.stop_media(Some(reason.clone()));
         self.stop_desktop(Some(reason.clone()));
         self.stop_vision(Some(reason.clone()));
@@ -284,6 +292,13 @@ impl Agent {
             Message::CollageExport { .. } | Message::SplitImageRequest { .. } => {
                 studio::export(message).unwrap_or_else(failure)
             }
+            #[cfg(feature = "sync")]
+            Message::SyncControlRequest(_) => {
+                self.sync_cli(client);
+                return true;
+            }
+            #[cfg(not(feature = "sync"))]
+            Message::SyncControlRequest(_) => Message::Error(ErrorCode::Unsupported),
             Message::HistoryOpen => self.open_history().unwrap_or_else(failure),
             Message::CaptureWithMode(ipc::CaptureMode::DelayedMs(ms)) => {
                 if self.delayed.is_some() {
@@ -482,6 +497,20 @@ impl Agent {
                         self.stop_desktop(Some(Message::Shutdown));
                     }
                 }
+                #[cfg(feature = "sync")]
+                Event::Remote(session, data) => {
+                    if let Err(e) = self.sync_remote(session, *data) {
+                        eprintln!("remote clipboard: {e}");
+                    }
+                }
+                #[cfg(feature = "sync")]
+                Event::Disconnected(session) if self.sync.session() == Some(session) => {
+                    self.stop_sync()
+                }
+                #[cfg(feature = "sync")]
+                Event::Reply(session, frame) if self.sync.session() == Some(session) => {
+                    self.sync_reply(frame)
+                }
                 Event::Disconnected(session) if Some(session) == media => self.stop_media(None),
                 Event::Reply(session, frame) if Some(session) == media => self.media_reply(frame),
                 Event::Pressure => self.stop_all(Message::MemoryPressure),
@@ -623,6 +652,8 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
             pending: None,
             vision: Default::default(),
             media: None,
+            #[cfg(feature = "sync")]
+            sync: Default::default(),
             recording: None,
             scrolling: None,
             generation: Generation(0),

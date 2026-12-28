@@ -549,6 +549,12 @@ impl Agent {
                 let reply = self.organize(request, true).unwrap_or_else(failure);
                 self.desktop.send(id, reply)?;
             }
+            #[cfg(feature = "sync")]
+            Message::SyncControlRequest(request) => self.sync_ui(session, id, request),
+            #[cfg(not(feature = "sync"))]
+            Message::SyncControlRequest(_) => self
+                .desktop
+                .send(id, Message::Error(ErrorCode::Unsupported))?,
             Message::SettingsRequest(_)
             | Message::HistorySearch(_)
             | Message::HistoryAction(_)

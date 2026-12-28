@@ -115,6 +115,7 @@ pub fn run(message: Message) -> io::Result<()> {
         Message::OwnedImagePath(path) => println!("{}", serde_json::json!({"path":path})),
         Message::ShelfState(s) => println!("{}", serde_json::to_string(&s)?),
         Message::PinWorkspaceResponse(s) => println!("{}", serde_json::to_string(&s)?),
+        Message::SyncControlResponse(s) => println!("{}", serde_json::to_string(&s)?),
         Message::SettingsResponse(s) => println!("{}", serde_json::to_string(&s)?),
         Message::HistoryOrgResponse(s) => println!("{}", serde_json::to_string(&s)?),
         Message::VisionResponse(s) => println!("{}", serde_json::to_string(&s)?),

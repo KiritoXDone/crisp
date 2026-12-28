@@ -506,3 +506,85 @@ fn idle_live_status_and_invalid_jobs_do_not_capture() {
             .success()
     );
 }
+
+#[cfg(not(feature = "sync"))]
+#[test]
+fn sync_is_opt_in() {
+    let a = Agent::start();
+    let out = a.command(&["sync", "status"]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Unsupported"));
+    assert!(!a.dir.path().join("data/sync").exists());
+}
+
+#[cfg(feature = "sync")]
+#[test]
+fn paired_loopback_sync_requires_two_confirmations_and_suppresses_echoes() {
+    use std::process::Stdio;
+    let mut a = Agent::start();
+    let mut b = Agent::start();
+    let status = a.json(&["sync", "status"]);
+    assert_eq!(status["Status"]["enabled"], false);
+    assert_eq!(status["Status"]["listen_addr"], Value::Null);
+    assert_eq!(a.json(&["sync", "peers"])["Peers"], serde_json::json!([]));
+    assert!(
+        !a.command(&["sync", "pair", "127.0.0.1:1"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let enabled = a.json(&["sync", "enable"]);
+    let addr = enabled["Status"]["listen_addr"].as_str().unwrap();
+    assert!(addr.starts_with("127.0.0.1:"));
+    let b_status = b.json(&["sync", "enable"]);
+    assert!(
+        !b.command(&["sync", "pair", "0.0.0.0:80"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let accept = a
+        .command(&["sync", "accept"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let prompt = b.json(&["sync", "pair", addr]);
+    let accepted = accept.wait_with_output().unwrap();
+    assert!(accepted.status.success());
+    let other: Value = serde_json::from_slice(&accepted.stdout).unwrap();
+    let sas = prompt["SasPrompt"]["sas"].as_str().unwrap();
+    assert_eq!(sas.len(), 6);
+    assert_eq!(other["SasPrompt"]["sas"], sas);
+    let peer = &other["SasPrompt"]["peer_id_hex"];
+    assert_eq!(*peer, b_status["Status"]["device_id_hex"]);
+    let confirm = a
+        .command(&["sync", "confirm", "listen", "yes"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    b.run(&["sync", "confirm", addr, "yes"]);
+    assert!(confirm.wait_with_output().unwrap().status.success());
+    assert_eq!(a.json(&["sync", "peers"])["Peers"][0]["paired"], true);
+    assert_eq!(b.json(&["sync", "status"])["Status"]["paired_count"], 1);
+    a.copy("private", true);
+    thread::sleep(Duration::from_millis(270));
+    assert_eq!(b.json(&["clip", "status"])["total_events"], 0);
+    a.copy("paired", false);
+    until(|| b.json(&["clip", "status"])["total_events"] == 1);
+    assert_eq!(b.json(&["clip", "list"])["hits"][0]["origin"], "Remote");
+    assert_eq!(
+        b.board.read().unwrap().plain_text(&[]).unwrap().unwrap(),
+        "paired"
+    );
+    b.copy("paired", false);
+    until(|| b.json(&["clip", "status"])["total_events"] == 2);
+    thread::sleep(Duration::from_millis(220));
+    assert_eq!(a.json(&["clip", "status"])["total_events"], 1);
+    a.run(&["sync", "unpair", peer.as_str().unwrap()]);
+    assert_eq!(a.json(&["sync", "status"])["Status"]["paired_count"], 0);
+    a.run(&["sync", "disable"]);
+    b.run(&["sync", "disable"]);
+    assert_eq!(a.json(&["sync", "status"])["Status"]["enabled"], false);
+}

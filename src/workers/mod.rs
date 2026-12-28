@@ -2,6 +2,8 @@
 mod live;
 #[cfg(feature = "media")]
 mod media;
+#[cfg(feature = "sync")]
+mod sync;
 #[cfg(feature = "vision")]
 mod vision;
 use std::io;
@@ -16,7 +18,7 @@ pub fn run(name: &str, options: &[&str]) -> io::Result<()> {
         crisp_media::NAME => media::run(options),
         #[cfg(feature = "sync")]
         crisp_sync::NAME => match options {
-            [] => Ok(()),
+            [] => sync::run(),
             ["--device-id"] => {
                 // Identify an existing pairing public key, never pair or listen implicitly.
                 use std::io::{Read, Write};

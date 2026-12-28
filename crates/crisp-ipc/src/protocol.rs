@@ -374,6 +374,9 @@ messages! {
     },
     84 => MathSvgRequest(#[serde(deserialize_with="bounded_vec::<_, _, MAX_SPANS>")] Vec<OcrHighlightDto>),
     85 => MathSvgResponse(#[serde(deserialize_with="bounded_vec::<_, _, MAX_SPANS>")] Vec<(MathExprDto, String)>),
+    /// Private sync worker only. Manifest precedes separate binary blob streams.
+    86 => SyncManifest(String),
+
 }
 
 #[derive(Debug, Clone, PartialEq)]

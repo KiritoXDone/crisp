@@ -112,8 +112,16 @@ impl Agent {
         snapshot: &ClipboardSnapshot,
         spans: &[ipc::OcrHighlightDto],
     ) -> io::Result<Option<EventId>> {
-        let policy = snapshot.privacy_policy(PrivacyPolicy::default(), source);
+        let base = PrivacyPolicy::default();
+        #[cfg(feature = "sync")]
+        let base = PrivacyPolicy {
+            allow_sync: self.sync.enabled && origin != Origin::Remote,
+            ..base
+        };
+        let policy = snapshot.privacy_policy(base, source);
         if self.paused || !policy.allow_history || snapshot.native.is_empty() {
+            #[cfg(feature = "sync")]
+            self.sync_local(snapshot, source, origin, None, now());
             return Ok(None);
         }
         let mut event = db::NewEvent::new(now(), origin);
@@ -165,6 +173,8 @@ impl Agent {
         let actions = self.actions(source, snapshot, &mut event)?;
         let id = self.history()?.insert(&event).map_err(io::Error::other)?;
         self.run_actions(id, actions, snapshot, &event);
+        #[cfg(feature = "sync")]
+        self.sync_local(snapshot, source, origin, Some(id), event.timestamp_ms);
         self.changed();
         Ok(Some(id))
     }
