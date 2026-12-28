@@ -32,6 +32,7 @@ pub(super) struct Desktop {
     pub host: Option<Peer>,
     overlay: Option<Overlay>,
     pins: HashSet<u64>,
+    pii_scan: Option<u64>,
 }
 
 impl Desktop {
@@ -111,6 +112,9 @@ impl Agent {
 
     pub fn stop_desktop(&mut self, reason: Option<Message>) {
         let mut desktop = std::mem::take(&mut self.desktop);
+        if desktop.pii_scan.is_some() {
+            self.stop_vision(Some(Message::Shutdown));
+        }
         if let Some(client) = desktop.overlay.take().and_then(|o| o.importer) {
             client.reply(Message::Error(ErrorCode::UiDisconnected));
         }
@@ -528,6 +532,16 @@ impl Agent {
                     .and_then(|o| o.displays.iter().find(|d| d.generation.0 == job_id))
                     .ok_or(io::ErrorKind::InvalidData)?
                     .key();
+                if self.desktop.pii_scan.is_some() {
+                    return self.desktop.send(
+                        id,
+                        Message::VisionError {
+                            job_id,
+                            code: ErrorCode::Busy,
+                        },
+                    );
+                }
+                self.desktop.pii_scan = Some(job_id);
                 let generation = self.next()?;
                 let snapshot = self
                     .desktop
@@ -541,7 +555,9 @@ impl Agent {
                     kind,
                     languages,
                     Box::new(move |agent, reply| {
-                        if agent.desktop.session() != Some(session) {
+                        if agent.desktop.session() != Some(session)
+                            || agent.desktop.pii_scan.take() != Some(job_id)
+                        {
                             return;
                         }
                         let reply = match reply {
@@ -556,10 +572,13 @@ impl Agent {
                     }),
                 );
             }
-            Message::OverlayCancel
-            | Message::HistoryClose
-            | Message::HistorySearchCancel
-            | Message::VisionCancel(_) => {}
+            Message::VisionCancel(job_id) => {
+                if self.desktop.pii_scan == Some(job_id) && id == job_id {
+                    self.desktop.pii_scan = None;
+                    self.stop_vision(Some(Message::Shutdown));
+                }
+            }
+            Message::OverlayCancel | Message::HistoryClose | Message::HistorySearchCancel => {}
             _ => return Err(io::Error::other("unexpected interactive reply")),
         }
         Ok(())

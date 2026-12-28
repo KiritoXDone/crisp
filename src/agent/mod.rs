@@ -379,8 +379,14 @@ impl Agent {
                 self.stop_ui(None);
                 continue;
             }
+            let vision = self.vision.deadline();
+            if vision.is_some_and(|t| now >= t) {
+                self.stop_vision(Some(Message::Shutdown));
+                continue;
+            }
             let wake = [
                 timeout,
+                vision,
                 self.delayed.as_ref().map(|(t, _)| *t),
                 self.clipboard.as_ref().map(|_| refresh),
             ]

@@ -3,12 +3,16 @@
 use super::{Agent, Peer, failure};
 use crisp_core::SessionId;
 use crisp_ipc::{ErrorCode, Frame, Message, Snapshot, VisionJobKind};
-use std::io;
+use std::{
+    io,
+    time::{Duration, Instant},
+};
 
 pub(super) type Completion = Box<dyn FnOnce(&mut Agent, Message)>;
 
 struct Job {
     id: u64,
+    deadline: Instant,
     reply: Option<Message>,
     complete: Completion,
 }
@@ -23,6 +27,10 @@ impl Supervisor {
     pub fn session(&self) -> Option<SessionId> {
         self.peer.as_ref().map(|p| p.session)
     }
+    pub fn deadline(&self) -> Option<Instant> {
+        self.job.as_ref().map(|job| job.deadline)
+    }
+
     pub fn leases(&self) -> u32 {
         self.peer.as_ref().map_or(0, |p| p.leases.count() as u32)
     }
@@ -46,6 +54,9 @@ impl Agent {
     pub fn ocr_file(&mut self, path: &str, complete: Completion) {
         if !cfg!(feature = "vision") {
             return complete(self, Message::Error(ErrorCode::Unsupported));
+        }
+        if self.vision.job.is_some() {
+            return complete(self, Message::Error(ErrorCode::Busy));
         }
         let result =
             crate::image::Image::open(path.as_ref()).and_then(|image| image.snapshot(self.next()?));
@@ -96,6 +107,7 @@ impl Agent {
         }
         self.vision.job = Some(Job {
             id,
+            deadline: Instant::now() + Duration::from_secs(55),
             reply: None,
             complete,
         });

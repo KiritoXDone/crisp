@@ -461,3 +461,50 @@ fn mcp_enforces_each_grant_on_every_call() {
     }
     assert!(server.wait().unwrap().success());
 }
+
+#[cfg(feature = "vision")]
+#[test]
+fn worker_death_reclaims_an_outstanding_lease_and_allows_retry() {
+    use std::process::Stdio;
+    let agent = Agent::start();
+    let input = agent.dir.path().join("worker.png");
+    png(&input);
+    let path = input.to_str().unwrap();
+    agent.json(&["ocr", path]);
+    let children = Command::new("pgrep")
+        .args(["-P", &agent.child.id().to_string()])
+        .output()
+        .unwrap();
+    let pid = String::from_utf8(children.stdout).unwrap();
+    let signal = |sig: &str| {
+        assert!(
+            Command::new("kill")
+                .args([sig, pid.trim()])
+                .status()
+                .unwrap()
+                .success()
+        )
+    };
+    signal("-STOP");
+    let job = agent
+        .command(&["ocr", path])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    until(|| agent.run(&["status"]).contains("leases=1 "));
+    let busy = agent.command(&["ocr", path]).output().unwrap();
+    assert!(!busy.status.success() && String::from_utf8_lossy(&busy.stderr).contains("Busy"));
+    signal("-KILL");
+    let failed = job.wait_with_output().unwrap();
+    assert!(
+        !failed.status.success()
+            && String::from_utf8_lossy(&failed.stderr).contains("CaptureFailed")
+    );
+    assert!(agent.run(&["status"]).contains("leases=0 "));
+    agent.json(&["ocr", path]);
+    assert!(
+        agent
+            .run(&["status"])
+            .contains("leases=0 mapped=2 released=2")
+    );
+}
