@@ -30,6 +30,60 @@ struct State {
     segments: usize,
 }
 
+/// Keep the opposite edge fixed and retain the pointer offset within a handle.
+#[derive(Clone, Copy)]
+struct Drag {
+    start: Point,
+    fixed: Point,
+    moving: Point,
+    axes: (bool, bool),
+}
+
+impl Drag {
+    fn begin(r: Rect, start: Point) -> Self {
+        if r.w > 0. && r.h > 0. {
+            for (x, fixed_x, moves_x) in [
+                (r.x, r.right() - 1., true),
+                ((r.x + r.w / 2.).floor(), r.x, false),
+                (r.right(), r.x, true),
+            ] {
+                for (y, fixed_y, moves_y) in [
+                    (r.y, r.bottom() - 1., true),
+                    ((r.y + r.h / 2.).floor(), r.y, false),
+                    (r.bottom(), r.y, true),
+                ] {
+                    if (moves_x || moves_y)
+                        && (x - start.0).abs() <= 6.
+                        && (y - start.1).abs() <= 6.
+                    {
+                        return Self {
+                            start,
+                            fixed: (fixed_x, fixed_y),
+                            moving: (
+                                if x == r.x { r.x } else { r.right() - 1. },
+                                if y == r.y { r.y } else { r.bottom() - 1. },
+                            ),
+                            axes: (moves_x, moves_y),
+                        };
+                    }
+                }
+            }
+        }
+        Self {
+            start,
+            fixed: start,
+            moving: start,
+            axes: (true, true),
+        }
+    }
+
+    fn endpoint(self, p: Point) -> Point {
+        let dx = if self.axes.0 { p.0 - self.start.0 } else { 0. };
+        let dy = if self.axes.1 { p.1 - self.start.1 } else { 0. };
+        (self.moving.0 + dx, self.moving.1 + dy)
+    }
+}
+
 #[derive(Clone)]
 pub struct Overlay {
     source: Arc<Pixels>,
@@ -37,7 +91,7 @@ pub struct Overlay {
     space: SurfaceColorSpace,
     state: State,
     painted: Option<State>,
-    anchor: Option<Point>,
+    drag: Option<Drag>,
     previous: Option<Point>,
     ink: Vec<(Point, Point)>,
     full_draws: usize,
@@ -103,7 +157,7 @@ impl Overlay {
                 segments: 0,
             },
             painted: None,
-            anchor: None,
+            drag: None,
             previous: None,
             ink: Vec::new(),
             full_draws: 0,
@@ -260,7 +314,7 @@ impl Overlay {
         let physical = |(x, y): Point| (x * scale, y * scale);
         let Some(cursor) = input.pointer else {
             if input.released || input.cancel {
-                self.anchor = None;
+                self.drag = None;
                 self.previous = None;
             }
             return;
@@ -286,11 +340,11 @@ impl Overlay {
             } else if self.state.pen {
                 self.previous = Some(start);
             } else {
-                self.anchor = Some(start);
+                self.drag = Some(Drag::begin(self.state.selection, self.clamp(start)));
             }
         }
-        if let Some(anchor) = self.anchor {
-            self.select(anchor, point);
+        if let Some(drag) = self.drag {
+            self.select(drag.fixed, drag.endpoint(point));
         }
         if let Some(mut last) = self.previous {
             for p in input
@@ -308,7 +362,7 @@ impl Overlay {
             self.previous = Some(last);
         }
         if input.released || input.cancel {
-            self.anchor = None;
+            self.drag = None;
             self.previous = None;
         }
         self.state.pointer = point;
@@ -458,6 +512,20 @@ impl App for Overlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn handles_preserve_grab_offset_and_lock_the_opposite_edge() {
+        let r = Rect::new(10., 20., 100., 80.);
+        for (grab, end, expected) in [
+            ((111., 60.), (127., 30.), Rect::new(10., 20., 116., 80.)),
+            ((59., 18.), (84., 28.), Rect::new(10., 30., 100., 70.)),
+            ((11., 21.), (7., 30.), Rect::new(6., 29., 104., 71.)),
+        ] {
+            let drag = Drag::begin(r, grab);
+            assert_eq!(between(drag.fixed, drag.endpoint(grab)), r);
+            assert_eq!(between(drag.fixed, drag.endpoint(end)), expected);
+        }
+    }
+
     #[test]
     fn diagonal_difference_is_exact_and_disjoint() {
         let a = Rect::new(-10., -5., 4096., 2304.);
