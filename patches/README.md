@@ -53,3 +53,10 @@ for sRGB controls. Samples from the source keep their encoding. Apple tags
 every new IOSurface with the corresponding named color space and retires the
 old pool on a change. Other presenters remain SDR sRGB. The FP16 scRGB
 conversion is independent of the renderer and lives in crisp-platform.
+
+## Reproducing damage measurements
+
+The test-only use of `MappedOffscreen` rotates page-backed mappings through
+the same CPUI renderer, buffer ages and layout as a window. It reports actual
+pixels without retaining a heap screenshot. Tracked custom areas also receive
+primary drag samples in arrival order, cleared when input is consumed.

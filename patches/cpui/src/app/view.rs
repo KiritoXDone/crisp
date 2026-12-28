@@ -1250,6 +1250,9 @@ impl View {
                     return;
                 }
                 self.ctx.input.pointer = Some((p.x, p.y));
+                if self.ctx.pointer_tracked && self.ctx.input.down {
+                    self.ctx.input.drag_samples.push((p.x, p.y));
+                }
                 self.ctx.pointer_outside = false;
                 // A mouse moved after a touch hovers again.
                 let was_touch = std::mem::take(&mut self.ctx.input.touch);
@@ -1281,7 +1284,12 @@ impl View {
                 let input = &mut self.ctx.input;
                 input.touch = false;
                 match state {
-                    ElementState::Pressed => (input.pressed, input.down) = (true, true),
+                    ElementState::Pressed => {
+                        (input.pressed, input.down) = (true, true);
+                        if self.ctx.pointer_tracked {
+                            input.drag_samples.extend(input.pointer);
+                        }
+                    }
                     ElementState::Released => (input.released, input.down) = (true, false),
                 }
                 self.touched = true;

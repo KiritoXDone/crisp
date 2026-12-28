@@ -735,6 +735,7 @@ dependencies = [
  "cpui",
  "crisp-core",
  "crisp-ipc",
+ "memmap2",
 ]
 
 [[package]]

@@ -4,6 +4,31 @@ use cpui_render::{Color, FontSet, Renderer, Snapshot};
 
 use crate::app::Error;
 
+/// Page-backed physical-pixel target with rotating buffers for large frame tests.
+pub struct MappedOffscreen(Renderer);
+
+impl MappedOffscreen {
+    /// Allocate a ring of anonymous mappings at scale 1.
+    pub fn new(width: u32, height: u32, buffers: usize) -> Result<Self, Error> {
+        Renderer::mapped(width, height, buffers).map(Self).map_err(|e| Error(e.to_string()))
+    }
+
+    /// Draw through the same layout and custom damage path as a window.
+    pub fn frame<A: crate::App>(&mut self, ctx: &mut crate::Context, app: &mut A) -> crate::FrameOutput {
+        ctx.draw(&mut self.0, app, false)
+    }
+
+    /// Force a full repaint, e.g. for pixel-equivalence tests.
+    pub fn invalidate(&mut self) {
+        self.0.invalidate();
+    }
+
+    /// Last completed frame in native 0xAARRGGBB pixels.
+    pub fn pixels(&self) -> &[u32] {
+        self.0.mapped_pixels().expect("mapped target")
+    }
+}
+
 /// An in-memory target of `width` × `height` logical pixels at `scale`.
 ///
 /// Draw with [`Context::frame`](crate::Context::frame), read with [`Offscreen::snapshot`].

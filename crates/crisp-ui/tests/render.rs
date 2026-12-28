@@ -102,3 +102,30 @@ fn display_p3_encodes_ui_red_and_preserves_alpha() {
     );
     assert_eq!(c.a, 0.5);
 }
+
+#[test]
+fn five_k_drag_repairs_three_mapped_buffers_exactly() {
+    use cpui::MappedOffscreen;
+    use crisp_ui::overlay::Overlay;
+    let mut scene = Overlay::fixture().unwrap();
+    let mut reference = scene.clone();
+    let mut partial = MappedOffscreen::new(5120, 2880, 3).unwrap();
+    let mut full = MappedOffscreen::new(5120, 2880, 1).unwrap();
+    let mut a = Context::new(Theme::dark());
+    let mut b = Context::new(Theme::dark());
+    for n in 0..9 {
+        let t = n as f32;
+        let p = (4223. + 3. * t, 2399. + 2. * t);
+        for app in [&mut scene, &mut reference] {
+            app.select((128., 96.), p);
+            app.segment((401. + t, 600. + t), (402. + t, 601. + t));
+        }
+        full.invalidate();
+        assert!(partial.frame(&mut a, &mut scene).drawn);
+        assert!(full.frame(&mut b, &mut reference).drawn);
+        assert!(partial.pixels() == full.pixels(), "mismatch on frame {n}");
+    }
+    assert_eq!(scene.full_draws(), 3);
+    assert_eq!(reference.full_draws(), 9);
+    assert_eq!(partial.pixels().len(), 5120 * 2880);
+}

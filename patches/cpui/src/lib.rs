@@ -193,7 +193,7 @@ macro_rules! t {
         $crate::i18n::Message::new($id) $(.arg(stringify!($name), $value))*
     };
 }
-pub use offscreen::Offscreen;
+pub use offscreen::{MappedOffscreen, Offscreen};
 pub use style::{
     Align, BorderStyle, BoxShadow, Direction, Edges, Gradient, Inset, Length, Shadow, Sizing, Style,
 };

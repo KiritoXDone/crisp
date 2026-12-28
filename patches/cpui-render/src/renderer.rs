@@ -651,15 +651,26 @@ pub(crate) enum Target {
     /// one renderer has exactly one.
     Window(Arc<Window>, Box<Presenter>),
     Image(Images),
+    Mapped(Images<memmap2::MmapMut>, u32, u32),
 }
 
 /// Offscreen images, used in turn.
-pub(crate) struct Images {
-    images: Vec<Snapshot>,
+pub(crate) struct Images<T = Snapshot> {
+    images: Vec<T>,
     last: usize,
     /// Frame serial last drawn into each image; 0 means never.
     pub(crate) drawn: Vec<u64>,
     pub(crate) serial: u64,
+}
+
+impl<T> Images<T> {
+    fn rotate(&mut self) -> (&mut T, Option<u32>) {
+        self.last = (self.last + 1) % self.images.len();
+        self.serial += 1;
+        let drawn = std::mem::replace(&mut self.drawn[self.last], self.serial);
+        let age = (drawn != 0).then(|| (self.serial - drawn) as u32);
+        (&mut self.images[self.last], age)
+    }
 }
 
 /// A frame rendered offscreen; each pixel is `0xAARRGGBB`.
@@ -888,6 +899,25 @@ impl Renderer {
         Self::with_target(target, FontSystem::from_preload(fonts), scale, background)
     }
 
+    /// Page-backed offscreen ring for large targets. Read using `mapped_pixels`.
+    pub fn mapped(width: u32, height: u32, buffers: usize) -> Result<Self, Error> {
+        let bytes = (width as usize).checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .filter(|&n| n > 0 && buffers > 0 && width <= i32::MAX as u32 && height <= i32::MAX as u32)
+            .ok_or_else(|| Error::Surface("invalid mapped target size".into()))?;
+        let images = (0..buffers).map(|_| memmap2::MmapMut::map_anon(bytes))
+            .collect::<Result<Vec<_>, _>>().map_err(|e| Error::Surface(e.to_string()))?;
+        let ring = Images { images, drawn: vec![0; buffers], last: 0, serial: 0 };
+        let fonts = FontSystem::new(&FontSet::default())?;
+        Ok(Self::with_target(Target::Mapped(ring, width, height), fonts, 1.0, Color::hex(0)))
+    }
+
+    /// The last completed mapped frame in native 0xAARRGGBB pixels.
+    pub fn mapped_pixels(&self) -> Option<&[u32]> {
+        let Target::Mapped(ring, ..) = &self.target else { return None };
+        Some(bytemuck::cast_slice(&ring.images[ring.last]))
+    }
+
     fn image_target(width: f32, height: f32, scale: f32) -> Target {
         let (w, h) = ((width * scale) as u32, (height * scale) as u32);
         Target::Image(Images {
@@ -905,7 +935,7 @@ impl Renderer {
     fn with_target(target: Target, fonts: FontSystem, scale: f32, background: Color) -> Renderer {
         let text_antialias = match target {
             Target::Window(..) => TextAntialias::System,
-            Target::Image(_) => TextAntialias::Grayscale,
+            Target::Image(_) | Target::Mapped(..) => TextAntialias::Grayscale,
         };
         let contrast = fonts.0.borrow().contrast();
         Renderer {
@@ -961,7 +991,7 @@ impl Renderer {
     /// Returns the last completed offscreen frame, or `None` for a window.
     pub fn snapshot(&self) -> Option<&Snapshot> {
         match &self.target {
-            Target::Window(..) => None,
+            Target::Window(..) | Target::Mapped(..) => None,
             Target::Image(images) => Some(&images.images[images.last]),
         }
     }
@@ -996,7 +1026,7 @@ impl Renderer {
     pub fn set_transparent(&mut self, transparent: bool) {
         let transparent = match &mut self.target {
             Target::Window(_, presenter) => presenter.set_transparent(transparent),
-            Target::Image(_) => transparent,
+            Target::Image(_) | Target::Mapped(..) => transparent,
         };
         self.stale |= transparent != self.transparent;
         self.transparent = transparent;
@@ -1209,7 +1239,7 @@ impl Renderer {
     pub fn take_reclaimed(&mut self) -> u32 {
         match &mut self.target {
             Target::Window(_, presenter) => presenter.take_reclaimed(),
-            Target::Image(_) => 0,
+            Target::Image(_) | Target::Mapped(..) => 0,
         }
     }
 
@@ -1251,6 +1281,7 @@ impl Renderer {
         let (w, h) = match &self.target {
             Target::Window(_, presenter) => presenter.size(),
             Target::Image(images) => (images.images[0].width, images.images[0].height),
+            Target::Mapped(_, w, h) => (*w, *h),
         };
         (w as f32 / self.scale, h as f32 / self.scale)
     }
@@ -1382,7 +1413,7 @@ impl Renderer {
                     && ((size.width, size.height) != presenter.size()
                         || (scale as f32 - self.display).abs() > f32::EPSILON)
             }
-            Target::Image(_) => false,
+            Target::Image(_) | Target::Mapped(..) => false,
         };
         if needs_resize {
             self.resize();
@@ -1400,7 +1431,7 @@ impl Renderer {
                     #[cfg(windows)]
                     _app_frame,
                 ),
-                Target::Image(_) => true,
+                Target::Image(_) | Target::Mapped(..) => true,
             }
         {
             (self.damage, self.cover, self.moved) = (None, None, None);
@@ -1553,15 +1584,17 @@ impl Renderer {
                 painted
             }),
             Target::Image(images) => {
-                let k = (images.last + 1) % images.images.len();
-                let drawn = images.drawn[k];
-                let age = (drawn != 0).then(|| (images.serial + 1 - drawn) as u32);
-                let image = &mut images.images[k];
+                let (image, age) = images.rotate();
                 let (w, h) = (image.width as usize, image.height as usize);
                 ran = true;
                 let _ = paint(Canvas::new(&mut image.pixels, w, h, w), age);
-                images.serial += 1;
-                (images.drawn[k], images.last) = (images.serial, k);
+                true
+            }
+            Target::Mapped(ring, width, height) => {
+                let (buffer, age) = ring.rotate();
+                let (w, h) = (*width as usize, *height as usize);
+                ran = true;
+                let _ = paint(Canvas::new(bytemuck::cast_slice_mut(buffer), w, h, w), age);
                 true
             }
         };

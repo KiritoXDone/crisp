@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 mod managed;
+pub mod overlay;
 pub use managed::run as run_managed;
 
 use cpui::{App, Options, Ui};

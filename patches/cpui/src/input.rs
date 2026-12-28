@@ -741,6 +741,8 @@ impl Input {
 pub struct Input {
     /// Pointer position in logical pixels, `None` outside the window.
     pub pointer: Option<(f32, f32)>,
+    /// Primary-drag positions in arrival order for a tracked custom canvas.
+    pub drag_samples: Vec<(f32, f32)>,
     /// Primary button pressed.
     pub pressed: bool,
     /// Primary button released.
@@ -1031,6 +1033,7 @@ impl Input {
             self.held_focus.paste = false;
         }
         (self.pressed, self.released, self.cancel) = (false, false, false);
+        self.drag_samples.clear();
         self.secondary = false;
         (self.middle_pressed, self.middle_released) = (false, false);
         (self.back, self.forward) = (false, false);

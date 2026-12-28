@@ -56,33 +56,43 @@ impl Region {
             self.remove(i);
         }
         if self.count == MAX {
-            // Consider all pairs, including the new piece. Avoid joining a thin
-            // horizontal strip to a tall vertical one just because it arrived last.
-            let mut best = (i64::MAX, 0, MAX);
+            // Price the *entire* bounding box expansion, including any third
+            // rectangle it would swallow. A cheap pair at a corner can otherwise
+            // pull both long edges into one screen-sized rectangle.
+            let mut best = (i64::MAX, 0u32, rect);
+            let mut pieces = [merged; MAX + 1];
+            pieces[..MAX].copy_from_slice(&self.rects);
             for i in 0..MAX {
-                let a = self.rects[i];
                 for j in i + 1..=MAX {
-                    let b = if j == MAX { merged } else { self.rects[j] };
-                    let cost = area(a.union(b)) - area(a) - area(b);
+                    let mut bounds = pieces[i].union(pieces[j]);
+                    let mut mask = (1 << i) | (1 << j);
+                    let mut covered = area(pieces[i]) + area(pieces[j]);
+                    loop {
+                        let before = bounds;
+                        for (k, &piece) in pieces.iter().enumerate() {
+                            if mask & (1 << k) == 0 && !bounds.intersect(piece).is_empty() {
+                                bounds = bounds.union(piece);
+                                mask |= 1 << k;
+                                covered += area(piece);
+                            }
+                        }
+                        if bounds == before { break; }
+                    }
+                    let cost = area(bounds) - covered;
                     if cost < best.0 {
-                        best = (cost, i, j);
+                        best = (cost, mask, bounds);
                     }
                 }
             }
-            let (_, i, j) = best;
-            if j < MAX {
-                std::mem::swap(&mut merged, &mut self.rects[j]);
+            let (_, mask, bounds) = best;
+            self.count = 0;
+            for (k, piece) in pieces.into_iter().enumerate() {
+                if mask & (1 << k) == 0 {
+                    self.rects[self.count] = piece;
+                    self.count += 1;
+                }
             }
-            merged = merged.union(self.rects[i]);
-            self.remove(i);
-            // Restore disjointness without recursively creating more fragments.
-            while let Some(i) = (0..self.count).find(|&i| {
-                let r = self.rects[i];
-                !r.intersect(merged).is_empty() || joins(r, merged)
-            }) {
-                merged = merged.union(self.rects[i]);
-                self.remove(i);
-            }
+            merged = bounds;
         }
         self.rects[self.count] = merged;
         self.count += 1;
