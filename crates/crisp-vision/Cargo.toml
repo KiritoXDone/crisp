@@ -3,3 +3,17 @@ name = "crisp-vision"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+
+[dependencies]
+crisp-core = { path = "../crisp-core" }
+regex-lite = "0.1"
+serde = { version = "1", features = ["derive"] }
+
+[build-dependencies]
+cc = "1"
+
+[dev-dependencies]
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+memmap2 = "0.9"
