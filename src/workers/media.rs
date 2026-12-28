@@ -4,20 +4,50 @@ use crisp_media::FrameSpool;
 use std::{io, path::Path};
 
 pub fn run(options: &[&str]) -> io::Result<()> {
-    if options.is_empty() {
+    use crisp_ipc::{ErrorCode, Frame, Message};
+    if !options.is_empty() {
+        let ["apng", output, delay, frames @ ..] = options else {
+            return Err(io::Error::other(
+                "expected apng OUTPUT FRAME_MS INPUT.png ...",
+            ));
+        };
+        return export(output, delay.parse().map_err(io::Error::other)?, frames);
+    }
+    let Some((mut channel, session, _)) = super::negotiate()? else {
         return Ok(());
-    }
-    let ["apng", output, delay, first, rest @ ..] = options else {
-        return Err(io::Error::other(
-            "expected apng OUTPUT FRAME_MS INPUT.png ...",
-        ));
     };
-    let ms = delay.parse::<u64>().map_err(io::Error::other)?;
-    if ms == 0 || ms > u16::MAX.into() {
-        return Err(io::Error::other("invalid frame duration"));
+    let request = Frame::read(&mut channel)?;
+    if request.session_id != session {
+        return Err(io::ErrorKind::InvalidData.into());
     }
+    match &request.message {
+        Message::Shutdown | Message::MemoryPressure => Ok(()),
+        Message::ExportApng {
+            frame_ms,
+            output,
+            frames,
+        } if request.request_id != 0 => {
+            let paths: Vec<_> = frames.iter().map(String::as_str).collect();
+            let reply = match export(output, *frame_ms, &paths) {
+                Ok(()) => Message::Pong,
+                Err(e) => {
+                    eprintln!("APNG export failed: {e}");
+                    Message::Error(ErrorCode::CaptureFailed)
+                }
+            };
+            request.reply(reply).write(&mut channel)
+        }
+        _ => Err(io::ErrorKind::InvalidData.into()),
+    }
+}
+
+fn export(output: &str, delay: u16, paths: &[&str]) -> io::Result<()> {
+    if paths.is_empty() || delay == 0 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let ms = u64::from(delay);
     let mut spool = None;
-    for (index, path) in std::iter::once(first).chain(rest).enumerate() {
+    for (index, path) in paths.iter().enumerate() {
         let image = Image::open(Path::new(path))?;
         if spool.is_none() {
             spool = Some(

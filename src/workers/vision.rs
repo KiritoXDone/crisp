@@ -1,10 +1,10 @@
-use crisp_core::{PixelFormat, SessionId};
+use crisp_core::PixelFormat;
 use crisp_ipc::{
     self as ipc, ErrorCode, Frame, Message, ReadOnlySnapshot, VisionJobKind as Job,
     VisionResponseDto,
 };
 use crisp_vision::{self as vision, BgraImageRef};
-use std::{io, process, time::Duration};
+use std::{io, time::Duration};
 
 fn analyze(
     job_id: u64,
@@ -77,33 +77,11 @@ pub fn run(args: &[&str]) -> io::Result<()> {
         _ => return Err(io::Error::other("expected --idle-ms N")),
     };
     let fallback = crate::config(override_ms)?.warm_idle;
-    let mut channel = match ipc::inherited() {
-        Ok(channel) => channel,
-        // A direct worker invocation has no job source. Preserve the lifecycle probe.
-        Err(_) if std::env::var_os("CRISP_AGENT_PID").is_none() => {
-            std::thread::sleep(fallback);
-            return Ok(());
-        }
-        Err(e) => return Err(e),
+    let Some((mut channel, session_id, ms)) = super::negotiate()? else {
+        // No job source on a direct lifecycle probe.
+        std::thread::sleep(fallback);
+        return Ok(());
     };
-    ipc::set_timeout(&channel, Some(Duration::from_secs(5)))?;
-    Frame {
-        request_id: 0,
-        session_id: SessionId(0),
-        message: Message::Hello(process::id()),
-    }
-    .write(&mut channel)?;
-    let Frame {
-        request_id: 0,
-        session_id,
-        message: Message::Negotiated(ms),
-    } = Frame::read(&mut channel)?
-    else {
-        return Err(io::Error::other("expected negotiation"));
-    };
-    if session_id.0 == 0 || ms == 0 {
-        return Err(io::Error::other("invalid negotiation"));
-    }
     let ttl = if override_ms.is_some() {
         fallback
     } else {

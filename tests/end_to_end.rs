@@ -292,6 +292,19 @@ fn media_exports_one_animation_and_exits() {
     .unwrap();
     assert_eq!(reader.info().animation_control.unwrap().num_frames, 2);
     assert!(!job.output().unwrap().status.success());
+    let agent = Agent::start();
+    let output = dir.path().join("managed.png");
+    let path = input.to_str().unwrap();
+    agent.run(&["media", "apng", output.to_str().unwrap(), "40", path, path]);
+    assert!(output.is_file());
+    assert!(
+        Command::new("pgrep")
+            .args(["-P", &agent.child.id().to_string()])
+            .output()
+            .unwrap()
+            .stdout
+            .is_empty()
+    );
 }
 
 #[test]

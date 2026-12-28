@@ -51,6 +51,15 @@ fn dispatch(args: &[&str]) -> io::Result<()> {
             result => result,
         },
         ["worker", name, options @ ..] => workers::run(name, options),
+        ["media", "apng", output, ms, frames @ ..] => {
+            let absolute =
+                |p: &&str| std::path::absolute(p).map(|path| path.to_string_lossy().into_owned());
+            cli::run(Message::ExportApng {
+                output: absolute(output)?,
+                frame_ms: ms.parse().map_err(io::Error::other)?,
+                frames: frames.iter().map(absolute).collect::<io::Result<_>>()?,
+            })
+        }
         ["ocr", path] => cli::run(Message::OcrFile(
             std::path::absolute(path)?.to_string_lossy().into_owned(),
         )),

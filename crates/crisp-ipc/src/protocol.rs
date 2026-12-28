@@ -287,6 +287,13 @@ messages! {
     /// Agent to the private editor only, after the single imported lease.
     49 => OverlayExport(CaptureCommitAction),
     50 => McpRevokeRequest(McpCapability),
+    /// One disk-spooled job. Frame data never enters the control stream.
+    51 => ExportApng {
+        output:String,
+        frame_ms:u16,
+        #[serde(deserialize_with="bounded_vec::<_, _, 4096>")]
+        frames:Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]

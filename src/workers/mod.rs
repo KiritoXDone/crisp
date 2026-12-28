@@ -41,3 +41,35 @@ fn disabled(name: &str) -> io::Error {
         format!("{name} worker disabled. Rebuild with --features {name}"),
     )
 }
+
+#[cfg(any(feature = "vision", feature = "media"))]
+fn negotiate() -> io::Result<Option<(crisp_ipc::Channel, crisp_core::SessionId, u32)>> {
+    use crisp_core::SessionId;
+    use crisp_ipc::{self as ipc, Frame, Message};
+    use std::{process, time::Duration};
+    let mut channel = match ipc::inherited() {
+        Ok(channel) => channel,
+        Err(_) if std::env::var_os("CRISP_AGENT_PID").is_none() => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    ipc::set_timeout(&channel, Some(Duration::from_secs(5)))?;
+    Frame {
+        request_id: 0,
+        session_id: SessionId(0),
+        message: Message::Hello(process::id()),
+    }
+    .write(&mut channel)?;
+    let Frame {
+        request_id: 0,
+        session_id,
+        message: Message::Negotiated(ms),
+    } = Frame::read(&mut channel)?
+    else {
+        return Err(io::Error::other("expected negotiation"));
+    };
+    if session_id.0 == 0 || ms == 0 {
+        return Err(io::Error::other("invalid negotiation"));
+    }
+
+    Ok(Some((channel, session_id, ms)))
+}

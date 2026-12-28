@@ -115,6 +115,7 @@ struct Agent {
     ui: Option<Peer>,
     pending: Option<Pending>,
     vision: vision::Supervisor,
+    media: Option<(Peer, Client)>,
     generation: Generation,
     stats: Status,
     data: PathBuf,
@@ -208,6 +209,12 @@ impl Agent {
         if let Some((_, client)) = self.delayed.take() {
             client.reply(Message::Error(ErrorCode::Cancelled));
         }
+        if let Some((peer, client)) = self.media.take() {
+            // Encoders are synchronous. Terminate the one-shot process within
+            // the shared pressure deadline, after asking for a clean exit.
+            peer.reap(Some(reason.clone()), Duration::from_millis(100));
+            client.reply(Message::Error(ErrorCode::Cancelled));
+        }
         self.stop_desktop(Some(reason.clone()));
         self.stop_vision(Some(reason.clone()));
         self.stop_ui(Some(reason));
@@ -283,6 +290,25 @@ impl Agent {
                 .and_then(|image| self.open_pin(None, Some(&image)))
                 .unwrap_or_else(failure),
             Message::PinClose(id) => self.close_pin(*id).unwrap_or_else(failure),
+            Message::ExportApng { .. } if !cfg!(feature = "media") => {
+                Message::Error(ErrorCode::Unsupported)
+            }
+            Message::ExportApng { .. } if self.media.is_some() => Message::Error(ErrorCode::Busy),
+            Message::ExportApng { .. } => match Peer::spawn(["worker", "media"]) {
+                Ok(mut peer) => {
+                    if let Err(e) = peer
+                        .negotiate(self.config, self.events.clone())
+                        .and_then(|_| peer.send(client.request.request_id, message.clone()))
+                    {
+                        peer.reap(Some(Message::Shutdown), self.config.pressure_eviction);
+                        failure(e)
+                    } else {
+                        self.media = Some((peer, client));
+                        return true;
+                    }
+                }
+                Err(e) => failure(e),
+            },
             Message::OcrFile(path) => {
                 let path = path.clone();
                 self.ocr_file(&path, Box::new(move |_, reply| client.reply(reply)));
@@ -370,6 +396,7 @@ impl Agent {
             } else {
                 receiver.recv().map_err(io::Error::other)?
             };
+            let media = self.media.as_ref().map(|(peer, _)| peer.session);
             let current = self.ui.as_ref().map(|ui| ui.session);
             match event {
                 Event::Request(client) => {
@@ -409,6 +436,25 @@ impl Agent {
                         eprintln!("interactive UI: {e}");
                         self.stop_desktop(Some(Message::Shutdown));
                     }
+                }
+                Event::Disconnected(session) if Some(session) == media => {
+                    let (peer, client) = self.media.take().unwrap();
+                    peer.reap(None, self.config.pressure_eviction);
+                    client.reply(Message::Error(ErrorCode::CaptureFailed));
+                }
+                Event::Reply(session, frame) if Some(session) == media => {
+                    let (peer, client) = self.media.take().unwrap();
+                    let clean = peer.reap(None, self.config.pressure_eviction);
+                    let reply = if clean
+                        && frame.session_id == session
+                        && frame.request_id == client.request.request_id
+                        && matches!(frame.message, Message::Pong | Message::Error(_))
+                    {
+                        frame.message
+                    } else {
+                        Message::Error(ErrorCode::CaptureFailed)
+                    };
+                    client.reply(reply);
                 }
                 Event::Pressure => self.stop_all(Message::MemoryPressure),
                 Event::Disconnected(session) if self.vision.session() == Some(session) => {
@@ -522,6 +568,7 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
             ui: None,
             pending: None,
             vision: Default::default(),
+            media: None,
             generation: Generation(0),
             stats: Status {
                 agent_pid: process::id(),
