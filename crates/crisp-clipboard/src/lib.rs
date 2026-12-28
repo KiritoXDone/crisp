@@ -21,6 +21,8 @@ mod privacy;
 #[forbid(unsafe_code)]
 mod projection;
 #[forbid(unsafe_code)]
+pub mod rules;
+#[forbid(unsafe_code)]
 mod store;
 #[forbid(unsafe_code)]
 mod transform;
@@ -38,5 +40,6 @@ pub use model::{
 pub use projection::{
     ClipboardOwnershipToken, PasteOutcome, PathStyle, Screenshot, SmartPasteCoordinator,
 };
+pub use rules::*;
 pub use store::{PNG_TTL, TempPngStore};
 pub use transform::{TextTransform, Transform, apply_transform, transform};
