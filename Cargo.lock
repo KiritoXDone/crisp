@@ -737,6 +737,13 @@ dependencies = [
 [[package]]
 name = "crisp-capture"
 version = "0.1.0"
+dependencies = [
+ "crisp-core",
+ "memmap2",
+ "png",
+ "tempfile",
+ "thiserror 2.0.27",
+]
 
 [[package]]
 name = "crisp-clipboard"
