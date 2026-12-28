@@ -427,6 +427,29 @@ impl Frame<'_> {
         self.canvas.rgba(area, rgba, opacity, clip);
     }
 
+    /// Draw unscaled physical BGRA8 rows (alpha must be 255) at a logical
+    /// origin. Stride is bytes, including padding. Invalid layouts draw nothing.
+    pub fn bgra_opaque(
+        &mut self, (x, y): (f32, f32), width: u32, height: u32, stride: usize,
+        pixels: &[u8], clip: Rect,
+    ) {
+        let Some(row) = (width as usize).checked_mul(4) else { return };
+        let Some(last) = height.checked_sub(1) else { return };
+        let len = (last as usize).checked_mul(stride).and_then(|n| n.checked_add(row));
+        if row == 0 || stride < row || len.is_none_or(|n| n > pixels.len())
+            || width > i32::MAX as u32 || height > i32::MAX as u32 {
+            return;
+        }
+        let area = IRect::new(
+            pixel_round(x * self.scale).saturating_add(self.shift.0),
+            pixel_round(y * self.scale).saturating_add(self.shift.1),
+            width as i32, height as i32,
+        );
+        let clip = self.clip(clip);
+        self.settle(area.intersect(clip));
+        self.canvas.bgra_opaque(area, stride, pixels, self.pixel_opacity(), clip);
+    }
+
     /// Draws a non-premultiplied RGBA image scaled to `rect` (logical pixels), unfiltered.
     ///
     /// Nothing is drawn outside `clip`, or at all when `rgba` is shorter than `width * height * 4`

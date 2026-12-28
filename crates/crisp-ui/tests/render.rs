@@ -61,3 +61,44 @@ fn native_overlay_policy_is_explicit() {
     assert!(overlay.nonactivating && !overlay.focused && overlay.skip_taskbar);
     assert_eq!(overlay.layer_overlay, Some(Some(7)));
 }
+
+#[test]
+fn opaque_bgra_respects_padding_clip_origin_and_invalid_layouts() {
+    struct Blit;
+    impl App for Blit {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            ui.custom_area(0, Sizing::FILL, Sizing::FILL);
+        }
+        fn paint(&mut self, _: u32, frame: &mut Frame<'_>, rect: Rect) {
+            frame.rect(rect, Color::hex(0));
+            let pixels = [
+                1, 2, 3, 255, 4, 5, 6, 255, 99, 99, 7, 8, 9, 255, 10, 11, 12, 255,
+            ];
+            frame.bgra_opaque((-1., 0.), 2, 2, 10, &pixels, rect);
+            frame.bgra_opaque((1., 0.), 2, 2, 10, &pixels, Rect::new(1., 1., 1., 1.));
+            for stride in [7, 11, usize::MAX] {
+                frame.bgra_opaque((0., 0.), 2, 2, stride, &pixels, rect);
+            }
+        }
+    }
+    let mut ctx = Context::new(Theme::dark());
+    let mut target = Offscreen::new(2., 2., 1.).unwrap();
+    ctx.frame(&mut target, &mut Blit);
+    assert_eq!(
+        target.snapshot().pixels,
+        [0xff060504, 0xff000000, 0xff0c0b0a, 0xff090807]
+    );
+}
+
+#[test]
+fn display_p3_encodes_ui_red_and_preserves_alpha() {
+    use cpui::SurfaceColorSpace::{DisplayP3, Srgb};
+    let red = Color::hex(0xff0000).alpha(0.5);
+    assert_eq!(Srgb.ui_color(red), red);
+    let c = DisplayP3.ui_color(red);
+    assert_eq!(
+        [c.r, c.g, c.b].map(|v| (255. * v).round() as u8),
+        [234, 51, 35]
+    );
+    assert_eq!(c.a, 0.5);
+}

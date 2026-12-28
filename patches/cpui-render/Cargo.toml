@@ -45,6 +45,9 @@ repository = "https://github.com/DEEIX-AI/cpui"
 name = "cpui_render"
 path = "src/lib.rs"
 
+[dependencies.bytemuck]
+version = "1"
+
 [dependencies.harfrust]
 version = "0.16.2"
 

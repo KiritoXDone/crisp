@@ -1085,6 +1085,26 @@ impl Canvas<'_> {
     }
 
     /// [`Self::rgba`] with the canvas mode fixed, so that its loops do not branch on it.
+    pub(crate) fn bgra_opaque(
+        &mut self, area: IRect, stride: usize, data: &[u8], opacity: u32, clip: IRect,
+    ) {
+        let Some(v) = self.visible(area, clip) else { return };
+        let alpha = self.alpha;
+        for y in v.y0..v.y1 {
+            let start = (y - area.y0) as usize * stride + (v.x0 - area.x0) as usize * 4;
+            let src = &data[start..start + v.width() * 4];
+            let dst = self.row(y, v);
+            if cfg!(target_endian = "little") && opacity == 255 {
+                bytemuck::cast_slice_mut(dst).copy_from_slice(src);
+            } else {
+                for (p, bytes) in dst.iter_mut().zip(src.as_chunks::<4>().0) {
+                    let color = u32::from_le_bytes(*bytes);
+                    *p = if alpha { blend_alpha(*p, color, opacity) } else { blend(*p, color, opacity) };
+                }
+            }
+        }
+    }
+
     fn rgba_as<const ALPHA: bool>(&mut self, area: IRect, data: &[u8], opacity: u32, clip: IRect) {
         let Some(v) = self.visible(area, clip) else {
             return;

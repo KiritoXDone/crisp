@@ -43,3 +43,13 @@ optional native output, never a second role on an xdg surface. It is anchored
 to all edges, ignores exclusive zones and takes no keyboard. SCTK acknowledges
 configure. Unsupported requests return a creation error. Omit this option
 for ordinary xdg windows (including a portal crop editor).
+
+## P4 · Source encoding and row copies
+
+`Frame::bgra_opaque` takes physical dimensions, byte stride and already opaque
+BGRA8. Clipping, pending glyphs and partial repaint apply before copying rows.
+Set `Options::color_space` before first paint and use `SurfaceColorSpace::ui_color`
+for sRGB controls. Samples from the source keep their encoding. Apple tags
+every new IOSurface with the corresponding named color space and retires the
+old pool on a change. Other presenters remain SDR sRGB. The FP16 scRGB
+conversion is independent of the renderer and lives in crisp-platform.

@@ -622,6 +622,7 @@ checksum = "6d51f0c7bf121307a9761bd66107007fc58ffd8332cd782adc6ea844f892b99c"
 name = "cpui-render"
 version = "0.4.3"
 dependencies = [
+ "bytemuck",
  "fontconfig",
  "harfrust",
  "libc",

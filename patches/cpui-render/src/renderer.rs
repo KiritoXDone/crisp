@@ -1222,6 +1222,16 @@ impl Renderer {
         }
     }
 
+    /// Set the Apple presentation encoding before the first frame. Clients
+    /// paint in this space. Other platforms currently present SDR sRGB.
+    pub fn set_color_space(&mut self, _space: crate::SurfaceColorSpace) {
+        #[cfg(target_vendor = "apple")]
+        if let Target::Window(_, presenter) = &mut self.target {
+            presenter.set_color_space(_space);
+            self.stale = true;
+        }
+    }
+
     /// Sets whether the window is fully invisible (covered, minimized, or on another desktop).
     ///
     /// The drawing buffers are released, and Apple platforms make the displayed buffer purgeable
