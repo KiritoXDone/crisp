@@ -850,6 +850,7 @@ name = "crisp-document"
 version = "0.1.0"
 dependencies = [
  "crisp-core",
+ "flate2",
  "lru",
  "memmap2",
  "png",

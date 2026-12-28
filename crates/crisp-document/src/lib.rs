@@ -1,6 +1,7 @@
 //! Physical-pixel annotations over a borrowed snapshot. Editing never owns pixels.
 //! All rectangles are half-open, in signed desktop coordinates unless noted.
-//! Use [`export_secure`] or [`export_secure_beautified`] for copy/save, never the preview tile cache.
+//! Use [`export_secure`], [`export_secure_beautified`] or [`export_secure_pdf`]
+//! for copy/save, never the preview tile cache.
 //!
 //! The display pipeline supplies premultiplied BGRA8 and a unique snapshot
 //! revision. Paint colors are in that same color space. The encoder omits
@@ -53,22 +54,26 @@
 //! ```
 #![forbid(unsafe_code)]
 
+mod batch;
 mod beautify;
 mod collage;
 mod composite;
 mod damage;
 mod export;
 mod filters;
+mod pdf;
 mod render;
 mod scene;
 mod tiles;
 mod vector;
 mod watermark;
 
+pub use batch::*;
 pub use beautify::*;
 pub use collage::*;
 pub use damage::selection_damage;
 pub use export::*;
+pub use pdf::*;
 pub use render::*;
 pub use scene::*;
 pub use tiles::*;
