@@ -1,4 +1,4 @@
-use crate::invalid;
+use crate::{dto::*, invalid, validation::bounded_vec};
 use crisp_core::{
     ColorSpaceRef, Generation, PixelFormat, PointI32, Rational, RectI32, SessionId, SizeU32,
     SnapshotId,
@@ -136,17 +136,24 @@ pub enum ErrorCode {
 // Keep wire tags independent of Rust enum order. Each payload is a standalone
 // postcard value; unit messages have no payload and pixels have no wire type.
 macro_rules! messages {
-    ($($tag:literal => $name:ident $(($ty:ty))?),* $(,)?) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        pub enum Message { $($name $(($ty))?),* }
+    ($(
+        $(#[$doc:meta])*
+        $tag:literal => $name:ident $(($ty:ty))?
+        $({ $($(#[$attr:meta])* $field:ident: $ft:ty),+ $(,)? })?
+    ),* $(,)?) => {
+        #[derive(Debug, Clone, PartialEq)]
+        pub enum Message {
+            $($(#[$doc])* $name $(($ty))? $({ $($field: $ft),+ })?),*
+        }
 
         impl Message {
             fn known_kind(kind: u16) -> bool { [$($tag),*].contains(&kind) }
 
             fn encode(&self) -> io::Result<(u16, Vec<u8>)> {
+                self.validate()?;
                 match self {
-                    $(Self::$name $((messages!(@bind $ty, value)))? => {
-                        let bytes = messages!(@payload $($ty, value)?);
+                    $(Self::$name $((messages!(@bind $ty, value)))? $({ $($field),+ })? => {
+                        let bytes = messages!(@payload $(($ty, value))? $({ $($field),+ })?);
                         Ok(($tag, bytes))
                     }),*
                 }
@@ -154,26 +161,46 @@ macro_rules! messages {
 
             fn decode(tag: u16, payload: &[u8]) -> io::Result<Self> {
                 let message = match tag {
-                    $($tag => {
-                        let expected: messages!(@type $($ty)?) = decode_payload(payload)?;
-                        messages!(@make $name, expected $(, $ty)?)
-                    }),*
+                    $($tag => messages!(@decode payload, $name $(($ty))?
+                        $({ $($(#[$attr])* $field: $ft),+ })?
+                    )),*,
                     _ => return Err(invalid("unknown message kind")),
                 };
-                if let Self::SnapshotReady(desc) = message {
-                    desc.validate()?;
-                }
+                message.validate()?;
                 Ok(message)
             }
         }
     };
     (@bind $ty:ty, $value:ident) => { $value };
-    (@payload $ty:ty, $value:ident) => { postcard::to_stdvec($value).map_err(|_| invalid("encoding failed"))? };
+    (@payload ($ty:ty, $value:ident)) => { encode_payload($value)? };
+    (@payload { $($field:ident),+ }) => { encode_payload(&($($field,)+))? };
     (@payload) => { Vec::new() };
-    (@type $ty:ty) => { $ty };
-    (@type) => { () };
-    (@make $name:ident, $value:ident, $ty:ty) => { Self::$name($value) };
-    (@make $name:ident, $value:ident) => { { let () = $value; Self::$name } };
+    (@decode $payload:ident, $name:ident ($ty:ty)) => {
+        Self::$name(decode_payload::<$ty>($payload)?)
+    };
+    // Postcard structs are tuples on the wire. Keep serde field attributes
+    // on the decoder so the public variant can use ordinary Vec fields.
+    (@decode $payload:ident, $name:ident { $($(#[$attr:meta])* $field:ident: $ft:ty),+ }) => {{
+        #[derive(Deserialize)]
+        struct Fields { $($(#[$attr])* $field: $ft),+ }
+        let Fields { $($field),+ } = decode_payload($payload)?;
+        Self::$name { $($field),+ }
+    }};
+    (@decode $payload:ident, $name:ident) => {{
+        decode_payload::<()>($payload)?;
+        Self::$name
+    }};
+}
+
+fn encode_payload<T: Serialize>(value: &T) -> io::Result<Vec<u8>> {
+    // A result can contain many strings. Bound the complete payload before
+    // allocating a second copy or writing any part of the frame.
+    let len =
+        postcard::experimental::serialized_size(value).map_err(|_| invalid("encoding failed"))?;
+    if len > MAX_FRAME - HEADER_LEN {
+        return Err(invalid("oversized frame"));
+    }
+    postcard::to_io(value, Vec::with_capacity(len)).map_err(|_| invalid("encoding failed"))
 }
 
 fn decode_payload<'a, T: Deserialize<'a>>(payload: &'a [u8]) -> io::Result<T> {
@@ -204,9 +231,56 @@ messages! {
     16 => Clip,
     17 => Mcp,
     18 => MemoryPressure,
+
+    19 => CaptureWithMode(CaptureMode),
+    20 => OverlayOpen {
+        display_count: u16,
+        mode: CaptureMode,
+        #[serde(deserialize_with = "bounded_vec::<_, _, MAX_WINDOWS>")]
+        windows: Vec<WindowCandidateDto>,
+    },
+    21 => OverlayCommit(OverlayCommitDto),
+    22 => OverlayResult(OverlayResultDto),
+    23 => PinOpen(PinOpenDto),
+    /// Only start warm idle once the last pin and all other windows have closed.
+    24 => PinClose(u64),
+    25 => OverlayCancel,
+    /// The UI has torn down the overlay for this session.
+    26 => OverlayClosed,
+
+    27 => HistoryOpen,
+    28 => HistorySearch(HistorySearchDto),
+    29 => HistorySearchResults(HistorySearchResultsDto),
+    30 => HistoryAction(HistoryActionDto),
+    31 => HistoryActionResult(HistoryActionResultDto),
+    32 => ClipboardStatusRequest,
+    33 => ClipboardStatusResponse(ClipboardStatusDto),
+    34 => HistoryClose,
+    /// Invalidate the displayed page without broadcasting clipboard data.
+    35 => HistoryChanged,
+    /// The envelope request ID identifies the outstanding search.
+    36 => HistorySearchCancel,
+
+    /// Pair with SnapshotReady and its handle on the same private session/request.
+    37 => VisionRequest {
+        job_id: u64,
+        kind: VisionJobKind,
+        #[serde(deserialize_with = "bounded_vec::<_, _, MAX_LANGUAGES>")]
+        languages: Vec<String>,
+    },
+    38 => VisionResponse(VisionResponseDto),
+    39 => VisionCancel(u64),
+    40 => VisionError { job_id: u64, code: ErrorCode },
+
+    /// Explicit user decision from the trusted UI, never from a calling client.
+    41 => McpGrant { capability: McpCapability, granted: bool },
+    42 => McpCall(McpCallDto),
+    43 => McpCallResult(McpCallResultDto),
+    /// Requests consent for one capability without conferring access.
+    44 => McpGrantRequest(McpCapability),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Frame {
     pub request_id: u64,
     pub session_id: SessionId,
@@ -214,18 +288,12 @@ pub struct Frame {
 }
 
 impl Frame {
-    pub fn reply(self, message: Message) -> Self {
-        Self { message, ..self }
+    pub fn reply(&self, message: Message) -> Self {
+        Self { message, ..*self }
     }
 
     pub fn write(&self, mut writer: impl Write) -> io::Result<()> {
-        if let Message::SnapshotReady(desc) = self.message {
-            desc.validate()?;
-        }
         let (kind, payload) = self.message.encode()?;
-        if payload.len() > MAX_FRAME - HEADER_LEN {
-            return Err(invalid("oversized frame"));
-        }
         writer.write_all(
             &Envelope {
                 version: VERSION,

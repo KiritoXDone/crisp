@@ -1,18 +1,29 @@
 //! Control frames and immutable, process-scoped snapshot transfers.
+mod dto;
 mod lease;
 pub mod probe;
 mod protocol;
 #[cfg(unix)]
 mod unix;
+mod validation;
 #[cfg(windows)]
 mod windows;
 
+pub use dto::*;
 pub use lease::*;
 pub use protocol::*;
 #[cfg(unix)]
 pub use unix::*;
 #[cfg(windows)]
 pub use windows::*;
+
+/// Start a worker on the same private channel as a managed UI. The caller
+/// selects the worker arguments. The child retrieves its end via [`inherited`].
+pub fn spawn_worker(
+    command: &mut std::process::Command,
+) -> std::io::Result<(std::process::Child, Channel)> {
+    spawn_ui(command)
+}
 
 fn invalid(reason: &'static str) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidData, reason)
