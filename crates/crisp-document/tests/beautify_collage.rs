@@ -396,3 +396,233 @@ fn invalid_presentation_parameters_fail_without_allocating_oversized_surfaces() 
         assert!(matches!(beautify(&src, &spec), Err(Error::Geometry)));
     }
 }
+
+fn check_layout(out: &Image, w: u32, h: u32, frames: &[(RectI32, [u8; 4])]) {
+    assert_eq!(out.bounds(), rect(0, 0, w, h));
+    for y in 0..h {
+        for (x, pixel) in out.row(y).iter().enumerate() {
+            let p = PointI32 {
+                x: x as i32,
+                y: y as i32,
+            };
+            let expected = frames
+                .iter()
+                .find(|(r, _)| r.contains(p))
+                .map_or([0; 4], |(_, color)| *color);
+            assert_eq!(*pixel, expected, "{p:?}");
+        }
+    }
+}
+
+#[test]
+fn mixed_size_strips_respect_alignment_gap_and_padding() {
+    let a = solid(8, 4, BLUE);
+    let b = solid(3, 9, RED);
+    for (align, shift) in [(Align::Start, 0), (Align::Center, 2), (Align::End, 5)] {
+        let mut options = CollageOptions {
+            layout: CollageLayout::HorizontalStrip { align },
+            gap: 2,
+            padding: 1,
+            ..Default::default()
+        };
+        check_layout(
+            &compose_collage(&[&a, &b], &options).unwrap(),
+            15,
+            11,
+            &[(rect(1, 1 + shift, 8, 4), BLUE), (rect(11, 1, 3, 9), RED)],
+        );
+        options.layout = CollageLayout::VerticalStrip { align };
+        check_layout(
+            &compose_collage(&[&a, &b], &options).unwrap(),
+            10,
+            17,
+            &[(rect(1, 1, 8, 4), BLUE), (rect(1 + shift, 7, 3, 9), RED)],
+        );
+    }
+}
+
+#[test]
+fn grids_center_mixed_inputs_in_uniform_or_independent_tracks_and_leave_holes_empty() {
+    let inputs = [
+        solid(6, 2, BLUE),
+        solid(2, 4, RED),
+        solid(2, 2, GREEN),
+        solid(4, 2, RED),
+        solid(2, 2, BLUE),
+    ];
+    let render = |columns, uniform_cell| {
+        compose_collage(
+            &inputs.each_ref(),
+            &CollageOptions {
+                layout: CollageLayout::Grid {
+                    columns,
+                    uniform_cell,
+                },
+                gap: 1,
+                padding: 2,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    check_layout(
+        &render(2, false),
+        15,
+        14,
+        &[
+            (rect(2, 3, 6, 2), BLUE),
+            (rect(10, 2, 2, 4), RED),
+            (rect(4, 7, 2, 2), GREEN),
+            (rect(9, 7, 4, 2), RED),
+            (rect(4, 10, 2, 2), BLUE),
+        ],
+    );
+    check_layout(
+        &render(3, true),
+        24,
+        13,
+        &[
+            (rect(2, 3, 6, 2), BLUE),
+            (rect(11, 2, 2, 4), RED),
+            (rect(18, 3, 2, 2), GREEN),
+            (rect(3, 8, 4, 2), RED),
+            (rect(11, 8, 2, 2), BLUE),
+        ],
+    );
+}
+
+#[test]
+fn bento_preserves_the_hero_and_fits_the_secondary_stack_without_cropping() {
+    let hero = solid(20, 14, BLUE);
+    let wide = solid(20, 10, RED);
+    let tall = solid(6, 18, GREEN);
+    let options = CollageOptions {
+        layout: CollageLayout::BentoHeroLeft,
+        padding: 1,
+        gap: 2,
+        ..Default::default()
+    };
+    check_layout(
+        &compose_collage(&[&hero, &wide, &tall], &options).unwrap(),
+        34,
+        16,
+        &[
+            (rect(1, 1, 20, 14), BLUE),
+            (rect(23, 1, 10, 5), RED),
+            (rect(27, 8, 2, 6), GREEN),
+        ],
+    );
+    check_layout(
+        &compose_collage(&[&hero], &options).unwrap(),
+        22,
+        16,
+        &[(rect(1, 1, 20, 14), BLUE)],
+    );
+}
+
+#[test]
+fn dimension_limit_integrates_fractional_areas_and_scales_all_geometry_once() {
+    let src = image(3, 1, |x, _| [BLUE, [0; 4], RED][x as usize]);
+    let out = compose_collage(
+        &[&src],
+        &CollageOptions {
+            max_dimension: Some(2),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(out.bounds(), rect(0, 0, 2, 1));
+    assert_eq!(out.row(0), &[[170, 0, 0, 170], [0, 0, 170, 170]]);
+
+    let checker = image(12, 8, |x, y| if (x + y) % 2 == 0 { RED } else { BLUE });
+    let small = solid(8, 4, GREEN);
+    let options = CollageOptions {
+        max_dimension: Some(14),
+        padding: 2,
+        gap: 4,
+        ..Default::default()
+    };
+    let scaled = compose_collage(&[&checker, &small], &options).unwrap();
+    check_layout(
+        &scaled,
+        14,
+        6,
+        &[
+            (rect(1, 1, 6, 4), [128, 0, 128, 255]),
+            (rect(9, 2, 4, 2), GREEN),
+        ],
+    );
+}
+
+#[test]
+fn shadows_stay_behind_all_cards_and_rounded_corners_show_the_backdrop() {
+    let a = solid(20, 20, BLUE);
+    let b = solid(20, 20, RED);
+    let options = CollageOptions {
+        corner_radius: 6,
+        padding: 3,
+        gap: 2,
+        backdrop: BackdropSpec::Solid(GREEN),
+        shadow: Some(ShadowSpec {
+            offset_x: -5,
+            offset_y: 2,
+            blur_radius: 0,
+            spread: 0,
+            color: [0, 0, 0, 255],
+        }),
+        ..Default::default()
+    };
+    let out = compose_collage(&[&a, &b], &options).unwrap();
+    assert_eq!(out.row(3)[3], GREEN);
+    let edge = out.row(4)[4];
+    assert!(edge[0] > 0 && edge[1] > 0 && edge[0] + edge[1] == 255);
+    assert_eq!(out.row(12)[22], BLUE);
+    assert_eq!(out.row(12)[23], [0, 0, 0, 255]);
+    assert_eq!(out.row(12)[25], RED);
+    assert_eq!(out.row(12)[45], GREEN);
+}
+
+#[test]
+fn collage_rejects_invalid_and_overflowing_layouts() {
+    let a = solid(3, 3, BLUE);
+    assert!(compose_collage(&[], &CollageOptions::default()).is_err());
+    for options in [
+        CollageOptions {
+            layout: CollageLayout::Grid {
+                columns: 0,
+                uniform_cell: true,
+            },
+            ..Default::default()
+        },
+        CollageOptions {
+            gap: u32::MAX,
+            ..Default::default()
+        },
+        CollageOptions {
+            padding: u32::MAX,
+            ..Default::default()
+        },
+        CollageOptions {
+            layout: CollageLayout::BentoHeroLeft,
+            gap: u32::MAX,
+            ..Default::default()
+        },
+        CollageOptions {
+            max_dimension: Some(0),
+            ..Default::default()
+        },
+        CollageOptions {
+            max_dimension: Some(1),
+            ..Default::default()
+        },
+        CollageOptions {
+            max_dimension: Some(u32::MAX),
+            ..Default::default()
+        },
+    ] {
+        assert!(matches!(
+            compose_collage(&[&a, &a, &a], &options),
+            Err(Error::Geometry)
+        ));
+    }
+}

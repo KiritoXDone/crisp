@@ -33,6 +33,7 @@
 #![forbid(unsafe_code)]
 
 mod beautify;
+mod collage;
 mod composite;
 mod damage;
 mod export;
@@ -44,6 +45,7 @@ mod vector;
 mod watermark;
 
 pub use beautify::*;
+pub use collage::*;
 pub use damage::selection_damage;
 pub use export::*;
 pub use render::*;
