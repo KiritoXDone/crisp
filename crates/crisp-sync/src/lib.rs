@@ -36,12 +36,17 @@
 
 mod handshake;
 mod item;
+pub mod tailscale;
 mod transfer;
 mod wire;
 
 pub use handshake::{DeviceId, DeviceIdentity, Role, TrustStore};
 pub use item::{
     BlobHash, BlobRef, ClipboardSyncItem, Origin, PortableFormat, Representation, prepare_sync_item,
+};
+pub use tailscale::{
+    TailscaleDiscovery, TailscalePeer, TailscaleStatus, discover_tailscale_peers,
+    is_private_or_loopback, is_tailscale_ip, parse_status_json, validate_bind_addr,
 };
 pub use transfer::{BlobSink, CHUNK_BYTES, TransferStats};
 pub use wire::MAX_FRAME_BYTES;
@@ -50,6 +55,10 @@ pub const NAME: &str = "sync";
 
 #[derive(Debug, thiserror::Error)]
 pub enum SyncError {
+    #[error("refusing a wildcard or non-private sync address")]
+    UnsafeBindAddress,
+    #[error("invalid Tailscale status")]
+    InvalidTailscaleStatus,
     #[error("clipboard item excluded from sync")]
     SyncExcluded,
     #[error("peer is not pinned for this device ID")]

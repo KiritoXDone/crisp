@@ -938,6 +938,7 @@ dependencies = [
  "postcard",
  "serde",
  "serde_bytes",
+ "serde_json",
  "thiserror 2.0.27",
  "x25519-dalek",
  "zeroize",

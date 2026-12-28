@@ -1,0 +1,259 @@
+//! Read-only discovery through the system CLI. Neither a discovered device nor
+//! membership in a private network grants a Crisp pairing pin.
+
+use std::collections::BTreeMap;
+use std::io::{self, Read};
+use std::net::{IpAddr, SocketAddr};
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crisp_core::Availability;
+use serde::Deserialize;
+
+use crate::{Result, SyncError};
+
+pub fn is_tailscale_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => matches!(v4.octets(), [100, 64..=127, ..]),
+        IpAddr::V6(v6) => matches!(v6.segments(), [0xfd7a, 0x115c, 0xa1e0, ..]),
+    }
+}
+
+/// Deliberately excludes unspecified, multicast, link-local and IPv4-mapped
+/// IPv6 addresses. Only allow explicit unicast interfaces.
+pub fn is_private_or_loopback(ip: IpAddr) -> bool {
+    ip.is_loopback()
+        || match ip {
+            IpAddr::V4(v4) => v4.is_private() || is_tailscale_ip(ip),
+            IpAddr::V6(v6) => v6.is_unique_local(),
+        }
+}
+
+pub fn validate_bind_addr(addr: SocketAddr) -> Result<()> {
+    if !is_private_or_loopback(addr.ip()) {
+        return Err(SyncError::UnsafeBindAddress);
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct TailscalePeer {
+    #[serde(rename = "ID")]
+    pub id: String,
+    #[serde(default)]
+    pub host_name: String,
+    #[serde(default, rename = "DNSName")]
+    pub dns_name: String,
+    #[serde(default, rename = "TailscaleIPs", deserialize_with = "ips")]
+    pub tailscale_ips: Vec<IpAddr>,
+    #[serde(default, rename = "OS")]
+    pub os: String,
+    #[serde(default)]
+    pub online: bool,
+    #[serde(skip)]
+    pub is_self: bool,
+}
+
+// The daemon can encode a nil Go slice as null.
+fn ips<'de, D: serde::Deserializer<'de>>(de: D) -> std::result::Result<Vec<IpAddr>, D::Error> {
+    Ok(Option::deserialize(de)?.unwrap_or_default())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TailscaleStatus {
+    pub backend_state: String,
+    pub self_peer: Option<TailscalePeer>,
+    pub peers: Vec<TailscalePeer>,
+}
+
+#[derive(Debug, Default)]
+pub struct TailscaleDiscovery {
+    pub availability: Availability,
+    pub status: Option<TailscaleStatus>,
+}
+
+pub fn parse_status_json(json: &str) -> Result<TailscaleStatus> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Status {
+        backend_state: String,
+        #[serde(rename = "Self")]
+        self_peer: Option<TailscalePeer>,
+        peer: Option<BTreeMap<String, TailscalePeer>>,
+    }
+
+    let mut status: Status =
+        serde_json::from_str(json).map_err(|_| SyncError::InvalidTailscaleStatus)?;
+    if status.backend_state.is_empty()
+        || (status.backend_state == "Running"
+            && status.self_peer.as_ref().is_none_or(|me| me.id.is_empty()))
+    {
+        return Err(SyncError::InvalidTailscaleStatus);
+    }
+    if let Some(me) = &mut status.self_peer {
+        me.is_self = true;
+    }
+    Ok(TailscaleStatus {
+        backend_state: status.backend_state,
+        self_peer: status.self_peer,
+        peers: status.peer.unwrap_or_default().into_values().collect(),
+    })
+}
+
+pub fn discover_tailscale_peers() -> TailscaleDiscovery {
+    let mut command = Command::new("tailscale");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    command.args(["status", "--json"]);
+    discover(&mut command, Duration::from_secs(3))
+}
+
+fn discover(command: &mut Command, timeout: Duration) -> TailscaleDiscovery {
+    let permission = TailscaleDiscovery {
+        availability: Availability::NeedsPermission,
+        status: None,
+    };
+    let (success, stdout, stderr) = match probe(command, timeout) {
+        Ok(output) => output,
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return permission,
+        Err(_) => return TailscaleDiscovery::default(),
+    };
+    if !success {
+        let stderr = stderr.to_ascii_lowercase();
+        if ["permission denied", "access denied", "access is denied"]
+            .iter()
+            .any(|reason| stderr.contains(reason))
+        {
+            return permission;
+        }
+    }
+    let Ok(status) = parse_status_json(&stdout) else {
+        return TailscaleDiscovery::default();
+    };
+    let connected = status
+        .self_peer
+        .as_ref()
+        .is_some_and(|me| me.online && me.tailscale_ips.iter().copied().any(is_tailscale_ip));
+    let availability = match status.backend_state.as_str() {
+        "Running" if success && connected => Availability::Available,
+        "NeedsLogin" | "NeedsMachineAuth" => Availability::NeedsPermission,
+        _ => Availability::Unsupported,
+    };
+    TailscaleDiscovery {
+        availability,
+        status: Some(status),
+    }
+}
+
+// Drain both pipes while the command runs. Bound memory, and never join a
+// reader indefinitely if a CLI wrapper's descendant inherited an open pipe.
+fn drain(pipe: impl Read + Send + 'static, limit: u64) -> io::Result<Receiver<io::Result<String>>> {
+    let (tx, rx) = mpsc::channel();
+    thread::Builder::new().spawn(move || {
+        let mut text = String::new();
+        let result = pipe
+            .take(limit + 1)
+            .read_to_string(&mut text)
+            .and_then(|n| {
+                if n as u64 > limit {
+                    Err(io::ErrorKind::InvalidData.into())
+                } else {
+                    Ok(text)
+                }
+            });
+        let _ = tx.send(result);
+    })?;
+    Ok(rx)
+}
+
+fn probe(command: &mut Command, timeout: Duration) -> io::Result<(bool, String, String)> {
+    let deadline = Instant::now() + timeout;
+    let remaining = || deadline.saturating_duration_since(Instant::now());
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let result = (|| {
+        let stdout = drain(
+            child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?,
+            4 << 20,
+        )?;
+        let stderr = drain(
+            child.stderr.take().ok_or(io::ErrorKind::BrokenPipe)?,
+            64 << 10,
+        )?;
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if remaining().is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            thread::sleep(remaining().min(Duration::from_millis(10)));
+        };
+        let read = |rx: Receiver<io::Result<String>>| {
+            rx.recv_timeout(remaining())
+                .map_err(|_| io::ErrorKind::TimedOut)?
+        };
+        Ok((status.success(), read(stdout)?, read(stderr)?))
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_probe_handles_exit_status_offline_permissions_and_timeout() {
+        let check = |script: &str| {
+            discover(
+                Command::new("sh").args(["-c", script]),
+                Duration::from_secs(2),
+            )
+            .availability
+        };
+        assert_eq!(
+            check(
+                r#"echo '{"BackendState":"Running","Self":{"ID":"a","Online":true,"TailscaleIPs":["100.64.0.1"]}}'"#
+            ),
+            Availability::Available
+        );
+        assert_eq!(
+            check(r#"echo '{"BackendState":"Stopped"}'"#),
+            Availability::Unsupported
+        );
+        assert_eq!(
+            check(r#"echo '{"BackendState":"NeedsLogin"}'; exit 1"#),
+            Availability::NeedsPermission
+        );
+        assert_eq!(
+            check("echo 'Access denied' >&2; exit 1"),
+            Availability::NeedsPermission
+        );
+        assert_eq!(check("echo not-json"), Availability::Unsupported);
+        assert_eq!(
+            discover(
+                &mut Command::new("crisp-no-such-cli"),
+                Duration::from_secs(1)
+            )
+            .availability,
+            Availability::Unsupported
+        );
+        let start = Instant::now();
+        let result = probe(Command::new("sleep").arg("10"), Duration::from_millis(50));
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+}
