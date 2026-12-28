@@ -64,7 +64,10 @@ impl EditorOverlay {
             use std::os::unix::fs::PermissionsExt;
             builder.permissions(std::fs::Permissions::from_mode(0o700));
         }
-        let directory = builder.tempdir()?;
+        let directory = match std::env::var_os("CRISP_EXPORT_ROOT") {
+            Some(root) => builder.tempdir_in(root)?,
+            None => builder.tempdir()?,
+        };
         let (file, path) = tempfile::Builder::new()
             .suffix(".png")
             .tempfile_in(directory.path())?

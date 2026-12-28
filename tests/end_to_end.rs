@@ -15,6 +15,7 @@ use std::{
 
 const BIN: &str = env!("CARGO_BIN_EXE_crisp");
 
+#[track_caller]
 fn until(mut condition: impl FnMut() -> bool) {
     let start = Instant::now();
     while !condition() {
@@ -250,7 +251,12 @@ fn vision_uses_a_disposable_worker_and_releases_both_leases() {
     );
     until(|| children().is_empty());
     assert!(!agent.dir.path().join("data/history.sqlite3").exists());
-    agent.json(&["ocr", &table]);
+    let result = agent.json(&["capture", "--file", &table, "--action", "ocr"]);
+    assert_eq!(result["event_id"], 1);
+    let page = agent.json(&["clip", "search", "城市"]);
+    let bbox = &page["hits"][0]["ocr_highlights"][0];
+    assert_eq!(bbox["text"], "城市名称");
+    assert!(bbox["x"].as_f64().unwrap() > 0.45);
     assert!(!children().is_empty());
     agent.run(&["pressure"]);
     assert!(children().is_empty());
@@ -286,4 +292,74 @@ fn media_exports_one_animation_and_exits() {
     .unwrap();
     assert_eq!(reader.info().animation_control.unwrap().num_frames, 2);
     assert!(!job.output().unwrap().status.success());
+}
+
+#[test]
+fn interactive_secure_export_pin_and_private_clipboard() {
+    let mut agent = Agent::start();
+    let input = agent.dir.path().join("editor.png");
+    png(&input);
+    let path = input.to_str().unwrap();
+    let import = |action| agent.json(&["capture", "--file", path, "--action", action]);
+    let result = import("pin");
+    assert_eq!(result["event_id"], 1);
+    let id = result["message"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("pin_id=")
+        .unwrap();
+    until(|| {
+        agent
+            .run(&["status"])
+            .contains("leases=1 mapped=2 released=1")
+    });
+    assert_eq!(
+        agent.json(&["clip", "list"])["hits"][0]["origin"],
+        "Capture"
+    );
+    agent.run(&["pin", "--close", id]);
+    until(|| {
+        agent
+            .run(&["status"])
+            .contains("leases=0 mapped=2 released=2")
+    });
+    let result = import("save");
+    let saved = std::fs::read(result["saved_path"].as_str().unwrap()).unwrap();
+    assert!(crisp_document::is_flat_png(
+        &saved,
+        crisp_core::SizeU32 {
+            width: 320,
+            height: 240
+        }
+    ));
+    let result = import("path");
+    let projected = result["pasted_path"].as_str().unwrap();
+    assert_eq!(std::fs::read(projected).unwrap(), saved);
+    let pasted = agent.board.read().unwrap();
+    assert_eq!(pasted.native[0].bytes.as_ref(), saved);
+    assert!(pasted.native[1].bytes.starts_with(b"II*"));
+    assert_eq!(pasted.native[2].bytes.as_ref(), projected.as_bytes());
+    assert_eq!(agent.json(&["clip", "status"])["smart_paste_owned"], true);
+    assert!(input.exists());
+    agent.copy("external", false);
+    until(|| agent.json(&["clip", "status"])["smart_paste_owned"] == false);
+    assert_eq!(
+        agent
+            .board
+            .read()
+            .unwrap()
+            .plain_text(&[])
+            .unwrap()
+            .as_deref(),
+        Some("external")
+    );
+    for args in [vec!["pin", path], vec!["pin", "--text", "测试"]] {
+        let result = agent.run(&args);
+        let id = result.trim().strip_prefix("pin_id=").unwrap();
+        agent.run(&["pin", "--close", id]);
+    }
+    until(|| agent.run(&["status"]).contains("leases=0"));
+    assert!(!agent.run(&["history"]).contains("ui_pid=0 "));
+    agent.run(&["pressure"]);
+    assert!(agent.run(&["status"]).contains("ui_pid=0 leases=0"));
 }

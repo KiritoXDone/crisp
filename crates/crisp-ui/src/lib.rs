@@ -12,19 +12,19 @@ pub use interactive::run_interactive_host;
 pub use managed::run as run_managed;
 
 use cpui::{App, Options, Ui};
-use crisp_platform::{Native, Platform};
+use crisp_ipc::{CaptureMode, Message};
 use std::{cell::Cell, rc::Rc};
 
 struct CrispApp {
     status: String,
-    capture: Rc<Cell<bool>>,
+    action: Rc<Cell<Option<Message>>>,
 }
 
 impl Default for CrispApp {
     fn default() -> Self {
         Self {
             status: String::from("Ready"),
-            capture: Rc::default(),
+            action: Rc::default(),
         }
     }
 }
@@ -38,16 +38,13 @@ impl App for CrispApp {
 
             ui.row().gap(8).children(|ui| {
                 if ui.button("Capture Screenshot").primary().clicked() {
-                    let access = Native.capabilities().screen_capture;
-                    if access == crisp_core::Availability::Available {
-                        self.capture.set(true);
-                        ui.quit();
-                    } else {
-                        self.status = format!("Screen capture: {access:?}");
-                    }
+                    self.action
+                        .set(Some(Message::CaptureWithMode(CaptureMode::Region)));
+                    ui.quit();
                 }
                 if ui.button("Clipboard History").clicked() {
-                    self.status = String::from("Clipboard history coming soon.");
+                    self.action.set(Some(Message::HistoryOpen));
+                    ui.quit();
                 }
             });
 
@@ -73,10 +70,24 @@ pub fn run() -> Result<(), cpui::Error> {
         .centered();
 
     let app = CrispApp::default();
-    let capture = Rc::clone(&app.capture);
+    let action = Rc::clone(&app.action);
     cpui::run(options, app)?;
-    if capture.get() {
-        host::capture(false)?;
+    if let Some(message) = action.take() {
+        let mut channel = crisp_ipc::connect()?;
+        crisp_ipc::set_timeout(&channel, Some(std::time::Duration::from_secs(10)))?;
+        let frame = crisp_ipc::Frame {
+            request_id: 1,
+            session_id: crisp_core::SessionId(0),
+            message,
+        };
+        frame.write(&mut channel)?;
+        let reply = crisp_ipc::Frame::read(&mut channel)?;
+        if reply.request_id != frame.request_id
+            || reply.session_id != frame.session_id
+            || !matches!(reply.message, Message::StatusResponse(_))
+        {
+            return Err(std::io::Error::other("agent rejected request").into());
+        }
     }
     Ok(())
 }

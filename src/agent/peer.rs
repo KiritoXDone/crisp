@@ -15,6 +15,7 @@ pub(super) struct Peer {
     pub session: SessionId,
     pub leases: Leases,
     ready: bool,
+    pub exports: Option<tempfile::TempDir>,
 }
 
 impl Peer {
@@ -22,6 +23,19 @@ impl Peer {
         let session = ipc::new_session()?;
         let mut cmd = Command::new(env::current_exe()?);
         cmd.args(args);
+        let exports = if args == ["ui", "--interactive"] {
+            let mut builder = tempfile::Builder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                builder.permissions(std::fs::Permissions::from_mode(0o700));
+            }
+            let dir = builder.prefix("crisp-exports-").tempdir()?;
+            cmd.env("CRISP_EXPORT_ROOT", dir.path());
+            Some(dir)
+        } else {
+            None
+        };
         let (child, channel) = if args[0] == "worker" {
             ipc::spawn_worker(&mut cmd)?
         } else {
@@ -33,6 +47,7 @@ impl Peer {
             session,
             leases: Leases::default(),
             ready: false,
+            exports,
         })
     }
 

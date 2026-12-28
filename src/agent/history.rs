@@ -76,6 +76,7 @@ impl Agent {
             })
             .collect();
         let id = self.history()?.insert(&event).map_err(io::Error::other)?;
+        self.changed();
         Ok(Some(id))
     }
 
@@ -284,6 +285,7 @@ impl Agent {
                     .map_err(io::Error::other)?;
             }
         }
+        self.changed();
         Ok(Message::HistoryActionResult(ipc::HistoryActionResultDto {
             ok: true,
             paused: self.paused,

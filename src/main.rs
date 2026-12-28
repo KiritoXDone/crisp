@@ -6,7 +6,7 @@ mod image;
 mod workers;
 
 use crisp_core::LifecycleConfig;
-use crisp_ipc::{ControlListener, Message};
+use crisp_ipc::{CaptureCommitAction as Action, CaptureMode as Mode, ControlListener, Message};
 use std::{env, io, process::ExitCode, time::Duration};
 
 const USAGE: &str = "Usage: crisp [agent [--warm-idle-ms N] | ui | worker <vision|media|sync> |
@@ -36,6 +36,7 @@ fn dispatch(args: &[&str]) -> io::Result<()> {
         },
         ["agent", options @ ..] => agent::run(ControlListener::bind()?, options),
         ["ui"] => crisp_ui::run().map_err(|e| io::Error::other(e.to_string())),
+        ["ui", "--interactive"] => crisp_ui::run_interactive_host().map_err(io::Error::other),
         ["ui", "--managed"] => match crisp_ui::run_managed() {
             Err(e)
                 if matches!(
@@ -54,6 +55,45 @@ fn dispatch(args: &[&str]) -> io::Result<()> {
             std::path::absolute(path)?.to_string_lossy().into_owned(),
         )),
         ["capture"] => cli::run(Message::CaptureRequest),
+        ["capture", "--live"] | ["capture", "--live", "--mode", "region"] => {
+            cli::run(Message::CaptureWithMode(Mode::Region))
+        }
+        ["capture", "--live", "--mode", "monitor"] => {
+            cli::run(Message::CaptureWithMode(Mode::FullMonitor))
+        }
+        ["capture", "--live", "--mode", "all"] => {
+            cli::run(Message::CaptureWithMode(Mode::AllMonitors))
+        }
+        ["capture", "--live", "--mode", "delay-ms", n] | ["capture", "--live", "--delay-ms", n] => {
+            cli::run(Message::CaptureWithMode(Mode::DelayedMs(
+                n.parse().map_err(io::Error::other)?,
+            )))
+        }
+        ["capture", "--file", path, "--action", action] => cli::run(Message::ImportPng {
+            path: std::path::absolute(path)?.to_string_lossy().into_owned(),
+            action: match *action {
+                "pin" => Action::Pin,
+                "copy" => Action::CopyImage,
+                "path" => Action::CopyPath,
+                "save" => Action::SavePng(None),
+                "ocr" => Action::RunOcr,
+                _ => return Err(io::Error::other(USAGE)),
+            },
+        }),
+        ["history"] => cli::run(Message::HistoryOpen),
+        ["pin", "--text", text] => cli::run(Message::PinOpen(crisp_ipc::PinOpenDto {
+            pin_id: 0,
+            title: String::new(),
+            text_snippet: Some((*text).into()),
+            snapshot_desc: None,
+            qr_payloads: vec![],
+        })),
+        ["pin", "--close", id] => {
+            cli::run(Message::PinClose(id.parse().map_err(io::Error::other)?))
+        }
+        ["pin", file] => cli::run(Message::PinFile(
+            std::path::absolute(file)?.to_string_lossy().into_owned(),
+        )),
         ["clip", args @ ..] => cli::run(cli::clip::request(args)?),
         ["mcp"] => cli::run(Message::Mcp),
         ["status"] => cli::run(Message::StatusRequest),

@@ -280,6 +280,12 @@ messages! {
     44 => McpGrantRequest(McpCapability),
     /// Local CLI only. The agent opens the file and sends a lease to vision.
     45 => OcrFile(String),
+    46 => PinFile(String),
+    47 => PinOpened(u64),
+    /// Import a local image through the same secure editor export as a live capture.
+    48 => ImportPng {path:String,action:CaptureCommitAction},
+    /// Agent to the private editor only, after the single imported lease.
+    49 => OverlayExport(CaptureCommitAction),
 }
 
 #[derive(Debug, Clone, PartialEq)]

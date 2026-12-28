@@ -97,6 +97,16 @@ impl Snapshot {
         Ok(Self { desc, section })
     }
 
+    pub(crate) fn duplicate(&self, generation: crisp_core::Generation) -> io::Result<Self> {
+        Ok(Self {
+            desc: SnapshotDesc {
+                generation,
+                ..self.desc
+            },
+            section: self.section.try_clone()?,
+        })
+    }
+
     pub fn desc(&self) -> SnapshotDesc {
         self.desc
     }

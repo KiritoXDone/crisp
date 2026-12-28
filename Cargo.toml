@@ -32,6 +32,8 @@ sync = ["dep:crisp-sync"]
 crisp-core.workspace = true
 crisp-ipc.workspace = true
 crisp-platform.workspace = true
+crisp-capture = { path = "crates/crisp-capture" }
+crisp-document = { path = "crates/crisp-document" }
 crisp-history = { path = "crates/crisp-history" }
 crisp-clipboard = { path = "crates/crisp-clipboard" }
 memmap2.workspace = true

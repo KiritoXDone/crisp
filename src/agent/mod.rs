@@ -2,23 +2,16 @@
 //! accept loop keeps status and eviction available while a lease is in flight.
 mod clipboard;
 mod history;
+mod interactive;
 mod peer;
 mod vision;
 use clipboard::Clipboard;
 use std::{env, path::PathBuf};
 
-fn failure(err: io::Error) -> Message {
-    eprintln!("agent request failed: {err}");
-    Message::Error(match err.kind() {
-        io::ErrorKind::Unsupported => ErrorCode::Unsupported,
-        io::ErrorKind::PermissionDenied => ErrorCode::PermissionDenied,
-        io::ErrorKind::WouldBlock => ErrorCode::Busy,
-        _ => ErrorCode::InvalidRequest,
-    })
-}
-
 use crisp_core::{Generation, LifecycleConfig, SessionId};
-use crisp_ipc::{Channel, ControlListener, ErrorCode, Frame, Message, Snapshot, Status, probe};
+use crisp_ipc::{
+    self as ipc, Channel, ControlListener, ErrorCode, Frame, Message, Snapshot, Status, probe,
+};
 use peer::Peer;
 use std::{
     io, process,
@@ -29,6 +22,16 @@ use std::{
 
 type Sender = SyncSender<Event>;
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn failure(err: io::Error) -> Message {
+    eprintln!("agent request failed: {err}");
+    Message::Error(match err.kind() {
+        io::ErrorKind::Unsupported => ErrorCode::Unsupported,
+        io::ErrorKind::PermissionDenied => ErrorCode::PermissionDenied,
+        io::ErrorKind::WouldBlock => ErrorCode::Busy,
+        _ => ErrorCode::InvalidRequest,
+    })
+}
 
 struct Client {
     channel: Channel,
@@ -115,14 +118,25 @@ struct Agent {
     db: Option<crisp_history::History>,
     clipboard: Option<Clipboard>,
     paused: bool,
+    desktop: interactive::Desktop,
+    delayed: Option<(Instant, Client)>,
 }
 
 impl Agent {
     fn status(&self) -> Message {
         Message::StatusResponse(Status {
-            ui_pid: self.ui.as_ref().map(|ui| ui.child.id()),
+            ui_pid: self
+                .ui
+                .as_ref()
+                .or(self.desktop.host.as_ref())
+                .map(|ui| ui.child.id()),
             leases: self.ui.as_ref().map_or(0, |ui| ui.leases.count() as u32)
-                + self.vision.leases(),
+                + self.vision.leases()
+                + self
+                    .desktop
+                    .host
+                    .as_ref()
+                    .map_or(0, |h| h.leases.count() as u32),
             ..self.stats
         })
     }
@@ -186,6 +200,10 @@ impl Agent {
     }
 
     fn stop_all(&mut self, reason: Message) {
+        if let Some((_, client)) = self.delayed.take() {
+            client.reply(Message::Error(ErrorCode::Cancelled));
+        }
+        self.stop_desktop(Some(reason.clone()));
         self.stop_vision(Some(reason.clone()));
         self.stop_ui(Some(reason));
     }
@@ -230,6 +248,36 @@ impl Agent {
             Message::ClipboardStatusRequest
             | Message::HistoryAction(_)
             | Message::HistorySearch(_) => self.history_request(message).unwrap_or_else(failure),
+            Message::HistoryOpen => self.open_history().unwrap_or_else(failure),
+            Message::CaptureWithMode(ipc::CaptureMode::DelayedMs(ms)) => {
+                if self.delayed.is_some() {
+                    Message::Error(ErrorCode::Busy)
+                } else if *ms > 55000 {
+                    Message::Error(ErrorCode::InvalidRequest)
+                } else {
+                    self.delayed =
+                        Some((Instant::now() + Duration::from_millis((*ms).into()), client));
+                    return true;
+                }
+            }
+            Message::CaptureWithMode(mode) => {
+                self.capture_live(*mode).unwrap_or_else(Message::Error)
+            }
+            Message::ImportPng { path, action } => match self.import(path, action.clone()) {
+                Ok(()) => {
+                    self.await_import(client);
+                    return true;
+                }
+                Err(e) => failure(e),
+            },
+            Message::PinOpen(dto) if dto.snapshot_desc.is_none() && dto.text_snippet.is_some() => {
+                self.open_pin(dto.text_snippet.clone(), None)
+                    .unwrap_or_else(failure)
+            }
+            Message::PinFile(path) => crate::image::Image::open(path.as_ref())
+                .and_then(|image| self.open_pin(None, Some(&image)))
+                .unwrap_or_else(failure),
+            Message::PinClose(id) => self.close_pin(*id).unwrap_or_else(failure),
             Message::OcrFile(path) => {
                 let path = path.clone();
                 self.ocr_file(&path, Box::new(move |_, reply| client.reply(reply)));
@@ -280,21 +328,30 @@ impl Agent {
                 }
                 refresh = Instant::now() + Duration::from_millis(100);
             }
-            let event = if let Some(pending) = &self.pending {
-                let remaining = CAPTURE_TIMEOUT.saturating_sub(pending.start.elapsed());
-                if remaining.is_zero() {
-                    self.stop_ui(None);
-                    continue;
-                }
-                match receiver.recv_timeout(remaining) {
-                    Ok(event) => event,
-                    Err(_) => {
-                        self.stop_ui(None);
-                        continue;
-                    }
-                }
-            } else if self.clipboard.is_some() {
-                match receiver.recv_timeout(refresh.saturating_duration_since(Instant::now())) {
+            let now = Instant::now();
+            if self.delayed.as_ref().is_some_and(|(due, _)| now >= *due) {
+                let (_, client) = self.delayed.take().unwrap();
+                client.reply(
+                    self.capture_live(ipc::CaptureMode::Region)
+                        .unwrap_or_else(Message::Error),
+                );
+                continue;
+            }
+            let timeout = self.pending.as_ref().map(|p| p.start + CAPTURE_TIMEOUT);
+            if timeout.is_some_and(|t| now >= t) {
+                self.stop_ui(None);
+                continue;
+            }
+            let wake = [
+                timeout,
+                self.delayed.as_ref().map(|(t, _)| *t),
+                self.clipboard.as_ref().map(|_| refresh),
+            ]
+            .into_iter()
+            .flatten()
+            .min();
+            let event = if let Some(deadline) = wake {
+                match receiver.recv_timeout(deadline.saturating_duration_since(now)) {
                     Ok(e) => e,
                     Err(mpsc::RecvTimeoutError::Timeout) => continue,
                     Err(e) => return Err(io::Error::other(e)),
@@ -320,6 +377,15 @@ impl Agent {
                 }
                 #[cfg(target_os = "macos")]
                 Event::Foreground => refresh = Instant::now(),
+                Event::Disconnected(session) if self.desktop.session() == Some(session) => {
+                    self.stop_desktop(None)
+                }
+                Event::Reply(session, frame) if self.desktop.session() == Some(session) => {
+                    if let Err(e) = self.desktop_reply(frame) {
+                        eprintln!("interactive UI: {e}");
+                        self.stop_desktop(Some(Message::Shutdown));
+                    }
+                }
                 Event::Pressure => self.stop_all(Message::MemoryPressure),
                 Event::Disconnected(session) if self.vision.session() == Some(session) => {
                     self.stop_vision(None)
@@ -417,6 +483,8 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
         data,
         db: None,
         paused: false,
+        desktop: Default::default(),
+        delayed: None,
         clipboard,
         ui: None,
         pending: None,

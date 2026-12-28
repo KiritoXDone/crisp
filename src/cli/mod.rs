@@ -47,6 +47,8 @@ pub fn run(message: Message) -> io::Result<()> {
         Message::ClipboardStatusResponse(s) => println!("{}", serde_json::to_string(&s)?),
         Message::HistorySearchResults(s) => println!("{}", serde_json::to_string(&s)?),
         Message::HistoryActionResult(s) => println!("{}", serde_json::to_string(&s)?),
+        Message::PinOpened(id) => println!("pin_id={id}"),
+        Message::OverlayResult(s) => println!("{}", serde_json::to_string(&s)?),
         Message::Pong => println!("pong"),
         Message::StatusResponse(s) => println!(
             "agent_pid={} ui_pid={} leases={} mapped={} released={} clean_exits={} failed_exits={} handoff_ns={} release_ns={}",
