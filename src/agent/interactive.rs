@@ -1,0 +1,615 @@
+//! Private UI traffic is distinct from the public, same-user command socket.
+use super::{Agent, Client, Peer, clipboard::identity, failure};
+use crate::image::Image;
+use crisp_clipboard::{
+    Bytes, ClipboardSnapshot, ForegroundAppIdentity, NativeRepresentation,
+    Platform as ClipboardPlatform,
+};
+use crisp_core::{Availability, RectI32, SessionId, SizeU32};
+use crisp_ipc::{
+    self as ipc, CaptureCommitAction as Action, CaptureMode, ErrorCode, Frame, Message,
+    OverlayCommitDto, OverlayResultDto, PinOpenDto, Snapshot, SnapshotDesc,
+};
+use crisp_platform::{CaptureError, Native, Platform};
+use std::{
+    collections::HashSet,
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    thread,
+};
+
+struct Overlay {
+    id: u64,
+    source: ForegroundAppIdentity,
+    displays: Vec<SnapshotDesc>,
+    consumed: bool,
+    importer: Option<Client>,
+}
+
+#[derive(Default)]
+pub(super) struct Desktop {
+    pub host: Option<Peer>,
+    overlay: Option<Overlay>,
+    pins: HashSet<u64>,
+    pii_scan: Option<u64>,
+}
+
+impl Desktop {
+    pub fn session(&self) -> Option<SessionId> {
+        self.host.as_ref().map(|h| h.session)
+    }
+    fn send(&self, id: u64, message: Message) -> io::Result<()> {
+        self.host
+            .as_ref()
+            .ok_or(io::ErrorKind::NotConnected)?
+            .send(id, message)
+    }
+}
+
+fn bounds(d: SnapshotDesc) -> RectI32 {
+    RectI32 {
+        origin: d.physical_origin,
+        size: SizeU32 {
+            width: d.width,
+            height: d.height,
+        },
+    }
+}
+
+fn consume(root: &Path, path: &Path) -> io::Result<Bytes> {
+    let denied = || io::Error::from(io::ErrorKind::PermissionDenied);
+    let parent = path.parent().ok_or_else(denied)?;
+    if parent.parent() != Some(root)
+        || path.extension().and_then(|s| s.to_str()) != Some("png")
+        || !parent
+            .file_name()
+            .is_some_and(|s| s.to_string_lossy().starts_with("crisp-"))
+    {
+        return Err(denied());
+    }
+    let dir = parent.symlink_metadata()?;
+    let link = path.symlink_metadata()?;
+    if !dir.is_dir() || !link.is_file() {
+        return Err(denied());
+    }
+    let file = fs::File::open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = file.metadata()?;
+        if dir.mode() & 0o077 != 0
+            || meta.mode() & 0o077 != 0
+            || meta.nlink() != 1
+            || meta.uid() != root.metadata()?.uid()
+            || link.dev() != meta.dev()
+            || link.ino() != meta.ino()
+        {
+            return Err(denied());
+        }
+    }
+    let png = crate::image::read(file)?;
+    fs::remove_file(path)?;
+    Ok(png)
+}
+
+impl Agent {
+    pub fn changed(&self) {
+        if let Some(host) = &self.desktop.host {
+            let _ = host.send(0, Message::HistoryChanged);
+        }
+        if let Some(tray) = self.tray {
+            tray.update(crisp_platform::TrayMenuState {
+                history_paused: self.paused,
+                history_count: self
+                    .db
+                    .as_ref()
+                    .and_then(|db| db.count().ok())
+                    .unwrap_or_default(),
+            });
+        }
+    }
+
+    pub fn stop_desktop(&mut self, reason: Option<Message>) {
+        let mut desktop = std::mem::take(&mut self.desktop);
+        if desktop.pii_scan.is_some() {
+            self.stop_vision(Some(Message::Shutdown));
+        }
+        if let Some(client) = desktop.overlay.take().and_then(|o| o.importer) {
+            client.reply(Message::Error(ErrorCode::UiDisconnected));
+        }
+        if let Some(host) = desktop.host {
+            if host.reap(reason, self.config.pressure_eviction) {
+                self.stats.clean_exits += 1
+            } else {
+                self.stats.failed_exits += 1
+            }
+        }
+    }
+
+    fn interactive(&mut self) -> io::Result<&mut Peer> {
+        if let Some(host) = &mut self.desktop.host
+            && host.child.try_wait()?.is_some()
+        {
+            self.stop_desktop(None);
+        }
+        if self.desktop.host.is_none() {
+            let mut host = Peer::spawn(["ui", "--interactive"])?;
+            if let Err(e) = host.negotiate(self.config, self.events.clone()) {
+                host.reap(Some(Message::Shutdown), self.config.pressure_eviction);
+                return Err(e);
+            }
+            self.desktop.host = Some(host);
+        }
+        Ok(self.desktop.host.as_mut().unwrap())
+    }
+
+    pub fn open_history(&mut self) -> io::Result<Message> {
+        let id = self.next()?.0;
+        self.interactive()?.send(id, Message::HistoryOpen)?;
+        Ok(self.status())
+    }
+
+    pub fn open_pin(&mut self, text: Option<String>, image: Option<&Image>) -> io::Result<Message> {
+        let id = self.next()?.0;
+        let snapshot = image.map(|i| i.snapshot(self.next()?)).transpose()?;
+        let dto = PinOpenDto {
+            pin_id: id,
+            title: "Crisp".into(),
+            text_snippet: text,
+            snapshot_desc: snapshot.as_ref().map(Snapshot::desc),
+            qr_payloads: vec![],
+        };
+        let peer = self.interactive()?;
+        peer.send(id, Message::PinOpen(dto))?;
+        if let Some(image) = snapshot
+            && let Err(e) = peer.snapshot(image)
+        {
+            self.stop_desktop(Some(Message::Shutdown));
+            return Err(e);
+        }
+        self.desktop.pins.insert(id);
+        Ok(Message::PinOpened(id))
+    }
+
+    pub fn close_pin(&mut self, id: u64) -> io::Result<Message> {
+        if !self.desktop.pins.contains(&id) {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        self.desktop.send(id, Message::PinClose(id))?;
+        Ok(Message::Pong)
+    }
+
+    pub fn capture_live(&mut self, mode: CaptureMode) -> Result<Message, ErrorCode> {
+        if self.desktop.overlay.is_some() {
+            return Err(ErrorCode::Busy);
+        }
+        if mode == CaptureMode::Scroll {
+            return Err(ErrorCode::Unsupported);
+        }
+        let source = identity(Native.frontmost().ok().flatten());
+        let unavailable = |cap| match cap {
+            Availability::NeedsPermission | Availability::NeedsUserGesture => {
+                ErrorCode::PermissionDenied
+            }
+            _ => ErrorCode::CaptureFailed,
+        };
+        let access = Native.capabilities().screen_capture;
+        if access != Availability::Available {
+            return Err(unavailable(access));
+        }
+        let mut displays = Native.displays().map_err(|_| ErrorCode::CaptureFailed)?;
+        if mode == CaptureMode::FullMonitor {
+            displays.retain(|d| d.is_primary);
+        }
+        let monitors = displays
+            .iter()
+            .map(|d| crisp_capture::Monitor {
+                bounds: d.bounds,
+                scale: d.scale,
+                color_space: d.color_space,
+            })
+            .collect();
+        let session = crisp_capture::CaptureSession::new(monitors, std::time::Duration::ZERO)
+            .ok_or(ErrorCode::CaptureFailed)?;
+        let mut jobs = Vec::new();
+        for display in displays {
+            jobs.push((display, self.next().map_err(|_| ErrorCode::CaptureFailed)?));
+        }
+        let (frames, windows) = thread::scope(|scope| {
+            let acquire = scope.spawn(move || {
+                jobs.into_iter()
+                    .map(|(d, g)| Native.capture(&d, g))
+                    .collect::<Result<Vec<_>, _>>()
+            });
+            self.interactive().map_err(|_| ErrorCode::UiDisconnected)?;
+            let windows = Native
+                .windows()
+                .unwrap_or_else(|e| {
+                    eprintln!("window detection unavailable: {e}");
+                    vec![]
+                })
+                .into_iter()
+                .filter(|w| w.is_on_screen && session.desktop().overlaps(w.bounds))
+                .take(ipc::MAX_WINDOWS)
+                .map(|w| ipc::WindowCandidateDto {
+                    id: w.id,
+                    bounds: w.bounds,
+                    title: w
+                        .title
+                        .chars()
+                        .take(ipc::MAX_WINDOW_TITLE_BYTES / 4)
+                        .collect(),
+                })
+                .collect();
+            let frames = acquire
+                .join()
+                .map_err(|_| ErrorCode::CaptureFailed)?
+                .map_err(|e| match e {
+                    CaptureError::Unavailable(a) => unavailable(a),
+                    CaptureError::Acquisition(_) => ErrorCode::CaptureFailed,
+                })?;
+            Ok((frames, windows))
+        })?;
+        self.open_overlay(source, mode, windows, frames, None)
+            .map_err(|_| ErrorCode::UiDisconnected)?;
+        Ok(self.status())
+    }
+
+    pub fn import(&mut self, path: &str, action: Action) -> io::Result<()> {
+        if self.desktop.overlay.is_some() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let image = Image::open(path.as_ref())?;
+        let frame = image.snapshot(self.next()?)?;
+        self.open_overlay(
+            Default::default(),
+            CaptureMode::FullMonitor,
+            vec![],
+            vec![frame],
+            Some(action),
+        )
+    }
+
+    pub fn await_import(&mut self, client: Client) {
+        self.desktop.overlay.as_mut().unwrap().importer = Some(client);
+    }
+
+    fn open_overlay(
+        &mut self,
+        source: ForegroundAppIdentity,
+        mode: CaptureMode,
+        windows: Vec<ipc::WindowCandidateDto>,
+        frames: Vec<Snapshot>,
+        action: Option<Action>,
+    ) -> io::Result<()> {
+        let id = self.next()?.0;
+        let displays = frames.iter().map(Snapshot::desc).collect::<Vec<_>>();
+        let display_count = frames.len().try_into().map_err(io::Error::other)?;
+        let peer = self.interactive()?;
+        let send = (|| {
+            peer.send(
+                id,
+                Message::OverlayOpen {
+                    mode,
+                    display_count,
+                    windows,
+                },
+            )?;
+            for frame in frames {
+                peer.snapshot(frame)?;
+            }
+            if let Some(action) = action {
+                peer.send(id, Message::OverlayExport(action))?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = send {
+            self.stop_desktop(Some(Message::Shutdown));
+            return Err(e);
+        }
+        self.desktop.overlay = Some(Overlay {
+            id,
+            source,
+            displays,
+            consumed: false,
+            importer: None,
+        });
+        Ok(())
+    }
+
+    fn finish_commit(&self, session: SessionId, id: u64, client: Option<Client>, reply: Message) {
+        if self.desktop.session() == Some(session) {
+            let _ = self.desktop.send(id, reply.clone());
+        }
+        if let Some(client) = client {
+            client.reply(reply);
+        }
+    }
+
+    fn commit(&mut self, session: SessionId, id: u64, dto: OverlayCommitDto) -> io::Result<()> {
+        let overlay = self
+            .desktop
+            .overlay
+            .as_mut()
+            .filter(|o| o.id == id && !o.consumed)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        let desc = overlay
+            .displays
+            .iter()
+            .find(|d| d.id == dto.display_id)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        if bounds(*desc).intersection(dto.crop) != Some(dto.crop) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        overlay.consumed = true;
+        let source = std::mem::take(&mut overlay.source);
+        let client = overlay.importer.take();
+        let result = (|| -> io::Result<_> {
+            let root = self
+                .desktop
+                .host
+                .as_ref()
+                .and_then(|h| h.exports.as_ref())
+                .ok_or(io::ErrorKind::PermissionDenied)?;
+            let path = dto
+                .sanitized_png_path
+                .as_deref()
+                .ok_or(io::ErrorKind::InvalidInput)?;
+            let png = consume(root.path(), Path::new(path))?;
+            if !crisp_document::is_flat_png(&png, dto.crop.size) {
+                return Err(io::Error::other("expected a metadata-free export"));
+            }
+            let image = Image::decode(io::Cursor::new(&png))?;
+            let mut result = OverlayResultDto {
+                event_id: None,
+                saved_path: None,
+                pasted_path: None,
+                message: "ok".into(),
+            };
+            let mut ocr = None;
+            match dto.action {
+                Action::CopyImage | Action::CopyPath => {
+                    result.pasted_path = self.clipboard()?.copy_image(
+                        dto.display_id,
+                        png.clone(),
+                        &image,
+                        dto.action == Action::CopyPath,
+                    )?;
+                }
+                Action::SavePng(path) => {
+                    let output = if let Some(path) = path {
+                        PathBuf::from(path)
+                    } else {
+                        let dir = self.data.join("captures");
+                        let mut builder = fs::DirBuilder::new();
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::DirBuilderExt;
+                            builder.mode(0o700);
+                        }
+                        builder.recursive(true).create(&dir)?;
+                        dir.join(format!("crisp-{:016x}.png", ipc::new_session()?.0))
+                    };
+                    let mut file = tempfile::NamedTempFile::new_in(
+                        output.parent().ok_or(io::ErrorKind::InvalidInput)?,
+                    )?;
+                    file.write_all(&png)?;
+                    file.persist_noclobber(&output).map_err(|e| e.error)?;
+                    result.saved_path = Some(output.to_string_lossy().into_owned());
+                }
+                Action::Pin => {
+                    if let Message::PinOpened(pin) = self.open_pin(None, Some(&image))? {
+                        result.message = format!("pin_id={pin}");
+                    }
+                }
+                Action::RunOcr => ocr = Some(image.snapshot(self.next()?)?),
+            }
+            let (platform, format) = if cfg!(target_os = "macos") {
+                (ClipboardPlatform::MacOs, "public.png")
+            } else if cfg!(windows) {
+                (ClipboardPlatform::Windows, "PNG")
+            } else if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                (ClipboardPlatform::Wayland, "image/png")
+            } else {
+                (ClipboardPlatform::X11, "image/png")
+            };
+            let snapshot = ClipboardSnapshot {
+                native: vec![NativeRepresentation::new(platform, 0, format, png)],
+            };
+            Ok((result, snapshot, ocr))
+        })();
+        let (mut result, clipboard, ocr) = match result {
+            Ok(data) => data,
+            Err(e) => {
+                self.finish_commit(session, id, client, failure(e));
+                return Ok(());
+            }
+        };
+        if let Some(snapshot) = ocr {
+            let persist = !self.paused;
+            self.recognize(
+                snapshot,
+                ipc::VisionJobKind::Full,
+                vec![],
+                Box::new(move |agent, reply| {
+                    let message = match reply {
+                        Message::VisionResponse(dto) => {
+                            let saved = if persist {
+                                agent.record(
+                                    crisp_history::Origin::Capture,
+                                    &source,
+                                    &clipboard,
+                                    &dto.spans,
+                                )
+                            } else {
+                                Ok(None)
+                            };
+                            match saved {
+                                Ok(event) => {
+                                    result.event_id = event;
+                                    result.message = dto
+                                        .spans
+                                        .into_iter()
+                                        .map(|span| span.text)
+                                        .collect::<Vec<_>>()
+                                        .join("\n");
+                                    if client.is_none()
+                                        && agent.desktop.session() == Some(session)
+                                        && !result.message.is_empty()
+                                    {
+                                        let _ = agent.open_pin(Some(result.message.clone()), None);
+                                    }
+                                    Message::OverlayResult(result)
+                                }
+                                Err(e) => failure(e),
+                            }
+                        }
+                        other => other,
+                    };
+                    agent.finish_commit(session, id, client, message);
+                }),
+            );
+        } else {
+            let message =
+                match self.record(crisp_history::Origin::Capture, &source, &clipboard, &[]) {
+                    Ok(event) => {
+                        result.event_id = event;
+                        Message::OverlayResult(result)
+                    }
+                    Err(e) => failure(e),
+                };
+            self.finish_commit(session, id, client, message);
+        }
+        Ok(())
+    }
+
+    pub fn desktop_reply(&mut self, frame: Frame) -> io::Result<()> {
+        let session = frame.session_id;
+        let id = frame.request_id;
+        if self.desktop.session() != Some(session) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        match frame.message {
+            Message::SnapshotMapped(key) if key.generation.0 == id => {
+                self.desktop.host.as_mut().unwrap().leases.mapped(key)?;
+                self.stats.mapped += 1;
+            }
+            Message::SnapshotReleased(key) if key.generation.0 == id => {
+                self.desktop.host.as_mut().unwrap().leases.release(key)?;
+                self.stats.released += 1;
+            }
+            Message::HistorySearch(_)
+            | Message::HistoryAction(_)
+            | Message::ClipboardStatusRequest => {
+                let reply = self.history_request(&frame.message).unwrap_or_else(failure);
+                self.desktop.send(id, reply)?;
+            }
+            Message::OverlayCommit(dto) => self.commit(session, id, dto)?,
+            Message::OverlayClosed => {
+                let overlay = self
+                    .desktop
+                    .overlay
+                    .take()
+                    .filter(|o| o.id == id)
+                    .ok_or(io::ErrorKind::InvalidData)?;
+                if let Some(client) = overlay.importer {
+                    client.reply(Message::Error(ErrorCode::Cancelled));
+                }
+            }
+            Message::PinClose(pin) if pin == id => {
+                self.desktop.pins.remove(&pin);
+            }
+            Message::VisionRequest {
+                job_id,
+                kind,
+                languages,
+            } if job_id == id => {
+                let key = self
+                    .desktop
+                    .overlay
+                    .as_ref()
+                    .and_then(|o| o.displays.iter().find(|d| d.generation.0 == job_id))
+                    .ok_or(io::ErrorKind::InvalidData)?
+                    .key();
+                if self.desktop.pii_scan.is_some() {
+                    return self.desktop.send(
+                        id,
+                        Message::VisionError {
+                            job_id,
+                            code: ErrorCode::Busy,
+                        },
+                    );
+                }
+                self.desktop.pii_scan = Some(job_id);
+                let generation = self.next()?;
+                let snapshot = self
+                    .desktop
+                    .host
+                    .as_mut()
+                    .unwrap()
+                    .leases
+                    .forward(key, generation)?;
+                self.recognize(
+                    snapshot,
+                    kind,
+                    languages,
+                    Box::new(move |agent, reply| {
+                        if agent.desktop.session() != Some(session)
+                            || agent.desktop.pii_scan.take() != Some(job_id)
+                        {
+                            return;
+                        }
+                        let reply = match reply {
+                            Message::VisionResponse(mut dto) => {
+                                dto.job_id = job_id;
+                                Message::VisionResponse(dto)
+                            }
+                            Message::Error(code) => Message::VisionError { job_id, code },
+                            other => other,
+                        };
+                        let _ = agent.desktop.send(id, reply);
+                    }),
+                );
+            }
+            Message::VisionCancel(job_id) => {
+                if self.desktop.pii_scan == Some(job_id) && id == job_id {
+                    self.desktop.pii_scan = None;
+                    self.stop_vision(Some(Message::Shutdown));
+                }
+            }
+            Message::OverlayCancel | Message::HistoryClose | Message::HistorySearchCancel => {}
+            _ => return Err(io::Error::other("unexpected interactive reply")),
+        }
+        Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    #[test]
+    fn consumption_rejects_foreign_paths_links_and_public_files() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let child = tempfile::Builder::new()
+            .prefix("crisp-")
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(root.path())?;
+        let outside = root.path().join("foreign.png");
+        fs::write(&outside, b"original")?;
+        assert!(consume(root.path(), &outside).is_err());
+        let path = child.path().join("private.png");
+        symlink(&outside, &path)?;
+        assert!(consume(root.path(), &path).is_err());
+        assert_eq!(fs::read(&outside)?, b"original");
+        fs::remove_file(&path)?;
+        fs::write(&path, b"export")?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+        assert!(consume(root.path(), &path).is_err());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        assert_eq!(consume(root.path(), &path)?.as_ref(), b"export");
+        assert!(!path.exists());
+        Ok(())
+    }
+}

@@ -248,3 +248,30 @@ impl Write for Compare<'_> {
         Ok(())
     }
 }
+
+/// Check the dimensions and chunk allowlist of a secure export. This is a
+/// structural check only. The receiver must also decode and verify the PNG.
+pub fn is_flat_png(png: &[u8], expected: crisp_core::SizeU32) -> bool {
+    if png.len() < 33
+        || !png.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
+        || png[16..20] != expected.width.to_be_bytes()
+        || png[20..24] != expected.height.to_be_bytes()
+        || png[24..29] != [8, 6, 0, 0, 0]
+    {
+        return false;
+    }
+    let mut chunks = &png[33..];
+    let mut has_data = false;
+    while chunks.len() >= 12 {
+        let len = u32::from_be_bytes(chunks[..4].try_into().unwrap()) as usize;
+        if &chunks[4..8] == b"IEND" {
+            return has_data && len == 0 && chunks.len() == 12;
+        }
+        if &chunks[4..8] != b"IDAT" || len > chunks.len() - 12 {
+            return false;
+        }
+        has_data |= len > 0;
+        chunks = &chunks[len + 12..];
+    }
+    false
+}

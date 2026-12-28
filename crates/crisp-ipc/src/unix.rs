@@ -227,6 +227,16 @@ impl Snapshot {
         Ok(Self { desc, reader })
     }
 
+    pub(crate) fn duplicate(&self, generation: crisp_core::Generation) -> io::Result<Self> {
+        Ok(Self {
+            desc: SnapshotDesc {
+                generation,
+                ..self.desc
+            },
+            reader: self.reader.try_clone()?,
+        })
+    }
+
     pub fn desc(&self) -> SnapshotDesc {
         self.desc
     }

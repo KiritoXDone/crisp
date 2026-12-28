@@ -1,4 +1,4 @@
-//! One process, one private channel and one lease book per UI session.
+//! One process, one private channel and one lease book per child session.
 use super::{Event, Sender};
 use crisp_core::{LifecycleConfig, SessionId};
 use crisp_ipc::{self as ipc, Channel, Frame, Leases, Message};
@@ -9,25 +9,45 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) struct Ui {
+pub(super) struct Peer {
     pub child: Child,
     pub channel: Channel,
     pub session: SessionId,
     pub leases: Leases,
     ready: bool,
+    pub exports: Option<tempfile::TempDir>,
 }
 
-impl Ui {
-    pub fn spawn() -> io::Result<Self> {
+impl Peer {
+    pub fn spawn(args: [&str; 2]) -> io::Result<Self> {
         let session = ipc::new_session()?;
-        let (child, channel) =
-            ipc::spawn_ui(Command::new(env::current_exe()?).args(["ui", "--managed"]))?;
+        let mut cmd = Command::new(env::current_exe()?);
+        cmd.args(args);
+        let exports = if args == ["ui", "--interactive"] {
+            let mut builder = tempfile::Builder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                builder.permissions(std::fs::Permissions::from_mode(0o700));
+            }
+            let dir = builder.prefix("crisp-exports-").tempdir()?;
+            cmd.env("CRISP_EXPORT_ROOT", dir.path());
+            Some(dir)
+        } else {
+            None
+        };
+        let (child, channel) = if args[0] == "worker" {
+            ipc::spawn_worker(&mut cmd)?
+        } else {
+            ipc::spawn_ui(&mut cmd)?
+        };
         Ok(Self {
             child,
             channel,
             session,
             leases: Leases::default(),
             ready: false,
+            exports,
         })
     }
 
@@ -40,6 +60,18 @@ impl Ui {
         .write(&mut &self.channel)
     }
 
+    pub fn snapshot(&mut self, snapshot: ipc::Snapshot) -> io::Result<()> {
+        let desc = snapshot.desc();
+        let lease = self.leases.issue(snapshot)?;
+        Frame {
+            request_id: desc.generation.0,
+            session_id: self.session,
+            message: Message::SnapshotReady(desc),
+        }
+        .write(&self.channel)?;
+        lease.send(&self.channel, &self.child)
+    }
+
     pub fn negotiate(&mut self, config: LifecycleConfig, events: Sender) -> io::Result<()> {
         if self.ready {
             return Ok(());
@@ -50,14 +82,14 @@ impl Ui {
             || hello.request_id != 0
             || hello.message != Message::Hello(self.child.id())
         {
-            return Err(io::Error::other("invalid UI hello"));
+            return Err(io::Error::other("invalid child hello"));
         }
         self.send(0, Message::Negotiated(config.warm_idle.as_millis() as u32))?;
         let mut reader = ipc::reply_reader(&self.channel)?;
         let session = self.session;
         // EOF wakes the coordinator even when no client is polling status.
         thread::Builder::new()
-            .name("ui-replies".into())
+            .name("child-replies".into())
             .spawn(move || {
                 while let Ok(frame) = Frame::read(&mut reader) {
                     if events.send(Event::Reply(session, frame)).is_err() {

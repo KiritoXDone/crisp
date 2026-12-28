@@ -118,13 +118,3 @@ declare_class!(
         }
     }
 );
-
-pub(super) trait WindowIdentity {
-    fn id(&self) -> WindowId;
-}
-
-impl WindowIdentity for NSWindow {
-    fn id(&self) -> WindowId {
-        WindowId(self as *const Self as usize)
-    }
-}

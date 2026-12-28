@@ -791,13 +791,20 @@ dependencies = [
 name = "crisp"
 version = "0.1.0"
 dependencies = [
+ "crisp-capture",
+ "crisp-clipboard",
  "crisp-core",
+ "crisp-document",
+ "crisp-history",
  "crisp-ipc",
  "crisp-media",
  "crisp-platform",
  "crisp-sync",
  "crisp-ui",
  "crisp-vision",
+ "memmap2",
+ "png",
+ "serde_json",
  "tempfile",
 ]
 

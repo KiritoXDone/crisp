@@ -78,6 +78,17 @@ impl Message {
     /// Apply identical constraints to locally constructed and decoded messages.
     pub(crate) fn validate(&self) -> io::Result<()> {
         match self {
+            Self::ExportApng {
+                frames,
+                frame_ms,
+                output,
+            } if frames.is_empty()
+                || frames.len() > 4096
+                || *frame_ms == 0
+                || output.is_empty() =>
+            {
+                return Err(invalid("invalid APNG job"));
+            }
             Self::SnapshotReady(desc) => {
                 desc.validate()?;
             }

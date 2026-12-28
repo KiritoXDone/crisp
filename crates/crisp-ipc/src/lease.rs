@@ -70,6 +70,16 @@ impl Leases {
         Ok(())
     }
 
+    /// Duplicate a mapped lease for a second authenticated consumer without
+    /// recopying its pixels. Each peer acknowledges its own generation.
+    pub fn forward(&mut self, key: LeaseKey, generation: Generation) -> io::Result<Snapshot> {
+        let lease = self.lookup(key)?;
+        if !lease.mapped || generation <= key.generation {
+            return Err(invalid("invalid forwarded lease"));
+        }
+        lease.snapshot.duplicate(generation)
+    }
+
     pub fn count(&self) -> usize {
         self.active.len()
     }

@@ -276,8 +276,24 @@ messages! {
     41 => McpGrant { capability: McpCapability, granted: bool },
     42 => McpCall(McpCallDto),
     43 => McpCallResult(McpCallResultDto),
-    /// Requests consent for one capability without conferring access.
+    /// Explicit grant command on the authenticated local control endpoint only.
     44 => McpGrantRequest(McpCapability),
+    /// Local CLI only. The agent opens the file and sends a lease to vision.
+    45 => OcrFile(String),
+    46 => PinFile(String),
+    47 => PinOpened(u64),
+    /// Import a local image through the same secure editor export as a live capture.
+    48 => ImportPng {path:String,action:CaptureCommitAction},
+    /// Agent to the private editor only, after the single imported lease.
+    49 => OverlayExport(CaptureCommitAction),
+    50 => McpRevokeRequest(McpCapability),
+    /// One disk-spooled job. Frame data never enters the control stream.
+    51 => ExportApng {
+        output:String,
+        frame_ms:u16,
+        #[serde(deserialize_with="bounded_vec::<_, _, 4096>")]
+        frames:Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]

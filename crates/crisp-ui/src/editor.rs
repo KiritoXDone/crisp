@@ -182,6 +182,10 @@ impl EditorOverlay {
     pub fn has_outcome(&self) -> bool {
         self.outcome.is_some()
     }
+    pub(crate) fn commit_import(&mut self, action: CaptureCommitAction) {
+        self.outcome = Some(EditorOutcome::Commit(action));
+    }
+
     pub fn take_outcome(&mut self) -> Option<EditorOutcome> {
         self.outcome.take()
     }

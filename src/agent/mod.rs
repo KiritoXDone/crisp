@@ -1,19 +1,39 @@
 //! The coordinator alone owns the UI, capture state and counters. A separate
 //! accept loop keeps status and eviction available while a lease is in flight.
-mod ui;
+mod clipboard;
+mod history;
+mod interactive;
+mod mcp;
+mod peer;
+mod tray;
+mod vision;
+use clipboard::Clipboard;
+use std::{env, path::PathBuf};
 
 use crisp_core::{Generation, LifecycleConfig, SessionId};
-use crisp_ipc::{Channel, ControlListener, ErrorCode, Frame, Message, Snapshot, Status, probe};
+use crisp_ipc::{
+    self as ipc, Channel, ControlListener, ErrorCode, Frame, Message, Snapshot, Status, probe,
+};
+use peer::Peer;
 use std::{
     io, process,
     sync::mpsc::{self, SyncSender},
     thread,
     time::{Duration, Instant},
 };
-use ui::Ui;
 
 type Sender = SyncSender<Event>;
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn failure(err: io::Error) -> Message {
+    eprintln!("agent request failed: {err}");
+    Message::Error(match err.kind() {
+        io::ErrorKind::Unsupported => ErrorCode::Unsupported,
+        io::ErrorKind::PermissionDenied => ErrorCode::PermissionDenied,
+        io::ErrorKind::WouldBlock => ErrorCode::Busy,
+        _ => ErrorCode::InvalidRequest,
+    })
+}
 
 struct Client {
     channel: Channel,
@@ -31,6 +51,15 @@ enum Event {
     Request(Client),
     Reply(SessionId, Frame),
     Disconnected(SessionId),
+    #[cfg(target_os = "macos")]
+    Copied(
+        u64,
+        crisp_clipboard::ForegroundAppIdentity,
+        crisp_clipboard::ClipboardSnapshot,
+    ),
+    #[cfg(target_os = "macos")]
+    Foreground,
+    Tray(Message),
     Pressure,
     ListenFailed(io::Error),
 }
@@ -77,22 +106,43 @@ fn accept_loop(listener: ControlListener, events: Sender) {
 struct Pending {
     client: Client,
     start: Instant,
+    request: u64,
 }
 
 struct Agent {
     config: LifecycleConfig,
     events: Sender,
-    ui: Option<Ui>,
+    ui: Option<Peer>,
     pending: Option<Pending>,
+    vision: vision::Supervisor,
+    media: Option<(Peer, Client)>,
     generation: Generation,
     stats: Status,
+    data: PathBuf,
+    db: Option<crisp_history::History>,
+    clipboard: Option<Clipboard>,
+    paused: bool,
+    grants: mcp::Grants,
+    desktop: interactive::Desktop,
+    tray: Option<crisp_platform::TrayHandle>,
+    delayed: Option<(Instant, Client)>,
 }
 
 impl Agent {
     fn status(&self) -> Message {
         Message::StatusResponse(Status {
-            ui_pid: self.ui.as_ref().map(|ui| ui.child.id()),
-            leases: self.ui.as_ref().map_or(0, |ui| ui.leases.count() as u32),
+            ui_pid: self
+                .ui
+                .as_ref()
+                .or(self.desktop.host.as_ref())
+                .map(|ui| ui.child.id()),
+            leases: self.ui.as_ref().map_or(0, |ui| ui.leases.count() as u32)
+                + self.vision.leases()
+                + self
+                    .desktop
+                    .host
+                    .as_ref()
+                    .map_or(0, |h| h.leases.count() as u32),
             ..self.stats
         })
     }
@@ -116,7 +166,7 @@ impl Agent {
         }
     }
 
-    fn wake(&mut self) -> io::Result<&mut Ui> {
+    fn wake(&mut self) -> io::Result<&mut Peer> {
         // Refresh the idle timer before materializing a new frame. A peer
         // can have closed its socket just before try_wait observes its exit.
         if let Some(ui) = &mut self.ui
@@ -125,17 +175,22 @@ impl Agent {
             self.stop_ui(None);
         }
         if self.ui.is_none() {
-            self.ui = Some(Ui::spawn()?);
+            self.ui = Some(Peer::spawn(["ui", "--managed"])?);
         }
         Ok(self.ui.as_mut().unwrap())
     }
 
-    fn start_capture(&mut self) -> io::Result<Instant> {
+    fn next(&mut self) -> io::Result<Generation> {
         let generation = self
             .generation
             .next()
             .ok_or_else(|| io::Error::other("generation exhausted"))?;
         self.generation = generation;
+        Ok(generation)
+    }
+
+    fn start_capture(&mut self) -> io::Result<Instant> {
+        let generation = self.next()?;
         let events = self.events.clone();
         let config = self.config;
         let ui = self.wake()?;
@@ -146,9 +201,23 @@ impl Agent {
         let desc = probe::descriptor(generation);
         let snapshot = Snapshot::create(desc, |pixels| probe::paint(generation, pixels))?;
         ui.negotiate(config, events)?;
-        ui.send(generation.0, Message::SnapshotReady(desc))?;
-        ui.leases.issue(snapshot)?.send(&ui.channel, &ui.child)?;
+        ui.snapshot(snapshot)?;
         Ok(start)
+    }
+
+    fn stop_all(&mut self, reason: Message) {
+        if let Some((_, client)) = self.delayed.take() {
+            client.reply(Message::Error(ErrorCode::Cancelled));
+        }
+        if let Some((peer, client)) = self.media.take() {
+            // Encoders are synchronous. Terminate the one-shot process within
+            // the shared pressure deadline, after asking for a clean exit.
+            peer.reap(Some(reason.clone()), Duration::from_millis(100));
+            client.reply(Message::Error(ErrorCode::Cancelled));
+        }
+        self.stop_desktop(Some(reason.clone()));
+        self.stop_vision(Some(reason.clone()));
+        self.stop_ui(Some(reason));
     }
 
     fn request(&mut self, client: Client) -> bool {
@@ -158,7 +227,7 @@ impl Agent {
             Message::StatusRequest => self.status(),
             Message::Ping => Message::Pong,
             Message::MemoryPressure | Message::Shutdown => {
-                self.stop_ui(Some(message.clone()));
+                self.stop_all(message.clone());
                 self.status()
             }
             Message::Activate => {
@@ -175,7 +244,11 @@ impl Agent {
             Message::CaptureRequest if self.pending.is_some() => Message::Error(ErrorCode::Busy),
             Message::CaptureRequest => match self.start_capture() {
                 Ok(start) => {
-                    self.pending = Some(Pending { client, start });
+                    self.pending = Some(Pending {
+                        client,
+                        start,
+                        request: self.generation.0,
+                    });
                     return true;
                 }
                 Err(err) => {
@@ -184,8 +257,69 @@ impl Agent {
                     Message::Error(ErrorCode::CaptureFailed)
                 }
             },
+            Message::ClipboardStatusRequest
+            | Message::HistoryAction(_)
+            | Message::HistorySearch(_) => self.history_request(message).unwrap_or_else(failure),
+            Message::HistoryOpen => self.open_history().unwrap_or_else(failure),
+            Message::CaptureWithMode(ipc::CaptureMode::DelayedMs(ms)) => {
+                if self.delayed.is_some() {
+                    Message::Error(ErrorCode::Busy)
+                } else {
+                    self.delayed =
+                        Some((Instant::now() + Duration::from_millis((*ms).into()), client));
+                    return true;
+                }
+            }
+            Message::CaptureWithMode(mode) => {
+                self.capture_live(*mode).unwrap_or_else(Message::Error)
+            }
+            Message::ImportPng { path, action } => match self.import(path, action.clone()) {
+                Ok(()) => {
+                    self.await_import(client);
+                    return true;
+                }
+                Err(e) => failure(e),
+            },
+            Message::PinOpen(dto) if dto.snapshot_desc.is_none() && dto.text_snippet.is_some() => {
+                self.open_pin(dto.text_snippet.clone(), None)
+                    .unwrap_or_else(failure)
+            }
+            Message::PinFile(path) => crate::image::Image::open(path.as_ref())
+                .and_then(|image| self.open_pin(None, Some(&image)))
+                .unwrap_or_else(failure),
+            Message::PinClose(id) => self.close_pin(*id).unwrap_or_else(failure),
+            Message::ExportApng { .. } if !cfg!(feature = "media") => {
+                Message::Error(ErrorCode::Unsupported)
+            }
+            Message::ExportApng { .. } if self.media.is_some() => Message::Error(ErrorCode::Busy),
+            Message::ExportApng { .. } => match Peer::spawn(["worker", "media"]) {
+                Ok(mut peer) => {
+                    if let Err(e) = peer
+                        .negotiate(self.config, self.events.clone())
+                        .and_then(|_| peer.send(client.request.request_id, message.clone()))
+                    {
+                        peer.reap(Some(Message::Shutdown), self.config.pressure_eviction);
+                        failure(e)
+                    } else {
+                        self.media = Some((peer, client));
+                        return true;
+                    }
+                }
+                Err(e) => failure(e),
+            },
+            Message::OcrFile(path) => {
+                let path = path.clone();
+                self.ocr_file(path.as_ref(), Box::new(move |_, reply| client.reply(reply)));
+                return true;
+            }
             Message::Clip => Message::Error(ErrorCode::Unsupported),
-            Message::Mcp => Message::Error(ErrorCode::PermissionDenied),
+            Message::McpGrantRequest(cap) => self.grants.set(*cap, true),
+            Message::McpRevokeRequest(cap) => self.grants.set(*cap, false),
+            Message::McpCall(_) => {
+                self.mcp_call(client);
+                return true;
+            }
+            Message::McpGrant { .. } | Message::Mcp => Message::Error(ErrorCode::PermissionDenied),
             _ => Message::Error(ErrorCode::InvalidRequest),
         };
         client.reply(response);
@@ -197,7 +331,7 @@ impl Agent {
         let Some(pending) = &self.pending else {
             return Err(io::Error::other("no active capture"));
         };
-        if frame.session_id != ui.session || frame.request_id != self.generation.0 {
+        if frame.session_id != ui.session || frame.request_id != pending.request {
             return Err(io::Error::other("unexpected reply id"));
         }
         let elapsed_ns = pending.start.elapsed().as_nanos() as u64;
@@ -219,23 +353,54 @@ impl Agent {
     }
 
     fn serve(&mut self, receiver: mpsc::Receiver<Event>) -> io::Result<()> {
+        let mut refresh = Instant::now();
         loop {
-            let event = if let Some(pending) = &self.pending {
-                let remaining = CAPTURE_TIMEOUT.saturating_sub(pending.start.elapsed());
-                if remaining.is_zero() {
-                    self.stop_ui(None);
-                    continue;
+            if let Some(board) = &mut self.clipboard
+                && Instant::now() >= refresh
+            {
+                if let Err(e) = board.refresh() {
+                    eprintln!("foreground projection: {e}");
                 }
-                match receiver.recv_timeout(remaining) {
-                    Ok(event) => event,
-                    Err(_) => {
-                        self.stop_ui(None);
-                        continue;
-                    }
+                refresh = Instant::now() + Duration::from_millis(100);
+            }
+            let now = Instant::now();
+            if self.delayed.as_ref().is_some_and(|(due, _)| now >= *due) {
+                let (_, client) = self.delayed.take().unwrap();
+                client.reply(
+                    self.capture_live(ipc::CaptureMode::Region)
+                        .unwrap_or_else(Message::Error),
+                );
+                continue;
+            }
+            let timeout = self.pending.as_ref().map(|p| p.start + CAPTURE_TIMEOUT);
+            if timeout.is_some_and(|t| now >= t) {
+                self.stop_ui(None);
+                continue;
+            }
+            let vision = self.vision.deadline();
+            if vision.is_some_and(|t| now >= t) {
+                self.stop_vision(Some(Message::Shutdown));
+                continue;
+            }
+            let wake = [
+                timeout,
+                vision,
+                self.delayed.as_ref().map(|(t, _)| *t),
+                self.clipboard.as_ref().map(|_| refresh),
+            ]
+            .into_iter()
+            .flatten()
+            .min();
+            let event = if let Some(deadline) = wake {
+                match receiver.recv_timeout(deadline.saturating_duration_since(now)) {
+                    Ok(e) => e,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(e) => return Err(io::Error::other(e)),
                 }
             } else {
                 receiver.recv().map_err(io::Error::other)?
             };
+            let media = self.media.as_ref().map(|(peer, _)| peer.session);
             let current = self.ui.as_ref().map(|ui| ui.session);
             match event {
                 Event::Request(client) => {
@@ -243,7 +408,67 @@ impl Agent {
                         return Ok(());
                     }
                 }
-                Event::Pressure => self.stop_ui(Some(Message::MemoryPressure)),
+                #[cfg(target_os = "macos")]
+                Event::Copied(seq, source, snapshot) => {
+                    if self.clipboard.as_mut().is_some_and(|b| b.external(seq))
+                        && let Err(e) =
+                            self.record(crisp_history::Origin::Clipboard, &source, &snapshot, &[])
+                    {
+                        eprintln!("history: {e}");
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                Event::Foreground => refresh = Instant::now(),
+                Event::Tray(message) => {
+                    let reply = match message {
+                        Message::Shutdown => return Ok(()),
+                        Message::HistoryOpen => self.open_history().unwrap_or_else(failure),
+                        Message::CaptureWithMode(mode) => {
+                            self.capture_live(mode).unwrap_or_else(Message::Error)
+                        }
+                        _ => self.history_request(&message).unwrap_or_else(failure),
+                    };
+                    if let Message::Error(code) = reply {
+                        eprintln!("tray action failed: {code:?}");
+                    }
+                }
+                Event::Disconnected(session) if self.desktop.session() == Some(session) => {
+                    self.stop_desktop(None)
+                }
+                Event::Reply(session, frame) if self.desktop.session() == Some(session) => {
+                    if let Err(e) = self.desktop_reply(frame) {
+                        eprintln!("interactive UI: {e}");
+                        self.stop_desktop(Some(Message::Shutdown));
+                    }
+                }
+                Event::Disconnected(session) if Some(session) == media => {
+                    let (peer, client) = self.media.take().unwrap();
+                    peer.reap(None, self.config.pressure_eviction);
+                    client.reply(Message::Error(ErrorCode::CaptureFailed));
+                }
+                Event::Reply(session, frame) if Some(session) == media => {
+                    let (peer, client) = self.media.take().unwrap();
+                    let clean = peer.reap(None, self.config.pressure_eviction);
+                    let reply = if clean
+                        && frame.session_id == session
+                        && frame.request_id == client.request.request_id
+                        && matches!(frame.message, Message::Pong | Message::Error(_))
+                    {
+                        frame.message
+                    } else {
+                        Message::Error(ErrorCode::CaptureFailed)
+                    };
+                    client.reply(reply);
+                }
+                Event::Pressure => self.stop_all(Message::MemoryPressure),
+                Event::Disconnected(session) if self.vision.session() == Some(session) => {
+                    self.stop_vision(None)
+                }
+                Event::Reply(session, frame) if self.vision.session() == Some(session) => {
+                    if self.vision_reply(frame).is_err() {
+                        self.stop_vision(Some(Message::Shutdown));
+                    }
+                }
                 Event::Disconnected(session) if Some(session) == current => self.stop_ui(None),
                 Event::Reply(session, frame) if Some(session) == current => {
                     if self.acknowledge(frame).is_err() {
@@ -258,30 +483,109 @@ impl Agent {
     }
 }
 
-pub fn run(listener: ControlListener, config: LifecycleConfig) -> io::Result<()> {
+fn data_dir() -> io::Result<PathBuf> {
+    if let Some(dir) = env::var_os("CRISP_DATA_DIR") {
+        return std::path::absolute(dir);
+    }
+    if let Some(dir) = env::var_os("CRISP_RUNTIME_DIR") {
+        return Ok(std::path::absolute(dir)?.join("data"));
+    }
+    #[cfg(target_os = "macos")]
+    let path =
+        env::var_os("HOME").map(|v| PathBuf::from(v).join("Library/Application Support/Crisp"));
+    #[cfg(windows)]
+    let path = env::var_os("LOCALAPPDATA").map(|v| PathBuf::from(v).join("Crisp"));
+    #[cfg(target_os = "linux")]
+    let path = env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|v| PathBuf::from(v).join(".local/share")))
+        .map(|p| p.join("crisp"));
+    path.ok_or_else(|| io::Error::other("set CRISP_DATA_DIR"))
+}
+
+pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
+    let mut with_tray = false;
+    let mut idle = None;
+    let mut directory = None;
+    let mut monitor = env::var("CRISP_NO_CLIPBOARD").as_deref() != Ok("1")
+        && (env::var_os("CRISP_RUNTIME_DIR").is_none()
+            || env::var("CRISP_PASTEBOARD_NAME").is_ok_and(|v| !v.is_empty()));
+    while !args.is_empty() {
+        match args {
+            ["--tray", rest @ ..] => {
+                with_tray = true;
+                args = rest
+            }
+            ["--no-clipboard", rest @ ..] => {
+                monitor = false;
+                args = rest
+            }
+            ["--data-dir", path, rest @ ..] => {
+                directory = Some(std::path::absolute(path)?);
+                args = rest
+            }
+            ["--warm-idle-ms", n, rest @ ..] => {
+                idle = Some(*n);
+                args = rest
+            }
+            _ => return Err(io::Error::other(crate::USAGE)),
+        }
+    }
+    let data = directory.map_or_else(data_dir, Ok)?;
+    let config = crate::config(idle)?;
     let (events, receiver) = mpsc::sync_channel(32);
-    let requests = events.clone();
-    thread::Builder::new()
-        .name("control".into())
-        .spawn(move || accept_loop(listener, requests))?;
-    let pressure = events.clone();
-    let _monitor = crisp_platform::watch_pressure(move || {
-        let _ = pressure.send(Event::Pressure);
-    })
-    .map_err(|err| eprintln!("native memory pressure unavailable: {err}"))
-    .ok();
-    let mut agent = Agent {
-        config,
-        events,
-        ui: None,
-        pending: None,
-        generation: Generation(0),
-        stats: Status {
-            agent_pid: process::id(),
-            ..Status::default()
-        },
+    let menu = events.clone();
+    let serve = move |tray| {
+        let clipboard = if monitor {
+            match Clipboard::start(&data, events.clone()) {
+                Ok(board) => Some(board),
+                Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+                    eprintln!("clipboard unavailable: {e}");
+                    None
+                }
+                Err(e) => return Err(e),
+            }
+        } else {
+            None
+        };
+        let requests = events.clone();
+        thread::Builder::new()
+            .name("control".into())
+            .spawn(move || accept_loop(listener, requests))?;
+        let pressure = events.clone();
+        let _monitor = crisp_platform::watch_pressure(move || {
+            let _ = pressure.send(Event::Pressure);
+        })
+        .map_err(|err| eprintln!("native memory pressure unavailable: {err}"))
+        .ok();
+        let mut agent = Agent {
+            config,
+            events,
+            data,
+            db: None,
+            paused: false,
+            grants: Default::default(),
+            desktop: Default::default(),
+            tray,
+            delayed: None,
+            clipboard,
+            ui: None,
+            pending: None,
+            vision: Default::default(),
+            media: None,
+            generation: Generation(0),
+            stats: Status {
+                agent_pid: process::id(),
+                ..Status::default()
+            },
+        };
+        let result = agent.serve(receiver);
+        agent.stop_all(Message::Shutdown);
+        result
     };
-    let result = agent.serve(receiver);
-    agent.stop_ui(Some(Message::Shutdown));
-    result
+    if with_tray {
+        tray::run(menu, move |handle| serve(Some(handle)))
+    } else {
+        serve(None)
+    }
 }

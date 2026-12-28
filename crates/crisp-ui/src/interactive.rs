@@ -219,6 +219,16 @@ impl Host {
                 });
                 self.open_ready(app)?;
             }
+            Message::OverlayExport(action) => {
+                let [editor] = self.editors.as_mut_slice() else {
+                    return Err(io::Error::other("expected one import"));
+                };
+                if editor.request != request {
+                    return Err(io::Error::other("mismatched import"));
+                }
+                editor.view.commit_import(action);
+                app.waker().wake();
+            }
             Message::OverlayCancel | Message::Cancel => self.close_overlay(app, false)?,
             Message::OverlayResult(_) => self.exports.retain(|(id, _)| *id != request),
             Message::PinOpen(dto) => {
@@ -567,7 +577,7 @@ impl Host {
             self.ttl,
             self.editors.len(),
             self.pins.len(),
-            self.history.is_some(),
+            self.history.is_some() || !self.exports.is_empty() || self.batch.is_some(),
         );
         match deadline {
             None => {
