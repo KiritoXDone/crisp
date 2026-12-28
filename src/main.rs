@@ -26,6 +26,10 @@ const USAGE: &str = "Usage: crisp [COMMAND]
   clip queue [enqueue ID|pop|clear|status] | clip semantic QUERY [--limit N]
   clip transform ID KIND | clip timeline|formats ID
   clip rules [set ID TRIGGER PATTERN ACTION [off]|remove ID]
+  settings | shelf [add ID|remove ID|clear] | draw [close]
+  collage [h|v|horizontal|vertical|grid|bento OUTPUT.png INPUT.png ...]
+  split INPUT.png SLICES vertical|horizontal OUTPUT_DIR
+  pin workspace list|save NAME|restore NAME
   pin INPUT.png | pin --text TEXT | pin --close ID
   translate en|zh TEXT [--side-by-side] | math TEXT [--svg]
   ocr INPUT.png
@@ -121,6 +125,47 @@ fn dispatch(args: &[&str]) -> io::Result<()> {
                 _ => return Err(io::Error::other(USAGE)),
             },
         }),
+        ["settings"] => cli::run(Message::SettingsOpen),
+        ["shelf"] => cli::run(Message::ShelfOpen),
+        ["shelf", "add", n] => cli::run(Message::ShelfAdd(crisp_core::EventId(
+            n.parse().map_err(io::Error::other)?,
+        ))),
+        ["shelf", "remove", n] => cli::run(Message::ShelfRemove(crisp_core::EventId(
+            n.parse().map_err(io::Error::other)?,
+        ))),
+        ["shelf", "clear"] => cli::run(Message::ShelfClear),
+        ["draw"] => cli::run(Message::FullScreenDrawOpen),
+        ["draw", "close"] => cli::run(Message::FullScreenDrawClose),
+        ["collage"] => cli::run(Message::CollageOpen(vec![])),
+        ["collage", layout, output, paths @ ..] => cli::run(Message::CollageExport {
+            layout: (*layout).into(),
+            output: cli::absolute(output)?,
+            paths: paths
+                .iter()
+                .map(|p| cli::absolute(p))
+                .collect::<io::Result<_>>()?,
+        }),
+        [
+            "split",
+            input,
+            n,
+            direction @ ("vertical" | "horizontal"),
+            output,
+        ] => cli::run(Message::SplitImageRequest {
+            input: cli::absolute(input)?,
+            slices: n.parse().map_err(io::Error::other)?,
+            vertical: *direction == "vertical",
+            output_dir: cli::absolute(output)?,
+        }),
+        ["pin", "workspace", args @ ..] => {
+            use crisp_ipc::PinWorkspaceRequest::*;
+            cli::run(Message::PinWorkspaceRequest(match args {
+                ["list"] => List,
+                ["save", name] => Save((*name).into()),
+                ["restore", name] => Restore((*name).into()),
+                _ => return Err(io::Error::other(USAGE)),
+            }))
+        }
         ["history"] => cli::run(Message::HistoryOpen),
         ["pin", "--text", text] => cli::run(Message::PinOpen(crisp_ipc::PinOpenDto {
             pin_id: 0,

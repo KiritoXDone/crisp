@@ -31,6 +31,31 @@ impl Image {
         Self::decode(io::BufReader::new(File::open(path)?))
     }
 
+    /// Sample only the final PNG. Never copy source metadata into previews.
+    pub fn thumbnail(&self) -> io::Result<Vec<u8>> {
+        let longest = self.size.width.max(self.size.height).max(256);
+        let scale = |v: u32| (u64::from(v) * 256 / u64::from(longest)).max(1) as u32;
+        let (w, h) = (scale(self.size.width), scale(self.size.height));
+        let mut bytes = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            let row =
+                (y as usize * self.size.height as usize / h as usize) * self.size.width as usize;
+            for x in 0..w {
+                let i = row + x as usize * self.size.width as usize / w as usize;
+                let [b, g, r, a] = self.pixels.as_chunks::<4>().0[i];
+                bytes.extend_from_slice(&[r, g, b, a]);
+            }
+        }
+        let mut result = Vec::new();
+        let mut encoder = png::Encoder::new(&mut result, w, h);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_compression(png::Compression::Fastest);
+        let mut writer = encoder.write_header().map_err(io::Error::other)?;
+        writer.write_image_data(&bytes).map_err(io::Error::other)?;
+        writer.finish().map_err(io::Error::other)?;
+        Ok(result)
+    }
+
     pub fn snapshot(&self, generation: crisp_core::Generation) -> io::Result<crisp_ipc::Snapshot> {
         let desc = crisp_platform::DisplayInfo {
             id: generation.0 | (1 << 63),

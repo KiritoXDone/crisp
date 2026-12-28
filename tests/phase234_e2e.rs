@@ -333,3 +333,73 @@ fn worker_translates_prose_and_preserves_code_and_renders_svg() {
             != Some(0)
     );
 }
+
+fn dimensions(path: &std::path::Path) -> (u32, u32) {
+    let file = std::fs::File::open(path).unwrap();
+    let reader = png::Decoder::new(std::io::BufReader::new(file))
+        .read_info()
+        .unwrap();
+    (reader.info().width, reader.info().height)
+}
+
+#[test]
+fn studio_layouts_and_split_match_physical_dimensions() {
+    let a = Agent::start();
+    let input = a.dir.path().join("in.png");
+    png(&input);
+    let path = input.to_str().unwrap();
+    for (i, (layout, expected)) in [
+        ("horizontal", (960, 240)),
+        ("grid", (640, 480)),
+        ("bento", (480, 240)),
+        ("v;gap=5;padding=10;radius=6;backdrop=Sunset", (340, 750)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let output = a.dir.path().join(format!("{i}.png"));
+        let args = [
+            "collage",
+            layout,
+            output.to_str().unwrap(),
+            path,
+            path,
+            path,
+        ];
+        a.run(&args);
+        assert_eq!(dimensions(&output), expected);
+        assert!(!a.command(&args).output().unwrap().status.success());
+    }
+    let dir = a.dir.path().join("slices");
+    a.run(&["split", path, "3", "vertical", dir.to_str().unwrap()]);
+    for (n, width) in [(1, 107), (2, 107), (3, 106)] {
+        assert_eq!(
+            dimensions(&dir.join(format!("slice-{n:04}.png"))),
+            (width, 240)
+        );
+    }
+}
+
+#[test]
+fn shelf_and_workspace_survive_host_eviction() {
+    let a = Agent::start();
+    a.run(&["pin", "--text", "memo"]);
+    let input = a.dir.path().join("in.png");
+    png(&input);
+    a.run(&["pin", input.to_str().unwrap()]);
+    a.run(&["pin", "workspace", "save", "desk"]);
+    assert_eq!(a.json(&["shelf", "add", "1"])[0]["preview_text"], "memo");
+    a.run(&["pressure"]);
+    assert_eq!(
+        a.json(&["pin", "workspace", "list"])["Workspaces"][0],
+        "desk"
+    );
+    assert_eq!(
+        a.json(&["pin", "workspace", "restore", "desk"])["Ack"],
+        "Restored 2 pins"
+    );
+    assert_eq!(a.json(&["shelf"])[0]["event_id"], 1);
+    assert_eq!(a.json(&["shelf", "clear"]), serde_json::json!([]));
+    a.run(&["pressure"]);
+    assert!(a.run(&["status"]).contains("leases=0"));
+}

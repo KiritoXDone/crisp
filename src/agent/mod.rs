@@ -7,8 +7,10 @@ mod mcp;
 mod organization;
 mod peer;
 mod rules;
+mod studio;
 mod tray;
 mod vision;
+mod workspace;
 use clipboard::Clipboard;
 use std::{env, path::PathBuf};
 
@@ -122,6 +124,7 @@ struct Agent {
     stats: Status,
     data: PathBuf,
     db: Option<crisp_history::History>,
+    vault: bool,
     clipboard: Option<Clipboard>,
     paused: bool,
     grants: mcp::Grants,
@@ -269,6 +272,20 @@ impl Agent {
             | Message::ClipboardStatusRequest
             | Message::HistoryAction(_)
             | Message::HistorySearch(_) => self.history_request(message).unwrap_or_else(failure),
+            Message::PinWorkspaceRequest(request) => {
+                self.workspace(request).unwrap_or_else(failure)
+            }
+            Message::ShelfAdd(_) | Message::ShelfRemove(_) | Message::ShelfClear => {
+                self.shelf(message).unwrap_or_else(failure)
+            }
+            Message::ShelfOpen
+            | Message::FullScreenDrawOpen
+            | Message::FullScreenDrawClose
+            | Message::CollageOpen(_)
+            | Message::SettingsOpen => self.open_view(message).unwrap_or_else(failure),
+            Message::CollageExport { .. } | Message::SplitImageRequest { .. } => {
+                studio::export(message).unwrap_or_else(failure)
+            }
             Message::HistoryOpen => self.open_history().unwrap_or_else(failure),
             Message::CaptureWithMode(ipc::CaptureMode::DelayedMs(ms)) => {
                 if self.delayed.is_some() {
@@ -290,12 +307,10 @@ impl Agent {
                 Err(e) => failure(e),
             },
             Message::PinOpen(dto) if dto.snapshot_desc.is_none() && dto.text_snippet.is_some() => {
-                self.open_pin(dto.text_snippet.clone(), None)
+                self.pin_input(dto.text_snippet.clone(), None)
                     .unwrap_or_else(failure)
             }
-            Message::PinFile(path) => crate::image::Image::open(path.as_ref())
-                .and_then(|image| self.open_pin(None, Some(&image)))
-                .unwrap_or_else(failure),
+            Message::PinFile(path) => self.pin_input(None, Some(path)).unwrap_or_else(failure),
             Message::PinClose(id) => self.close_pin(*id).unwrap_or_else(failure),
             Message::ExportApng { .. } if !cfg!(feature = "media") => {
                 Message::Error(ErrorCode::Unsupported)
@@ -606,6 +621,7 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
             events,
             data,
             db,
+            vault,
             paused: false,
             grants: Default::default(),
             desktop: Default::default(),

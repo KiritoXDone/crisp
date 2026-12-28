@@ -298,17 +298,18 @@ impl Agent {
                             if action == Action::CopyPath {
                                 self.clipboard()?.materialize_owned(&png.bytes)?;
                             } else {
-                                self.open_pin(
+                                self.pin_event(
                                     None,
                                     Some(&crate::image::Image::decode(io::Cursor::new(
                                         &png.bytes,
                                     ))?),
+                                    Some(id),
                                 )?;
                             }
                         } else if action == Action::OpenPin
                             && let Some(text) = &event.derived[0].plain_text
                         {
-                            self.open_pin(Some(text.clone()), None)?;
+                            self.pin_event(Some(text.clone()), None, Some(id))?;
                         }
                     }
                     _ => {}

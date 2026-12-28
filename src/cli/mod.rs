@@ -48,6 +48,10 @@ pub fn call(message: Message) -> io::Result<Message> {
     Ok(response.message)
 }
 
+pub fn absolute(path: &str) -> io::Result<String> {
+    Ok(std::path::absolute(path)?.to_string_lossy().into_owned())
+}
+
 pub fn lines(text: &str) -> io::Result<Vec<ipc::OcrHighlightDto>> {
     let count = text.lines().count();
     if !(1..=ipc::MAX_SPANS).contains(&count) {
@@ -84,6 +88,8 @@ pub fn run(message: Message) -> io::Result<()> {
             );
         }
         Message::OwnedImagePath(path) => println!("{}", serde_json::json!({"path":path})),
+        Message::ShelfState(s) => println!("{}", serde_json::to_string(&s)?),
+        Message::PinWorkspaceResponse(s) => println!("{}", serde_json::to_string(&s)?),
         Message::SettingsResponse(s) => println!("{}", serde_json::to_string(&s)?),
         Message::HistoryOrgResponse(s) => println!("{}", serde_json::to_string(&s)?),
         Message::VisionResponse(s) => println!("{}", serde_json::to_string(&s)?),

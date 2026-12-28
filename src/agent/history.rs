@@ -148,6 +148,20 @@ impl Agent {
                 confidence: s.confidence.into(),
             })
             .collect();
+        let preview = if self.vault {
+            None
+        } else {
+            snapshot
+                .native
+                .iter()
+                .find(|n| matches!(n.format.as_str(), "public.png" | "image/png" | "PNG"))
+                .and_then(|n| {
+                    crate::image::Image::decode(io::Cursor::new(&n.bytes))
+                        .and_then(|i| i.thumbnail())
+                        .ok()
+                })
+        };
+        event.derived[0].thumbnail = preview.as_deref();
         let actions = self.actions(source, snapshot, &mut event)?;
         let id = self.history()?.insert(&event).map_err(io::Error::other)?;
         self.run_actions(id, actions, snapshot, &event);

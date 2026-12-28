@@ -229,7 +229,11 @@ impl Host {
             if matches!(message, Message::FullScreenDrawOpen) && self.views.draw.is_none() {
                 self.views.local_draw = true;
             }
-            self.view_message(app, request, message)?;
+            if matches!(message, Message::ShelfOpen) {
+                self.send(request, Message::ShelfOpen)?;
+            } else {
+                self.view_message(app, request, message)?;
+            }
         }
         Ok(())
     }
