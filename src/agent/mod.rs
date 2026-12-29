@@ -627,7 +627,8 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
     let mut directory = None;
     let mut monitor = env::var("CRISP_NO_CLIPBOARD").as_deref() != Ok("1")
         && (env::var_os("CRISP_RUNTIME_DIR").is_none()
-            || env::var("CRISP_PASTEBOARD_NAME").is_ok_and(|v| !v.is_empty()));
+            || (cfg!(target_os = "macos")
+                && env::var("CRISP_PASTEBOARD_NAME").is_ok_and(|v| !v.is_empty())));
     while !args.is_empty() {
         match args {
             ["--vault", rest @ ..] => {
