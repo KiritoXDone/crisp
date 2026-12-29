@@ -1349,19 +1349,6 @@ fn snowair_wire_tags_and_inner_discriminants() {
         b"\x02/a\x01a\x80\x01"
     };
     golden(92, Message::PinOpenFile(file_pin()), file_body);
-    for (index, theme) in [UiThemeDto::System, UiThemeDto::Light, UiThemeDto::Dark]
-        .into_iter()
-        .enumerate()
-    {
-        let prefs = UiPreferencesDto {
-            theme,
-            history_card_layout: true,
-            hidden_tools: vec!["pen".into()],
-        };
-        let body = [index as u8, 1, 1, 3, b'p', b'e', b'n'];
-        golden(93, Message::UpdateUiPreferences(prefs.clone()), &body);
-        golden(94, Message::UiPreferencesState(prefs), &body);
-    }
     roundtrip(Message::ExportPdfRequest {
         inputs: vec!["a.png".into(); 256],
         output: "book.pdf".into(),
@@ -1372,6 +1359,48 @@ fn snowair_wire_tags_and_inner_discriminants() {
         hidden_tools: (0..32).map(|n| format!("tool{n}")).collect(),
         ..Default::default()
     }));
+}
+
+#[test]
+fn ui_preferences_keep_v1_indices_and_accept_an_optional_language() {
+    for (index, theme) in [
+        UiThemeDto::System,
+        UiThemeDto::Light,
+        UiThemeDto::Dark,
+        UiThemeDto::RicePaper,
+        UiThemeDto::DistantHills,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (code, language) in [
+            UiLanguageDto::System,
+            UiLanguageDto::ZhCn,
+            UiLanguageDto::En,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let prefs = UiPreferencesDto {
+                theme,
+                history_card_layout: true,
+                hidden_tools: vec!["pen".into()],
+                language,
+            };
+            let body = [index as u8, 1, 1, 3, b'p', b'e', b'n', code as u8];
+            for (tag, message) in [
+                (93, Message::UpdateUiPreferences(prefs.clone())),
+                (94, Message::UiPreferencesState(prefs)),
+            ] {
+                if language == UiLanguageDto::System {
+                    assert_eq!(roundtrip(message.clone()), wire(tag, &body[..7]));
+                    assert_eq!(Frame::read(&wire(tag, &body)[..]).unwrap(), frame(message));
+                } else {
+                    golden(tag, message, &body);
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -1458,7 +1487,10 @@ fn snowair_rejects_invalid_metadata_in_both_directions() {
     for (tag, bytes) in [
         (91, &[0xff, 0xff, 0x7f][..]),
         (93, &[0, 0, 0xff, 0xff, 0x7f]),
-        (94, &[3, 0, 0]),
+        (94, &[5, 0, 0]),
+        (93, &[0, 0, 0, 3]),
+        (94, &[0, 0, 0, 0, 0]),
+        (94, &[0, 0, 0, 0x80]),
     ] {
         assert_eq!(
             Frame::read(&wire(tag, bytes)[..]).unwrap_err().kind(),

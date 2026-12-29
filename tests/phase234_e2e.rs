@@ -197,7 +197,7 @@ fn preferences_survive_restart_without_starting_ui_or_history() {
     assert_eq!(
         prefs,
         serde_json::json!({
-            "theme": "Dark", "history_card_layout": true, "hidden_tools": ["pen"]
+            "theme": "Dark", "history_card_layout": true, "hidden_tools": ["pen"], "language": "System"
         })
     );
     let saved = fs::read(&path).unwrap();
@@ -217,7 +217,7 @@ fn preferences_survive_restart_without_starting_ui_or_history() {
     assert_eq!(
         changed,
         serde_json::json!({
-            "theme": "Dark", "history_card_layout": false, "hidden_tools": ["pen", "blur"]
+            "theme": "Dark", "history_card_layout": false, "hidden_tools": ["pen", "blur"], "language": "System"
         })
     );
     a.fails(&["prefs", "--theme", "neon"]);

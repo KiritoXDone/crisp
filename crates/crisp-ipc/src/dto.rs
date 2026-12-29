@@ -497,8 +497,20 @@ pub struct PinFileDto {
 pub enum UiThemeDto {
     #[default]
     System,
+    /// Winc Daylight. Keep the original Light and Dark names and wire indices.
     Light,
+    /// Winc Night Flight.
     Dark,
+    RicePaper,
+    DistantHills,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UiLanguageDto {
+    #[default]
+    System,
+    ZhCn,
+    En,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -507,6 +519,8 @@ pub struct UiPreferencesDto {
     pub history_card_layout: bool,
     #[serde(deserialize_with = "bounded_vec::<_, _, MAX_HIDDEN_TOOLS>")]
     pub hidden_tools: Vec<String>,
+    #[serde(default)]
+    pub language: UiLanguageDto,
 }
 
 /// A settings patch may refer to a key but never carries credentials.

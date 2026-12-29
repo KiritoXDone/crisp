@@ -138,7 +138,7 @@ pub enum ErrorCode {
 macro_rules! messages {
     ($(
         $(#[$doc:meta])*
-        $tag:literal => $name:ident $(($(#[$tuple_attr:meta])* $ty:ty))?
+        $tag:literal => $name:ident $(($(#[$tuple_attr:meta])* $ty:ty $(=> $codec:ident)?))?
         $({ $($(#[$attr:meta])* $field:ident: $ft:ty),+ $(,)? })?
     ),* $(,)?) => {
         #[derive(Debug, Clone, PartialEq)]
@@ -153,7 +153,7 @@ macro_rules! messages {
                 self.validate()?;
                 match self {
                     $(Self::$name $((messages!(@bind $ty, value)))? $({ $($field),+ })? => {
-                        let bytes = messages!(@payload $(($ty, value))? $({ $($field),+ })?);
+                        let bytes = messages!(@payload $(($ty, value $(=> $codec)?))? $({ $($field),+ })?);
                         Ok(($tag, bytes))
                     }),*
                 }
@@ -161,7 +161,7 @@ macro_rules! messages {
 
             fn decode(tag: u16, payload: &[u8]) -> io::Result<Self> {
                 let message = match tag {
-                    $($tag => messages!(@decode payload, $name $(($(#[$tuple_attr])* $ty))?
+                    $($tag => messages!(@decode payload, $name $(($(#[$tuple_attr])* $ty $(=> $codec)?))?
                         $({ $($(#[$attr])* $field: $ft),+ })?
                     )),*,
                     _ => return Err(invalid("unknown message kind")),
@@ -172,9 +172,13 @@ macro_rules! messages {
         }
     };
     (@bind $ty:ty, $value:ident) => { $value };
+    (@payload ($ty:ty, $value:ident => $codec:ident)) => { $codec::encode($value)? };
     (@payload ($ty:ty, $value:ident)) => { encode_payload($value)? };
     (@payload { $($field:ident),+ }) => { encode_payload(&($($field,)+))? };
     (@payload) => { Vec::new() };
+    (@decode $payload:ident, $name:ident ($ty:ty => $codec:ident)) => {
+        Self::$name($codec::decode($payload)?)
+    };
     (@decode $payload:ident, $name:ident ($(#[$attr:meta])+ $ty:ty)) => {{
         #[derive(Deserialize)]
         struct Field($(#[$attr])+ $ty);
@@ -216,6 +220,43 @@ fn decode_payload<'a, T: Deserialize<'a>>(payload: &'a [u8]) -> io::Result<T> {
         return Err(invalid("unexpected trailing payload"));
     }
     Ok(value)
+}
+
+// Postcard structs have no field count. serde(default) handles old JSON, but
+// an absent last field on the wire would be an unexpected EOF. Keep sending
+// the original v1 payload when the language follows the system.
+mod preferences {
+    use super::*;
+
+    pub(super) fn encode(prefs: &UiPreferencesDto) -> io::Result<Vec<u8>> {
+        if prefs.language == UiLanguageDto::System {
+            encode_payload(&(prefs.theme, prefs.history_card_layout, &prefs.hidden_tools))
+        } else {
+            encode_payload(prefs)
+        }
+    }
+
+    pub(super) fn decode(payload: &[u8]) -> io::Result<UiPreferencesDto> {
+        #[derive(Deserialize)]
+        struct Prefix {
+            theme: UiThemeDto,
+            history_card_layout: bool,
+            #[serde(deserialize_with = "bounded_vec::<_, _, MAX_HIDDEN_TOOLS>")]
+            hidden_tools: Vec<String>,
+        }
+        let (prefix, rest) = postcard::take_from_bytes::<Prefix>(payload)
+            .map_err(|_| invalid("invalid UI preferences"))?;
+        Ok(UiPreferencesDto {
+            theme: prefix.theme,
+            history_card_layout: prefix.history_card_layout,
+            hidden_tools: prefix.hidden_tools,
+            language: if rest.is_empty() {
+                UiLanguageDto::System
+            } else {
+                decode_payload(rest)?
+            },
+        })
+    }
 }
 
 messages! {
@@ -391,8 +432,8 @@ messages! {
         split_tall_height: Option<u32>,
     },
     92 => PinOpenFile(PinFileDto),
-    93 => UpdateUiPreferences(UiPreferencesDto),
-    94 => UiPreferencesState(UiPreferencesDto),
+    93 => UpdateUiPreferences(UiPreferencesDto => preferences),
+    94 => UiPreferencesState(UiPreferencesDto => preferences),
     95 => ExportBatchPngs {
         #[serde(deserialize_with = "bounded_vec::<_, _, MAX_BATCH_INPUTS>")]
         inputs: Vec<String>,

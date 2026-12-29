@@ -65,8 +65,8 @@ fn permission_notice(result: io::Result<()>) -> &'static str {
 pub(crate) fn appearance(theme: UiThemeDto) -> Appearance {
     match theme {
         UiThemeDto::System => Appearance::System,
-        UiThemeDto::Light => Appearance::Light,
-        UiThemeDto::Dark => Appearance::Dark,
+        UiThemeDto::Light | UiThemeDto::RicePaper => Appearance::Light,
+        UiThemeDto::Dark | UiThemeDto::DistantHills => Appearance::Dark,
     }
 }
 
