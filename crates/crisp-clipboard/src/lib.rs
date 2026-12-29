@@ -40,10 +40,18 @@ pub mod windows;
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(any(target_os = "linux", test))]
+mod linux_transfer;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+pub mod wayland;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod wayland_wire;
+#[cfg(any(target_os = "linux", test))]
 mod x11_transfer;
 
 pub use backend::{ClipboardBackend, MemoryClipboard};
 pub use bytes::Bytes;
+#[cfg(target_os = "linux")]
+pub use linux::{LinuxClipboard, WaylandClipboard, X11Clipboard};
 pub use model::{
     ClipboardSnapshot, DerivedRepresentation, ForegroundAppIdentity, IdeFocus, ImageMetadata,
     NativeRepresentation, Platform, Transfer, payload,

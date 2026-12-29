@@ -18,8 +18,11 @@ serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order
 rustix = { version = "1.1", features = ["fs", "process"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1.1", features = ["event"] }
+rustix = { version = "1.1", features = ["event", "net", "pipe"] }
 x11rb = { version = "0.13", default-features = false, features = ["xfixes"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1.1", features = ["event", "net", "pipe"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

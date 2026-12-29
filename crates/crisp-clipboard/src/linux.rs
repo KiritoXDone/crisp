@@ -1,10 +1,13 @@
-//! The agent owns CLIPBOARD on one XFixes connection. A separate, short-lived
+//! Prefer Wayland data control, falling back to X11/XWayland when unavailable.
+//! On X11 the agent owns CLIPBOARD on one XFixes connection. A separate
 //! requestor keeps stalled or late INCR replies out of the owner event loop.
 #![forbid(unsafe_code)]
 
+pub use crate::wayland::WaylandClipboard;
 use crate::{
-    Bytes, ClipboardBackend, ClipboardSnapshot, NativeRepresentation, Platform, Transfer,
-    x11_transfer::{CHUNK, Incoming, MIME, Outgoing, TIMEOUT, targets},
+    Bytes, ClipboardBackend, ClipboardSnapshot, NativeRepresentation, Platform,
+    linux_transfer::{Incoming, LIMIT, validate},
+    x11_transfer::{CHUNK, MIME, Outgoing, TIMEOUT, targets},
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::{
@@ -32,7 +35,55 @@ use x11rb::{
     wrapper::{ConnectionExt as _, GrabServer},
 };
 
-const LIMIT: usize = 256 << 20;
+/// Choose once, so clones always share the same clipboard and sequence domain.
+#[derive(Clone)]
+pub enum LinuxClipboard {
+    Wayland(WaylandClipboard),
+    X11(X11Clipboard),
+}
+
+impl LinuxClipboard {
+    pub fn new() -> io::Result<Self> {
+        if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|name| !name.is_empty())
+            && let Ok(board) = WaylandClipboard::new()
+        {
+            return Ok(Self::Wayland(board));
+        }
+        X11Clipboard::new().map(Self::X11)
+    }
+
+    fn backend(&self) -> &dyn ClipboardBackend {
+        match self {
+            Self::Wayland(board) => board,
+            Self::X11(board) => board,
+        }
+    }
+}
+
+impl ClipboardBackend for LinuxClipboard {
+    fn platform(&self) -> Platform {
+        self.backend().platform()
+    }
+
+    fn change_count(&self) -> io::Result<u64> {
+        self.backend().change_count()
+    }
+
+    fn read(&self) -> io::Result<ClipboardSnapshot> {
+        self.backend().read()
+    }
+
+    fn write(
+        &mut self,
+        snapshot: &ClipboardSnapshot,
+        expected: Option<u64>,
+    ) -> io::Result<Option<u64>> {
+        match self {
+            Self::Wayland(board) => board.write(snapshot, expected),
+            Self::X11(board) => board.write(snapshot, expected),
+        }
+    }
+}
 
 x11rb::atom_manager! {
     Atoms: Cookies { CLIPBOARD, TARGETS, TIMESTAMP, INCR, CRISP_SELECTION, }
@@ -589,20 +640,7 @@ impl ClipboardBackend for X11Clipboard {
         snapshot: &ClipboardSnapshot,
         expected: Option<u64>,
     ) -> io::Result<Option<u64>> {
-        let mut remaining = LIMIT;
-        for (i, rep) in snapshot.native.iter().enumerate() {
-            if rep.platform != self.platform()
-                || rep.item_index != 0
-                || rep.transfer != Transfer::Immediate
-                || !MIME.contains(&rep.format.as_str())
-                || snapshot.native[..i].iter().any(|r| r.format == rep.format)
-            {
-                return Err(io::ErrorKind::InvalidInput.into());
-            }
-            remaining = remaining
-                .checked_sub(rep.bytes.len())
-                .ok_or(io::ErrorKind::InvalidInput)?;
-        }
+        validate(snapshot, self.platform(), &MIME)?;
         let mut writer = self
             .0
             .writer
@@ -624,6 +662,11 @@ impl ClipboardBackend for X11Clipboard {
 fn no_display_is_unsupported() {
     if std::env::var_os("DISPLAY").is_none_or(|v| v.is_empty()) {
         assert!(matches!(X11Clipboard::new(), Err(e) if e.kind() == io::ErrorKind::Unsupported));
+        if std::env::var_os("WAYLAND_DISPLAY").is_none_or(|v| v.is_empty()) {
+            assert!(
+                matches!(LinuxClipboard::new(), Err(e) if e.kind() == io::ErrorKind::Unsupported)
+            );
+        }
     }
 }
 
@@ -631,6 +674,9 @@ fn no_display_is_unsupported() {
 #[ignore = "requires an isolated X server (e.g. xvfb-run) because it replaces CLIPBOARD"]
 fn roundtrip_x11_direct_incr_and_foreign_ownership() -> io::Result<()> {
     let mut owner = X11Clipboard::new()?;
+    if std::env::var_os("WAYLAND_DISPLAY").is_none_or(|v| v.is_empty()) {
+        assert_eq!(LinuxClipboard::new()?.platform(), Platform::X11);
+    }
     let mut peer = X11Clipboard::new()?;
     let initial = peer.change_count()?;
     let snapshot = ClipboardSnapshot {
@@ -647,6 +693,12 @@ fn roundtrip_x11_direct_incr_and_foreign_ownership() -> io::Result<()> {
                 "image/png",
                 Bytes::from(vec![0x8d; CHUNK * 19 + 3]),
             ),
+            NativeRepresentation::new(
+                Platform::X11,
+                0,
+                crate::privacy::KDE_HINT,
+                Bytes::from_static(b"secret"),
+            ),
         ],
     };
     let first = owner
@@ -657,7 +709,9 @@ fn roundtrip_x11_direct_incr_and_foreign_ownership() -> io::Result<()> {
         check_deadline(deadline)?;
         thread::sleep(Duration::from_millis(2));
     }
-    assert_eq!(peer.read()?, snapshot);
+    let read = peer.read()?;
+    assert!(read.exclusion_flags().concealed);
+    assert_eq!(read, snapshot);
     let text = ClipboardSnapshot {
         native: vec![NativeRepresentation::plain_text(Platform::X11, "剪贴板📷")],
     };
