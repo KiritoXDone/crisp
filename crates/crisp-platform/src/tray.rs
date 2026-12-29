@@ -1,4 +1,4 @@
-//! Opt-in native agent menu. Headless entry points never construct an application.
+//! Native agent menu. Headless entry points never construct an application.
 use std::{io, marker::PhantomData, rc::Rc};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -16,9 +16,35 @@ pub struct TraySpec {
 pub enum TrayAction {
     CaptureRegion,
     CaptureFullDisplay,
-    ClipboardHistory,
-    ToggleHistory,
+    RecallLastCapture,
+    QuickTranslate,
+    OpenDraw,
+    OpenHistory,
+    OpenShelf,
+    OpenCollage,
+    TogglePause,
+    OpenSettings,
     Quit,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl TrayAction {
+    fn from_tag(tag: i32) -> Option<Self> {
+        Some(match tag {
+            1 => Self::CaptureRegion,
+            2 => Self::CaptureFullDisplay,
+            3 => Self::RecallLastCapture,
+            4 => Self::QuickTranslate,
+            5 => Self::OpenDraw,
+            6 => Self::OpenHistory,
+            7 => Self::OpenShelf,
+            8 => Self::OpenCollage,
+            9 => Self::TogglePause,
+            10 => Self::OpenSettings,
+            11 => Self::Quit,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,26 +89,33 @@ impl TrayController {
         spec: TraySpec,
         notify: impl Fn(TrayEvent) + Send + Sync + 'static,
     ) -> io::Result<Self> {
+        Self::with_menu_open(spec, || {}, notify)
+    }
+
+    /// Request fresh state when the user opens the menu. Return immediately
+    /// and post the result with [`TrayHandle::update`] from the coordinator.
+    pub fn with_menu_open(
+        spec: TraySpec,
+        on_open: impl Fn() + Send + Sync + 'static,
+        notify: impl Fn(TrayEvent) + Send + Sync + 'static,
+    ) -> io::Result<Self> {
         #[cfg(target_os = "macos")]
         {
             let state = spec.initial_state;
             let block = block2::RcBlock::new(move |tag, paused: u8, history_count| {
-                let action = match tag {
-                    1 => TrayAction::CaptureRegion,
-                    2 => TrayAction::CaptureFullDisplay,
-                    3 => TrayAction::ClipboardHistory,
-                    4 => TrayAction::ToggleHistory,
-                    5 => TrayAction::Quit,
-                    _ => return,
-                };
-                let event = TrayEvent {
-                    action,
-                    state: TrayMenuState {
-                        history_paused: paused != 0,
-                        history_count,
-                    },
-                };
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| notify(event)));
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if tag == 0 {
+                        on_open();
+                    } else if let Some(action) = TrayAction::from_tag(tag) {
+                        notify(TrayEvent {
+                            action,
+                            state: TrayMenuState {
+                                history_paused: paused != 0,
+                                history_count,
+                            },
+                        });
+                    }
+                }));
             });
             // SAFETY: The adapter checks thread and singleton ownership before
             // touching AppKit. It copies the 'static, thread-safe callback.
@@ -100,7 +133,7 @@ impl TrayController {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (spec, notify);
+            let _ = (spec, on_open, notify);
             Err(io::ErrorKind::Unsupported.into())
         }
     }
@@ -160,4 +193,31 @@ pub fn start_tray_loop(
     notify: impl Fn(TrayEvent) + Send + Sync + 'static,
 ) -> io::Result<()> {
     TrayController::new(spec, notify)?.run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TrayAction::{self, *};
+
+    #[test]
+    fn native_menu_tags_map_to_distinct_actions() {
+        for (tag, action) in [
+            (1, CaptureRegion),
+            (2, CaptureFullDisplay),
+            (3, RecallLastCapture),
+            (4, QuickTranslate),
+            (5, OpenDraw),
+            (6, OpenHistory),
+            (7, OpenShelf),
+            (8, OpenCollage),
+            (9, TogglePause),
+            (10, OpenSettings),
+            (11, Quit),
+        ] {
+            assert_eq!(TrayAction::from_tag(tag), Some(action));
+        }
+        for tag in [-1, 0, 12] {
+            assert_eq!(TrayAction::from_tag(tag), None);
+        }
+    }
 }
