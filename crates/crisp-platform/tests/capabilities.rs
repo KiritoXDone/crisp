@@ -68,12 +68,42 @@ fn advertised_services_match_the_native_backends() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn hotkey_fallback_never_claims_registration() {
+fn hotkeys_require_x11_and_roll_back_conflicting_sets() {
     use crisp_platform::{HotkeyAction, HotkeyKey, Modifiers, register_hotkeys};
-    let spec = HotkeyAction::CaptureRegion.spec(Modifiers::default(), HotkeyKey::Function(19));
-    assert!(
-        matches!(register_hotkeys(&[spec], |_| {}), Err(e) if e.kind() == std::io::ErrorKind::Unsupported)
-    );
+    use std::sync::Arc;
+    let modifiers = Modifiers {
+        cmd_or_ctrl: true,
+        shift: true,
+        alt: true,
+        super_key: true,
+    };
+    let a = HotkeyAction::CaptureRegion.spec(modifiers, HotkeyKey::Letter('A'));
+    let b = HotkeyAction::ClipboardHistory.spec(modifiers, HotkeyKey::Letter('V'));
+    if ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
+        || std::env::var_os("DISPLAY").is_none_or(|v| v.is_empty())
+    {
+        assert!(
+            matches!(register_hotkeys(&[a], |_| {}), Err(e) if e.kind() == std::io::ErrorKind::Unsupported)
+        );
+        return;
+    }
+    if Native.capabilities().global_hotkeys != Available {
+        return;
+    }
+    let marker = Arc::new(());
+    let owned = marker.clone();
+    let first = register_hotkeys(&[b], move |_| {
+        let _ = &owned;
+    })
+    .unwrap();
+    assert!(register_hotkeys(&[a, b], |_| {}).is_err());
+    drop(register_hotkeys(&[a], |_| {}).unwrap());
+    assert!(register_hotkeys(&[b], |_| {}).is_err());
+    drop(first);
+    assert_eq!(Arc::strong_count(&marker), 1);
+    drop(register_hotkeys(&[a, b], |_| {}).unwrap());
 }
 
 #[test]
@@ -84,6 +114,7 @@ fn x11_requires_live_outputs_and_shm_for_native_capture() {
     session.x11 = true;
     let mut expected = PlatformCapabilities {
         fullscreen_overlay: Available,
+        global_hotkeys: Available,
         ..Default::default()
     };
     assert_eq!(session.capabilities(), expected);
