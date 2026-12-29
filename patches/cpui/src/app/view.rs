@@ -1207,7 +1207,7 @@ impl View {
         input.scroll_ended |= motion.ended;
         if (x, y) != (0.0, 0.0) {
             input.scroll_x += x;
-            input.scroll += y;
+            input.push_wheel_y(y);
             input.scroll_at.get_or_insert(Instant::now());
         }
         if motion.zoom != 1.0
@@ -1417,7 +1417,7 @@ impl View {
                 }
                 self.ctx.input.scroll_at.get_or_insert(now);
                 self.ctx.input.scroll_x += x;
-                self.ctx.input.scroll += y;
+                self.ctx.input.push_wheel_y(y);
                 self.ctx.input.scroll_notches |= matches!(
                     delta,
                     MouseScrollDelta::LineDelta(x, y) if platform::wheel_notches(x, y)

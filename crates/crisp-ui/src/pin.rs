@@ -374,16 +374,22 @@ impl PinWindowState {
     fn wheel(&mut self, ui: &Ui<'_>) -> Option<(f32, f32, f32)> {
         let input = ui.input();
         let (x, y) = ui.pointer()?;
-        if self.panel_open || input.touch_scroll || input.scroll == 0. || !input.scroll.is_finite()
+        let (zoom, opacity) = input.wheel_y();
+        if self.panel_open
+            || input.touch_scroll
+            || (zoom == 0. && opacity == 0.)
+            || !zoom.is_finite()
+            || !opacity.is_finite()
         {
             return None;
         }
         let old = self.zoom;
-        if input.alt {
-            self.set_opacity(self.opacity - input.scroll / 500.);
-        } else {
+        if opacity != 0. {
+            self.set_opacity(self.opacity - opacity / 500.);
+        }
+        if zoom != 0. {
             // Logical pixel deltas retain sub-notch precision on trackpads.
-            self.set_zoom(self.zoom * (-input.scroll / 240.).exp2());
+            self.set_zoom(self.zoom * (-zoom / 240.).exp2());
         }
         Some((x, y, self.zoom / old))
     }

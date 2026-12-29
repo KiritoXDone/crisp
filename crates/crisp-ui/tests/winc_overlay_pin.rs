@@ -423,3 +423,22 @@ fn focus_loss_cancels_preview_samples_and_selection_drag() {
     view.pointer_up(p(200, 180)).unwrap();
     assert_eq!(view.document().layers().len(), 1);
 }
+
+#[test]
+fn pin_wheel_keeps_modifiers_from_each_event() {
+    let mut pin = pin();
+    let mut screen = Offscreen::new_transparent(502., 302., 1.).unwrap();
+    let mut ctx = Context::new(daylight());
+    ctx.input.pointer = Some((360., 190.));
+    ctx.frame(&mut screen, &mut pin);
+    ctx.input.alt = true;
+    ctx.input.push_wheel_y(125.);
+    ctx.input.alt = false;
+    ctx.frame(&mut screen, &mut pin);
+    assert_eq!((pin.zoom(), pin.opacity()), (1., 0.75));
+    ctx.input.push_wheel_y(-240.);
+    ctx.input.alt = true;
+    ctx.input.push_wheel_y(125.);
+    ctx.frame(&mut screen, &mut pin);
+    assert_eq!((pin.zoom(), pin.opacity()), (2., 0.5));
+}
