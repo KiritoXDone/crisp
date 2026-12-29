@@ -31,6 +31,12 @@ mod transform;
 #[allow(unsafe_code)]
 pub mod macos;
 
+#[cfg(any(windows, test))]
+mod win_formats;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub mod windows;
+
 pub use backend::{ClipboardBackend, MemoryClipboard};
 pub use bytes::Bytes;
 pub use model::{
