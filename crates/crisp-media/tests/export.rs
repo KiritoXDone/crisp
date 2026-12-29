@@ -86,12 +86,13 @@ fn gif_quantizes_more_than_256_colors_and_carries_rounding() {
     )
     .unwrap();
     let mut decoder = gif::Decoder::new(&*output).unwrap();
-    for delay in [3, 4, 3] {
+    {
         let frame = decoder.read_next_frame().unwrap().unwrap();
-        assert_eq!(frame.delay, delay);
+        assert_eq!(frame.delay, 10);
         assert_eq!(frame.palette.as_ref().unwrap().len(), 256 * 3);
         assert_eq!(frame.buffer.len(), 1024);
     }
+    assert!(decoder.read_next_frame().unwrap().is_none());
 }
 
 #[test]
@@ -297,4 +298,173 @@ fn webp_rejects_oversize_frames_before_writing_or_rendering() {
         Err(Error::FormatLimit)
     ));
     assert!(output.into_inner().is_empty());
+}
+
+fn play_gif(bytes: &[u8], expected: &[(&[u8], u16)]) -> Vec<gif::Frame<'static>> {
+    let mut options = gif::DecodeOptions::new();
+    options.set_color_output(gif::ColorOutput::RGBA);
+    let mut reader = options.read_info(bytes).unwrap();
+    let width = reader.width() as usize;
+    let mut canvas = vec![0; width * reader.height() as usize * 4];
+    let mut frames = Vec::new();
+    while let Some(frame) = reader.read_next_frame().unwrap() {
+        frames.push(frame.clone());
+    }
+    assert_eq!(frames.len(), expected.len());
+    for _ in 0..2 {
+        for (frame, &(rgba, delay)) in frames.iter().zip(expected) {
+            assert_eq!(frame.delay, delay);
+            let start = frame.top as usize * width + frame.left as usize;
+            for (i, pixel) in frame.buffer.as_chunks::<4>().0.iter().enumerate() {
+                if pixel[3] != 0 {
+                    let dst = start + i / frame.width as usize * width + i % frame.width as usize;
+                    canvas[4 * dst..4 * dst + 4].copy_from_slice(pixel);
+                }
+            }
+            assert_eq!(canvas, rgba);
+            match frame.dispose {
+                gif::DisposalMethod::Keep => {}
+                gif::DisposalMethod::Background => {
+                    assert_eq!(start, 0);
+                    assert_eq!(frame.buffer.len(), canvas.len());
+                    canvas.fill(0);
+                }
+                _ => panic!("unexpected disposal"),
+            }
+        }
+    }
+    frames
+}
+
+fn gif_bytes(spool: &mut FrameSpool, options: ExportOptions<'_>) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    export_gif(&mut spool.timeline().unwrap(), &mut bytes, options).unwrap();
+    bytes
+}
+
+#[test]
+fn gif_crops_masks_and_coalesces_after_rendering_cursor() {
+    let mut spool = FrameSpool::new(W, H).unwrap();
+    for t in [0, 20, 40, 60, 80] {
+        spool.push(t, &[255; SIZE], W * 4).unwrap();
+    }
+    let cursor = |t| {
+        Some(CursorHighlight {
+            center: PointI32 {
+                x: if t < 40 { 4 } else { 16 },
+                y: 6,
+            },
+            radius: 2,
+            color_bgra: [20, 100, 220, 255],
+        })
+    };
+    let options = ExportOptions {
+        cursor: Some(&cursor),
+        ..Default::default()
+    };
+    let mut reference = Vec::new();
+    export_apng(&mut spool.timeline().unwrap(), &mut reference, options).unwrap();
+    let mut decoder = png::Decoder::new(Cursor::new(reference))
+        .read_info()
+        .unwrap();
+    let mut rgba = [[0; SIZE]; 5];
+    for image in &mut rgba {
+        decoder.next_frame(image).unwrap();
+    }
+    let frames = play_gif(
+        &gif_bytes(&mut spool, options),
+        &[(&rgba[0], 4), (&rgba[2], 6)],
+    );
+    let delta = &frames[1];
+    assert_eq!(
+        (delta.left, delta.top, delta.width, delta.height),
+        (2, 4, 17, 5)
+    );
+    assert!(delta.transparent.is_some());
+    assert_eq!(delta.buffer[8 * 4 + 3], 0);
+    assert!(
+        frames
+            .iter()
+            .all(|f| f.dispose == gif::DisposalMethod::Keep)
+    );
+}
+
+#[test]
+fn gif_clears_before_alpha_loss_including_at_loop_boundary() {
+    let blank = [0; 24];
+    let mut first = blank;
+    first[0..4].fill(255);
+    let mut second = first;
+    second[20..24].fill(255);
+    let mut third = second;
+    third[4..8].fill(255);
+    let mut spool = FrameSpool::new(3, 2).unwrap();
+    for (i, pixels) in [blank, first, second, third, first, second]
+        .iter()
+        .enumerate()
+    {
+        spool.push(i as u64 * 10, pixels, 12).unwrap();
+    }
+    let frames = play_gif(
+        &gif_bytes(&mut spool, Default::default()),
+        &[
+            (&blank, 1),
+            (&first, 1),
+            (&second, 1),
+            (&third, 1),
+            (&first, 1),
+            (&second, 1),
+        ],
+    );
+    let delta = &frames[2];
+    assert_eq!(
+        (delta.left, delta.top, delta.width, delta.height),
+        (2, 1, 1, 1)
+    );
+    for i in [3, 5] {
+        assert_eq!(frames[i].dispose, gif::DisposalMethod::Background);
+    }
+    assert_eq!(frames[4].buffer.len(), blank.len());
+}
+
+#[test]
+fn gif_quantized_delta_reserves_transparency_even_for_opaque_black() {
+    let count = 320;
+    let mut spool = FrameSpool::new(count, 1).unwrap();
+    let mut pixels = vec![255; count as usize * 4];
+    spool.push(0, &pixels, count * 4).unwrap();
+    for (i, color) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        if i != 17 {
+            *color = [i as u8, (i / 256) as u8, 0, 255];
+        }
+    }
+    spool.push(20, &pixels, count * 4).unwrap();
+    let bytes = gif_bytes(&mut spool, Default::default());
+    let mut decoder = gif::Decoder::new(bytes.as_slice()).unwrap();
+    decoder.read_next_frame().unwrap().unwrap();
+    let delta = decoder.read_next_frame().unwrap().unwrap();
+    assert_eq!(delta.transparent, Some(255));
+    for (i, &index) in delta.buffer.iter().enumerate() {
+        assert_eq!(index == 255, i == 17);
+    }
+}
+
+#[test]
+fn gif_single_short_still_and_long_identical_runs_preserve_time() {
+    for (times, end, delays) in [
+        (&[0][..], 1, &[1][..]),
+        (&[0, 1, 2], 3, &[1]),
+        (&[0, 400_000], 800_000, &[u16::MAX, 14_465]),
+    ] {
+        let mut spool = FrameSpool::new(1, 1).unwrap();
+        for &time in times {
+            spool.push(time, &[5, 3, 1, 255], 4).unwrap();
+        }
+        spool.set_end_ms(end).unwrap();
+        let expected: Vec<_> = delays
+            .iter()
+            .map(|&delay| (&[1, 3, 5, 255][..], delay))
+            .collect();
+        play_gif(&gif_bytes(&mut spool, Default::default()), &expected);
+    }
 }
