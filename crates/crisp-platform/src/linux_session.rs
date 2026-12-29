@@ -1,8 +1,8 @@
 use crisp_core::{Availability::*, PlatformCapabilities};
 
-/// RandR can report NONE or an output with no active CRTC.
+/// Wayland has no primary flag. RandR can report NONE or an inactive output.
 #[cfg(any(target_os = "linux", test))]
-pub(super) fn ensure_x11_primary(displays: &mut [crate::DisplayInfo]) {
+pub(super) fn ensure_primary(displays: &mut [crate::DisplayInfo]) {
     if displays.is_empty() || displays.iter().any(|d| d.is_primary) {
         return;
     }
@@ -30,15 +30,15 @@ fn missing_x11_primary_prefers_origin_then_first_active_crtc() {
         refresh_hz: None,
         is_primary: false,
     };
-    ensure_x11_primary(&mut []);
+    ensure_primary(&mut []);
     let mut screens = [display(-100), display(0)];
-    ensure_x11_primary(&mut screens);
+    ensure_primary(&mut screens);
     assert_eq!(screens.map(|d| d.is_primary), [false, true]);
     let mut screens = [display(200), display(100)];
-    ensure_x11_primary(&mut screens);
+    ensure_primary(&mut screens);
     assert_eq!(screens.map(|d| d.is_primary), [true, false]);
     screens[1] = display(-50);
-    ensure_x11_primary(&mut screens);
+    ensure_primary(&mut screens);
     assert_eq!(screens.map(|d| d.is_primary), [true, false]);
 }
 
@@ -54,6 +54,8 @@ pub struct LinuxSession<'a> {
     pub wayland: bool,
     /// A Wayland output and zwlr_layer_shell_v1 were both observed.
     pub layer_shell: bool,
+    /// Active output, wl_shm and a usable screen copy protocol.
+    pub screencopy: bool,
     /// XDG_CURRENT_DESKTOP, possibly a colon-separated list.
     pub desktop: &'a str,
 }
@@ -74,7 +76,11 @@ impl LinuxSession<'_> {
                 NeedsCompositorIntegration
             };
             return PlatformCapabilities {
-                screen_capture: portal_access,
+                screen_capture: if self.screencopy {
+                    Available
+                } else {
+                    portal_access
+                },
                 fullscreen_overlay: if self.layer_shell {
                     Available
                 } else {

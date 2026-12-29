@@ -34,6 +34,11 @@ mod macos;
 pub use macos::{HostStatus, host_status, quartz_point};
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(all(test, target_os = "macos"))]
+mod linux {
+    mod socket;
+    mod wayland_capture;
+}
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]

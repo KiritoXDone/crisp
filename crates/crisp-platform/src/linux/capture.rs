@@ -30,16 +30,24 @@ pub(super) fn supported(conn: &RustConnection, index: usize) -> bool {
         })
 }
 
-pub(crate) struct Source {
-    conn: RustConnection,
-    screen: usize,
+pub(crate) enum Source {
+    X11(Box<RustConnection>, usize),
+    Wayland(Wayland, DisplayInfo),
 }
 
 pub(crate) fn source(display: &DisplayInfo) -> Result<Source, CaptureError> {
     if is_wayland() {
-        return Err(CaptureError::Unavailable(
-            wayland_capabilities(false).screen_capture,
-        ));
+        let mut link = Wayland::open().map_err(|_| {
+            CaptureError::Unavailable(wayland_capabilities((false, false)).screen_capture)
+        })?;
+        let features = link.client().features();
+        if !features.1 {
+            return Err(CaptureError::Unavailable(
+                wayland_capabilities(features).screen_capture,
+            ));
+        }
+        link.client().validate(display)?;
+        return Ok(Source::Wayland(link, *display));
     }
     let unsupported = CaptureError::Unavailable(Availability::Unsupported);
     let Ok((conn, screen, displays)) = x11() else {
@@ -51,18 +59,23 @@ pub(crate) fn source(display: &DisplayInfo) -> Result<Source, CaptureError> {
     if !displays.contains(display) {
         return Err(io::Error::other("display configuration changed").into());
     }
-    Ok(Source { conn, screen })
+    Ok(Source::X11(Box::new(conn), screen))
 }
 
 impl Source {
     pub(crate) fn read(
-        &self,
+        self,
         region: RectI32,
         dest: &mut [u8],
         stride: u32,
     ) -> Result<(), CaptureError> {
-        let conn = &self.conn;
-        let root = &conn.setup().roots[self.screen];
+        let (conn, screen) = match self {
+            Self::Wayland(mut link, display) => {
+                return Ok(link.client().read(&display, region, dest, stride)?);
+            }
+            Self::X11(conn, screen) => (conn, screen),
+        };
+        let root = &conn.setup().roots[screen];
         let invalid = |_| io::Error::from(io::ErrorKind::InvalidInput);
         let len = region
             .size

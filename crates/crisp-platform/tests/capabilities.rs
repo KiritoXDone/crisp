@@ -37,17 +37,18 @@ fn advertised_services_match_the_native_backends() {
         if wayland {
             assert!(matches!(
                 caps.screen_capture,
-                NeedsCompositorIntegration | NeedsUserGesture
+                Available | NeedsCompositorIntegration | NeedsUserGesture
             ));
             assert!(matches!(
                 caps.fullscreen_overlay,
                 NeedsCompositorIntegration | Available
             ));
-            if caps.fullscreen_overlay == Available {
+            if caps.fullscreen_overlay == Available || caps.screen_capture == Available {
                 assert!(has_display);
             }
             crisp_platform::LinuxSession {
                 wayland,
+                screencopy: caps.screen_capture == Available,
                 desktop: &std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default(),
                 layer_shell: caps.fullscreen_overlay == Available,
                 ..Default::default()
@@ -152,6 +153,7 @@ fn wayland_sessions_never_offer_xwayland_root_capture() {
                 wayland: true,
                 desktop,
                 layer_shell,
+                screencopy: false,
             };
             assert_eq!(
                 session.capabilities(),
