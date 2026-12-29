@@ -309,7 +309,6 @@ pub fn segment_paragraphs(spans: &[OcrSpan]) -> Vec<TextBlock> {
     blocks.into_iter().map(|(block, _)| block).collect()
 }
 
-#[cfg(target_os = "macos")]
 pub(crate) fn guess_language(text: &str) -> &'static str {
     if text.chars().any(|c| ('\u{3040}'..='\u{30ff}').contains(&c)) {
         "ja"
