@@ -101,7 +101,7 @@ impl CrispApp {
         let compact = ui.window_size().1 < 350.;
         let accent = ui.theme().accent;
         ui.text(title).font_semibold();
-        ui.row().w_fill().gap(8).children(|ui| {
+        ui.grid_cols(4).w_fill().gap(8).children(|ui| {
             for (label, icon, key, message) in actions {
                 let shortcut = Shortcut::command(key).alt();
                 let busy = self.queued.is_some() || self.pending.is_some();

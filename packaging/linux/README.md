@@ -14,8 +14,10 @@ The archive name follows the Rust target architecture. The script checks the
 stripped executable against the 8 MiB limit before staging it. Linux packages
 keep the default Cargo features and dynamically link the distribution's
 `libsqlite3.so.0` with FTS5 and serialization support. Ordinary Cargo builds
-use bundled SQLite. The x86_64 GNU package uses packed relative relocations
-and targets Ubuntu 24.04 or a compatible glibc system.
+use bundled SQLite. Release builds use `panic = "abort"`, so the Linux package
+omits dead unwind tables and enables LLD safe ICF with packed relative
+relocations on x86_64 glibc (targeting Ubuntu 24.04 or a compatible glibc
+system).
 
 Extract to a staging directory. Copy `bin/` and `share/` into a prefix such as
 `~/.local` and keep `LICENSE` and `README.md` with the installation. Make sure
