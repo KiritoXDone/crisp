@@ -135,7 +135,11 @@ impl History {
         }
         let query = sketch(text);
         let mut postings = self.db.prepare_cached(
-            "SELECT rowid FROM semantic_terms WHERE semantic_terms MATCH ?1 ORDER BY rowid DESC LIMIT ?2"
+            "SELECT semantic_terms.rowid FROM semantic_terms
+             JOIN events ON events.event_id = semantic_terms.rowid
+             WHERE semantic_terms MATCH ?1
+               AND (expiry_ms IS NULL OR expiry_ms > unixepoch('subsec') * 1000)
+             ORDER BY semantic_terms.rowid DESC LIMIT ?2",
         )?;
         let mut overlap = HashMap::new();
         for (feature, weight) in features(&query).take(PROBES) {

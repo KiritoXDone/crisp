@@ -89,6 +89,22 @@ fn typos_reordering_concepts_and_ocr_rank_above_unrelated_text() -> Result<()> {
 }
 
 #[test]
+fn expired_postings_do_not_crowd_out_live_matches() -> Result<()> {
+    let dir = common::private_tempdir()?;
+    let mut h = History::open(dir.path())?;
+    let live = h.insert(&event("needle"))?;
+    let mut expired = event("needle");
+    expired.expiry_ms = Some(1);
+    for batch in vec![expired; 350].chunks(128) {
+        h.insert_batch(batch)?;
+    }
+    let hits = h.semantic_search("needle", 10)?;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].0, live);
+    Ok(())
+}
+
+#[test]
 fn vectors_follow_expiry_deletion_and_transaction_rollback() -> Result<()> {
     let dir = common::private_tempdir()?;
     let mut h = History::open(dir.path())?;
