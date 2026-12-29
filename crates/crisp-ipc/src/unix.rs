@@ -303,6 +303,69 @@ fn recv_fd(channel: &Channel) -> io::Result<OwnedFd> {
     Ok(fd)
 }
 
+// Darwin has no memfd seals. Only the private socketpair created by our
+// own parent executable can rely on Snapshot::create's writer-drop contract.
+// A public caller can supply any UnixStream, including a same-uid socket.
+#[cfg(target_os = "macos")]
+fn trusted_parent(channel: &Channel) -> bool {
+    let mut pid: libc::pid_t = 0;
+    let mut len = size_of_val(&pid) as libc::socklen_t;
+    let mut path = [0u8; 4096];
+    // SAFETY: Both kernel queries use live, correctly sized output buffers.
+    let n = unsafe {
+        if libc::getsockopt(
+            channel.as_raw_fd(),
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERPID,
+            (&raw mut pid).cast(),
+            &mut len,
+        ) != 0
+            || pid <= 1
+            || pid != libc::getppid()
+        {
+            return false;
+        }
+        libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32)
+    };
+    n > 0
+        && std::env::current_exe()
+            .is_ok_and(|exe| exe.as_os_str().as_encoded_bytes() == &path[..n as usize])
+}
+
+#[cfg(target_os = "macos")]
+fn private_copy(reader: &OwnedFd, len: usize) -> io::Result<Mmap> {
+    // MAP_PRIVATE is unsupported for Darwin POSIX shm. Never borrow bytes
+    // from an untrusted producer, even when its descriptor is read-only.
+    let source = MmapOptions::new().len(len).map_raw_read_only(reader)?;
+    let mut dest = memmap2::MmapMut::map_anon(len)?;
+    unsafe extern "C" {
+        static mach_task_self_: libc::mach_port_t;
+        fn mach_vm_read_overwrite(
+            task: libc::mach_port_t,
+            address: u64,
+            size: u64,
+            data: u64,
+            out_size: *mut u64,
+        ) -> libc::c_int;
+    }
+    let mut copied = 0;
+    // SAFETY: Both mappings remain live for len bytes. The kernel copies
+    // from the raw view into exclusive anonymous storage owned by dest.
+    let result = unsafe {
+        mach_vm_read_overwrite(
+            mach_task_self_,
+            source.as_ptr() as u64,
+            len as u64,
+            dest.as_mut_ptr() as u64,
+            &mut copied,
+        )
+    };
+    if result != 0 || copied != len as u64 {
+        return Err(invalid("snapshot copy failed"));
+    }
+    dest.make_read_only()
+}
+
 pub struct ReadOnlySnapshot(Mmap);
 
 impl ReadOnlySnapshot {
@@ -316,7 +379,19 @@ impl ReadOnlySnapshot {
         if !fs::fcntl_get_seals(&reader)?.contains(SEALS) {
             return Err(invalid("unsealed snapshot"));
         }
-        let size = fs::fstat(&reader)?.st_size;
+        let stat = fs::fstat(&reader)?;
+        // Darwin pshm_stat reports permission bits only, zero links, no
+        // device/inode. In particular S_IFREG must never enter mmap here.
+        #[cfg(target_os = "macos")]
+        if stat.st_mode & (libc::S_IFMT | 0o077) != 0
+            || stat.st_nlink != 0
+            || stat.st_uid != geteuid().as_raw()
+            || stat.st_dev != 0
+            || stat.st_ino != 0
+        {
+            return Err(invalid("expected private POSIX shared memory"));
+        }
+        let size = stat.st_size;
         // Darwin reports the page-rounded object size even for a short final row.
         #[cfg(target_os = "macos")]
         let backing = len
@@ -326,6 +401,10 @@ impl ReadOnlySnapshot {
         let backing = len;
         if size != backing as i64 {
             return Err(invalid("backing size mismatch"));
+        }
+        #[cfg(target_os = "macos")]
+        if !trusted_parent(channel) {
+            return private_copy(&reader, len).map(Self);
         }
         // SAFETY: This is an immutable publication by the private agent. Linux
         // seals prevent mutation/truncation; Darwin shm is sized once and the
@@ -343,6 +422,37 @@ mod tests {
     use super::*;
     use crate::probe;
     use crisp_core::Generation;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn reject_regular_file_and_isolate_untrusted_shm() -> io::Result<()> {
+        let (a, b) = Channel::pair()?;
+        let mut desc = probe::descriptor(Generation(1));
+        desc.height = 1;
+        desc.byte_len = desc.stride.into();
+        let len = desc.byte_len as usize;
+        let path = std::env::temp_dir().join(format!("crisp-{:016x}", crate::nonce()?));
+        let file = File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        let read = File::open(&path)?;
+        std::fs::remove_file(path)?;
+        file.set_len(len.next_multiple_of(rustix::param::page_size()) as u64)?;
+        send_fd(&a, &read.into())?;
+        assert!(ReadOnlySnapshot::receive(&b, &desc).is_err());
+
+        let (writer, reader) = allocate(len)?;
+        // SAFETY: Fresh object of len bytes and a single mutable view.
+        let mut external = unsafe { MmapOptions::new().len(len).map_mut(&writer)? };
+        external.fill(17);
+        send_fd(&a, &reader)?;
+        let mapped = ReadOnlySnapshot::receive(&b, &desc)?;
+        external.fill(90);
+        assert!(mapped.pixels().iter().all(|&v| v == 17));
+        Ok(())
+    }
 
     #[test]
     fn rights_are_read_only_and_backing_is_checked() -> io::Result<()> {
