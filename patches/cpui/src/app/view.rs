@@ -1411,11 +1411,11 @@ impl View {
                     true => self.modifiers.super_key(),
                     false => self.modifiers.control_key(),
                 };
-                let held = (self.modifiers.shift_key(), command);
+                let held = (self.modifiers.shift_key(), self.modifiers.alt_key(), command);
                 // What is shown may follow them, such as a hint while Shift is held.
                 let input = &mut self.ctx.input;
-                if (input.shift, input.command) != held {
-                    (input.shift, input.command) = held;
+                if (input.shift, input.alt, input.command) != held {
+                    (input.shift, input.alt, input.command) = held;
                     self.redraw();
                 }
             }

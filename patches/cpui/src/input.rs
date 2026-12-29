@@ -794,6 +794,8 @@ pub struct Input {
     pub keys: Vec<Key>,
     /// Shift held, which extends the selection.
     pub shift: bool,
+    /// Alt (Option on macOS) held, including during pointer and wheel input.
+    pub alt: bool,
     /// Command (macOS) or Control held, which toggles rows in a multiple selection.
     pub command: bool,
     /// Key presses, including those also in `keys` and `text`.
