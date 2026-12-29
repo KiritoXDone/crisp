@@ -92,7 +92,7 @@ pub fn oklch(rgb: [u8; 3]) -> [f64; 3] {
 
 // The transfer curve is common to both spaces. A lookup avoids powf in
 // the inner loop when converting the full-resolution export.
-pub(super) fn srgb(rgb: [u8; 3]) -> [u8; 3] {
+pub(crate) fn srgb(rgb: [u8; 3]) -> [u8; 3] {
     static LINEAR: std::sync::LazyLock<[f64; 256]> =
         std::sync::LazyLock::new(|| std::array::from_fn(|i| linear(i as u8)));
     static ENCODE: std::sync::LazyLock<[u8; 4097]> = std::sync::LazyLock::new(|| {

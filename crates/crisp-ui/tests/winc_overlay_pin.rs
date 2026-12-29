@@ -587,6 +587,120 @@ fn pin_wheel_keeps_modifiers_from_each_event() {
 }
 
 #[test]
+fn alt_picker_samples_the_zoomed_source_and_repairs_hover_damage() {
+    use cpui::Shortcut;
+    let mut d = crisp_ipc::probe::descriptor(Generation(8));
+    (d.width, d.height, d.stride) = (640, 420, 640 * 4 + 16);
+    d.byte_len = u64::from(d.stride * d.height);
+    let mut pixels = memmap2::MmapMut::map_anon(d.validate().unwrap()).unwrap();
+    for (y, row) in pixels.chunks_exact_mut(d.stride as usize).enumerate() {
+        for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            *px = [x as u8, y as u8, (x ^ y) as u8, 255];
+        }
+    }
+    let source = Overlay::from_mapping(d, pixels.make_read_only().unwrap()).unwrap();
+    let mut pin = PinWindowState::from_overlay(
+        PinOpenDto {
+            pin_id: 1,
+            title: String::new(),
+            snapshot_desc: Some(d),
+            text_snippet: None,
+            qr_payloads: vec![],
+        },
+        Some(source),
+    )
+    .unwrap();
+    let mut ctx = Context::new(night_flight());
+    let mut screen = Offscreen::new_transparent(320., 210., 2.).unwrap();
+    ctx.input.pointer = Some((118.5, 109.5));
+    ctx.frame(&mut screen, &mut pin);
+    // Zoom around the cursor to exercise a nonzero scroll offset.
+    ctx.input.scroll = -120.;
+    ctx.frame(&mut screen, &mut pin);
+    ctx.frame(&mut screen, &mut pin);
+    assert!((pin.zoom() - 2f32.sqrt()).abs() < 0.001);
+    let original = screen.snapshot().pixels.clone();
+    for (x, y) in [(237, 219), (193, 300), (501, 187)] {
+        ctx.input.pointer = Some((x as f32 / 2., y as f32 / 2.));
+        let rgb = original[y * 640 + x] & 0xffffff;
+        let expected = format!("#{rgb:06X}");
+        ctx.input.alt = true;
+        ctx.input.push_shortcut(Shortcut::new('c').alt());
+        let out = ctx.frame(&mut screen, &mut pin);
+        assert_eq!(out.clipboard.as_deref(), Some(expected.as_str()));
+        assert!(
+            !out.focus_window && out.damaged < 320. * 210.,
+            "{}",
+            out.damaged
+        );
+        let [_, r, g, b] = rgb.to_be_bytes();
+        let polar = crisp_ui::editor::ColorFormat::Oklch.format([r, g, b]);
+        assert!(
+            ctx.accessibility()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.value() == Some(&polar))
+        );
+    }
+    ctx.input.alt = false;
+    ctx.input.push_shortcut(Shortcut::new('c'));
+    let out = ctx.frame(&mut screen, &mut pin);
+    assert!(out.clipboard.is_none() && out.damaged < 320. * 210.);
+    assert!(screen.snapshot().pixels == original);
+    ctx.input.alt = true;
+    ctx.frame(&mut screen, &mut pin);
+    assert!(screen.snapshot().pixels != original);
+    ctx.input.down = true;
+    ctx.pointer_left();
+    ctx.input.push_shortcut(Shortcut::new('c').alt());
+    assert!(ctx.frame(&mut screen, &mut pin).clipboard.is_none());
+    assert!(
+        !ctx.accessibility()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.value().is_some_and(|s| s.starts_with("oklch(")))
+    );
+}
+
+#[test]
+fn alt_picker_ignores_window_opacity_and_the_translation_layer() {
+    use cpui::Shortcut;
+    let mut pin = pin();
+    pin.set_opacity(0.25);
+    pin.set_translation(vec![crisp_ipc::TranslatedBlockDto {
+        source: "Hello".into(),
+        translated: "你好".into(),
+        x: 0.1,
+        y: 0.3,
+        w: 0.3,
+        h: 0.2,
+    }]);
+    pin.set_preview(crisp_ui::pin::Preview::SideBySide);
+    let mut ctx = Context::new(daylight());
+    ctx.set_locale(cpui::Locale::zh_cn());
+    let mut screen = Offscreen::new_transparent(1002., 302., 1.).unwrap();
+    ctx.input.pointer = Some((620., 125.));
+    ctx.frame(&mut screen, &mut pin);
+    ctx.input.alt = true;
+    ctx.input.push_shortcut(Shortcut::new('c'));
+    assert_eq!(
+        ctx.frame(&mut screen, &mut pin).clipboard.as_deref(),
+        Some("#EE7733")
+    );
+    assert!(
+        ctx.accessibility()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.value() == Some("颜色已复制"))
+    );
+    ctx.set_window_focused(false);
+    ctx.input.alt = true;
+    ctx.input.push_shortcut(Shortcut::new('c').alt());
+    let out = ctx.frame(&mut screen, &mut pin);
+    assert!(out.clipboard.is_none() && !out.focus_window);
+}
+
+#[test]
 fn premultiplied_png_pin_scales_rgb_and_alpha_exactly_once() {
     let mut d = crisp_ipc::probe::descriptor(Generation(8));
     (d.width, d.height, d.stride, d.byte_len) = (4, 4, 20, 80);
@@ -620,4 +734,14 @@ fn premultiplied_png_pin_scales_rgb_and_alpha_exactly_once() {
         ctx.frame(&mut screen, &mut pin);
         assert_eq!(screen.snapshot().pixels[3 * 320 + 3], expected);
     }
+    ctx.input.pointer = Some((3., 3.));
+    ctx.input.alt = true;
+    ctx.input.push_shortcut(cpui::Shortcut::new('c').alt());
+    assert_eq!(
+        ctx.frame(&mut screen, &mut pin).clipboard.as_deref(),
+        Some("#FF0000")
+    );
+    ctx.input.pointer = Some((121., 90.));
+    ctx.input.push_shortcut(cpui::Shortcut::new('c').alt());
+    assert!(ctx.frame(&mut screen, &mut pin).clipboard.is_none());
 }

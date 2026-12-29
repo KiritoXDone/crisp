@@ -10,6 +10,7 @@ mod export;
 pub use export::PreparedCommit;
 mod translate;
 mod view;
+pub(crate) use color::srgb as p3_to_srgb;
 pub use color::{ColorFormat, hsl, oklch};
 pub use view::TOOLS;
 

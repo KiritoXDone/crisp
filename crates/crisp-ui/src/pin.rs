@@ -74,6 +74,7 @@ pub struct PinWindowState {
     live_text: bool,
     show_badges: bool,
     painted_badges: bool,
+    copied_color: Option<[u8; 3]>,
     workspace: String,
     workspaces: Vec<String>,
     target: String,
@@ -161,6 +162,7 @@ impl PinWindowState {
             live_text: true,
             show_badges: false,
             painted_badges: false,
+            copied_color: None,
             workspace: String::new(),
             workspaces: vec![],
             target: "en".into(),
@@ -456,6 +458,43 @@ impl PinWindowState {
         rect
     }
 
+    fn sample(&self, area: Rect, (x, y): (f32, f32), scale: f32) -> Option<[u8; 3]> {
+        let (size, stride, bytes) = self.content()?.pixels()?;
+        let mut rect = self.original_rect(area);
+        if self.preview == Preview::SideBySide && x >= rect.right() {
+            rect.x = rect.right();
+        }
+        // Match blit origins, pixel centers and rounded destination sizes.
+        // The area is in window coordinates, including the scroll offset.
+        let axis = |p: f32, origin: f32, span: f32, source: u32| {
+            let dst = if self.zoom == 1. {
+                source
+            } else {
+                (span * scale).round().max(1.) as u32
+            };
+            let i = (p * scale).floor() - (origin * scale).round();
+            (0. <= i && i < dst as f32).then(|| nearest(i as u32, source, dst))
+        };
+        let col = axis(x, rect.x, rect.w, size.width)?;
+        let row = axis(y, rect.y, rect.h, size.height)?;
+        let i = row * stride + col * 4;
+        let [b, g, r, a] = *bytes[i..].first_chunk::<4>()?;
+        // Recover straight RGB before color-space conversion. Window opacity,
+        // OCR highlights and translations are presentation only.
+        let alpha = u16::from(a).max(1);
+        let rgb = [r, g, b].map(|v| ((u16::from(v) * 255 + alpha / 2) / alpha).min(255) as u8);
+        Some(
+            if self
+                .descriptor()
+                .is_some_and(|d| d.color_space == crisp_core::ColorSpaceRef::DisplayP3)
+            {
+                crate::editor::p3_to_srgb(rgb)
+            } else {
+                rgb
+            },
+        )
+    }
+
     pub(crate) fn take_layout(&mut self) -> Option<PinLayoutDto> {
         std::mem::take(&mut self.layout_changed)
             .then_some(self.layout)
@@ -552,6 +591,8 @@ impl PinWindowState {
         let wheel = self.wheel(ui);
         let active = !self.click_through && (hovered || self.panel_open);
         self.show_badges = active;
+        let picking = active && !self.panel_open && ui.input().alt && !ui.input().command;
+        let mut sample = None;
         let px = 1. / ui.scale_factor();
         let border = ui.theme().border_strong;
         ui.column()
@@ -629,8 +670,18 @@ impl PinWindowState {
                                     size.height as f32 * factor,
                                 )
                                 .revision(self.revision)
-                                .damage(&dirty)
-                                .response();
+                                .damage(&dirty);
+                            let area = if picking { area.track_pointer() } else { area }.response();
+                            // The cursor can cross the previous pill between
+                            // frames. Hit-test the image bounds underneath it.
+                            if picking
+                                && let Some(at) = ui.pointer()
+                                && area.rect().contains(at.0, at.1)
+                            {
+                                sample = self
+                                    .sample(area.rect(), at, ui.scale_factor())
+                                    .map(|rgb| (at, rgb));
+                            }
                             self.image_input(ui, &area);
                             area
                         })
@@ -648,6 +699,11 @@ impl PinWindowState {
             });
         // Keep the image node at the same index as the capsule appears.
         let close = active && self.controls(ui, lang, image);
+        if let Some((at, rgb)) = sample {
+            self.eyedropper(ui, lang, at, rgb);
+        } else {
+            self.copied_color = None;
+        }
         if tag != 0 && !close {
             let (x, y) = ui.window_position().unwrap_or_default();
             let (w, h) = ui.window_size();
@@ -743,9 +799,6 @@ impl PinWindowState {
             let width = (rect.w * s).round().max(1.) as u32;
             let height = (rect.h * s).round().max(1.) as u32;
             let mut row = [0; 4096];
-            let nearest = |i: u32, n: u32, dst: u32| {
-                ((2 * u64::from(i) + 1) * u64::from(n) / (2 * u64::from(dst))) as usize
-            };
             for y in 0..height {
                 let top = rect.y + y as f32 / s;
                 if !frame.damaged(Rect::new(rect.x, top, rect.w, 1. / s)) {
@@ -771,6 +824,10 @@ impl PinWindowState {
             }
         }
     }
+}
+
+fn nearest(i: u32, n: u32, dst: u32) -> usize {
+    ((2 * u64::from(i) + 1) * u64::from(n) / (2 * u64::from(dst))) as usize
 }
 
 pub(crate) fn retain_translations(blocks: &mut Vec<TranslatedBlockDto>) {
