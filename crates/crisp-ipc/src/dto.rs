@@ -247,6 +247,7 @@ pub const MAX_PREVIEW_BYTES: usize = 16 * 1024;
 pub const MAX_TEXT_BYTES: usize = 256 * 1024;
 pub const MAX_ORG_ITEMS: usize = 1024;
 pub const MAX_ACTION_RULES: usize = 256;
+pub use crisp_core::sync_route::MAX_SYNC_ROUTES;
 pub const MAX_SYNC_PEERS: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -435,6 +436,38 @@ pub struct SyncPeerDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SyncRouteSourceDto {
+    Paired,
+    Learned,
+    Discovered,
+    Manual,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncRouteDto {
+    pub address: String,
+    pub via_tailscale: bool,
+    pub active: bool,
+    pub source: SyncRouteSourceDto,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncRoutePeerDto {
+    pub peer: SyncPeerDto,
+    #[serde(deserialize_with = "bounded_vec::<_, _, MAX_SYNC_ROUTES>")]
+    pub routes: Vec<SyncRouteDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncProbeRouteDto {
+    pub address: String,
+    pub via_tailscale: bool,
+    pub reachable: bool,
+    pub rtt_ms: Option<u32>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SyncControlRequest {
     Status,
     ListPeers,
@@ -448,6 +481,15 @@ pub enum SyncControlRequest {
     /// The hex-encoded device ID of the peer to remove.
     Unpair(String),
     SetEnabled(bool),
+    AddRoute {
+        device_id_hex: String,
+        address: String,
+    },
+    RemoveRoute {
+        device_id_hex: String,
+        address: String,
+    },
+    ProbePeer(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -465,6 +507,31 @@ pub enum SyncControlResponse {
         sas: String,
     },
     Ack(String),
+    // Append-only extensions. Legacy Status, Peers and SAS payloads are unchanged.
+    RouteStatus {
+        enabled: bool,
+        device_id_hex: String,
+        #[serde(deserialize_with = "bounded_vec::<_, _, MAX_SYNC_ROUTES>")]
+        listen_addrs: Vec<String>,
+        paired_count: u32,
+        tailscale_available: bool,
+    },
+    RoutePeers(
+        #[serde(deserialize_with = "bounded_vec::<_, _, MAX_SYNC_PEERS>")] Vec<SyncRoutePeerDto>,
+    ),
+    ProbeResult {
+        device_id_hex: String,
+        selected_address: Option<String>,
+        selected_via_tailscale: Option<bool>,
+        #[serde(deserialize_with = "bounded_vec::<_, _, MAX_SYNC_ROUTES>")]
+        routes: Vec<SyncProbeRouteDto>,
+    },
+    /// A UI cannot use the CLI's one-shot session ID as its own session.
+    PairingChallenge {
+        peer_id_hex: String,
+        sas: String,
+        challenge_id: String,
+    },
 }
 
 pub const MAX_BATCH_INPUTS: usize = 256;

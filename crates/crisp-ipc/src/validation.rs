@@ -230,6 +230,53 @@ fn address(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b".-_:[]%".contains(&b))
 }
 
+fn endpoint(value: &str) -> Option<bool> {
+    use crisp_core::sync_route::{RouteKind, classify_endpoint};
+    let addr = value.parse().ok()?;
+    Some(classify_endpoint(addr)? == RouteKind::Tailscale)
+}
+
+fn ordered_endpoints<'a>(addrs: impl Iterator<Item = (&'a str, Option<bool>)>) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    let mut tail = false;
+    for (addr, expected) in addrs {
+        let Some(kind) = endpoint(addr) else {
+            return false;
+        };
+        if expected.is_some_and(|k| k != kind)
+            || tail && !kind
+            || !seen.insert(addr.parse::<std::net::SocketAddr>().unwrap())
+            || seen.len() > MAX_SYNC_ROUTES
+        {
+            return false;
+        }
+        tail = kind;
+    }
+    true
+}
+
+fn valid_route_peer(entry: &SyncRoutePeerDto) -> bool {
+    let peer = &entry.peer;
+    let routes = &entry.routes;
+    let Some(primary) = routes.iter().find(|r| r.active).or_else(|| routes.first()) else {
+        return false;
+    };
+    device_id(&peer.device_id_hex)
+        && name(&peer.name)
+        && peer.address == primary.address
+        && peer.via_tailscale == primary.via_tailscale
+        && routes.iter().filter(|r| r.active).count() <= 1
+        && routes.iter().all(|r| {
+            let hint = r.source == SyncRouteSourceDto::Discovered;
+            (!r.active || !hint) && (peer.paired || hint)
+        })
+        && ordered_endpoints(
+            routes
+                .iter()
+                .map(|r| (r.address.as_str(), Some(r.via_tailscale))),
+        )
+}
+
 fn valid_sync_response(response: &SyncControlResponse) -> bool {
     use SyncControlResponse::*;
     match response {
@@ -243,6 +290,52 @@ fn valid_sync_response(response: &SyncControlResponse) -> bool {
                 && peers
                     .iter()
                     .all(|p| device_id(&p.device_id_hex) && name(&p.name) && address(&p.address))
+        }
+        RouteStatus {
+            enabled,
+            device_id_hex,
+            listen_addrs,
+            paired_count,
+            ..
+        } => {
+            device_id(device_id_hex)
+                && *enabled != listen_addrs.is_empty()
+                && *paired_count <= MAX_SYNC_PEERS as u32
+                && ordered_endpoints(listen_addrs.iter().map(|a| (a.as_str(), None)))
+        }
+        RoutePeers(peers) => peers.len() <= MAX_SYNC_PEERS && peers.iter().all(valid_route_peer),
+        ProbeResult {
+            device_id_hex,
+            selected_address,
+            selected_via_tailscale,
+            routes,
+        } => {
+            let chosen = routes.iter().find(|r| r.reachable);
+            device_id(device_id_hex)
+                && !routes.is_empty()
+                && chosen.map(|r| &r.address) == selected_address.as_ref()
+                && chosen.map(|r| r.via_tailscale) == *selected_via_tailscale
+                && routes.iter().all(|r| {
+                    r.reachable == r.rtt_ms.is_some()
+                        && r.reachable == r.error.is_none()
+                        && r.error.as_ref().is_none_or(|s| label(s, MAX_NAME_BYTES))
+                })
+                && ordered_endpoints(
+                    routes
+                        .iter()
+                        .map(|r| (r.address.as_str(), Some(r.via_tailscale))),
+                )
+        }
+        PairingChallenge {
+            peer_id_hex,
+            sas,
+            challenge_id,
+        } => {
+            device_id(peer_id_hex)
+                && sas.len() == 6
+                && sas.bytes().all(|b| b.is_ascii_digit())
+                && challenge_id.len() == 16
+                && challenge_id.bytes().all(|b| b.is_ascii_hexdigit())
         }
         SasPrompt { peer_id_hex, sas } => {
             device_id(peer_id_hex) && sas.len() == 6 && sas.bytes().all(|b| b.is_ascii_digit())
@@ -600,7 +693,22 @@ impl Message {
                 | SyncControlRequest::ConfirmSas { address: addr, .. } => {
                     require(address(addr), "invalid sync address")?;
                 }
-                SyncControlRequest::Unpair(id) => require(device_id(id), "invalid device id")?,
+                SyncControlRequest::AddRoute {
+                    device_id_hex,
+                    address,
+                }
+                | SyncControlRequest::RemoveRoute {
+                    device_id_hex,
+                    address,
+                } => {
+                    require(
+                        device_id(device_id_hex) && endpoint(address).is_some(),
+                        "invalid sync route",
+                    )?;
+                }
+                SyncControlRequest::ProbePeer(id) | SyncControlRequest::Unpair(id) => {
+                    require(device_id(id), "invalid device id")?
+                }
                 SyncControlRequest::Status
                 | SyncControlRequest::ListPeers
                 | SyncControlRequest::SetEnabled(_) => {}
