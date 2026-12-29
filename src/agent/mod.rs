@@ -308,6 +308,15 @@ impl Agent {
                 self.stop_all(message.clone());
                 self.status()
             }
+            Message::Activate if self.desktop.host.is_some() => {
+                match self.desktop.send(0, Message::Activate) {
+                    Ok(()) => self.status(),
+                    Err(_) => {
+                        self.stop_desktop(None);
+                        Message::Error(ErrorCode::UiDisconnected)
+                    }
+                }
+            }
             Message::Activate => {
                 let config = self.config;
                 let events = self.events.clone();
