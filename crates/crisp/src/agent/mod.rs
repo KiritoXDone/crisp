@@ -646,26 +646,53 @@ impl Agent {
 }
 
 #[cfg(unix)]
-fn tighten_default_data_dir(path: &PathBuf) {
+fn tighten_default_data_dir(path: &std::path::Path) {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
+    // Check ownership and tighten the same open directory. Never follow
+    // a replacement symlink between validation and chmod.
+    let Ok(dir) = ipc::local_file::open_directory(path) else {
         return;
     };
-    if !meta.is_dir() || meta.is_symlink() || meta.mode() & 0o7777 == 0o700 {
+    let Ok(meta) = dir.metadata() else {
+        return;
+    };
+    if meta.mode() & 0o7777 == 0o700 {
         return;
     }
     let Ok(uid) = tempfile::tempfile().and_then(|f| Ok(f.metadata()?.uid())) else {
         return;
     };
     if meta.uid() == uid
-        && let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+        && let Err(e) = dir.set_permissions(std::fs::Permissions::from_mode(0o700))
     {
         eprintln!("could not tighten default data directory permissions: {e}");
     }
 }
 
 #[cfg(not(unix))]
-fn tighten_default_data_dir(_path: &PathBuf) {}
+fn tighten_default_data_dir(_path: &std::path::Path) {}
+
+/// Apply the same directory policy to exports and settings as to history.
+fn private_dir(path: &std::path::Path) -> io::Result<()> {
+    let mut dir = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        dir.mode(0o700);
+    }
+    dir.recursive(true).create(path)?;
+    let directory = ipc::local_file::open_directory(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = directory.metadata()?;
+        if meta.mode() & 0o7777 != 0o700 || meta.uid() != tempfile::tempfile()?.metadata()?.uid() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+    }
+    drop(directory);
+    Ok(())
+}
 
 fn data_dir() -> io::Result<PathBuf> {
     if let Some(dir) = env::var_os("CRISP_DATA_DIR") {

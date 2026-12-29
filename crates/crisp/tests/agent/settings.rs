@@ -21,7 +21,7 @@ fn interactive_settings() -> io::Result<()> {
         Ok("agent") => return coordinator(),
         _ => {}
     }
-    let dir = tempfile::tempdir()?;
+    let dir = super::super::history::private_tempdir()?;
     let mut command = process::Command::new(env::current_exe()?);
     for (key, _) in env::vars_os() {
         if key.to_string_lossy().starts_with("CRISP_TRANSLATE_") {

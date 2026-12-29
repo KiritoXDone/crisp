@@ -30,13 +30,7 @@ impl Agent {
     }
 
     pub(super) fn save_preferences(&self, prefs: &UiPreferencesDto) -> io::Result<Message> {
-        let mut dir = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            dir.mode(0o700);
-        }
-        dir.recursive(true).create(&self.data)?;
+        super::private_dir(&self.data)?;
         let mut file = tempfile::NamedTempFile::new_in(&self.data)?;
         serde_json::to_writer_pretty(&mut file, prefs)?;
         file.write_all(b"\n")?;

@@ -541,14 +541,9 @@ impl Agent {
                     let output = if let Some(path) = path {
                         PathBuf::from(path)
                     } else {
+                        super::private_dir(&self.data)?;
                         let dir = self.data.join("captures");
-                        let mut builder = fs::DirBuilder::new();
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::fs::DirBuilderExt;
-                            builder.mode(0o700);
-                        }
-                        builder.recursive(true).create(&dir)?;
+                        super::private_dir(&dir)?;
                         dir.join(format!("crisp-{:016x}.png", ipc::new_session()?.0))
                     };
                     let mut file = tempfile::NamedTempFile::new_in(

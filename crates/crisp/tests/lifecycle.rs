@@ -43,6 +43,10 @@ fn until(mut condition: impl FnMut() -> bool) {
 
 impl Agent {
     fn start(ttl: u32) -> Self {
+        Self::configured(ttl, |_, _| {})
+    }
+
+    fn configured(ttl: u32, setup: impl FnOnce(&mut Command, &std::path::Path)) -> Self {
         // Darwin's sockaddr_un is short. Its default TMPDIR can exceed it.
         #[cfg(unix)]
         let dir = {
@@ -54,11 +58,13 @@ impl Agent {
         };
         #[cfg(windows)]
         let dir = tempfile::tempdir().unwrap();
-        let child = Command::new(BIN)
+        let mut command = Command::new(BIN);
+        command
             .args(["agent", "--warm-idle-ms", &ttl.to_string()])
-            .env("CRISP_RUNTIME_DIR", dir.path())
-            .spawn()
-            .unwrap();
+            .env_remove("CRISP_DATA_DIR")
+            .env("CRISP_RUNTIME_DIR", dir.path());
+        setup(&mut command, dir.path());
+        let child = command.spawn().unwrap();
         let mut agent = Self { dir, child };
         until(|| {
             assert!(
@@ -302,5 +308,41 @@ fn malformed_control_connections_do_not_disturb_the_agent() {
             .unwrap();
         drop(connection);
         assert_eq!(agent.run("status")["ui_pid"], 0);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn tighten_default_data_dir_only_repairs_a_real_default_directory() {
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+    };
+    for (link, explicit) in [(false, false), (true, false), (false, true)] {
+        let agent = Agent::configured(500, |command, root| {
+            let target = root.join(if link { "target" } else { "data" });
+            fs::create_dir(&target).unwrap();
+            fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+            if link {
+                symlink(&target, root.join("data")).unwrap();
+            }
+            if explicit {
+                command.arg("--data-dir").arg(&target);
+            }
+        });
+        let data = agent.dir.path().join("data");
+        let expected = !link && !explicit;
+        let save = agent
+            .command("prefs")
+            .args(["--theme", "dark"])
+            .output()
+            .unwrap();
+        assert_eq!(save.status.success(), expected, "{save:?}");
+        assert_eq!(data.join("ui_prefs.json").exists(), expected);
+        assert_eq!(
+            data.metadata().unwrap().permissions().mode() & 0o777,
+            if expected { 0o700 } else { 0o755 }
+        );
+        assert_eq!(data.is_symlink(), link);
     }
 }

@@ -564,7 +564,7 @@ impl Agent {
 }
 
 #[cfg(test)]
-fn private_tempdir() -> io::Result<tempfile::TempDir> {
+pub(super) fn private_tempdir() -> io::Result<tempfile::TempDir> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
