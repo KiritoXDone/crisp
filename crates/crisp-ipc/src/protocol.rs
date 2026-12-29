@@ -480,6 +480,11 @@ messages! {
     100 => TranslationInfo(String),
     101 => TranslationError(String),
 
+    102 => RecordPause,
+    103 => RecordResume,
+    /// Countdown ticks and pause transitions supplement the original RecordStatus.
+    104 => RecordPausedState { paused: bool, countdown_secs: u8, duration_ms: u64 },
+    105 => RecordStartOptions(RecordStartOptionsDto),
 }
 
 #[derive(Debug, Clone, PartialEq)]

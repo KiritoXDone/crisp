@@ -6,6 +6,8 @@ use serde::{
 };
 use std::{fmt, io, marker::PhantomData};
 
+const MAX_COUNTDOWN_SECS: u8 = 10;
+
 /// Even a small frame can claim an enormous count, or encode many empty
 /// strings. Reject oversized counts before reserving space for their elements.
 pub(crate) fn bounded_vec<'de, D, T, const MAX: usize>(de: D) -> Result<Vec<T>, D::Error>
@@ -628,6 +630,17 @@ impl Message {
                 trim_end_ms.is_none_or(|end| end > trim_start_ms.unwrap_or(0)),
                 "invalid recording trim interval",
             )?,
+            Self::RecordPausedState { countdown_secs, .. } => require(
+                *countdown_secs <= MAX_COUNTDOWN_SECS,
+                "invalid recording countdown",
+            )?,
+            Self::RecordStartOptions(options) => require(
+                valid_rect(options.region)
+                    && (1..=60).contains(&options.fps)
+                    && options.countdown_secs <= MAX_COUNTDOWN_SECS
+                    && options.output_path.as_deref().is_none_or(path),
+                "invalid recording options",
+            )?,
             Self::TranslationConfig(options) => require(
                 options.provider.as_deref().is_none_or(|s| label(s, 32))
                     && options.endpoint.as_deref().is_none_or(|s| label(s, 4096))
@@ -733,6 +746,8 @@ impl Message {
             | Self::FullScreenDrawOpen
             | Self::FullScreenDrawClose
             | Self::ScrollCaptureStop
+            | Self::RecordPause
+            | Self::RecordResume
             | Self::SettingsOpen => {}
             _ => {}
         }

@@ -381,6 +381,21 @@ pub enum RecordFormat {
     Mp4Hevc,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordStartOptionsDto {
+    pub region: RectI32,
+    pub fps: u8,
+    pub format: RecordFormat,
+    /// When omitted, the agent picks a private timestamped path in captures/recordings.
+    pub output_path: Option<String>,
+    /// Seconds before recording begins (0..=10).
+    pub countdown_secs: u8,
+    /// Keep the LZ4 spool for interactive preview and trimming on stop.
+    pub preview_before_save: bool,
+    /// Request system/microphone audio for hardware MP4 streaming when supported.
+    pub capture_audio: bool,
+}
+
 /// Coordinates follow the same normalized convention as OcrHighlightDto.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TranslatedBlockDto {

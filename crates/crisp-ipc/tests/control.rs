@@ -1538,6 +1538,106 @@ fn translation_settings_are_bounded_and_additive() {
     }
 }
 
+fn record_options() -> RecordStartOptionsDto {
+    RecordStartOptionsDto {
+        region: window().bounds,
+        fps: 60,
+        format: RecordFormat::Mp4H264,
+        output_path: Some("o".into()),
+        countdown_secs: 10,
+        preview_before_save: false,
+        capture_audio: true,
+    }
+}
+
+#[test]
+fn recording_pause_countdown_and_options_tags() {
+    golden(102, Message::RecordPause, &[]);
+    golden(103, Message::RecordResume, &[]);
+    golden(
+        104,
+        Message::RecordPausedState {
+            paused: true,
+            countdown_secs: 0,
+            duration_ms: 300,
+        },
+        &[1, 0, 172, 2],
+    );
+    golden(
+        104,
+        Message::RecordPausedState {
+            paused: false,
+            countdown_secs: 10,
+            duration_ms: 0,
+        },
+        &[0, 10, 0],
+    );
+    golden(
+        105,
+        Message::RecordStartOptions(record_options()),
+        &[1, 4, 3, 4, 60, 3, 1, 1, b'o', 10, 0, 1],
+    );
+    golden(
+        105,
+        Message::RecordStartOptions(RecordStartOptionsDto {
+            fps: 1,
+            format: RecordFormat::Gif,
+            output_path: None,
+            countdown_secs: 0,
+            preview_before_save: true,
+            capture_audio: false,
+            ..record_options()
+        }),
+        &[1, 4, 3, 4, 1, 0, 0, 0, 1, 0],
+    );
+}
+
+fn invalid_recording_regions() -> [RectI32; 2] {
+    let mut overflow = window().bounds;
+    overflow.origin.x = i32::MAX;
+    [RectI32::default(), overflow]
+}
+
+fn invalid_recording_paths() -> [String; 3] {
+    [String::new(), "a\0b".into(), "p".repeat(MAX_PATH_BYTES + 1)]
+}
+
+#[test]
+fn reject_invalid_recording_countdown_and_options() {
+    reject(
+        104,
+        (false, 11, 0),
+        |(paused, countdown_secs, duration_ms)| Message::RecordPausedState {
+            paused,
+            countdown_secs,
+            duration_ms,
+        },
+    );
+    let bad = |options| reject(105, options, Message::RecordStartOptions);
+    bad(RecordStartOptionsDto {
+        countdown_secs: 11,
+        ..record_options()
+    });
+    for fps in [0, 61] {
+        bad(RecordStartOptionsDto {
+            fps,
+            ..record_options()
+        });
+    }
+    for region in invalid_recording_regions() {
+        bad(RecordStartOptionsDto {
+            region,
+            ..record_options()
+        });
+    }
+    for path in invalid_recording_paths() {
+        bad(RecordStartOptionsDto {
+            output_path: Some(path),
+            ..record_options()
+        });
+    }
+}
+
 #[test]
 fn multi_route_controls_keep_existing_tags_and_validate_both_directions() {
     use SyncControlRequest::*;
