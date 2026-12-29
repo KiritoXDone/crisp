@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     collage_view::CollageView,
     draw_canvas::DrawCanvas,
-    hud::Hud,
+    hud::{Hud, Job},
     settings::SettingsView,
     shelf::{Shelf, display_rect},
     trim_preview::TrimPreview,
@@ -16,7 +16,8 @@ pub(super) struct Views {
     pub(super) draw: Option<Panel<DrawCanvas>>,
     draw_owner: Option<u64>,
     local_draw: bool,
-    hud: Vec<Panel<Hud>>,
+    pub(super) hud: Vec<Panel<Hud>>,
+    starting: Option<(u64, Job)>,
     pub(super) previews: Vec<Panel<TrimPreview>>,
     pub(super) finders: Vec<Panel<Viewfinder>>,
     pub(super) collages: Vec<Panel<CollageView>>,
@@ -127,6 +128,51 @@ impl Host {
             self.send(request, Message::ShelfOpen)?;
         }
         Ok(())
+    }
+
+    pub(super) fn launch_live(
+        &mut self,
+        app: &mut AppControl<'_>,
+        request: u64,
+        command: Message,
+    ) -> io::Result<()> {
+        let job = match command {
+            Message::RecordStartOptions(_) => Job::Recording { duration_ms: 0 },
+            Message::ScrollCaptureStart { .. } => Job::Scroll { height: 0 },
+            _ => return Err(io::ErrorKind::InvalidInput.into()),
+        };
+        self.close_overlay(app, false)?;
+        // The worker can reject a codec or permission before sending its
+        // first status. Keep the launch ID until there is a HUD to notify.
+        self.views.starting = Some((request, job));
+        self.send(request, command)
+    }
+
+    pub(super) fn launch_failed(
+        &mut self,
+        app: &mut AppControl<'_>,
+        request: u64,
+        code: ipc::ErrorCode,
+        l: Locale,
+    ) -> bool {
+        let Some((_, job)) = self.views.starting.take_if(|(id, _)| *id == request) else {
+            return false;
+        };
+        let mut view = Hud::inactive(job);
+        let reason = match (job, code) {
+            (Job::Recording { .. }, ipc::ErrorCode::Unsupported) => t(
+                l,
+                "录制选项不受支持，请关闭音频或更改格式",
+                "Recording unavailable. Try disabling audio or changing the format.",
+            ),
+            (Job::Recording { .. }, _) => t(l, "无法开始录制", "Could not start recording"),
+            (Job::Scroll { .. }, _) => t(l, "无法开始滚动截屏", "Could not start scroll capture"),
+        };
+        view.notice = format!("{reason} ({code:?})");
+        let options = view.options();
+        let panel = self.open(app, request, view, options);
+        self.views.hud.push(panel);
+        true
     }
 
     pub(super) fn preview_frame(
@@ -256,6 +302,7 @@ impl Host {
             Message::RecordPausedState { .. }
             | Message::RecordStatus { .. }
             | Message::ScrollCaptureStatus { .. } => {
+                self.views.starting.take_if(|(id, _)| *id == request);
                 let finished = matches!(message, Message::RecordStatus { active: false, .. });
                 if finished {
                     // The ordered channel cannot deliver more frames after

@@ -35,8 +35,13 @@ pub struct Hud {
 
 impl Hud {
     pub fn new(message: &Message) -> Option<Self> {
-        let mut view = Self {
-            job: Job::Scroll { height: 0 },
+        let mut view = Self::inactive(Job::Scroll { height: 0 });
+        view.update(message).then_some(view)
+    }
+
+    pub(crate) fn inactive(job: Job) -> Self {
+        Self {
+            job,
             frames: 0,
             active: false,
             output_path: None,
@@ -53,8 +58,7 @@ impl Hud {
             start: String::new(),
             end: String::new(),
             ink_changed: false,
-        };
-        view.update(message).then_some(view)
+        }
     }
     pub fn options(&self) -> Options {
         let recording = matches!(self.job, Job::Recording { .. });

@@ -447,6 +447,7 @@ impl Host {
                     pin.view.workspace_response(response);
                 }
             }
+            Message::Error(code) if self.launch_failed(app, request, code, l) => {}
             Message::Error(code) if self.pins.iter().any(|p| p.request == request) => {
                 if let Some(pin) = self.pins.iter_mut().find(|p| p.request == request) {
                     pin.view.notice =
@@ -897,8 +898,8 @@ impl Host {
             match outcome {
                 EditorOutcome::Cancel => return self.close_overlay(app, true),
                 EditorOutcome::StartScroll(region) => {
-                    self.close_overlay(app, false)?;
-                    return self.send(
+                    return self.launch_live(
+                        app,
                         request,
                         Message::ScrollCaptureStart {
                             region,
@@ -907,8 +908,7 @@ impl Host {
                     );
                 }
                 EditorOutcome::StartRecord(options) => {
-                    self.close_overlay(app, false)?;
-                    return self.send(request, Message::RecordStartOptions(options));
+                    return self.launch_live(app, request, Message::RecordStartOptions(options));
                 }
                 _ if self.vision.is_some() => {
                     self.editors[i].view.notice =
@@ -1416,6 +1416,36 @@ mod tests {
             Control::read(peer).unwrap(),
             frame(request, Message::SnapshotMapped(desc.key()))
         );
+    }
+
+    #[test]
+    fn launch_releases_the_overlay_before_start_and_surfaces_early_rejections() {
+        let (mut host, peer) = host();
+        cpui::doctest::update(|app| {
+            host.receive(app, open(9, 1)).unwrap();
+            snapshot(&mut host, app, &peer, 9, 1);
+            let start = Message::ScrollCaptureStart {
+                region: host.editors[0].view.document().canvas(),
+                auto_scroll: true,
+            };
+            host.launch_live(app, 9, start.clone()).unwrap();
+            assert!(host.editors.is_empty() && host.leases.is_empty());
+            for message in [
+                Message::SnapshotReleased(desc(1).key()),
+                Message::OverlayClosed,
+                start,
+            ] {
+                assert_eq!(Control::read(&peer).unwrap(), frame(9, message));
+            }
+            let rejected = Message::Error(ipc::ErrorCode::PermissionDenied);
+            host.receive(app, frame(10, rejected.clone())).unwrap();
+            assert!(host.views.hud.is_empty());
+            host.receive(app, frame(9, rejected)).unwrap();
+            let panel = &host.views.hud[0];
+            assert_eq!(panel.request, 9);
+            assert!(!panel.view.active);
+            assert!(panel.view.notice.contains("PermissionDenied"));
+        });
     }
 
     fn preview_info() -> ipc::RecordPreviewDto {
