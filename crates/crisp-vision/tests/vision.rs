@@ -87,7 +87,7 @@ fn near(value: f64, expected: f64) {
 }
 
 #[test]
-fn assignment_boxes_exclude_labels_quotes_and_separators() {
+fn assignment_values_exclude_labels_quotes_and_separators() {
     for (text, label, value) in [
         ("API_KEY=sk-live-12345", "API_KEY=", "sk-live-12345"),
         ("password: hunter2", "password: ", "hunter2"),
@@ -117,13 +117,8 @@ fn assignment_boxes_exclude_labels_quotes_and_separators() {
         assert_eq!(hit.kind, PiiKind::SecretAssignment);
         assert_eq!(hit.matched_value, value);
         assert_eq!(hit.preserved_label.as_deref(), Some(label));
-        let start = text.find(value).unwrap();
-        let advance = span.w / text.chars().count() as f64;
-        near(
-            hit.x,
-            span.x + advance * text[..start].chars().count() as f64,
-        );
-        near(hit.w, advance * value.chars().count() as f64);
+        near(hit.x, span.x);
+        near(hit.w, span.w);
         near(hit.y, span.y);
         near(hit.h, span.h);
     }
@@ -459,4 +454,12 @@ fn card_prefix_is_checked_before_a_trailing_numeric_field() {
         assert_eq!(hits[0].matched_value, "4111 1111 1111 1111");
     }
     assert!(detect_pii(&[line("4111111111111111123")]).is_empty());
+}
+
+#[test]
+fn proportional_text_without_native_geometry_covers_the_entire_span() {
+    let span = line("iiiiiiii alice@example.com");
+    let hits = detect_pii(std::slice::from_ref(&span));
+    assert_eq!(hits[0].matched_value, "alice@example.com");
+    assert_eq!((hits[0].x, hits[0].w), (span.x, span.w));
 }

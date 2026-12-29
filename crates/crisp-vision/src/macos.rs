@@ -1,13 +1,31 @@
 //! Synchronous Apple Vision bridge. All native pointers are confined here.
-use crate::{BarcodeKind, BgraImageRef, OcrSpan, QrContent, QrPayload};
+use crate::{
+    BarcodeKind, BgraImageRef, OcrSpan, QrContent, QrPayload, layout::Bounds, pii::RangeGeometry,
+};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::io;
 
-type Emit =
-    unsafe extern "C" fn(*mut c_void, *const c_char, usize, *const c_char, f64, f64, f64, f64, f32);
+type Emit = unsafe extern "C" fn(
+    *mut c_void,
+    *const c_char,
+    usize,
+    *const c_char,
+    f64,
+    f64,
+    f64,
+    f64,
+    f32,
+    *const c_void,
+);
 
 // SAFETY: These declarations match the C functions in vision.m.
 unsafe extern "C" {
+    fn crisp_vision_range(
+        candidate: *const c_void,
+        start: usize,
+        length: usize,
+        bounds: *mut f64,
+    ) -> bool;
     fn crisp_vision_run(
         pixels: *const u8,
         width: u32,
@@ -27,6 +45,17 @@ unsafe extern "C" {
 struct Results {
     spans: Vec<OcrSpan>,
     codes: Vec<QrPayload>,
+    geometry: RangeGeometry,
+}
+
+// The worker runs OCR and detection synchronously on one thread. Only the
+// latest batch can supply range geometry, and detection consumes it once.
+thread_local! {
+    static GEOMETRY: std::cell::RefCell<RangeGeometry> = std::cell::RefCell::default();
+}
+
+pub(crate) fn take_geometry() -> RangeGeometry {
+    GEOMETRY.with(|g| g.take())
 }
 
 fn barcode_kind(name: &str) -> BarcodeKind {
@@ -72,6 +101,7 @@ unsafe extern "C" fn receive(
     w: f64,
     h: f64,
     confidence: f32,
+    candidate: *const c_void,
 ) {
     let Some((x, y, w, h)) = top_left(x, bottom, w, h) else {
         return;
@@ -86,14 +116,25 @@ unsafe extern "C" fn receive(
     };
     let text = String::from_utf8_lossy(bytes).into_owned();
     if symbology.is_null() {
-        results.spans.push(OcrSpan {
+        let span = OcrSpan {
             text,
             x,
             y,
             w,
             h,
             confidence,
+        };
+        results.geometry.measure(&span, |start, length| {
+            let mut rect = [0.0; 4];
+            // SAFETY: The native candidate lives through this callback only.
+            // The bridge checks the UTF-16 range and writes four doubles.
+            if !unsafe { crisp_vision_range(candidate, start, length, rect.as_mut_ptr()) } {
+                return None;
+            }
+            let (x, y, w, h) = top_left(rect[0], rect[1], rect[2], rect[3])?;
+            Some(Bounds { x, y, w, h })
         });
+        results.spans.push(span);
     } else {
         // SAFETY: The non-null symbology is a NUL-terminated NSString.UTF8String
         // kept alive by the observation for this callback.
@@ -147,7 +188,13 @@ fn run(image: BgraImageRef<'_>, languages: &[&str], barcodes: bool) -> io::Resul
 /// Recognize text in reading order. Empty language hints select automatic
 /// detection on macOS 14+, otherwise Simplified/Traditional Chinese and English.
 pub fn recognize_text(image: BgraImageRef<'_>, languages: &[&str]) -> io::Result<Vec<OcrSpan>> {
-    let mut spans = run(image, languages, false)?.spans;
+    drop(take_geometry());
+    let Results {
+        mut spans,
+        geometry,
+        ..
+    } = run(image, languages, false)?;
+    GEOMETRY.with(|g| g.replace(geometry));
     crate::table::sort_reading_order(&mut spans);
     Ok(spans)
 }

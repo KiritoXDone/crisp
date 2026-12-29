@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use crate::OcrSpan;
+use crate::{OcrSpan, layout::Bounds};
 use regex_lite::Regex;
 use serde::{Deserialize, Serialize};
 use std::{cmp::Reverse, net::Ipv4Addr, ops::Range, sync::LazyLock};
@@ -263,37 +263,98 @@ fn find_hits(text: &str, keys: Vec<Range<usize>>) -> Vec<Hit<'_>> {
     merged
 }
 
-/// Return candidate value boxes. The OCR API exposes line geometry, so horizontal
-/// extents are proportional estimates in Unicode characters, never UTF-8 bytes.
-/// Spans should be supplied in reading order for multi-line PEM blocks.
+// OcrSpan is also the public, serializable input for non-native OCR. Keep
+// measured boxes separate so a plain span never implies fixed-width glyphs.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Default)]
+pub(crate) struct RangeGeometry {
+    boxes: std::collections::HashMap<(blake3::Hash, Range<usize>), Bounds>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl RangeGeometry {
+    // Sorting moves the span but preserves its string allocation. Bind the
+    // boxes to the actual text and coordinates too. Never cache plaintext.
+    fn key(span: &OcrSpan) -> blake3::Hash {
+        let mut hash = blake3::Hasher::new();
+        hash.update(&span.text.as_ptr().addr().to_ne_bytes());
+        for edge in [span.x, span.y, span.w, span.h] {
+            hash.update(&edge.to_ne_bytes());
+        }
+        hash.update(span.text.as_bytes()).finalize()
+    }
+
+    pub(crate) fn measure(
+        &mut self,
+        span: &OcrSpan,
+        mut query: impl FnMut(usize, usize) -> Option<Bounds>,
+    ) {
+        let mut previous = 0;
+        let mut units = 0;
+        for hit in find_hits(&span.text, vec![]) {
+            if hit.bytes == (0..span.text.len()) {
+                continue;
+            }
+            units += span.text[previous..hit.bytes.start].encode_utf16().count();
+            let length = span.text[hit.bytes.clone()].encode_utf16().count();
+            previous = hit.bytes.end;
+            if let Some(bounds) = query(units, length)
+                && bounds.x < span.x + span.w
+                && span.x < bounds.x + bounds.w
+                && bounds.y < span.y + span.h
+                && span.y < bounds.y + bounds.h
+            {
+                self.boxes.insert((Self::key(span), hit.bytes), bounds);
+            }
+            units += length;
+        }
+    }
+
+    fn lookup(&self, span: &OcrSpan, bytes: Range<usize>) -> Option<Bounds> {
+        self.boxes.get(&(Self::key(span), bytes)).copied()
+    }
+}
+
+/// Return candidate value boxes in reading order. Use a measured native
+/// range when available. Otherwise cover the entire OCR span, since a
+/// proportional font can put the value anywhere inside the line.
+/// On macOS call once on the original spans, on the recognizing thread,
+/// before the next recognition. Other inputs fall back to full spans.
 pub fn detect_pii(spans: &[OcrSpan]) -> Vec<PiiDetection> {
+    #[cfg(target_os = "macos")]
+    {
+        let geometry = crate::macos::take_geometry();
+        detect_with(spans, |span, bytes| geometry.lookup(span, bytes))
+    }
+    #[cfg(not(target_os = "macos"))]
+    detect_with(spans, |_, _| None)
+}
+
+fn detect_with(
+    spans: &[OcrSpan],
+    lookup: impl Fn(&OcrSpan, Range<usize>) -> Option<Bounds>,
+) -> Vec<PiiDetection> {
     let mut output = Vec::new();
     for (index, (span, keys)) in spans.iter().zip(private_key_ranges(spans)).enumerate() {
         if !span.is_usable() {
             continue;
         }
-        let hits = find_hits(&span.text, keys);
-        if hits.is_empty() {
-            continue;
-        }
-        let total = span.text.chars().count() as f64;
-        let mut offset = 0;
-        let mut chars = 0;
-        for hit in hits {
-            chars += span.text[offset..hit.bytes.start].chars().count();
+        for hit in find_hits(&span.text, keys) {
             let value = &span.text[hit.bytes.clone()];
-            let x = span.x + span.w * (chars as f64 / total);
-            chars += value.chars().count();
-            let right = span.x + span.w * (chars as f64 / total);
-            offset = hit.bytes.end;
+            let bounds = lookup(span, hit.bytes).unwrap_or(Bounds {
+                x: span.x,
+                y: span.y,
+                w: span.w,
+                h: span.h,
+            });
             let detection = PiiDetection {
                 kind: hit.kind,
                 matched_value: value.to_owned(),
                 preserved_label: hit.label.map(str::to_owned),
-                x,
-                y: span.y,
-                w: right - x,
-                h: span.h,
+                x: bounds.x,
+                y: bounds.y,
+                w: bounds.w,
+                h: bounds.h,
                 source_span_index: index,
             };
             merge_duplicate(&mut output, detection);
@@ -325,5 +386,43 @@ fn merge_duplicate(output: &mut Vec<PiiDetection>, hit: PiiDetection) {
         }
     } else {
         output.push(hit);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn measured_ranges_use_utf16_and_exclude_labels_only_on_the_original_observation() {
+        let span = OcrSpan {
+            text: "📷 password: 'a🔑b'".into(),
+            x: 0.1,
+            y: 0.2,
+            w: 0.8,
+            h: 0.1,
+            confidence: 1.0,
+        };
+        let mut geometry = RangeGeometry::default();
+        geometry.measure(&span, |start, length| {
+            assert_eq!((start, length), (14, 4));
+            Some(Bounds {
+                x: 0.51,
+                y: 0.2,
+                w: 0.32,
+                h: 0.1,
+            })
+        });
+        let detect = |s: &OcrSpan| {
+            detect_with(std::slice::from_ref(s), |s, range| {
+                geometry.lookup(s, range)
+            })
+            .remove(0)
+        };
+        let hit = detect(&span);
+        assert_eq!(hit.matched_value, "a🔑b");
+        assert_eq!((hit.x, hit.w), (0.51, 0.32));
+        let copy = detect(&span.clone());
+        assert_eq!((copy.x, copy.w), (span.x, span.w));
     }
 }

@@ -32,14 +32,33 @@ static CGImageRef makeImage(const uint8_t *pixels, size_t width, size_t height, 
 
 // A NULL symbology identifies OCR. The callback consumes both strings inline.
 // Length is explicit because a barcode payload can contain embedded NULs.
-typedef void (*Emit)(void *, const char *, size_t, const char *, double, double, double, double, float);
+typedef void (*Emit)(void *, const char *, size_t, const char *, double, double, double, double, float, const void *);
 
 static void emitResult(Emit emit, void *context, NSString *text, NSString *symbology,
-                       CGRect bounds, float confidence) {
+                       CGRect bounds, float confidence, VNRecognizedText *candidate) {
     if (!text || !text.UTF8String) return;
     emit(context, text.UTF8String, [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding],
          symbology.UTF8String, bounds.origin.x, bounds.origin.y,
-         bounds.size.width, bounds.size.height, confidence);
+         bounds.size.width, bounds.size.height, confidence, (__bridge const void *)candidate);
+}
+
+// Only valid during emitResult. NSString ranges count UTF-16 code units.
+// Contain exceptions here so none can unwind through the Rust callback.
+bool crisp_vision_range(const void *candidate, size_t start, size_t length, double bounds[4]) {
+    @try {
+        VNRecognizedText *text = (__bridge VNRecognizedText *)candidate;
+        if (!text || start >= text.string.length || length > text.string.length - start) return false;
+        VNRectangleObservation *box = [text boundingBoxForRange:NSMakeRange(start, length) error:NULL];
+        if (!box) return false;
+        CGRect rect = box.boundingBox;
+        bounds[0] = rect.origin.x;
+        bounds[1] = rect.origin.y;
+        bounds[2] = rect.size.width;
+        bounds[3] = rect.size.height;
+        return true;
+    } @catch (NSException *exception) {
+        return false;
+    }
 }
 
 static bool fail(char *message, size_t capacity, NSString *description) {
@@ -64,7 +83,7 @@ bool crisp_vision_run(const uint8_t *pixels, uint32_t width, uint32_t height, ui
                     return fail(message, capacity, error.localizedDescription);
                 for (VNBarcodeObservation *code in request.results) {
                     emitResult(emit, context, code.payloadStringValue, code.symbology,
-                               code.boundingBox, code.confidence);
+                               code.boundingBox, code.confidence, nil);
                 }
             } else {
                 VNRecognizeTextRequest *request = [VNRecognizeTextRequest new];
@@ -84,7 +103,7 @@ bool crisp_vision_run(const uint8_t *pixels, uint32_t width, uint32_t height, ui
                     return fail(message, capacity, error.localizedDescription);
                 for (VNRecognizedTextObservation *line in request.results) {
                     VNRecognizedText *best = [line topCandidates:1].firstObject;
-                    emitResult(emit, context, best.string, nil, line.boundingBox, best.confidence);
+                    emitResult(emit, context, best.string, nil, line.boundingBox, best.confidence, best);
                 }
             }
             return true;
