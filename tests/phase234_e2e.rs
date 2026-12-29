@@ -216,6 +216,10 @@ fn preferences_survive_restart_without_starting_ui_or_history() {
     assert_eq!(a.json(&["prefs"]), prefs);
     let changed = a.json(&[
         "prefs",
+        "--theme",
+        "distant-hills",
+        "--lang",
+        "zh",
         "--list",
         "--hide-tool",
         "pen",
@@ -225,10 +229,11 @@ fn preferences_survive_restart_without_starting_ui_or_history() {
     assert_eq!(
         changed,
         serde_json::json!({
-            "theme": "Dark", "history_card_layout": false, "hidden_tools": ["pen", "blur"], "language": "System"
+            "theme": "DistantHills", "history_card_layout": false, "hidden_tools": ["pen", "blur"], "language": "ZhCn"
         })
     );
     a.fails(&["prefs", "--theme", "neon"]);
+    a.fails(&["prefs", "--theme", "rice-paper", "--lang", "fr"]);
     a.fails(&["prefs", "--hide-tool", "Select"]);
     assert_eq!(a.json(&["prefs"]), changed);
     fs::write(&path, b"invalid JSON at boot").unwrap();

@@ -33,7 +33,8 @@ const USAGE: &str = "Usage: crisp [COMMAND]
   sync route add|remove DEVICE_ID ADDR
   sync probe DEVICE_ID
   settings | shelf [add ID|remove ID|clear] | draw [close]
-  prefs [--theme system|light|dark] [--cards|--list] [--hide-tool NAME]
+  prefs [--theme system|light|dark|rice-paper|distant-hills] [--lang system|zh|en]
+        [--cards|--list] [--hide-tool NAME]
   collage [h|v|horizontal|vertical|grid|bento OUTPUT.png INPUT.png ...]
   pdf OUTPUT.pdf [--page fit|a4|letter] [--split-height N] INPUT.png ...
   batch-export OUTPUT_DIR [--scale-percent N | --max-dim N] INPUT.png ...
