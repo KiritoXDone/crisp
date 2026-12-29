@@ -90,6 +90,9 @@ pub fn distant_hills() -> Theme {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WincPalette {
+    pub frame_bg: Color,
+    pub card_bg: Color,
+    pub elev_bg: Color,
     pub rail_bg: Color,
     pub status_bg: Color,
     pub capsule_bg: Color,
@@ -115,7 +118,17 @@ fn preset(theme: UiThemeDto, dark_hint: bool) -> (Theme, Color) {
 /// Pass the current window's `ui.theme().is_dark()` for the system preference.
 pub fn palette_for(theme: UiThemeDto, dark_hint: bool) -> WincPalette {
     let (colors, rail_bg) = preset(theme, dark_hint);
+    let [frame_bg, card_bg, elev_bg] = match (theme, dark_hint) {
+        (UiThemeDto::System, false) | (UiThemeDto::Light, _) => [0xe9ebef, 0xfbfbfc, 0xffffff],
+        (UiThemeDto::System, true) | (UiThemeDto::Dark, _) => [0x111318, 0x181c23, 0x1e232c],
+        (UiThemeDto::RicePaper, _) => [0xeae4d6, 0xfaf7f0, 0xfcfaf5],
+        (UiThemeDto::DistantHills, _) => [0x121818, 0x192121, 0x202a2a],
+    }
+    .map(Color::hex);
     WincPalette {
+        frame_bg,
+        card_bg,
+        elev_bg,
         rail_bg,
         status_bg: rail_bg,
         capsule_bg: colors.surface,

@@ -293,12 +293,13 @@ mod history {
 
     #[test]
     fn jump_reframes_real_thumbnail_and_late_details_cannot_follow_selection() {
-        struct Window(HistoryView);
+        struct Window(HistoryView, cpui::Rect);
         impl cpui::App for Window {
             fn ui(&mut self, ui: &mut cpui::Ui<'_>) {
                 self.0.show(ui).unwrap();
             }
             fn paint(&mut self, _: u32, frame: &mut cpui::Frame<'_>, rect: cpui::Rect) {
+                self.1 = rect;
                 self.0.draw_preview(frame, rect);
             }
         }
@@ -311,6 +312,7 @@ mod history {
         let mut first = hit(2);
         first.thumbnail_path = png.dto.sanitized_png_path;
         let mut second = first.clone();
+        first.ocr_highlights.clear();
         second.event_id = EventId(3);
         p.view.set_query("ocr".into(), Filter::Semantic).unwrap();
         p.read();
@@ -330,7 +332,7 @@ mod history {
             }]),
         );
         assert!(p.view.organization().timeline.is_empty());
-        let mut win = Window(p.view);
+        let mut win = Window(p.view, cpui::Rect::default());
         let mut ctx = cpui::Context::new(cpui::Theme::dark());
         let mut screen = cpui::Offscreen::new(1100., 690., 1.).unwrap();
         ctx.frame(&mut screen, &mut win);
@@ -338,6 +340,33 @@ mod history {
         win.0.jump_ocr(0).unwrap();
         ctx.frame(&mut screen, &mut win);
         assert!(screen.snapshot().pixels.contains(&0xffc93700));
+
+        // A click also zooms an image without OCR, then restores its fit.
+        win.0.move_selection(-1);
+        ctx.frame(&mut screen, &mut win);
+        let area = win.1;
+        let count = |screen: &cpui::Offscreen| {
+            screen
+                .snapshot()
+                .pixels
+                .iter()
+                .filter(|&&p| p == 0xff33d37d)
+                .count()
+        };
+        let fit = count(&screen);
+        assert!(fit > 0);
+        for zoom in [true, false] {
+            ctx.input.pointer = Some((area.x + area.w * 0.5, area.y + area.h * 0.5));
+            ctx.input.pressed = true;
+            ctx.input.released = true;
+            ctx.frame(&mut screen, &mut win);
+            ctx.frame(&mut screen, &mut win);
+            if zoom {
+                assert!(count(&screen) > fit);
+            } else {
+                assert_eq!(count(&screen), fit);
+            }
+        }
     }
 
     #[test]

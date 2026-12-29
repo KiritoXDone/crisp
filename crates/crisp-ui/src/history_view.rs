@@ -1,14 +1,15 @@
 //! The agent owns the clipboard and storage. Only the interactive host reads
 //! the shared channel, so opening history never races a snapshot handle.
+mod feed;
 mod organization;
 mod preview;
 mod swatch;
 use crate::{
     i18n::{Locale, t},
-    icon_button, locale, theme,
+    icon_button, locale,
 };
 use cpui::{IconName, Key, Options, Shortcut, Ui};
-use crisp_core::{ClipboardProjectionMode, EventId, SessionId};
+use crisp_core::{EventId, SessionId};
 use crisp_ipc::{
     Channel, Frame, HistoryActionDto as Action, HistoryCursorDto, HistoryHitDto, HistorySearchDto,
     MAX_QUERY_BYTES, Message,
@@ -18,6 +19,7 @@ pub use organization::{Organization, TRANSFORMS};
 use std::{
     io,
     sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant},
 };
 pub use swatch::parse_color_swatch;
 
@@ -35,13 +37,12 @@ enum Collection {
     All,
     Favorites,
     Images,
-    Snippets,
+    Text,
 }
 
 pub struct HistoryView {
     collection: Collection,
-    list_width: f32,
-    projection: Option<(bool, ClipboardProjectionMode)>,
+    feed: feed::Feed,
     language: Locale,
     pub(crate) open_view: Option<(u64, Message)>,
     org: Organization,
@@ -54,14 +55,12 @@ pub struct HistoryView {
     cursor: Option<HistoryCursorDto>,
     selected: usize,
     reveal: bool,
-    history_card_layout: bool,
     paused: bool,
     total: Option<u64>,
     status: Option<u64>,
     search: Option<(u64, bool)>,
     action: Option<(u64, Action)>,
-    recall: Option<std::sync::mpsc::Receiver<io::Result<Message>>>,
-    notice: String,
+    notice: Option<(Instant, String)>,
     closed: bool,
 }
 
@@ -79,18 +78,15 @@ impl HistoryView {
             cursor: None,
             selected: 0,
             reveal: false,
-            history_card_layout: false,
             paused: false,
             total: None,
             collection: Collection::All,
-            list_width: 410.,
-            projection: None,
+            feed: feed::Feed::default(),
             language: Locale::En,
             status: None,
             search: None,
             action: None,
-            recall: None,
-            notice: String::new(),
+            notice: None,
             closed: false,
         };
         view.status = Some(view.send(Message::ClipboardStatusRequest)?);
@@ -100,25 +96,18 @@ impl HistoryView {
 
     pub fn options() -> Options {
         Options::new("Clipboard history")
-            .size(1100, 690)
-            .min_size(900, 500)
+            .size(920, 600)
+            .min_size(760, 480)
             .centered()
     }
 
     pub fn history_card_layout(&self) -> bool {
-        self.history_card_layout
+        false
     }
 
-    pub fn set_card_layout(&mut self, cards: bool) {
-        if self.history_card_layout != cards {
-            self.history_card_layout = cards;
-            self.reveal = true;
-        }
-    }
-
-    pub fn toggle_card_layout(&mut self) {
-        self.set_card_layout(!self.history_card_layout);
-    }
+    // Older hosts may still send the grid preference. Never write it back.
+    pub fn set_card_layout(&mut self, _cards: bool) {}
+    pub fn toggle_card_layout(&mut self) {}
 
     pub fn hits(&self) -> &[HistoryHitDto] {
         &self.hits
@@ -167,8 +156,10 @@ impl HistoryView {
     }
 
     pub fn close(&mut self) -> io::Result<()> {
-        self.cancel_search()?;
+        self.feed.thumbnails.clear();
+        self.preview.image = None;
         self.closed = true;
+        self.cancel_search()?;
         Ok(())
     }
 
@@ -179,6 +170,7 @@ impl HistoryView {
                 "query exceeds the IPC byte limit",
             ));
         }
+        self.org.special = None;
         self.collection = if filter == Filter::Favorites {
             Collection::Favorites
         } else {
@@ -197,7 +189,7 @@ impl HistoryView {
     fn start_search(&mut self, query: String, filter: Filter) -> io::Result<()> {
         self.query = query;
         self.filter = filter;
-        self.notice.clear();
+        self.notice = None;
         if filter == Filter::Semantic {
             self.org.tag = None;
             self.org.folder = None;
@@ -208,21 +200,26 @@ impl HistoryView {
 
     pub fn refresh(&mut self) -> io::Result<()> {
         self.cancel_search()?;
-        self.hits.clear();
-        self.cursor = None;
-        self.org.clear_details();
-        self.preview.image = None;
+        self.clear_results();
+        if self.org.queue_open() && self.org.queue.is_empty() {
+            return Ok(());
+        }
+        if self.org.snippets_open() {
+            return self.organize(Request::ListSnippets);
+        }
         if self.filter == Filter::Semantic {
             if self.query.trim().is_empty() || self.query.chars().any(char::is_control) {
-                self.notice = t(
-                    self.language,
-                    "输入短语开始语义搜索",
-                    "Type a phrase for semantic search",
-                )
-                .into();
+                self.notify(
+                    t(
+                        self.language,
+                        "输入短语开始语义搜索",
+                        "Type a phrase for semantic search",
+                    )
+                    .into(),
+                );
                 return Ok(());
             }
-            self.notice.clear();
+            self.notice = None;
             return self.organize(Request::SemanticSearch {
                 query: self.query.clone(),
                 limit: 64,
@@ -296,7 +293,6 @@ impl HistoryView {
         match frame.message {
             Message::ClipboardStatusResponse(status) if self.status == Some(id) => {
                 self.status = None;
-                self.projection = Some((status.smart_paste_owned, status.projection));
                 if self.total.is_none() {
                     self.paused = status.paused;
                     self.total = Some(status.total_events);
@@ -322,7 +318,7 @@ impl HistoryView {
             {
                 let (_, action) = self.action.take().unwrap();
                 self.paused = result.paused;
-                self.notice = result.message;
+                self.notify(result.message);
                 if result.ok {
                     match action {
                         Action::Paste { .. } => self.close()?,
@@ -332,7 +328,6 @@ impl HistoryView {
                 }
             }
             Message::HistoryChanged => {
-                self.projection = None;
                 self.total = None;
                 self.status = Some(self.send(Message::ClipboardStatusRequest)?);
                 self.refresh()?;
@@ -346,26 +341,32 @@ impl HistoryView {
                     self.cursor = None;
                 } else if self.status == Some(id) {
                     self.status = None;
-                } else if self.org.take(id).is_none() {
-                    return Ok(());
+                } else {
+                    match self.org.take(id) {
+                        None => return Ok(()),
+                        Some(Request::ApplyTransform { .. }) => self.preview.transform = None,
+                        Some(Request::GetFormats(_) | Request::GetTimeline(_)) => {
+                            self.preview.inspected = None
+                        }
+                        _ => {}
+                    }
                 }
-                self.notice = format!(
+                self.notify(format!(
                     "{} ({code:?})",
                     t(self.language, "历史记录请求失败", "History request failed")
-                );
+                ));
             }
             _ => {}
         }
         Ok(())
     }
 
-    fn append_hits(&mut self, hits: Vec<HistoryHitDto>) {
-        self.hits
-            .extend(hits.into_iter().filter(|hit| match self.collection {
-                Collection::Images => hit.has_image,
-                Collection::Favorites if self.filter == Filter::Semantic => hit.favorite,
-                _ => true,
-            }));
+    fn clear_results(&mut self) {
+        self.hits.clear();
+        self.cursor = None;
+        self.feed.reset();
+        self.org.clear_details();
+        self.preview.reset();
     }
 
     pub fn show(&mut self, ui: &mut Ui<'_>) -> io::Result<()> {
@@ -384,532 +385,320 @@ impl HistoryView {
     }
 
     fn workbench(&mut self, ui: &mut Ui<'_>, tag: u32) -> io::Result<()> {
+        if self.closed {
+            return Ok(());
+        }
         let l = locale(ui);
         self.language = l;
         if ui.input().preedit.is_empty() && ui.key_pressed(Key::Escape) {
-            if self.collection == Collection::Snippets {
-                if self.org.snippet_query.is_empty() {
+            // CPUI consumes Escape first for popovers and IME composition.
+            ui.take_key(Key::Escape);
+            if self.preview.drawer.take().is_none() {
+                if self.org.snippets_open() {
+                    if self.org.snippet_query.is_empty() {
+                        return self.close();
+                    }
+                    self.org.snippet_query.clear();
+                } else if !self.query.is_empty() {
+                    self.start_search(String::new(), Filter::All)?;
+                } else {
                     return self.close();
                 }
-                self.org.snippet_query.clear();
-            } else if self.query.is_empty() {
-                return self.close();
-            } else {
-                self.start_search(String::new(), self.filter)?;
             }
-            ui.take_key(Key::Escape);
         }
-        if let Some(pending) = &self.recall {
-            match pending.try_recv() {
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                reply => {
-                    self.recall = None;
-                    self.notice = match reply {
-                        Ok(Ok(Message::StatusResponse(_) | Message::Pong)) => String::new(),
-                        Ok(Ok(Message::Error(code))) => {
-                            format!(
-                                "{} ({code:?})",
-                                t(l, "无法打开最近截屏", "Capture recall unavailable")
-                            )
-                        }
-                        _ => t(l, "无法打开最近截屏", "Could not recall the latest capture").into(),
-                    };
+        let p = crate::palette(ui);
+        let chrome = cpui::Theme {
+            surface: p.elev_bg,
+            font_size_sm: 11.5,
+            control_height_sm: 25.,
+            spacing: 4.,
+            ..ui.theme()
+        };
+        ui.with_theme(chrome, |ui| {
+            ui.column().fill().bg(p.frame_bg).gap(0).children(|ui| {
+                self.toolbar(ui, l)?;
+                if self.closed {
+                    return Ok(());
                 }
-            }
-        }
-        if let Some([path]) = ui.file_dialog_result("pin-file") {
-            match crisp_ipc::PinFileDto::from_path(path) {
-                Ok(file) => self.open_view = Some((Self::next_id(), Message::PinOpenFile(file))),
-                Err(err) => {
-                    self.notice = format!("{} ({err})", t(l, "无法贴出文件", "Cannot pin file"))
-                }
-            }
-        }
-        let palette = crate::palette(ui);
-        ui.column().fill().gap(0).children(|ui| -> io::Result<()> {
-            ui.row().fill().gap(0).children(|ui| -> io::Result<()> {
-                self.rail(ui, l)?;
-                ui.column()
-                    .w(1)
-                    .h_fill()
-                    .bg(palette.hairline)
-                    .children(|_| {});
-                ui.column().fill().gap(0).children(|ui| {
-                    if self.collection == Collection::Snippets {
-                        return self.snippets(ui, l);
-                    }
-                    self.toolbar(ui, l)?;
-                    ui.row().w_fill().h(1).bg(palette.hairline).children(|_| {});
-                    let mut width = self.list_width;
-                    let mut more = Ok(false);
-                    let result = ui
-                        .resizable(&mut width)
-                        .min(260)
-                        .min_rest(354)
-                        .max(760)
-                        .first(|ui| more = self.results(ui, l))
-                        .second(|ui| self.inspector(ui, tag, l));
-                    self.list_width = width;
-                    result?;
-                    if more? {
-                        self.load_more()?;
-                    }
-                    Ok(())
-                })
-            })?;
-            self.telemetry(ui, l);
-            Ok(())
+                let width = ((ui.window_size().0 - 18.) * 0.464).round();
+                ui.row()
+                    .fill()
+                    .px(6)
+                    .pb(6)
+                    .gap(6)
+                    .children(|ui| -> io::Result<()> {
+                        ui.column()
+                            .w(width)
+                            .h_fill()
+                            .gap(0)
+                            .rounded(10)
+                            .border(1, p.hairline)
+                            .bg(p.card_bg)
+                            .overflow_hidden()
+                            .children(|ui| -> io::Result<()> {
+                                self.scopes(ui, l)?;
+                                hairline(ui);
+                                if self.org.snippets_open() {
+                                    self.snippets(ui, l)?;
+                                } else {
+                                    if self.org.queue_open() {
+                                        self.queue_actions(ui, l)?;
+                                    }
+                                    self.results(ui, l)?;
+                                }
+                                Ok(())
+                            })?;
+                        ui.column()
+                            .fill()
+                            .gap(0)
+                            .rounded(10)
+                            .border(1, p.hairline)
+                            .bg(p.card_bg)
+                            .overflow_hidden()
+                            .children(|ui| self.inspector(ui, tag, l))
+                    })?;
+                self.telemetry(ui, l)
+            })
         })
     }
 
-    fn rail(&mut self, ui: &mut Ui<'_>, l: Locale) -> io::Result<()> {
-        let palette = crate::palette(ui);
-        ui.column()
-            .w(192)
-            .h_fill()
-            .gap(0)
-            .bg(palette.rail_bg)
-            .children(|ui| {
-                theme::panel_header(
-                    ui,
-                    IconName::Clipboard,
-                    t(l, "剪贴板", "Clipboard"),
-                    "",
-                    |_| {},
-                );
-                ui.scroll()
-                    .fill()
-                    .px(8)
-                    .pb(8)
-                    .gap(2)
-                    .children(|ui| -> io::Result<()> {
-                        let mut collection = self.collection;
-                        let grouped = self.org.tag.is_some() || self.org.folder.is_some();
-                        let total = self.total.map_or_else(|| "…".into(), |n| n.to_string());
-                        let all = ui
-                            .sidebar_item(&mut collection, Collection::All, t(l, "全部", "All"))
-                            .icon(IconName::Clipboard)
-                            .badge(total)
-                            .clicked();
-                        ui.sidebar_item(
-                            &mut collection,
-                            Collection::Favorites,
-                            t(l, "收藏", "Favorites"),
-                        )
-                        .icon(IconName::Star);
-                        ui.sidebar_item(
-                            &mut collection,
-                            Collection::Images,
-                            t(l, "图像与媒体", "Images & media"),
-                        )
-                        .icon(IconName::Image);
-                        ui.sidebar_item(
-                            &mut collection,
-                            Collection::Snippets,
-                            t(l, "代码与片段", "Code & snippets"),
-                        )
-                        .icon(IconName::FileCode);
-                        if collection != self.collection || (all && grouped) {
-                            self.collection = collection;
-                            if collection == Collection::Snippets {
-                                self.cancel_search()?;
-                                self.organize(Request::ListSnippets)?;
-                            } else {
-                                self.org.tag = None;
-                                self.org.folder = None;
-                                self.selected = 0;
-                                self.refresh()?;
-                            }
-                        }
-                        self.groups(ui, l)
-                    })?;
-                ui.row().w_fill().h(1).bg(palette.hairline).children(|_| {});
-                ui.column().w_fill().p(8).gap(2).children(|ui| {
-                    for (name, icon, message) in [
-                        (
-                            t(l, "暂存架", "Staging Shelf"),
-                            IconName::Layers,
-                            Message::ShelfOpen,
-                        ),
-                        (
-                            t(l, "拼图", "Collage"),
-                            IconName::SplitView,
-                            Message::CollageOpen(vec![]),
-                        ),
-                        (
-                            t(l, "白板", "Whiteboard"),
-                            IconName::Brush,
-                            Message::FullScreenDrawOpen,
-                        ),
-                        (
-                            t(l, "设置", "Settings"),
-                            IconName::Settings,
-                            Message::SettingsOpen,
-                        ),
-                    ] {
-                        if ui.sidebar_item(&mut false, true, name).icon(icon).changed() {
-                            self.open_view = Some((Self::next_id(), message));
-                        }
-                    }
-                });
-                Ok(())
-            })
-    }
-
     fn toolbar(&mut self, ui: &mut Ui<'_>, l: Locale) -> io::Result<()> {
-        let was_empty = self.query.is_empty();
-        let mut query = self.query.clone();
-        let mut mode = self.filter;
-        let mut pause = false;
-        let mut submit = false;
-        let mut focused = false;
-        ui.row()
+        let snippets = self.org.snippets_open();
+        let mut query = if snippets {
+            self.org.snippet_query.clone()
+        } else {
+            self.query.clone()
+        };
+        let was_empty = query.is_empty();
+        let (search, pause) = ui
+            .row()
             .w_fill()
+            .h(48)
             .items_center()
-            .p(12)
-            .gap(6)
+            .px(10)
+            .gap(8)
             .children(|ui| {
-                let hint = t(l, "搜索剪贴板与识别文字", "Search clipboard and OCR text");
-                let search = ui
-                    .text_input(&mut query)
-                    .w_fill()
-                    .autofocus()
-                    .clearable()
-                    .icon(IconName::Search)
-                    .placeholder(hint)
-                    .aria_label(hint)
-                    .response();
-                focus_search(ui, &search);
-                submit = search.submitted();
-                focused = search.focused();
-                ui.segmented(&mut mode)
-                    .small()
-                    .aria_label(t(l, "搜索方式", "Search mode"))
-                    .children(|group| {
-                        group.item(Filter::All, t(l, "分词", "Words"));
-                        group.item(Filter::Substring, t(l, "子串", "Substring"));
-                        group.item(Filter::Semantic, t(l, "语义", "Semantic"));
-                    });
-                let (icon, name) = if self.history_card_layout {
-                    (IconName::List, t(l, "列表", "List"))
+                let hint = if snippets {
+                    t(l, "搜索快捷片段…", "Search snippets…")
                 } else {
-                    (IconName::Card, t(l, "卡片网格", "Card grid"))
+                    t(
+                        l,
+                        "搜索剪贴板、OCR 文字或代码…",
+                        "Search clipboard, OCR text, or code…",
+                    )
                 };
-                if icon_button(ui, icon, name, false, false) {
-                    self.toggle_card_layout();
-                }
-                ui.vertical_separator();
-                if icon_button(
-                    ui,
-                    IconName::History,
-                    t(l, "最近截屏", "Recall latest"),
-                    false,
-                    self.recall.is_some(),
-                ) {
-                    match crate::client::request_async(
-                        Message::CaptureRecall { offset: 0 },
-                        ui.waker(),
-                    ) {
-                        Ok(pending) => self.recall = Some(pending),
-                        Err(e) => self.notice = e.to_string(),
-                    }
-                }
-                if icon_button(
-                    ui,
-                    IconName::Pin,
-                    t(l, "贴出文件…", "Pin file…"),
-                    false,
-                    false,
-                ) {
-                    ui.show_file_dialog("pin-file", cpui::FileDialog::open_file());
-                }
+                let colors = ui.theme();
+                ui.column().w(25).children(|_| {});
+                let search = ui
+                    .row()
+                    .w_fill()
+                    .h(32)
+                    .items_center()
+                    .gap(4)
+                    .pl(5)
+                    .pr(8)
+                    .bg(colors.surface)
+                    .border(1, colors.border_strong)
+                    .rounded(8)
+                    .focus_within(|s| s.border(1, colors.accent))
+                    .children(|ui| {
+                        let search = ui
+                            .text_input(&mut query)
+                            .w_fill()
+                            .unframed()
+                            .autofocus()
+                            .clearable()
+                            .icon(IconName::Search)
+                            .placeholder(hint)
+                            .aria_label(hint)
+                            .response();
+                        if ui.input().preedit.is_empty()
+                            && ui.shortcut_pressed(Shortcut::command('f'))
+                        {
+                            ui.focus(&search);
+                        }
+                        ui.kbd(if cfg!(target_os = "macos") {
+                            "⌘F"
+                        } else {
+                            "Ctrl+F"
+                        });
+                        search
+                    });
                 let (icon, name) = if self.paused {
                     (IconName::Play, t(l, "恢复监听", "Resume history"))
                 } else {
                     (IconName::Pause, t(l, "暂停监听", "Pause history"))
                 };
-                pause = icon_button(
-                    ui,
-                    icon,
-                    name,
-                    self.paused,
-                    self.action.is_some() || self.total.is_none(),
-                );
+                (
+                    search,
+                    icon_button(
+                        ui,
+                        icon,
+                        name,
+                        self.paused,
+                        self.action.is_some() || self.total.is_none(),
+                    ),
+                )
             });
-        if query.len() > MAX_QUERY_BYTES {
-            while query.len() > MAX_QUERY_BYTES {
-                query.pop();
-            }
-            self.notice = t(
-                l,
-                "搜索词已截短至 1 KiB",
-                "Search shortened to fit the 1 KiB limit",
-            )
-            .into();
+        let shortened = query.len() > MAX_QUERY_BYTES;
+        while query.len() > MAX_QUERY_BYTES {
+            query.pop();
         }
-        if query != self.query || mode != self.filter {
-            self.start_search(query, mode)?;
+        if snippets {
+            self.org.snippet_query = query;
+        } else if query != self.query {
+            // Fallback searches are one-shot. Editing always resumes FTS.
+            self.start_search(query, Filter::All)?;
+        }
+        if shortened {
+            self.notify(
+                t(
+                    l,
+                    "搜索词已截短至 1 KiB",
+                    "Search shortened to fit the 1 KiB limit",
+                )
+                .into(),
+            );
         }
         if pause {
             self.toggle_paused()?;
         }
-        if ui.input().preedit.is_empty() {
-            let cards = self.history_card_layout;
-            let step = if cards { 2 } else { 1 };
-            for key in &ui.input().keys {
-                if !focused && !ui.key_pressed(*key) {
-                    continue;
-                }
-                match key {
-                    Key::Down => self.move_selection(step),
-                    Key::Up => self.move_selection(-step),
-                    Key::Left if cards && self.query.is_empty() => self.move_selection(-1),
-                    Key::Right if cards && self.query.is_empty() => self.move_selection(1),
-                    _ => {}
-                }
+        if !ui.input().preedit.is_empty() || snippets {
+            return Ok(());
+        }
+        let focused = search.focused();
+        for key in &ui.input().keys {
+            if !focused && !ui.key_pressed(*key) {
+                continue;
             }
-            if submit || ui.key_pressed(Key::Enter) {
-                self.paste(
-                    ui.input().shift
-                        || ui
-                            .input()
-                            .shortcuts
-                            .contains(&Shortcut::new(Key::Enter).shift()),
-                )?;
-            } else if let Some(event_id) = self.selected().map(|hit| hit.event_id) {
-                if ui.shortcut_pressed(Shortcut::command('p')) {
-                    self.act(Action::TogglePin { event_id })?;
-                } else if ui.shortcut_pressed(Shortcut::command('d')) {
-                    self.act(Action::ToggleFavorite { event_id })?;
-                } else if [Key::Backspace, Key::Delete].into_iter().any(|key| {
-                    // Editing the last character must never delete a history item.
-                    if focused {
-                        was_empty && self.query.is_empty() && ui.input().keys.contains(&key)
-                    } else {
-                        ui.key_pressed(key)
-                    }
-                }) {
-                    self.act(Action::Delete { event_id })?;
+            match key {
+                Key::Down => self.move_selection(1),
+                Key::Up => self.move_selection(-1),
+                _ => {}
+            }
+        }
+        if search.submitted() || ui.key_pressed(Key::Enter) {
+            let shift = ui.input().shift
+                || ui
+                    .input()
+                    .shortcuts
+                    .contains(&Shortcut::new(Key::Enter).shift());
+            self.activate(ui, shift, l)?;
+        } else if let Some(event_id) = self.selected().map(|hit| hit.event_id) {
+            if ui.shortcut_pressed(Shortcut::command('p')) {
+                self.act(Action::TogglePin { event_id })?;
+            } else if ui.shortcut_pressed(Shortcut::command('d')) {
+                self.act(Action::ToggleFavorite { event_id })?;
+            } else if [Key::Backspace, Key::Delete].into_iter().any(|key| {
+                if focused {
+                    was_empty && self.query.is_empty() && ui.input().keys.contains(&key)
+                } else {
+                    ui.key_pressed(key)
                 }
+            }) {
+                self.act(Action::Delete { event_id })?;
             }
         }
         Ok(())
     }
 
-    fn results(&mut self, ui: &mut Ui<'_>, l: Locale) -> io::Result<bool> {
-        let cards = self.history_card_layout;
-        let columns = if cards { 2 } else { 1 };
-        let rows = self.hits.len().div_ceil(columns);
-        let height = if cards { 110 } else { 66 };
-        let mut select = None;
-        let mut first = None;
-        let mut near_end = rows == 0;
-        ui.column().fill().p(10).gap(6).children(|ui| {
-            if rows == 0 {
-                if self.search.is_none() && self.cursor.is_none() {
-                    ui.empty(t(l, "没有匹配项", "No matches"))
-                        .icon(IconName::Search)
-                        .children(|_| {});
-                }
-                return;
-            }
-            let list = ui
-                .list(rows)
-                .fill()
-                .row_height(height)
-                .scrollbar_gutter()
-                .show(|ui, row| {
-                    // Fixed-height virtual lists start with the top visible row.
-                    let base = *first.get_or_insert(row * columns);
-                    ui.row().w_fill().gap(7).children(|ui| {
-                        for i in row * columns..(row + 1) * columns {
-                            if let Some(hit) = self.hits.get(i) {
-                                if entry(ui, hit, i == self.selected, cards, l, i - base) {
-                                    select = Some(i);
-                                }
-                            } else {
-                                ui.column().w_fill().children(|_| {});
-                            }
-                        }
-                    });
-                });
-            if std::mem::take(&mut self.reveal) {
-                ui.scroll_to_row(&list, self.selected / columns);
-            }
-            near_end = ui.scroll_metrics(&list).is_some_and(|m| {
-                m.offset + m.viewport + 2. * height as f32 >= rows as f32 * height as f32
-            });
-        });
-        if let Some(i) = select {
-            self.select(i);
-        }
-        if let Some(base) = first
-            && ui.input().preedit.is_empty()
-        {
-            for (offset, digit) in ('1'..='9').enumerate() {
-                let key = Shortcut::command(digit);
-                let plain_text = ui.shortcut_pressed(key.shift());
-                if (plain_text || ui.shortcut_pressed(key))
-                    && let Some(hit) = self.hits.get(base + offset)
-                {
-                    self.act(Action::Paste {
-                        event_id: hit.event_id,
-                        plain_text,
-                    })?;
-                    break;
-                }
-            }
-        }
-        Ok(near_end && self.cursor.is_some() && self.search.is_none())
+    fn notify(&mut self, text: String) {
+        self.notice = Some((Instant::now() + Duration::from_millis(2200), text));
     }
 
-    fn telemetry(&self, ui: &mut Ui<'_>, l: Locale) {
-        let count = self.total.map_or_else(
-            || "…".into(),
-            |n| format!("{n} {}", t(l, "条记录", "entries")),
-        );
+    fn telemetry(&mut self, ui: &mut Ui<'_>, l: Locale) -> io::Result<()> {
         let state = match (self.total, self.paused) {
             (None, _) => t(l, "监听状态未知", "Monitor unknown"),
             (_, true) => t(l, "已暂停", "Paused"),
             (_, false) => t(l, "监听中", "Active"),
         };
-        let privacy = match self.projection {
-            None => t(l, "路径状态未知", "Path status unknown"),
-            Some((false, _)) => t(l, "未持有剪贴板", "Clipboard unowned"),
-            Some((true, ClipboardProjectionMode::ImageOnly)) => t(l, "仅图像", "Image only"),
-            Some((true, ClipboardProjectionMode::Terminal)) => t(l, "终端路径", "Terminal path"),
-            Some((true, ClipboardProjectionMode::FileManager)) => {
-                t(l, "文件管理器", "File manager")
-            }
-        };
-        let queue = format!("{} · {}", t(l, "队列", "Queue"), self.org.queue_count());
-        let status = if self.search.is_some() {
-            t(l, "搜索中…", "Searching…")
-        } else if self.notice.is_empty() && self.collection != Collection::Snippets {
-            if cfg!(target_os = "macos") {
-                t(
-                    l,
-                    "⌘F 搜索 · ↑↓ 选择 · ⌘1–9 / Enter 粘贴 · ⇧ 纯文本",
-                    "⌘F Search · ↑↓ Select · ⌘1–9 / Enter Paste · ⇧ Plain text",
-                )
-            } else {
-                t(
-                    l,
-                    "Ctrl+F 搜索 · ↑↓ 选择 · Ctrl+1–9 / Enter 粘贴 · Shift 纯文本",
-                    "Ctrl+F Search · ↑↓ Select · Ctrl+1–9 / Enter Paste · Shift Plain text",
-                )
-            }
+        let count = self.total.map_or_else(|| "…".into(), |n| n.to_string());
+        let status = format!("{state} · {count} {}", t(l, "条", "entries"));
+        let dot = if self.total.is_none() {
+            ui.theme().muted_foreground
+        } else if self.paused {
+            cpui::Color::hex(0xf59e0b)
+        } else if ui.theme().is_dark() {
+            cpui::Color::hex(0x4ade80)
         } else {
-            &self.notice
+            cpui::Color::hex(0x15803d)
         };
-        theme::status_bar(
-            ui,
-            crate::palette(ui),
-            &[&count, state, status],
-            &[privacy, &queue],
-        );
-    }
-}
-
-fn focus_search(ui: &mut Ui<'_>, search: &cpui::Response) {
-    if ui.input().preedit.is_empty() && ui.shortcut_pressed(Shortcut::command('f')) {
-        ui.focus(search);
-    }
-}
-
-/// Only materialize visible rows. A chip and its label share the same click target.
-fn entry(
-    ui: &mut Ui<'_>,
-    hit: &HistoryHitDto,
-    selected: bool,
-    card: bool,
-    l: Locale,
-    offset: usize,
-) -> bool {
-    let theme = ui.theme();
-    let swatch = parse_color_swatch(&hit.preview_text);
-    let mut lines = hit.preview_text.lines();
-    let fallback = if hit.has_image {
-        t(l, "图像", "Image")
-    } else {
-        t(l, "剪贴板项目", "Clipboard item")
-    };
-    let first = lines.next().unwrap_or(fallback);
-    let (_, area) = ui
-        .column()
-        .w_fill()
-        .h(if card { 102 } else { 59 })
-        .px(10)
-        .gap(5)
-        .justify_center()
-        .rounded_lg()
-        .bordered()
-        .bg_surface()
-        .overflow_hidden()
-        .when(selected, |c| c.bg(theme.selection).border(1, theme.accent))
-        .hover(|s| s.border(1, theme.accent))
-        .children_with_response(|ui| {
-            ui.row().w_fill().items_center().gap(6).children(|ui| {
-                let title = if let Some((r, g, b, hex)) = &swatch {
-                    ui.column()
-                        .w(if card { 32 } else { 20 })
-                        .h(20)
-                        .bg(cpui::Color::hex(u32::from_be_bytes([0, *r, *g, *b])))
-                        .rounded_md()
-                        .bordered()
-                        .children(|_| {});
-                    hex.as_str()
-                } else {
-                    ui.icon(if hit.has_image {
-                        IconName::Image
-                    } else {
-                        IconName::FileText
-                    })
-                    .text_color(theme.muted_foreground);
-                    first
-                };
-                ui.text(title.chars().take(72).collect::<String>())
-                    .font_semibold()
-                    .truncate()
-                    .w_fill();
-                if hit.favorite {
-                    ui.icon(IconName::Star).size(14).text_color(theme.accent);
-                }
-                if hit.pinned {
-                    ui.icon(IconName::Pin).size(14).text_color(theme.accent);
-                }
-                if offset < 9 {
-                    ui.kbd(offset + 1);
-                }
-            });
-            if card {
-                let detail = if swatch.is_some() {
-                    first
-                } else {
-                    lines.next().unwrap_or_default()
-                };
-                if !detail.is_empty() {
-                    ui.text(detail.chars().take(64).collect::<String>())
-                        .w_fill()
-                        .truncate()
-                        .text_sm();
-                }
+        if let Some((until, _)) = &self.notice {
+            if let Some(left) = until.checked_duration_since(Instant::now()) {
+                ui.request_repaint_after(left);
+            } else {
+                self.notice = None;
             }
-            ui.row().w_fill().gap(6).items_center().children(|ui| {
-                ui.badge(
-                    hit.source_app
-                        .as_deref()
-                        .unwrap_or(fallback)
-                        .chars()
-                        .take(if card { 16 } else { 28 })
-                        .collect::<String>(),
-                );
-                ui.text(format_args!("#{}", hit.event_id.0))
-                    .muted()
-                    .text_sm()
-                    .truncate()
-                    .w_fill();
+        }
+        let hint = if let Some((_, text)) = &self.notice {
+            text.as_str()
+        } else if cfg!(target_os = "macos") {
+            t(
+                l,
+                "↑↓ 选择 · ⌘1–9 直贴 · ↵ 粘贴",
+                "↑↓ Select · ⌘1–9 Quick paste · ↵ Paste",
+            )
+        } else {
+            t(
+                l,
+                "↑↓ 选择 · Ctrl+1–9 直贴 · ↵ 粘贴",
+                "↑↓ Select · Ctrl+1–9 Quick paste · ↵ Paste",
+            )
+        };
+        let clicked = ui
+            .row()
+            .w_fill()
+            .h(25)
+            .items_center()
+            .px(11)
+            .gap(5)
+            .children(|ui| {
+                let (button, area) = ui.row().items_center().gap(2).children_with_response(|ui| {
+                    color_dot(ui, dot);
+                    ui.button(status)
+                        .ghost()
+                        .small()
+                        .disabled(self.total.is_none() || self.action.is_some())
+                        .clicked()
+                });
+                ui.column().w_fill().children(|_| {});
+                ui.text(hint).text_size(11).muted().truncate();
+                button || area.clicked()
             });
-        });
-    area.clicked()
+        if clicked && self.total.is_some() {
+            self.toggle_paused()?;
+        }
+        Ok(())
+    }
+}
+
+fn hairline(ui: &mut Ui<'_>) {
+    let color = ui.theme().border;
+    ui.row().w_fill().h(1).bg(color).children(|_| {});
+}
+
+fn color_dot(ui: &mut Ui<'_>, color: cpui::Color) {
+    ui.column()
+        .w(6)
+        .h(6)
+        .rounded_full()
+        .bg(color)
+        .children(|_| {});
+}
+
+fn source(hit: &HistoryHitDto, l: Locale) -> &str {
+    hit.source_app
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(t(l, "来源未知", "Unknown source"))
+}
+
+fn source_dot(ui: &mut Ui<'_>, app: &str) {
+    let hash = app
+        .bytes()
+        .fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)));
+    let colors = [
+        0x3ba6ff, 0x23ca87, 0xf59e0b, 0xa855f7, 0xf472b6, 0x0ea5e9, 0xf97316, 0x14b8a6,
+    ];
+    color_dot(ui, cpui::Color::hex(colors[hash as usize % colors.len()]));
 }

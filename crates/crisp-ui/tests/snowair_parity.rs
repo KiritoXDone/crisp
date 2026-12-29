@@ -150,7 +150,7 @@ fn swatches_require_a_complete_color_and_preserve_explicit_alpha() {
 
 #[cfg(unix)]
 #[test]
-fn card_grid_and_list_render_swatches_and_keep_selected_item() {
+fn legacy_card_grid_preferences_leave_the_visual_feed_and_selection_intact() {
     use crisp_core::{EventId, SessionId};
     use crisp_ipc::{
         Channel, Frame, HistoryHitDto, HistoryOriginDto, HistorySearchResultsDto, Message,
@@ -197,14 +197,15 @@ fn card_grid_and_list_render_swatches_and_keep_selected_item() {
     let mut ctx = Context::new(Theme::light());
     let mut screen = Offscreen::new(1100., 690., 1.).unwrap();
     for cards in [false, true, false] {
-        assert_eq!(app.0.history_card_layout(), cards);
+        app.0.set_card_layout(cards);
+        assert!(!app.0.history_card_layout());
         ctx.frame(&mut screen, &mut app);
         assert!(screen.snapshot().pixels.contains(&0xffff00aa));
         assert!(screen.snapshot().pixels.contains(&0xff1ec02a));
         if cards {
             ctx.input.push_key(cpui::Key::Down);
             ctx.frame(&mut screen, &mut app);
-            assert_eq!(app.0.selected().unwrap().event_id, EventId(3));
+            assert_eq!(app.0.selected().unwrap().event_id, EventId(2));
         }
         let selected = app.0.selected().unwrap().event_id;
         app.0.toggle_card_layout();
