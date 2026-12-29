@@ -1,4 +1,4 @@
-//! Decode untrusted PNGs into bounded, page-backed straight BGRA8.
+//! Page-backed PNG decoding and bounded clipboard thumbnails.
 #![forbid(unsafe_code)]
 
 use crisp_core::{PixelFormat, SizeU32};
@@ -25,23 +25,105 @@ pub struct Image {
     pub pixels: MmapMut,
 }
 
+/// Sample packed DIBs in place. A BMP adds a file header and an explicit
+/// pixel offset. Neither format needs a second full-size pixel buffer.
+pub fn bitmap_thumbnail(rep: &crisp_clipboard::NativeRepresentation) -> Option<Vec<u8>> {
+    fn dword(bytes: &[u8], at: usize) -> Option<u32> {
+        Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+    }
+
+    let bytes = &rep.bytes[..];
+    if bytes.len() > MAX_BYTES {
+        return None;
+    }
+    let (dib, offset) = match rep.format.as_str() {
+        "CF_DIB" | "CF_DIBV5" => (bytes, None),
+        "image/bmp" if bytes.starts_with(b"BM") => {
+            let end = dword(bytes, 2)? as usize;
+            let offset = (dword(bytes, 10)? as usize).checked_sub(14)?;
+            (bytes.get(14..end)?, Some(offset))
+        }
+        _ => return None,
+    };
+    let header = dword(dib, 0)? as usize;
+    let height = dword(dib, 8)? as i32;
+    let size = SizeU32 {
+        width: dword(dib, 4)?,
+        height: height.unsigned_abs(),
+    };
+    if !matches!(header, 40 | 52 | 56 | 108 | 124)
+        || size.is_empty()
+        || size.width.max(size.height) > 65_536
+        || size.byte_len(PixelFormat::Bgra8)? > MAX_BYTES
+        // Packed DIBs have no explicit offset to disambiguate profile data.
+        || (header == 124 && offset.is_none() && dword(dib, 116)? != 0)
+    {
+        return None;
+    }
+    // BI_RGB uses BGR or BGRX. Only trust alpha with an explicit BGRA mask.
+    let (channels, alpha, mask_end) = match (dib.get(12..16)?, dword(dib, 16)?) {
+        ([1, 0, 24, 0], 0) => (3, false, 0),
+        ([1, 0, 32, 0], 0) => (4, false, 0),
+        ([1, 0, 32, 0], 3)
+            if dword(dib, 40)? == 0x00ff0000
+                && dword(dib, 44)? == 0x0000ff00
+                && dword(dib, 48)? == 0x000000ff =>
+        {
+            (4, header >= 56 && dword(dib, 52)? == 0xff000000, 52)
+        }
+        _ => return None,
+    };
+    // A 40-byte BITMAPINFOHEADER stores masks externally, before any palette.
+    let palette = (dword(dib, 32)? as usize).checked_mul(4)?;
+    let start = header.max(mask_end).checked_add(palette)?;
+    let offset = offset.unwrap_or(start);
+    if offset < start {
+        return None;
+    }
+    let stride = (size.width as usize * channels).next_multiple_of(4);
+    let length = stride.checked_mul(size.height as usize)?;
+    let declared = dword(dib, 20)? as usize;
+    if declared != 0 && declared != length {
+        return None;
+    }
+    let pixels = dib.get(offset..)?.get(..length)?;
+    Image::sample_thumbnail(size, |x, y| {
+        let row = if height < 0 {
+            y
+        } else {
+            size.height as usize - 1 - y
+        };
+        let i = row * stride + x * channels;
+        let a = if alpha { pixels[i + 3] } else { 255 };
+        [pixels[i], pixels[i + 1], pixels[i + 2], a]
+    })
+    .ok()
+}
+
 impl Image {
     pub fn open(path: &std::path::Path) -> io::Result<Self> {
         Self::decode(io::BufReader::new(crisp_ipc::local_file::open_input(path)?))
     }
 
-    /// Sample only the final PNG. Never copy source metadata into previews.
     pub fn thumbnail(&self) -> io::Result<Vec<u8>> {
-        let longest = self.size.width.max(self.size.height).max(256);
+        Self::sample_thumbnail(self.size, |x, y| {
+            self.pixels.as_chunks::<4>().0[y * self.size.width as usize + x]
+        })
+    }
+
+    /// Never copy source metadata into previews.
+    fn sample_thumbnail(
+        size: SizeU32,
+        bgra: impl Fn(usize, usize) -> [u8; 4],
+    ) -> io::Result<Vec<u8>> {
+        let longest = size.width.max(size.height).max(256);
         let scale = |v: u32| (u64::from(v) * 256 / u64::from(longest)).max(1) as u32;
-        let (w, h) = (scale(self.size.width), scale(self.size.height));
+        let (w, h) = (scale(size.width), scale(size.height));
         let mut bytes = Vec::with_capacity((w * h * 4) as usize);
         for y in 0..h {
-            let row =
-                (y as usize * self.size.height as usize / h as usize) * self.size.width as usize;
+            let row = y as usize * size.height as usize / h as usize;
             for x in 0..w {
-                let i = row + x as usize * self.size.width as usize / w as usize;
-                let [b, g, r, a] = self.pixels.as_chunks::<4>().0[i];
+                let [b, g, r, a] = bgra(x as usize * size.width as usize / w as usize, row);
                 bytes.extend_from_slice(&[r, g, b, a]);
             }
         }
@@ -200,6 +282,55 @@ impl Image {
         }
         Ok(crisp_clipboard::Bytes::from_owner(map.make_read_only()?))
     }
+}
+
+#[test]
+fn bitmap_thumbnails_bound_pixels_and_reject_invalid_layouts() -> io::Result<()> {
+    use crisp_clipboard::{Bytes, NativeRepresentation, Platform};
+
+    let thumbnail = |format: &str, bytes: &[u8]| {
+        bitmap_thumbnail(&NativeRepresentation::new(
+            Platform::Windows,
+            0,
+            format,
+            Bytes::copy_from_slice(bytes),
+        ))
+    };
+    let mut dib = vec![0; 40 + 512 * 4];
+    dib[..16].copy_from_slice(&[40, 0, 0, 0, 0, 2, 0, 0, 1, 0, 0, 0, 1, 0, 32, 0]);
+    dib[40..52].copy_from_slice(&[1, 2, 3, 0, 4, 5, 6, 0, 7, 8, 9, 0]);
+    let png = thumbnail("CF_DIB", &dib).unwrap();
+    let preview = Image::decode(io::Cursor::new(png))?;
+    assert_eq!((preview.size.width, preview.size.height), (256, 1));
+    assert_eq!(&preview.pixels[..8], &[1, 2, 3, 255, 7, 8, 9, 255]);
+
+    for len in [0, 3, 15, 39, dib.len() - 1] {
+        assert!(thumbnail("CF_DIB", &dib[..len]).is_none());
+    }
+    for (at, value) in [
+        (0, 12),
+        (4, 0),
+        (4, u32::MAX),
+        (8, 1 << 31),
+        (8, 65_537),
+        (12, 0),
+        (16, 3),
+        (20, 1),
+        (32, u32::MAX),
+    ] {
+        let mut invalid = dib.clone();
+        invalid[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        assert!(thumbnail("CF_DIB", &invalid).is_none());
+    }
+    let mut bmp = vec![0; 14];
+    bmp.extend_from_slice(&dib);
+    bmp[..2].copy_from_slice(b"BM");
+    bmp[2..6].copy_from_slice(&((14 + dib.len()) as u32).to_le_bytes());
+    for offset in [0u32, 53, 55, u32::MAX] {
+        bmp[10..14].copy_from_slice(&offset.to_le_bytes());
+        assert!(thumbnail("image/bmp", &bmp).is_none());
+    }
+    Ok(())
 }
 
 #[test]
