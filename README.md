@@ -38,14 +38,14 @@ What **Crisp** stands for:
 
 | Measure | Result | Budget |
 | --- | ---: | ---: |
-| Stripped core binary (macOS arm64 / Linux arm64) | 5.64 MiB / 7.78 MiB | ≤ 8 MiB |
-| Cold idle (`agent` only, `phys_footprint` / RSS) | 2.22 MiB / 8.23 MiB | ≤ 12 MiB |
-| Warm idle (`agent + ui`, 25 s TTL, `phys_footprint` / RSS) | 4.50 MiB / 16.44 MiB | ≤ 28 MiB |
-| After 100 captures + 60 s cooldown (`phys_footprint` growth) | 2.30 MiB (+0.08 MiB) | ≤ 16 MiB (≤ 4 MiB) |
-| 5K (`5120 × 2880`) shared-memory handoff (P95) | 3.02 ms | ≤ 8 ms |
-| 5K interactive CPU frame at 60 / 120 Hz (P95) | 0.69 ms (0 misses) | ≤ 12 / 6 ms |
-| 100,000-event hybrid CJK + OCR search (worst warm / cold P95) | 6.78 ms / 6.81 ms | ≤ 25 ms |
-| `5120 × 28000` scrolling stitch peak (`phys_footprint`) | 58.19 MiB (0 errors) | ≤ 128 MiB |
+| Stripped core binary (macOS arm64 / Linux arm64) | 5.81 MiB / 7.78 MiB | ≤ 8 MiB |
+| Cold idle (`agent` only, `phys_footprint` / RSS) | 2.25 MiB / 9.53 MiB | ≤ 12 MiB |
+| Warm idle (`agent + ui`, 25 s TTL, `phys_footprint` / RSS) | 4.58 MiB / 19.02 MiB | ≤ 28 MiB |
+| After 100 captures + 60 s cooldown (`phys_footprint` growth) | 2.36 MiB (+0.11 MiB) | ≤ 16 MiB (≤ 4 MiB) |
+| 5K (`5120 × 2880`) shared-memory handoff (P95) | 3.16 ms | ≤ 8 ms |
+| 5K interactive CPU frame at 60 / 120 Hz (P95) | 0.75 ms (0 misses) | ≤ 12 / 6 ms |
+| 100,000-event hybrid CJK + OCR search (worst warm / cold P95) | 7.67 ms / 7.64 ms | ≤ 25 ms |
+| `5120 × 28000` scrolling stitch peak (`phys_footprint`) | 58.17 MiB (0 errors) | ≤ 128 MiB |
 
 Measured on Apple M5 Pro (macOS, synthetic release benchmarks). See [benchmarks/REPORT.md](benchmarks/REPORT.md) for complete macOS and Linux ARM64 VM results, and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the process model, privacy invariants, and release budgets.
 

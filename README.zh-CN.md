@@ -38,14 +38,14 @@ Crisp 是使用 Rust 与纯 CPU 即时渲染界面库 [CPUI](https://github.com/
 
 | 指标 | 实测结果 | 预算门禁 |
 | --- | ---: | ---: |
-| 裁剪后核心二进制体积（macOS arm64 / Linux arm64） | 5.64 MiB / 7.78 MiB | ≤ 8 MiB |
-| 冷空闲内存（仅 `agent`，`phys_footprint` / RSS） | 2.22 MiB / 8.23 MiB | ≤ 12 MiB |
-| 温空闲内存（`agent + ui`，25 s TTL，`phys_footprint` / RSS） | 4.50 MiB / 16.44 MiB | ≤ 28 MiB |
-| 连续 100 次截屏并冷却 60 s 后（`phys_footprint` 增长） | 2.30 MiB（+0.08 MiB） | ≤ 16 MiB（≤ 4 MiB） |
-| 5K（`5120 × 2880`）共享内存交接耗时（P95） | 3.02 ms | ≤ 8 ms |
-| 5K 交互式 CPU 帧耗时（60 / 120 Hz，P95） | 0.69 ms（0 丢帧） | ≤ 12 / 6 ms |
-| 10 万条混合中英 + OCR 检索（最慢热 / 冷查询 P95） | 6.78 ms / 6.81 ms | ≤ 25 ms |
-| `5120 × 28000` 滚动长图拼接峰值（`phys_footprint`） | 58.19 MiB（0 像素误差） | ≤ 128 MiB |
+| 裁剪后核心二进制体积（macOS arm64 / Linux arm64） | 5.81 MiB / 7.78 MiB | ≤ 8 MiB |
+| 冷空闲内存（仅 `agent`，`phys_footprint` / RSS） | 2.25 MiB / 9.53 MiB | ≤ 12 MiB |
+| 温空闲内存（`agent + ui`，25 s TTL，`phys_footprint` / RSS） | 4.58 MiB / 19.02 MiB | ≤ 28 MiB |
+| 连续 100 次截屏并冷却 60 s 后（`phys_footprint` 增长） | 2.36 MiB（+0.11 MiB） | ≤ 16 MiB（≤ 4 MiB） |
+| 5K（`5120 × 2880`）共享内存交接耗时（P95） | 3.16 ms | ≤ 8 ms |
+| 5K 交互式 CPU 帧耗时（60 / 120 Hz，P95） | 0.75 ms（0 丢帧） | ≤ 12 / 6 ms |
+| 10 万条混合中英 + OCR 检索（最慢热 / 冷查询 P95） | 7.67 ms / 7.64 ms | ≤ 25 ms |
+| `5120 × 28000` 滚动长图拼接峰值（`phys_footprint`） | 58.17 MiB（0 像素误差） | ≤ 128 MiB |
 
 以上在 Apple M5 Pro（macOS，合成发布基准）测得；完整 macOS 与 Linux ARM64 虚拟机数据见 [benchmarks/REPORT.md](benchmarks/REPORT.md)，进程模型、隐私不变量与发布预算见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
