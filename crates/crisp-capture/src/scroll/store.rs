@@ -10,8 +10,25 @@ use std::{
 use super::{BgraFrame, Chrome};
 
 fn private_file() -> io::Result<File> {
-    // NamedTempFile uses create_new + mode 0600 on Unix. Unlink immediately.
-    Ok(tempfile::NamedTempFile::new()?.into_file())
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+
+        // Do not write a single pixel until unlink has succeeded and the
+        // handle confirms that no other name still refers to the file.
+        let (file, path) = tempfile::NamedTempFile::new()?.into_parts();
+        path.close()?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.nlink() != 0 || metadata.mode() & 0o777 != 0o600 {
+            return Err(io::Error::other("scroll scratch file is not private"));
+        }
+        Ok(file)
+    }
+    #[cfg(not(unix))]
+    {
+        // Windows opens the file with exclusive sharing and delete-on-close.
+        tempfile::tempfile()
+    }
 }
 
 #[derive(Default, Clone, Copy)]
