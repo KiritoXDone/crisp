@@ -449,3 +449,14 @@ fn encrypted_private_key_covers_all_ocr_spans_until_the_matching_footer() {
         assert_eq!(hit.matched_value, spans[index + 1].text);
     }
 }
+
+#[test]
+fn card_prefix_is_checked_before_a_trailing_numeric_field() {
+    for number in ["4111 1111 1111 1111 123", "4111 1111 1111 1111-123"] {
+        let hits = detect_pii(&[line(number)]);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].kind, PiiKind::CreditCard);
+        assert_eq!(hits[0].matched_value, "4111 1111 1111 1111");
+    }
+    assert!(detect_pii(&[line("4111111111111111123")]).is_empty());
+}

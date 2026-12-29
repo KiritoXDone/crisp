@@ -171,6 +171,19 @@ fn private_key_ranges(spans: &[OcrSpan]) -> Vec<Vec<Range<usize>>> {
     ranges
 }
 
+fn card_prefix(value: &str) -> Option<&str> {
+    // A following numeric field can be consumed by the greedy card regex.
+    // Back up only to group boundaries, never into a contiguous number.
+    let mut candidate = value;
+    while candidate.bytes().filter(u8::is_ascii_digit).count() >= 13 {
+        if luhn(candidate) && !RESIDENT_ID.is_match(candidate) {
+            return Some(candidate);
+        }
+        candidate = candidate.rsplit_once([' ', '-'])?.0;
+    }
+    None
+}
+
 fn find_hits(text: &str, keys: Vec<Range<usize>>) -> Vec<Hit<'_>> {
     let mut hits: Vec<_> = keys
         .into_iter()
@@ -180,7 +193,15 @@ fn find_hits(text: &str, keys: Vec<Range<usize>>) -> Vec<Hit<'_>> {
             label: None,
         })
         .collect();
-
+    for found in CARD.find_iter(text) {
+        if let Some(value) = card_prefix(found.as_str()) {
+            hits.push(Hit {
+                kind: PiiKind::CreditCard,
+                bytes: found.start()..found.start() + value.len(),
+                label: None,
+            });
+        }
+    }
     for captures in ASSIGNMENT.captures_iter(text) {
         let Some(label) = captures.get(1) else {
             continue;
@@ -201,13 +222,11 @@ fn find_hits(text: &str, keys: Vec<Range<usize>>) -> Vec<Hit<'_>> {
         (&*PHONE, PiiKind::Phone),
         (&*RESIDENT_ID, PiiKind::NationalId),
         (&*SSN, PiiKind::NationalId),
-        (&*CARD, PiiKind::CreditCard),
         (&*IP, PiiKind::Ipv4Private),
     ] {
         for found in pattern.find_iter(text) {
             let value = found.as_str();
             let valid = match kind {
-                PiiKind::CreditCard => luhn(value) && !RESIDENT_ID.is_match(value),
                 PiiKind::NationalId if value.len() == 18 => valid_resident_id(value),
                 PiiKind::NationalId => {
                     !["000", "666", "9"]
