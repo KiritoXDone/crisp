@@ -108,3 +108,41 @@ pub(super) fn srgb(rgb: [u8; 3]) -> [u8; 3] {
     ]
     .map(|v| ENCODE[(4096. * v.clamp(0., 1.)).round() as usize])
 }
+
+impl super::EditorOverlay {
+    pub(super) fn draw_loupe(&self, frame: &mut cpui::Frame<'_>, r: cpui::Rect) {
+        use cpui::{Color, Font, Rect};
+        let (x, y) = self.local(self.pointer);
+        self.chrome.surface(frame, r);
+        let center = Rect::new(r.x + 99., r.y + 48., 10., 10.);
+        for j in -4..=4 {
+            for i in -4..=4 {
+                let [a, b, c] = self.source.sample((x + i as f32, y + j as f32));
+                frame.rect(
+                    Rect::new(
+                        center.x + 10. * i as f32,
+                        center.y + 10. * j as f32,
+                        10.,
+                        10.,
+                    ),
+                    Color::hex(u32::from_be_bytes([0, a, b, c])),
+                );
+            }
+        }
+        let px = 1. / frame.scale();
+        for (r, color) in [(center.inset(-px, -px), 0), (center, 0xffffff)] {
+            crate::overlay::subtract(r, r.inset(px, px), |edge| {
+                frame.rect(edge, Color::hex(color))
+            });
+        }
+        let coords = format!("{}, {}", self.pointer.x, self.pointer.y);
+        for (text, y, ink) in [
+            (self.picked_color(), 116., self.chrome.ink),
+            (coords, 136., self.chrome.muted),
+        ] {
+            let font = Font::mono(12.);
+            let x = r.x + (r.w - frame.measure(font, &text)) * 0.5;
+            frame.text(font, (x, r.y + y), &text, ink, r);
+        }
+    }
+}

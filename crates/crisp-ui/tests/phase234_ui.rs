@@ -805,7 +805,7 @@ fn editor_style_panel_consumes_keys_without_committing_the_crop() {
     let mut ctx = cpui::Context::new(cpui::Theme::dark());
     let mut target = cpui::Offscreen::new(900., 520., 1.).unwrap();
     ctx.frame(&mut target, &mut editor);
-    ctx.input.pointer = Some((876., 460.));
+    ctx.input.pointer = Some((712., 488.));
     ctx.input.pressed = true;
     ctx.input.released = true;
     ctx.frame(&mut target, &mut editor);

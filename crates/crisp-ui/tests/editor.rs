@@ -380,23 +380,43 @@ fn cpui_composition_color_copy_and_action_bar_use_one_window() {
         matches!(&e.document().layers()[0].primitive,Primitive::Text{text,..} if &**text=="截图")
     );
     assert_eq!(e.take_outcome(), None);
+    // A 320px capture compresses all 22 cells and the three quarter-cell
+    // gaps. The More popover opens above the bottom-anchored capsule.
+    let unit = 320. / 22.75;
+    let primary = |i: usize| {
+        (
+            (i as f32 + if i >= 19 { 1.125 } else { 0.875 }) * unit,
+            208.,
+        )
+    };
+    let mut click = |at| {
+        ctx.input.pointer = Some(at);
+        ctx.input.pressed = true;
+        ctx.input.released = true;
+        ctx.frame(&mut screen, &mut e);
+        e.take_outcome()
+    };
     for (i, action) in [
-        EditorOutcome::Commit(CaptureCommitAction::CopyImage),
-        EditorOutcome::Commit(CaptureCommitAction::CopyPath),
-        EditorOutcome::Commit(CaptureCommitAction::SavePng(None)),
-        EditorOutcome::Commit(CaptureCommitAction::Pin),
-        EditorOutcome::Commit(CaptureCommitAction::RunOcr),
-        EditorOutcome::AutoRedactPii,
-        EditorOutcome::Cancel,
+        (21, EditorOutcome::Commit(CaptureCommitAction::CopyImage)),
+        (19, EditorOutcome::Commit(CaptureCommitAction::Pin)),
+        (17, EditorOutcome::AutoRedactPii),
+        (20, EditorOutcome::Cancel),
+    ] {
+        assert_eq!(click(primary(i)), Some(action));
+    }
+    for (i, action) in [
+        CaptureCommitAction::SavePng(None),
+        CaptureCommitAction::CopyPath,
+        CaptureCommitAction::RunOcr,
     ]
     .into_iter()
     .enumerate()
     {
-        ctx.input.pointer = Some(((i as f32 + 0.5) * 320. / 7., 210.));
-        ctx.input.pressed = true;
-        ctx.input.released = true;
-        ctx.frame(&mut screen, &mut e);
-        assert_eq!(e.take_outcome(), Some(action));
+        assert_eq!(click(primary(18)), None);
+        assert_eq!(
+            click((170., 19. + 29. * i as f32)),
+            Some(EditorOutcome::Commit(action))
+        );
     }
 }
 
