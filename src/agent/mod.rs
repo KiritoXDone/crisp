@@ -135,6 +135,7 @@ struct Agent {
     stats: Status,
     data: PathBuf,
     db: Option<crisp_history::History>,
+    maintenance: Option<thread::JoinHandle<Option<crisp_history::History>>>,
     vault: bool,
     image_rules_loaded: bool,
     clipboard: Option<Clipboard>,
@@ -152,6 +153,7 @@ impl Agent {
             events,
             data,
             db: None,
+            maintenance: None,
             vault: false,
             image_rules_loaded: false,
             paused: false,
@@ -487,6 +489,8 @@ impl Agent {
         controls: mpsc::Receiver<Message>,
     ) -> io::Result<()> {
         let mut refresh = Instant::now();
+        let interval = Duration::from_secs(60);
+        let mut maintenance = refresh + interval;
         loop {
             match controls.try_recv() {
                 Ok(Message::Shutdown) => return Ok(()),
@@ -507,6 +511,10 @@ impl Agent {
                 refresh = Instant::now() + Duration::from_millis(100);
             }
             let now = Instant::now();
+            if now >= maintenance {
+                maintenance = now + interval;
+                self.maintain()?;
+            }
             if self.delayed.as_ref().is_some_and(|(due, _)| now >= *due) {
                 let (_, client) = self.delayed.take().unwrap();
                 client.reply(
@@ -533,15 +541,11 @@ impl Agent {
             ]
             .into_iter()
             .flatten()
-            .min();
-            let event = if let Some(deadline) = wake {
-                match receiver.recv_timeout(deadline.saturating_duration_since(now)) {
-                    Ok(e) => e,
-                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(e) => return Err(io::Error::other(e)),
-                }
-            } else {
-                receiver.recv().map_err(io::Error::other)?
+            .fold(maintenance, Instant::min);
+            let event = match receiver.recv_timeout(wake.saturating_duration_since(now)) {
+                Ok(e) => e,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(e) => return Err(io::Error::other(e)),
             };
             let media = self.media.as_ref().map(|job| job.peer.session);
             let current = self.ui.as_ref().map(|ui| ui.session);
@@ -740,6 +744,7 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
         };
         let result = agent.serve(receiver, pending);
         agent.stop_all(Message::Shutdown);
+        agent.finish_maintenance()?;
         result
     };
     if with_tray {
