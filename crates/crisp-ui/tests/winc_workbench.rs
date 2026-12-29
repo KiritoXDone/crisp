@@ -7,7 +7,14 @@ use crisp_ipc::{
     SyncControlRequest, TranslationSettingsDto, UiLanguageDto as Language, UiThemeDto as Preset,
 };
 use crisp_ui::{
-    CrispApp, collage_view::CollageView, i18n, settings::SettingsView, shelf::Shelf, theme,
+    CrispApp,
+    collage_view::CollageView,
+    draw_canvas::{DrawCanvas, InkTool},
+    hud::Hud,
+    i18n,
+    settings::SettingsView,
+    shelf::Shelf,
+    theme,
 };
 use std::time::Duration;
 
@@ -379,6 +386,69 @@ fn shelf_capsule_uses_confirmed_items_and_only_collages_images() {
             Message::ShelfClear,
         ]
     );
+}
+
+#[test]
+fn recording_and_scroll_capsules_send_one_stop_and_ink_remains_local() {
+    let hud = Hud::new(&Message::RecordStatus {
+        active: true,
+        frames: 120,
+        duration_ms: 2000,
+        output_path: None,
+    })
+    .unwrap();
+    let mut s = Screen::new(704., 54., panel(hud, Hud::show));
+    s.click("Arrow");
+    assert_eq!(s.app.view.ink, Some(InkTool::Arrow));
+    s.click("Turn off live ink");
+    assert!(s.app.view.ink.is_none());
+    s.click("Turn on live ink");
+    assert_eq!(s.app.view.ink, Some(InkTool::Arrow));
+    s.click("Trim");
+    s.click("Start");
+    s.ctx.input.text.push_str("100");
+    s.frame();
+    s.click("Stop");
+    s.click("Stopping…");
+    assert_eq!(
+        s.app.messages,
+        [Message::RecordStop {
+            trim_start_ms: Some(100),
+            trim_end_ms: None
+        }]
+    );
+    let hud = Hud::new(&Message::ScrollCaptureStatus {
+        active: true,
+        frames: 6,
+        height: 900,
+        output_path: None,
+    })
+    .unwrap();
+    let mut s = Screen::new(380., 54., panel(hud, Hud::show));
+    s.click("Stop");
+    assert_eq!(s.app.messages, [Message::ScrollCaptureStop]);
+}
+
+#[test]
+fn canvas_capsule_preserves_each_strokes_color() {
+    let mut s = Screen::new(800., 480., DrawCanvas::default());
+    s.click("2 Whiteboard");
+    s.click("Arrow");
+    assert_eq!(s.app.tool, InkTool::Arrow);
+    for (y, color) in [(40., "Blue"), (90., "Green")] {
+        s.click(color);
+        s.app.begin((30., y));
+        s.app.extend((200., y));
+        s.app.end();
+        s.frame();
+    }
+    let pixels = &s.target.snapshot().pixels;
+    assert_eq!(pixels[40 * 800 + 80], 0xff2388ed);
+    assert_eq!(pixels[90 * 800 + 80], 0xff21b589);
+    s.click("Undo");
+    assert_eq!(s.app.stroke_count(), 1);
+    s.click("Clear");
+    assert_eq!(s.app.stroke_count(), 0);
 }
 
 #[cfg(unix)]
