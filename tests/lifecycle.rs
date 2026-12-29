@@ -99,6 +99,19 @@ impl Drop for Agent {
 }
 
 #[test]
+fn preferences_from_before_language_selection_follow_the_system() {
+    use crisp_ipc::{UiLanguageDto, UiPreferencesDto, UiThemeDto};
+    let prefs: UiPreferencesDto = serde_json::from_str(
+        r#"{"theme":"Dark","history_card_layout":true,"hidden_tools":["pen"]}"#,
+    )
+    .unwrap();
+    assert_eq!(prefs.theme, UiThemeDto::Dark);
+    assert_eq!(prefs.language, UiLanguageDto::System);
+    assert!(prefs.history_card_layout);
+    assert_eq!(prefs.hidden_tools, ["pen"]);
+}
+
+#[test]
 fn full_5k_handoff_reuses_ui_and_releases_every_lease() {
     let agent = Agent::start(25_000);
     let cold = agent.run("status");

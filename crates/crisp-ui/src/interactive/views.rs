@@ -296,10 +296,11 @@ impl Host {
         }
         None
     }
+}
 
+impl Views {
     pub(super) fn view_reply(&mut self, frame: &Control) -> bool {
         if let Some(p) = self
-            .views
             .collages
             .iter_mut()
             .find(|p| p.request == frame.request_id)
@@ -313,7 +314,7 @@ impl Host {
             return true;
         }
         if let Message::Error(code) = &frame.message {
-            if let Some(p) = &mut self.views.draw
+            if let Some(p) = &mut self.draw
                 && p.request == frame.request_id
                 && p.view.snapshot_pending
             {
@@ -321,18 +322,13 @@ impl Host {
                 p.view.notice = format!("Snapshot failed ({code:?})");
                 return true;
             }
-            if let Some(p) = self
-                .views
-                .hud
-                .iter_mut()
-                .find(|p| p.request == frame.request_id)
-            {
+            if let Some(p) = self.hud.iter_mut().find(|p| p.request == frame.request_id) {
                 p.view.stopping = false;
                 p.view.notice = format!("Request failed ({code:?})");
                 return true;
             }
         }
-        if let Some(p) = &mut self.views.shelf
+        if let Some(p) = &mut self.shelf
             && p.request == frame.request_id
         {
             p.view.notice = match &frame.message {
@@ -342,13 +338,51 @@ impl Host {
             };
             return true;
         }
-        if let Some(p) = &mut self.views.settings
+        if let Some(p) = &mut self.settings
             && p.request == frame.request_id
-            && matches!(frame.message, Message::Error(_))
+            && matches!(
+                frame.message,
+                Message::TranslationInfo(_) | Message::TranslationError(_) | Message::Error(_)
+            )
         {
             p.view.handle(frame.message.clone());
             return true;
         }
-        false
+        // A status reply can outlive its settings window. Translation errors
+        // for other requests still belong to the corresponding pin.
+        matches!(frame.message, Message::TranslationInfo(_))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_replies_are_scoped_to_the_live_window() {
+        let mut views = Views {
+            settings: Some(Panel {
+                request: 17,
+                tag: 1,
+                view: SettingsView::new(Default::default(), Duration::from_secs(25)),
+            }),
+            ..Default::default()
+        };
+        let reply = |request_id, message| Control {
+            request_id,
+            session_id: SessionId(1),
+            message,
+        };
+        assert!(views.view_reply(&reply(17, Message::TranslationInfo("{}".into()))));
+        assert!(views.view_reply(&reply(
+            17,
+            Message::TranslationError("invalid provider".into())
+        )));
+        assert!(!views.view_reply(&reply(18, Message::TranslationError("pin".into()))));
+        assert!(views.view_reply(&reply(16, Message::TranslationInfo("stale".into()))));
+        let settings = views.settings.take().unwrap().view;
+        assert_eq!(settings.translation_info.as_deref(), Some("{}"));
+        assert_eq!(settings.notice, "invalid provider");
+        assert!(views.view_reply(&reply(17, Message::TranslationInfo("late".into()))));
     }
 }

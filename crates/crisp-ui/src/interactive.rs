@@ -237,7 +237,7 @@ impl Host {
         if frame.session_id != self.session {
             return Err(io::Error::other("wrong UI session"));
         }
-        if self.view_reply(&frame) {
+        if self.views.view_reply(&frame) {
             return Ok(());
         }
         let request = frame.request_id;
@@ -882,7 +882,8 @@ impl App for Host {
         }
     }
     fn ui(&mut self, ui: &mut Ui<'_>) {
-        ui.set_appearance(crate::settings::appearance(self.preferences.theme));
+        crate::theme::apply_theme(ui, self.preferences.theme);
+        crate::i18n::apply_language(ui, self.preferences.language);
         let window = ui.window();
         let mut outgoing = None;
         if let Some(p) = self.editors.iter_mut().find(|p| p.window() == window) {

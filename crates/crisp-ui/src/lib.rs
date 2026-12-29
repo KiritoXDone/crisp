@@ -7,6 +7,7 @@ pub mod editor;
 pub mod history_view;
 mod host;
 pub mod hud;
+pub mod i18n;
 pub mod interactive;
 mod managed;
 pub mod overlay;
@@ -16,6 +17,7 @@ mod png_input;
 mod probe;
 pub mod settings;
 pub mod shelf;
+pub mod theme;
 pub use interactive::run_interactive_host;
 pub use managed::run as run_managed;
 

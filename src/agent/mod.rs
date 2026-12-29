@@ -144,6 +144,36 @@ struct Agent {
 }
 
 impl Agent {
+    fn new(config: LifecycleConfig, events: Sender, data: PathBuf) -> Self {
+        Self {
+            config,
+            events,
+            data,
+            db: None,
+            vault: false,
+            image_rules_loaded: false,
+            paused: false,
+            grants: Default::default(),
+            desktop: Default::default(),
+            tray: None,
+            delayed: None,
+            clipboard: None,
+            ui: None,
+            pending: None,
+            vision: Default::default(),
+            media: None,
+            #[cfg(feature = "sync")]
+            sync: Default::default(),
+            recording: None,
+            scrolling: None,
+            generation: Generation(0),
+            stats: Status {
+                agent_pid: process::id(),
+                ..Status::default()
+            },
+        }
+    }
+
     fn status(&self) -> Message {
         Message::StatusResponse(Status {
             ui_pid: self
@@ -668,31 +698,11 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
         .map_err(|err| eprintln!("native memory pressure unavailable: {err}"))
         .ok();
         let mut agent = Agent {
-            config,
-            events,
-            data,
             db,
             vault,
-            image_rules_loaded: false,
-            paused: false,
-            grants: Default::default(),
-            desktop: Default::default(),
             tray,
-            delayed: None,
             clipboard,
-            ui: None,
-            pending: None,
-            vision: Default::default(),
-            media: None,
-            #[cfg(feature = "sync")]
-            sync: Default::default(),
-            recording: None,
-            scrolling: None,
-            generation: Generation(0),
-            stats: Status {
-                agent_pid: process::id(),
-                ..Status::default()
-            },
+            ..Agent::new(config, events, data)
         };
         let result = agent.serve(receiver);
         agent.stop_all(Message::Shutdown);

@@ -148,6 +148,7 @@ pub use app::run_in_background;
 pub use app::{App, AppControl, Appearance, Error, Options, TextScale, Waker, run};
 pub use clipboard::ClipboardImage;
 pub use context::{Context, FrameOutput};
+pub use cpui_icons::{GRID as ICON_GRID, STROKE_WIDTH as ICON_STROKE_WIDTH, Shape as IconShape};
 pub use cpui_render::{
     CellSpan, Color, ColorStop, Corners, Covered, Direction as TextDirection, FillRule, Font,
     FontError, FontFeature, FontFeatures, FontKind, FontSet, FontSpec, FontStack, FontSystem,
