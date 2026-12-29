@@ -23,7 +23,7 @@ pub use managed::run as run_managed;
 
 use cpui::{App, AppControl, IconName, Options, Shortcut, Ui, Window};
 use crisp_core::{Availability, PlatformCapabilities};
-use crisp_ipc::{CaptureMode, ErrorCode, Message, UiPreferencesDto};
+use crisp_ipc::{CaptureMode, ErrorCode, Message, UiPreferencesDto, UiThemeDto};
 use crisp_platform::{Native, Platform};
 use i18n::{Locale, t};
 use settings::ScreenPermission;
@@ -38,6 +38,19 @@ fn locale(ui: &Ui<'_>) -> Locale {
     } else {
         Locale::En
     }
+}
+
+// Auxiliary windows inherit their resolved theme from the interactive host.
+fn palette(ui: &Ui<'_>) -> theme::WincPalette {
+    let colors = ui.theme();
+    let preset = if colors.background == theme::rice_paper().background {
+        UiThemeDto::RicePaper
+    } else if colors.background == theme::distant_hills().background {
+        UiThemeDto::DistantHills
+    } else {
+        UiThemeDto::System
+    };
+    theme::palette_for(preset, colors.is_dark())
 }
 
 fn icon_button(ui: &mut Ui<'_>, icon: IconName, label: &str, active: bool, disabled: bool) -> bool {
@@ -383,7 +396,6 @@ mod tests {
     use super::*;
     use cpui::{Context, Offscreen, Theme};
     use crisp_core::Availability;
-    use crisp_ipc::UiThemeDto;
 
     fn launcher(access: Availability) -> CrispApp {
         let mut app = CrispApp::new(PlatformCapabilities {

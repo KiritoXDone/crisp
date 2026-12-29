@@ -1,13 +1,30 @@
 #![forbid(unsafe_code)]
 
 use cpui::{App, Context, Offscreen, Theme, Ui};
-use crisp_core::{Availability, PlatformCapabilities};
+use crisp_core::{Availability, EventId, PlatformCapabilities};
 use crisp_ipc::{
-    Message, SettingsRequest, SyncControlRequest, TranslationSettingsDto,
-    UiLanguageDto as Language, UiThemeDto as Preset,
+    HistoryActionDto as Action, HistoryHitDto, HistoryOriginDto, Message, SettingsRequest,
+    SyncControlRequest, TranslationSettingsDto, UiLanguageDto as Language, UiThemeDto as Preset,
 };
-use crisp_ui::{CrispApp, i18n, settings::SettingsView, theme};
+use crisp_ui::{CrispApp, i18n, settings::SettingsView, shelf::Shelf, theme};
 use std::time::Duration;
+
+fn hit(id: u64, text: &str, image: bool) -> HistoryHitDto {
+    HistoryHitDto {
+        event_id: EventId(id),
+        origin: HistoryOriginDto::Clipboard,
+        timestamp_ms: 1_735_689_600_000,
+        source_app: Some("Paint".into()),
+        preview_text: text.into(),
+        format_names: vec!["public.text".into()],
+        favorite: id == 1,
+        pinned: false,
+        use_count: 3,
+        has_image: image,
+        thumbnail_path: None,
+        ocr_highlights: vec![],
+    }
+}
 
 struct Panel<T> {
     view: T,
@@ -300,4 +317,30 @@ fn launch_cards_are_visible_in_two_sections_with_a_permission_action() {
         assert!(a.1 < b.1 && b.1 < 396.);
         assert!((a.0 - b.0).abs() < 1.);
     }
+}
+
+#[test]
+fn shelf_capsule_uses_confirmed_items_and_only_collages_images() {
+    let mut shelf = Shelf::default();
+    shelf.set_state(vec![hit(1, "#f0a", false), hit(2, "Photo", true)]);
+    let mut s = Screen::new(780., 94., panel(shelf, Shelf::show));
+    s.click("Copy");
+    s.click("Pin");
+    s.click("Collage");
+    s.click("Clear");
+    assert_eq!(s.app.view.items().len(), 2);
+    assert_eq!(
+        s.app.messages,
+        [
+            Message::HistoryAction(Action::Paste {
+                event_id: EventId(2),
+                plain_text: false
+            }),
+            Message::HistoryAction(Action::TogglePin {
+                event_id: EventId(2)
+            }),
+            Message::CollageOpen(vec![EventId(2)]),
+            Message::ShelfClear,
+        ]
+    );
 }
