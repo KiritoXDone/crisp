@@ -519,6 +519,11 @@ impl Host {
                 for pin in &mut self.pins {
                     pin.view.set_click_through(false);
                 }
+                for (_, _, layout) in &mut self.pending_pins {
+                    if let Some(layout) = layout {
+                        layout.click_through = false;
+                    }
+                }
             }
             Message::Ping => self.send(request, Message::Pong)?,
             _ => return Err(io::Error::other("unexpected interactive message")),
@@ -1525,6 +1530,35 @@ mod tests {
                 host.poll_import(app).unwrap();
             }
             assert!(host.editors.is_empty() && host.leases.is_empty());
+        });
+    }
+
+    #[test]
+    fn activation_restores_every_pin() {
+        let (mut host, _peer) = host();
+        cpui::doctest::update(|app| {
+            for id in [3, 4] {
+                host.receive(
+                    app,
+                    frame(
+                        id,
+                        Message::PinOpen(PinOpenDto {
+                            pin_id: id,
+                            title: String::new(),
+                            snapshot_desc: None,
+                            text_snippet: Some("text".into()),
+                            qr_payloads: vec![],
+                        }),
+                    ),
+                )
+                .unwrap();
+            }
+            for pin in &mut host.pins {
+                pin.view.set_click_through(true);
+            }
+            host.receive(app, frame(0, Message::Activate)).unwrap();
+            assert_eq!(host.pins.len(), 2);
+            assert!(host.pins.iter().all(|pin| !pin.view.click_through()));
         });
     }
 }

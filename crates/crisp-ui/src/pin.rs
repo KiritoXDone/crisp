@@ -211,7 +211,7 @@ impl PinWindowState {
     }
     pub fn set_click_through(&mut self, on: bool) {
         self.click_through = on;
-        self.restore_at = None;
+        self.restore_at = on.then(|| Instant::now() + Duration::from_secs(15));
         if on {
             self.panel_open = false;
         }
@@ -466,9 +466,6 @@ impl PinWindowState {
         self.set_zoom(layout.zoom);
         self.set_opacity(layout.opacity);
         self.set_click_through(layout.click_through);
-        if layout.click_through {
-            self.restore_at = Some(Instant::now() + Duration::from_secs(15));
-        }
         let origin = layout.bounds.origin;
         let size = layout.bounds.size;
         self.options()
@@ -889,4 +886,21 @@ impl App for PinWindowState {
     fn paint(&mut self, _: u32, frame: &mut Frame<'_>, rect: Rect) {
         self.draw(frame, rect);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn every_click_through_entry_has_a_deadline() {
+    let mut pin =
+        PinWindowState::with_content(1, String::new(), PinContent::Snippet("text".into()), vec![]);
+    pin.set_click_through(true);
+    assert!(
+        pin.restore_at
+            .is_some_and(|at| at <= Instant::now() + Duration::from_secs(15))
+    );
+    pin.restore_at = Some(Instant::now());
+    let mut ctx = cpui::Context::new(cpui::Theme::light());
+    let mut target = cpui::Offscreen::new(320., 160., 1.).unwrap();
+    assert_eq!(ctx.frame(&mut target, &mut pin).click_through, Some(false));
+    assert!(!pin.click_through());
 }

@@ -193,17 +193,16 @@ impl PinWindowState {
             .w_fill()
             .tooltip(t(
                 lang,
-                "按住 Shift 点击，直到重新激活 Crisp",
-                "Shift-click to keep on until Crisp is activated",
+                "按住 Shift 点击可延长至 60 秒，激活 Crisp 可提前结束",
+                "Shift-click for 60s. Activate Crisp to end early",
             ))
             .clicked()
         {
             self.set_click_through(true);
-            if !ui.input().shift {
-                let period = Duration::from_secs(15);
-                self.restore_at = Some(Instant::now() + period);
-                ui.request_repaint_after(period);
+            if ui.input().shift {
+                self.restore_at = Some(Instant::now() + Duration::from_secs(60));
             }
+            ui.request_repaint();
             ui.close_popover();
         }
         if image {
