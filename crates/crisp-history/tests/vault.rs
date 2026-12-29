@@ -232,3 +232,49 @@ fn corrupt_database_is_rejected_and_plain_directories_are_never_converted() -> R
     History::open(&plain)?;
     Ok(())
 }
+
+#[test]
+fn interrupted_creation_resumes_only_with_the_original_pending_key() -> Result<()> {
+    let dir = common::private_tempdir()?;
+    let root = dir.path();
+    let password = "interrupted initialization";
+    let meta = root.join("vault.meta");
+    let pending = root.join("vault.meta.pending");
+    let disk = root.join("history.vault");
+
+    // Crash after staging the key but before the first SQLite transaction.
+    VaultKey::open_or_create(root, password)?;
+    fs::rename(&meta, &pending)?;
+    let original = fs::read(&pending)?;
+    assert!(History::open(root).is_err());
+    assert!(matches!(
+        History::open_vault(root, "wrong"),
+        Err(Error::Authentication)
+    ));
+    assert!(!disk.try_exists()?);
+    assert!(!meta.try_exists()?);
+    drop(rusqlite::Connection::open(&disk)?);
+    let mut h = History::open_vault(root, password)?;
+    assert_eq!(fs::read(&meta)?, original);
+    assert!(!pending.try_exists()?);
+    let id = h.insert(&NewEvent::new(42, Origin::Clipboard))?;
+    drop(h);
+
+    // A committed manifest must be authenticated and loaded, never replaced,
+    // even if promotion of metadata was interrupted.
+    fs::rename(&meta, &pending)?;
+    let h = History::open_vault(root, password)?;
+    assert!(h.get(id)?.is_some());
+    drop(h);
+    assert_eq!(fs::read(&meta)?, original);
+
+    // Published metadata with a missing database is damage, not a new vault.
+    fs::remove_file(&disk)?;
+    assert!(matches!(
+        History::open_vault(root, password),
+        Err(Error::Authentication)
+    ));
+    assert!(!disk.try_exists()?);
+    assert_eq!(fs::read(&meta)?, original);
+    Ok(())
+}

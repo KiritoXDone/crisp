@@ -98,6 +98,23 @@ fn open_database(root: &Path, name: &str) -> Result<Connection> {
     Ok(Connection::open(path)?)
 }
 
+fn initialize_schema(db: &mut Connection) -> Result<()> {
+    match db.query_row("PRAGMA user_version", [], |r| r.get(0))? {
+        version @ (0 | 1) => {
+            let tx = db.transaction()?;
+            if version == 0 {
+                tx.execute_batch(include_str!("schema.sql"))?;
+            }
+            tx.execute_batch(include_str!("v2.sql"))?;
+            semantic::backfill(&tx)?;
+            tx.commit()?;
+        }
+        2 => (),
+        other => return Err(Error::Schema(other)),
+    }
+    Ok(())
+}
+
 pub struct History {
     db: Connection,
     vault: Option<vault_db::VaultDb>,
@@ -145,7 +162,7 @@ impl History {
             TryLockError::Error(e) => e.into(),
         })?;
         let path = root.join("history.sqlite3");
-        let (mut db, mut vault) = if let Some(password) = passphrase {
+        let (db, vault) = if let Some(password) = passphrase {
             if path.try_exists()? || root.join("history.sqlite3-wal").try_exists()? {
                 return Err(Error::Invalid(
                     "vault requires a separate history directory",
@@ -154,10 +171,13 @@ impl History {
             let (vault, db) = vault_db::VaultDb::open(root, password)?;
             (db, Some(vault))
         } else {
-            if root.join("vault.meta").try_exists()? || root.join("history.vault").try_exists()? {
+            if root.join("vault.meta").try_exists()?
+                || root.join(vault::PENDING_META).try_exists()?
+                || root.join("history.vault").try_exists()?
+            {
                 return Err(Error::Invalid("vault passphrase required"));
             }
-            let db = open_database(root, "history.sqlite3")?;
+            let mut db = open_database(root, "history.sqlite3")?;
             db.execute_batch(
                 "PRAGMA journal_mode=WAL;
                  PRAGMA synchronous=NORMAL;
@@ -169,24 +189,9 @@ impl History {
             if journal != "wal" {
                 return Err(Error::Invalid("WAL unavailable"));
             }
+            initialize_schema(&mut db)?;
             (db, None)
         };
-        match db.query_row("PRAGMA user_version", [], |r| r.get(0))? {
-            version @ (0 | 1) => {
-                let tx = db.transaction()?;
-                if version == 0 {
-                    tx.execute_batch(include_str!("schema.sql"))?;
-                }
-                tx.execute_batch(include_str!("v2.sql"))?;
-                semantic::backfill(&tx)?;
-                tx.commit()?;
-            }
-            2 => (),
-            other => return Err(Error::Schema(other)),
-        }
-        if let Some(vault) = &mut vault {
-            vault.save(&mut db)?;
-        }
         let store = |domain| match &vault {
             Some(v) => Store::encrypted(root.join(domain), v.key.clone(), domain),
             None => Store::new(root.join(domain)),
