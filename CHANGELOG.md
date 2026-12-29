@@ -3,6 +3,25 @@
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and [Semantic Versioning](https://semver.org/).
 
+## [0.2.0-rc.1] - 2026-12-29
+
+### Added
+
+- **GUI Scrolling Capture & Region Recording workflows.** Trigger scrolling capture and region recording directly from the capture capsule (`⋯` / pinnable quick actions), system tray menu, Launcher, or customizable global hotkeys.
+- **Hollow click-through viewfinder, countdown & true pause/resume.** Active scroll and recording sessions display a non-contaminating outer border outside the capture bounds with optional countdown (`0s` / `3s`), true pause/resume (excluding paused gaps from timeline duration), and Live Ink annotation controls.
+- **Visual playback & drag-trim preview window.** Stopping a GUI recording opens a zero-copy shared-memory preview window backed by the media worker's LZ4 spool with Play/Pause, frame stepping, draggable start/end trim handles, format switching (`GIF` / `WebP` / `APNG` / `H.264 MP4` / `HEVC MP4`), and one-click Save / Copy Path / Pin / Discard.
+- **SparseGIF & hardware MP4 upgrades.** GIF export now performs dirty-bounding-box frame diffing and static-frame coalescing (up to 38× smaller screencasts and 4.3× faster encoding). Official macOS bundles enable `--features sync,hardware-mp4` out of the box (including streaming `AVAssetWriter` video + AAC audio support), and Windows adds zero-dependency native Media Foundation H.264/HEVC MP4 support behind `hardware-mp4`.
+- **Smart UI block snapping with `Tab` / `Shift+Tab` hierarchy cycling.** Combines non-blocking macOS Accessibility (`AXUIElement`, silent fallback with zero permission popups) and Windows UIA/child-window probing with enhanced multi-layer card/panel edge detection (`72 µs` P95 at 5K) and bidirectional `Tab` / `Shift+Tab` candidate cycling.
+- **Floating pin in-place quick annotation & Live Text polish.** Annotate directly on floating image pins (Arrow, Freehand Pen, Highlighter, Mosaic, swatches, widths, Undo/Redo) with annotated PNG export/drag-out, plus one-click Live Text OCR, double-click line selection, and a floating Copy/Translate/Clear selection pill.
+- **Customizable live hot-reload global hotkeys.** Configure all 6 global shortcuts (`CaptureRegion`, `CaptureFullDisplay`, `ClipboardHistory`, `ScrollCapture`, `RecordRegion`, `QuickTranslate`) with click-to-record in **Settings → Shortcuts** and `crisp hotkeys`, with instant re-registration and conflict feedback.
+- **Linux Wayland live screen capture.** Pure-Rust `ext-image-copy-capture-v1` (preferred) and `zwlr-screencopy-manager-v1` full/region capture plus `xdg-desktop-portal` Screenshot capability detection, with zero new dependencies.
+
+### Changed & Fixed
+
+- **macOS integrated traffic-light title bar.** Clipboard History and Settings merge macOS window traffic lights directly into the top command bar / sidebar header (`Options::integrated_title_bar(true)`), removing the wasted native title bar row.
+- **Default data directory permission self-healing.** Fixed macOS/Linux screenshot save and clipboard history failures (`InvalidRequest`) when an existing owner-owned default data directory (`~/Library/Application Support/Crisp`) had `0755` permissions instead of `0700`, while keeping strict rejection for symlinks and untrusted `--data-dir` paths.
+- **Native installers across 5 targets.** Ships `.dmg` (macOS ARM64), per-user Inno Setup `Crisp-Setup-{x86_64,arm64}.exe` (Windows x64/ARM64), `.deb` / `.rpm` / `.AppImage` (Linux x64/ARM64), plus portable archives and `SHA256SUMS.txt` — every core binary strictly `≤ 8 MiB`.
+
 ## [0.1.0] - 2026-12-29
 
 ### Added
