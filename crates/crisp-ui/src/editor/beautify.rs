@@ -1,4 +1,5 @@
 //! Reversible presentation controls. Hiding the bar preserves every choice.
+use crate::i18n::{Locale, t};
 use cpui::{Place, Ui};
 use crisp_document::{AspectPreset, BeautifyPreset, BeautifySpec, WatermarkCorner, WatermarkSpec};
 
@@ -82,32 +83,43 @@ impl BeautifyBar {
         spec
     }
 
-    pub(super) fn show(&mut self, ui: &mut Ui<'_>, width: f32) {
+    pub(super) fn show(&mut self, ui: &mut Ui<'_>, width: f32, locale: Locale) {
+        let border = ui.theme().border_strong;
         ui.overlay(Place::Center)
             .w(width.min(600.))
             .p(12)
             .gap(8)
-            .rounded_md()
+            .rounded(crate::theme::CAPSULE_RADIUS)
+            .border(1, border)
             .bg_surface()
             .children(|ui| {
                 ui.row().w_fill().items_center().children(|ui| {
-                    ui.text("Beautify").font_semibold().w_fill();
-                    if ui.button("Done").primary().clicked() {
+                    ui.text(t(locale, "美化", "Beautify"))
+                        .font_semibold()
+                        .w_fill();
+                    if ui.button(t(locale, "完成", "Done")).primary().clicked() {
                         self.open = false;
                     }
                 });
                 ui.flow().w_fill().gap(4).children(|ui| {
                     if ui
-                        .button("Off")
+                        .button(t(locale, "关闭", "Off"))
                         .small()
                         .when(self.preset.is_none(), |b| b.primary())
                         .clicked()
                     {
                         self.preset = None;
                     }
-                    for (preset, name) in PRESETS {
+                    for ((preset, name), zh) in PRESETS.into_iter().zip([
+                        "日落",
+                        "海洋",
+                        "岩灰",
+                        "翡翠",
+                        "纯浅色",
+                        "纯深色",
+                    ]) {
                         if ui
-                            .button(name)
+                            .button(t(locale, zh, name))
                             .small()
                             .when(self.preset == Some(preset), |b| b.primary())
                             .clicked()
@@ -122,9 +134,9 @@ impl BeautifyBar {
                     .disabled(self.preset.is_none())
                     .children(|ui| {
                         for (title, enabled) in [
-                            ("Padding", &mut self.padding),
-                            ("Round corners", &mut self.rounded),
-                            ("Shadow", &mut self.shadow),
+                            (t(locale, "留白", "Padding"), &mut self.padding),
+                            (t(locale, "圆角", "Round corners"), &mut self.rounded),
+                            (t(locale, "阴影", "Shadow"), &mut self.shadow),
                         ] {
                             if ui
                                 .button(title)
@@ -136,7 +148,7 @@ impl BeautifyBar {
                             }
                         }
                         for (label, aspect) in [
-                            ("Auto", AspectPreset::Auto),
+                            (t(locale, "自动", "Auto"), AspectPreset::Auto),
                             ("16:9", AspectPreset::Ratio16x9),
                             ("4:3", AspectPreset::Ratio4x3),
                             ("1:1", AspectPreset::Ratio1x1),
@@ -152,11 +164,11 @@ impl BeautifyBar {
                         }
                     });
                 ui.row().w_fill().gap(4).items_center().children(|ui| {
-                    ui.text("Watermark").text_sm();
+                    ui.text(t(locale, "水印", "Watermark")).text_sm();
                     for (label, mode) in [
-                        ("Off", Watermark::Off),
-                        ("Badge", Watermark::Badge),
-                        ("Tiled", Watermark::Tiled),
+                        (t(locale, "关闭", "Off"), Watermark::Off),
+                        (t(locale, "角标", "Badge"), Watermark::Badge),
+                        (t(locale, "平铺", "Tiled"), Watermark::Tiled),
                     ] {
                         if ui
                             .button(label)
@@ -175,7 +187,7 @@ impl BeautifyBar {
                     ui.text_input(&mut self.text)
                         .w_fill()
                         .max_length(128)
-                        .placeholder("Watermark text");
+                        .placeholder(t(locale, "水印文字", "Watermark text"));
                 }
             });
     }

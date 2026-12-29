@@ -770,12 +770,12 @@ fn pin_pointer_drag_then_copy_uses_zoomed_image_coordinates() {
     let mut ctx = cpui::Context::new(cpui::Theme::dark());
     let mut target = cpui::Offscreen::new_transparent(600., 360., 1.).unwrap();
     ctx.frame(&mut target, &mut pin);
-    ctx.input.pointer = Some((80., 120.));
+    ctx.input.pointer = Some((80., 40.));
     ctx.input.pressed = true;
     ctx.input.down = true;
     ctx.frame(&mut target, &mut pin);
     assert_eq!(pin.selected_text(), "Hello");
-    ctx.input.pointer = Some((280., 120.));
+    ctx.input.pointer = Some((280., 40.));
     ctx.frame(&mut target, &mut pin);
     ctx.input.released = true;
     ctx.input.down = false;
@@ -805,7 +805,7 @@ fn editor_style_panel_consumes_keys_without_committing_the_crop() {
     let mut ctx = cpui::Context::new(cpui::Theme::dark());
     let mut target = cpui::Offscreen::new(900., 520., 1.).unwrap();
     ctx.frame(&mut target, &mut editor);
-    ctx.input.pointer = Some((876., 460.));
+    ctx.input.pointer = Some((712., 488.));
     ctx.input.pressed = true;
     ctx.input.released = true;
     ctx.frame(&mut target, &mut editor);

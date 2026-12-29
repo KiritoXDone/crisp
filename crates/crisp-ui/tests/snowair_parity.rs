@@ -272,7 +272,7 @@ fn preferences_roundtrip_and_hit_testing_follows_the_visible_toolbar() {
         let mut screen = Offscreen::new(800., 600., 1.).unwrap();
         ctx.frame(&mut screen, &mut editor);
         assert_eq!(ctx.theme().is_dark(), theme == UiThemeDto::Dark);
-        ctx.input.pointer = Some((320., 476.));
+        ctx.input.pointer = Some((156., 568.));
         ctx.input.pressed = true;
         ctx.input.released = true;
         ctx.frame(&mut screen, &mut editor);

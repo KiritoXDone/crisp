@@ -1,6 +1,7 @@
 use super::*;
 use crate::overlay::{scaled, subtract};
-use CaptureCommitAction::*;
+use CaptureCommitAction::CopyImage;
+use capsule::{Capsules, Chrome};
 use cpui::{App, Font, Frame, Key, Place, Shortcut, Sizing, Ui};
 use crisp_document::{Quality, TILE_SIZE, selection_damage};
 
@@ -36,18 +37,6 @@ impl Tool {
     }
 }
 
-const SWATCHES: [u32; 6] = [0xf24955, 0xffc849, 0x23ca87, 0x3686ff, 0xffffff, 0x101318];
-const WIDTHS: [u16; 4] = [1, 3, 6, 12];
-const ACTIONS: [&str; 7] = [
-    "Copy image",
-    "Copy path",
-    "Save PNG",
-    "Pin",
-    "OCR",
-    "Hide PII",
-    "Cancel",
-];
-
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Hud {
     selection: RectI32,
@@ -55,11 +44,15 @@ pub(super) struct Hud {
     pointer: PointI32,
     format: ColorFormat,
     loupe: Option<Rect>,
-    bar: Option<Rect>,
+    badge: Option<Rect>,
+    capsules: Option<Capsules>,
+    hot: Option<Rect>,
+    tools: u16,
+    locale: Locale,
+    chrome: Chrome,
     style: Style,
     tool: Tool,
-    decorated: bool,
-    dark: bool,
+    beautify: (bool, Option<doc::BeautifyPreset>, Watermark),
 }
 
 fn segment_damage(strips: &mut Vec<Rect>, (x, y): (f32, f32), (u, v): (f32, f32), pad: f32) {
@@ -74,63 +67,82 @@ fn segment_damage(strips: &mut Vec<Rect>, (x, y): (f32, f32), (u, v): (f32, f32)
 }
 
 impl EditorOverlay {
-    pub(super) fn invalidate_bar(&mut self) {
-        self.dirty.extend(self.painted.and_then(|hud| hud.bar));
-    }
-
-    fn tool_rows(&self) -> usize {
-        self.visible_tools.len().div_ceil(7)
-    }
-
     fn hud(&self, scale: f32) -> Hud {
         let selection = self.selection().unwrap_or_default();
+        let screen = scaled(self.source.bounds(), scale);
         let (x, y) = self.local(self.pointer);
-        let screen = self.source.bounds();
+        let (x, y) = (x / scale, y / scale);
         let translating = self.intent == CaptureIntent::QuickTranslate;
+        let hovering = self.candidate().is_some();
+        let selected = !hovering && !selection.size.is_empty();
+        let crop = if selected {
+            scaled(self.rect(selection), scale)
+        } else {
+            Rect::default()
+        };
+        let capsules =
+            (selected && !translating && self.gesture.is_none() && self.text.at.is_none())
+                .then(|| self.capsules(screen, crop));
+        let hot = capsules.and_then(|caps| self.hovered(caps, (x, y)));
         let loupe = (self.tool == Tool::Select
-            && (!translating || self.gesture.is_some() || self.candidate().is_some()))
-        .then(|| {
-            let place = |v: f32, size: f32, limit: f32| {
-                let gap = 20. * scale;
-                if v + gap + size <= limit {
-                    v + gap
-                } else {
-                    (v - gap - size).max(0.)
-                }
-            };
-            let (w, h) = (216. * scale, 154. * scale);
-            Rect::new(place(x, w, screen.w), place(y, h, screen.h), w, h)
-        });
-        let bar = (!translating
-            && self.gesture.is_none()
-            && self.text.at.is_none()
-            && self.candidate().is_none()
-            && !selection.size.is_empty())
-        .then(|| {
-            let r = self.rect(selection);
-            let w = (602. * scale).min(screen.w);
-            let h = (32. * (self.tool_rows() + 2) as f32 * scale).min(screen.h);
-            let gap = 12. * scale;
-            let y = if r.bottom() + gap + h <= screen.h {
-                r.bottom() + gap
-            } else if r.y >= gap + h {
-                r.y - gap - h
+            && !self.more
+            && !self.beautify.open
+            && !capsules.is_some_and(|caps| caps.contains(x, y))
+            && (!translating || self.gesture.is_some() || hovering))
+            .then(|| {
+                let place = |v: f32, size: f32, limit: f32| {
+                    if v + 20. + size <= limit {
+                        v + 20.
+                    } else {
+                        (v - 20. - size).max(0.)
+                    }
+                };
+                let (w, h) = (208., 148.);
+                Rect::new(place(x, w, screen.w), place(y, h, screen.h), w, h)
+            });
+        let badge = selected.then(|| {
+            let size = selection.size;
+            let digits = size.width.ilog10() + size.height.ilog10() + 2;
+            let width = (42. + 8. * digits as f32).min(screen.w);
+            let x = crop.x.min(screen.w - width);
+            let y = if crop.y >= 32. {
+                crop.y - 32.
             } else {
-                screen.h - h - gap
+                crop.y + 8.
             };
-            Rect::new((r.right() - w).clamp(0., screen.w - w), y.max(0.), w, h)
+            let mut r = Rect::new(x, y.min((screen.h - 24.).max(0.)), width, 24.);
+            if let Some(caps) = capsules {
+                for bar in [Some(caps.primary), caps.secondary].into_iter().flatten() {
+                    let overlap = bar.rect.intersect(r);
+                    if overlap.w > 0. && overlap.h > 0. {
+                        r.y = (bar.rect.y - 30.).max(0.);
+                    }
+                }
+            }
+            r
         });
         Hud {
             selection,
-            hovering: self.candidate().is_some(),
+            hovering,
             pointer: self.pointer,
             format: self.format,
             loupe,
-            bar,
+            badge,
+            capsules,
+            hot,
+            tools: self
+                .visible_tools
+                .iter()
+                .fold(0, |mask, (tool, _)| mask | 1 << (*tool as u16)),
+            chrome: self.chrome,
+            locale: self.locale,
             style: self.style,
             tool: self.tool,
-            dark: self.dark,
-            decorated: self.beautify.preset.is_some() || self.beautify.watermark != Watermark::Off,
+            beautify: (
+                self.beautify.open,
+                self.beautify.preset,
+                self.beautify.watermark,
+            ),
         }
     }
 
@@ -139,45 +151,71 @@ impl EditorOverlay {
         // edits pending until paint, including changes from an earlier pass.
         let mut dirty = self.dirty.clone();
         let now = self.hud(scale);
-        if let Some(old) = self.painted {
-            if (old.selection, old.hovering) != (now.selection, now.hovering) {
-                // Hover only changes the candidate outline. Begin revealing
-                // the interior when the pointer locks or resizes a selection.
-                let revealed = |hud: Hud| {
-                    if hud.hovering {
-                        RectI32::default()
-                    } else {
-                        hud.selection
-                    }
-                };
-                for r in selection_damage(revealed(old), revealed(now)) {
-                    dirty.push(self.rect(r));
+        if let Some(old) = self.painted
+            && (old.selection, old.hovering) != (now.selection, now.hovering)
+        {
+            // Hover only changes the candidate outline. Begin revealing
+            // the interior when the pointer locks or resizes a selection.
+            let revealed = |hud: Hud| {
+                if hud.hovering {
+                    RectI32::default()
+                } else {
+                    hud.selection
                 }
-                for r in [old.selection, now.selection] {
-                    if !r.size.is_empty() {
-                        let r = self.rect(r);
-                        subtract(r.inset(-7., -7.), r.inset(7., 7.), |s| dirty.push(s));
-                    }
+            };
+            for r in selection_damage(revealed(old), revealed(now)) {
+                dirty.push(self.rect(r));
+            }
+            for r in [old.selection, now.selection] {
+                if !r.size.is_empty() {
+                    let r = self.rect(r);
+                    subtract(r.inset(-7., -7.), r.inset(7., 7.), |s| dirty.push(s));
                 }
-            }
-            if (old.loupe, old.pointer, old.format, old.selection, old.dark)
-                != (now.loupe, now.pointer, now.format, now.selection, now.dark)
-            {
-                dirty.extend(old.loupe);
-                dirty.extend(now.loupe);
-            }
-            if (old.bar, old.tool, old.style, old.decorated, old.dark)
-                != (now.bar, now.tool, now.style, now.decorated, now.dark)
-            {
-                dirty.extend(old.bar);
-                dirty.extend(now.bar);
             }
         }
         let bounds = self.source.bounds();
+        for rect in &mut dirty {
+            *rect = scaled(rect.intersect(bounds), scale);
+        }
+        if let Some(old) = self.painted {
+            // The HUD lives in logical coordinates. Submit each changed surface
+            // independently, leaving strip intersections to CPUI's disjoint region.
+            let mut update = |before: Option<Rect>, after: Option<Rect>, changed: bool| {
+                if before != after || changed || old.chrome != now.chrome {
+                    dirty.extend(before);
+                    if before != after {
+                        dirty.extend(after);
+                    }
+                }
+            };
+            update(
+                old.loupe,
+                now.loupe,
+                (old.pointer, old.format) != (now.pointer, now.format),
+            );
+            update(
+                old.badge,
+                now.badge,
+                old.selection.size != now.selection.size,
+            );
+            let primary = |h: Hud| h.capsules.map(|c| c.primary.rect);
+            let secondary = |h: Hud| h.capsules.and_then(|c| c.secondary).map(|r| r.rect);
+            let menu = |h: Hud| h.capsules.and_then(|c| c.menu);
+            let tools_changed = old.tool != now.tool || old.tools != now.tools;
+            update(
+                primary(old),
+                primary(now),
+                tools_changed || old.beautify != now.beautify || menu(old) != menu(now),
+            );
+            update(
+                secondary(old),
+                secondary(now),
+                tools_changed || old.style != now.style || old.beautify != now.beautify,
+            );
+            update(menu(old), menu(now), old.locale != now.locale);
+            update(old.hot, now.hot, false);
+        }
         dirty
-            .into_iter()
-            .map(|r| scaled(r.intersect(bounds), scale))
-            .collect()
     }
 
     pub(super) fn segment_damage(&mut self, start: PointI32, end: PointI32, pad: f32) {
@@ -239,38 +277,20 @@ impl EditorOverlay {
         }
     }
 
-    fn press_bar(&mut self, bar: Rect, x: f32, y: f32) {
-        let rows = self.tool_rows();
-        let row = ((y - bar.y) * (rows + 2) as f32 / bar.h) as usize;
-        let fraction = (x - bar.x) / bar.w;
-        let col = ((fraction * 7.) as usize).min(6);
-        match row {
-            r if r < rows => {
-                let start = r * 7;
-                let count = (self.visible_tools.len() - start).min(7);
-                let index = start + ((fraction * count as f32) as usize).min(count - 1);
-                self.set_tool(self.visible_tools[index].0);
-            }
-            r if r == rows => match (fraction * 13.) as usize {
-                i @ 0..=5 => {
-                    let [_, r, g, b] = SWATCHES[i].to_be_bytes();
-                    self.set_color([r, g, b]);
-                }
-                i @ 6..=9 => self.set_stroke_width(WIDTHS[i - 6]),
-                10 => self.undo(),
-                11 => self.redo(),
-                _ => self.beautify.open = true,
-            },
-            _ => {
-                self.outcome = Some(match col {
-                    0 => EditorOutcome::Commit(CopyImage),
-                    1 => EditorOutcome::Commit(CopyPath),
-                    2 => EditorOutcome::Commit(SavePng(None)),
-                    3 => EditorOutcome::Commit(Pin),
-                    4 => EditorOutcome::Commit(RunOcr),
-                    5 => EditorOutcome::AutoRedactPii,
-                    _ => EditorOutcome::Cancel,
-                })
+    pub(super) fn toggle_translate(&mut self) {
+        if self.intent == CaptureIntent::QuickTranslate {
+            self.set_capture_intent(CaptureIntent::Standard);
+        } else if self.beautify.preset.is_some() || self.beautify.watermark != Watermark::Off {
+            self.notice = i18n::t(
+                self.locale,
+                "请先关闭美化与水印再翻译",
+                "Turn off styling before translating",
+            )
+            .into();
+        } else {
+            self.set_capture_intent(CaptureIntent::QuickTranslate);
+            if self.candidate().is_none() && self.selection().is_some() {
+                self.outcome = Some(EditorOutcome::QuickTranslate);
             }
         }
     }
@@ -278,41 +298,42 @@ impl EditorOverlay {
     fn interact(&mut self, ui: &mut Ui<'_>) -> Result<(), doc::Error> {
         let scale = ui.scale_factor();
         let input = ui.input();
-        if self.beautify.open {
-            if input.secondary || input.keys.contains(&Key::Escape) {
-                self.beautify.open = false;
-            }
-            return Ok(());
-        }
         if input.secondary || input.keys.contains(&Key::Escape) {
-            if self.text.at.is_some() {
+            if self.more {
+                self.more = false;
+            } else if self.beautify.open {
+                self.beautify.open = false;
+                self.style_options = false;
+            } else if self.text.at.is_some() {
                 self.text = TextEntry::default();
             } else {
                 self.outcome = Some(EditorOutcome::Cancel);
             }
             return Ok(());
         }
+        if self.style_options {
+            return Ok(());
+        }
         if self.text.at.is_some() || self.exporting || self.translation.pending() {
             return Ok(());
         }
-        if self.gesture.is_none() && ui.shortcut_pressed(Shortcut::new('c').alt()) {
-            if self.intent == CaptureIntent::QuickTranslate {
-                self.set_capture_intent(CaptureIntent::Standard);
-            } else if self.beautify.preset.is_some() || self.beautify.watermark != Watermark::Off {
-                self.notice = "Turn off styling before translating".into();
-            } else {
-                self.set_capture_intent(CaptureIntent::QuickTranslate);
-                if self.candidate().is_none() && self.selection().is_some() {
-                    self.outcome = Some(EditorOutcome::QuickTranslate);
-                }
-            }
+        if self.gesture.is_none()
+            && !self.more
+            && !self.beautify.open
+            && ui.shortcut_pressed(Shortcut::new('c').alt())
+        {
+            self.toggle_translate();
             return Ok(());
         }
         if self.intent == CaptureIntent::QuickTranslate && input.cancel {
             self.outcome = Some(EditorOutcome::Cancel);
             return Ok(());
         }
-        if self.gesture.is_none() && self.intent != CaptureIntent::QuickTranslate {
+        if self.gesture.is_none()
+            && self.intent != CaptureIntent::QuickTranslate
+            && !self.more
+            && !self.beautify.open
+        {
             for key in &input.keys {
                 match key {
                     Key::Undo => self.undo(),
@@ -345,11 +366,15 @@ impl EditorOverlay {
         if input.pressed
             && let Some(start) = samples.next().or(cursor)
         {
-            if let Some(bar) = self.hud(scale).bar
-                && bar.contains(start.0, start.1)
-            {
-                self.press_bar(bar, start.0, start.1);
-                return Ok(());
+            if let Some(caps) = self.hud(scale).capsules {
+                if self.press_capsule(caps, (start.0 / scale, start.1 / scale)) {
+                    self.pointer = self.physical(start);
+                    return Ok(());
+                }
+                if self.beautify.open {
+                    self.beautify.open = false;
+                    return Ok(());
+                }
             }
             self.pointer_down(self.physical(start));
             if self.text.at.is_some() {
@@ -376,22 +401,23 @@ impl EditorOverlay {
 
     pub(crate) fn declare(&mut self, ui: &mut Ui<'_>, tag: u32) {
         let s = ui.scale_factor();
-        ui.set_appearance(crate::settings::appearance(self.theme));
-        self.dark = ui.theme().is_dark();
+        crate::theme::apply_theme(ui, self.theme);
+        self.chrome = Chrome::new(self.theme, ui.theme(), self.source.space());
+        self.locale = match self.language {
+            Some(pref) => i18n::apply_language(ui, pref),
+            None if ui.locale() == cpui::Locale::zh_cn() => Locale::ZhCn,
+            None => Locale::En,
+        };
         if let Err(error) = self.interact(ui) {
             self.notice = error.to_string();
         }
         if !matches!(self.outcome, Some(EditorOutcome::Cancel)) {
             self.poll_translation(ui);
         }
-        let damage = self.damage(s);
-        ui.custom_area(tag, Sizing::FILL, Sizing::FILL)
-            .opaque()
-            .revision(self.descriptor().generation.0)
-            .damage(&damage)
-            .track_pointer();
-        if self.beautify.open {
-            self.beautify.show(ui, self.source.bounds().w / s);
+        if self.style_options {
+            self.beautify
+                .show(ui, self.source.bounds().w / s, self.locale);
+            self.style_options = self.beautify.open;
         }
         if let Some(p) = self.text.at {
             let (x, y) = self.local(p);
@@ -408,14 +434,17 @@ impl EditorOverlay {
                             .text_input(&mut self.text.value)
                             .w_fill()
                             .autofocus()
-                            .placeholder("Type an annotation")
+                            .placeholder(i18n::t(self.locale, "输入标注文字", "Type an annotation"))
                             .max_length(4096)
                             .response();
                         if !input.focused() {
                             ui.focus(&input);
                         }
                         done = input.submitted();
-                        done |= ui.button("Apply").primary().clicked();
+                        done |= ui
+                            .button(i18n::t(self.locale, "应用", "Apply"))
+                            .primary()
+                            .clicked();
                     });
                     done
                 });
@@ -426,6 +455,12 @@ impl EditorOverlay {
                 ui.request_repaint();
             }
         }
+        let damage = self.damage(s);
+        ui.custom_area(tag, Sizing::FILL, Sizing::FILL)
+            .opaque()
+            .revision(self.descriptor().generation.0)
+            .damage(&damage)
+            .track_pointer();
         if !self.notice.is_empty() {
             ui.overlay(Place::At(12., 12.))
                 .p(10)
@@ -530,114 +565,6 @@ impl EditorOverlay {
         }
     }
 
-    fn panel_color(&self) -> Color {
-        Color::hex(if self.dark { 0x17191f } else { 0xf7f8fc })
-    }
-
-    fn label_color(&self) -> Color {
-        Color::hex(if self.dark { 0xffffff } else { 0x17191f })
-    }
-
-    fn draw_loupe(&self, frame: &mut Frame<'_>, r: Rect) {
-        let (x, y) = self.local(self.pointer);
-        frame.rounded(r, 10., self.panel_color());
-        for j in -4..=4 {
-            for i in -4..=4 {
-                let [a, b, c] = self.source.sample((x + i as f32, y + j as f32));
-                frame.rect(
-                    Rect::new(
-                        r.x + 103. + 10. * i as f32,
-                        r.y + 48. + 10. * j as f32,
-                        10.,
-                        10.,
-                    ),
-                    Color::hex(u32::from_be_bytes([0, a, b, c])),
-                );
-            }
-        }
-        let center = Rect::new(r.x + 103., r.y + 48., 10., 10.);
-        subtract(center, center.inset(1., 1.), |edge| {
-            frame.rect(edge, Color::hex(0xffffff))
-        });
-        let size = self.selection().unwrap_or_default().size;
-        let label = format!(
-            "{} × {}   ·   {}, {}",
-            size.width, size.height, self.pointer.x, self.pointer.y
-        );
-        for (line, y) in [(self.picked_color(), 117.), (label, 140.)] {
-            frame.text(
-                Font::ui(13.),
-                (r.x + 10., r.y + y),
-                &line,
-                self.label_color(),
-                r,
-            );
-        }
-    }
-
-    fn draw_bar(&self, frame: &mut Frame<'_>, bar: Rect) {
-        frame.rounded(bar, 10., self.panel_color());
-        let rows = self.tool_rows();
-        let height = bar.h / (rows + 2) as f32;
-        let cell = |row: usize, i: usize, n: usize| {
-            Rect::new(
-                bar.x + bar.w * i as f32 / n as f32,
-                bar.y + height * row as f32,
-                bar.w / n as f32,
-                height,
-            )
-        };
-        let label = |f: &mut Frame<'_>, r: Rect, text: &str, selected: bool| {
-            if selected {
-                f.rounded(r.inset(2., 2.), 6., Color::hex(0x0978df));
-            }
-            f.text(
-                Font::ui(13.),
-                (r.x + 7., r.y + 20.),
-                text,
-                if selected {
-                    Color::hex(0xffffff)
-                } else {
-                    self.label_color()
-                },
-                r,
-            );
-        };
-        for (row, tools) in self.visible_tools.chunks(7).enumerate() {
-            for (col, (tool, name)) in tools.iter().enumerate() {
-                label(frame, cell(row, col, tools.len()), name, *tool == self.tool);
-            }
-        }
-        for (i, swatch) in SWATCHES.into_iter().enumerate() {
-            let r = cell(rows, i, 13);
-            let color = self.source.space().ui_color(Color::hex(swatch));
-            let [b, g, rgb, _] = self.style.color;
-            if [rgb, g, b] == [color.r, color.g, color.b].map(|c| (c * 255.).round() as u8) {
-                frame.rounded(r.inset(2., 2.), 6., Color::hex(0x0978df));
-            }
-            frame.rounded(r.inset(6., 6.), 4., color);
-        }
-        for (i, w) in WIDTHS.iter().enumerate() {
-            label(
-                frame,
-                cell(rows, 6 + i, 13),
-                &format!("{w}px"),
-                *w == self.style.stroke_width,
-            );
-        }
-        label(frame, cell(rows, 10, 13), "Undo", false);
-        label(frame, cell(rows, 11, 13), "Redo", false);
-        label(
-            frame,
-            cell(rows, 12, 13),
-            "Style",
-            self.beautify.preset.is_some() || self.beautify.watermark != Watermark::Off,
-        );
-        for (i, name) in ACTIONS.iter().enumerate() {
-            label(frame, cell(rows + 1, i, 7), name, i == 0);
-        }
-    }
-
     pub(crate) fn draw(&mut self, frame: &mut Frame<'_>, rect: Rect) {
         self.source.background(frame, rect);
         if let Err(error) = self.draw_tiles(frame, rect) {
@@ -662,15 +589,21 @@ impl EditorOverlay {
             self.source.draw_selection(frame, selection);
             crate::pin::draw_translations(frame, scaled(selection, s), &self.translation.blocks);
         }
-        if let Some(loupe) = hud.loupe.map(|r| scaled(r, s))
-            && frame.damaged(loupe)
-        {
-            self.draw_loupe(frame, loupe);
+        if let Some(loupe) = hud.loupe {
+            frame.within_damage(loupe, |f| self.draw_loupe(f, loupe));
         }
-        if let Some(bar) = hud.bar.map(|r| scaled(r, s))
-            && frame.damaged(bar)
-        {
-            self.draw_bar(frame, bar);
+        if let Some(r) = hud.badge {
+            frame.within_damage(r, |f| {
+                self.chrome.surface(f, r);
+                let size = hud.selection.size;
+                let text = format!("{} × {}", size.width, size.height);
+                let font = Font::mono(13.);
+                let x = r.x + (r.w - f.measure(font, &text)) * 0.5;
+                f.text(font, (x, r.y + 16.), &text, self.chrome.ink, r);
+            });
+        }
+        if let Some(caps) = hud.capsules {
+            self.draw_capsules(frame, caps, hud.hot);
         }
         self.dirty.clear();
         self.painted = Some(hud);

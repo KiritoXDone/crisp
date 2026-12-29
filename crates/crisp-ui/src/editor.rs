@@ -4,6 +4,7 @@
 mod beautify;
 pub(crate) use beautify::PRESETS;
 pub use beautify::{BeautifyBar, Watermark};
+mod capsule;
 mod color;
 mod export;
 pub use export::PreparedCommit;
@@ -12,7 +13,10 @@ mod view;
 pub use color::{ColorFormat, hsl, oklch};
 pub use view::TOOLS;
 
-use crate::overlay::{Drag, Overlay};
+use crate::{
+    i18n::{self, Locale},
+    overlay::{Drag, Overlay},
+};
 use cpui::{Color, Options, Rect};
 use crisp_capture::{
     BgraFrame, Candidate, CaptureSession, Detection, Direction, Monitor, detect_edge_box,
@@ -105,7 +109,11 @@ pub struct EditorOverlay {
     tool: Tool,
     visible_tools: Vec<(Tool, &'static str)>,
     theme: UiThemeDto,
-    dark: bool,
+    language: Option<crisp_ipc::UiLanguageDto>,
+    locale: Locale,
+    chrome: capsule::Chrome,
+    more: bool,
+    style_options: bool,
     text: TextEntry,
     style: Style,
     format: ColorFormat,
@@ -163,6 +171,11 @@ impl EditorOverlay {
         };
         let session = CaptureSession::new(vec![monitor], Duration::from_millis(60))
             .ok_or_else(|| io::Error::other("invalid display"))?;
+        let chrome = capsule::Chrome::new(
+            UiThemeDto::System,
+            crate::theme::night_flight(),
+            source.space(),
+        );
         let mut editor = Self {
             intent: CaptureIntent::Standard,
             translation: Default::default(),
@@ -178,7 +191,11 @@ impl EditorOverlay {
             tool: Tool::Select,
             visible_tools: TOOLS.to_vec(),
             theme: UiThemeDto::System,
-            dark: true,
+            language: None,
+            locale: Locale::En,
+            chrome,
+            more: false,
+            style_options: false,
             text: TextEntry::default(),
             style: Style::default(),
             format: ColorFormat::Hex,
@@ -197,6 +214,9 @@ impl EditorOverlay {
         if self.intent != intent {
             self.clear_translation();
             self.notice.clear();
+            self.more = false;
+            self.beautify.open = false;
+            self.style_options = false;
         }
         self.intent = intent;
         match intent {
@@ -217,7 +237,10 @@ impl EditorOverlay {
     }
 
     pub fn options(&self) -> Options {
-        let options = self.source.options();
+        let options = self
+            .source
+            .options()
+            .appearance(crate::settings::appearance(self.theme));
         if matches!(self.intent, CaptureIntent::Recall { .. }) {
             options.centered()
         } else {
@@ -326,13 +349,13 @@ impl EditorOverlay {
 
     pub fn apply_preferences(&mut self, prefs: &UiPreferencesDto) {
         self.theme = prefs.theme;
+        self.language = Some(prefs.language);
         self.visible_tools.clear();
         self.visible_tools
             .extend(TOOLS.into_iter().filter(|&(tool, _)| tool.visible(prefs)));
         if !self.tool.visible(prefs) && self.text.at.is_none() {
             self.set_tool(Tool::Select);
         }
-        self.invalidate_bar();
     }
 
     pub fn visible_tools(&self) -> &[(Tool, &'static str)] {
@@ -351,6 +374,9 @@ impl EditorOverlay {
             self.lock(self.selection().unwrap_or(self.document.canvas()));
         }
         self.tool = tool;
+        self.more = false;
+        self.beautify.open = false;
+        self.style_options = false;
     }
 
     pub fn set_color(&mut self, [r, g, b]: [u8; 3]) {

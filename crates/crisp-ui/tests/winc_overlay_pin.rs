@@ -1,0 +1,346 @@
+#![forbid(unsafe_code)]
+use cpui::{Context, Key, MappedOffscreen, Offscreen};
+use crisp_core::{Generation, PointI32};
+use crisp_ipc::{PinOpenDto, UiLanguageDto, UiPreferencesDto, UiThemeDto};
+use crisp_ui::{
+    editor::{EditorOutcome, EditorOverlay, TOOLS, Tool, Watermark},
+    overlay::Overlay,
+    pin::{PinCommand, PinWindowState},
+    theme::{daylight, night_flight},
+};
+use std::time::Instant;
+
+fn p(x: i32, y: i32) -> PointI32 {
+    PointI32 { x, y }
+}
+
+fn solid(width: u32, height: u32) -> Overlay {
+    let mut d = crisp_ipc::probe::descriptor(Generation(7));
+    d.width = width;
+    d.height = height;
+    d.stride = width * 4;
+    d.byte_len = u64::from(d.stride * height);
+    let mut bytes = memmap2::MmapMut::map_anon(d.validate().unwrap()).unwrap();
+    for pixel in bytes.as_chunks_mut::<4>().0 {
+        *pixel = [0x33, 0x77, 0xee, 255];
+    }
+    Overlay::from_mapping(d, bytes.make_read_only().unwrap()).unwrap()
+}
+
+fn click(ctx: &mut Context, x: f32, y: f32) {
+    ctx.input.pointer = Some((x, y));
+    ctx.input.pressed = true;
+    ctx.input.released = true;
+}
+
+fn editor(overlay: Overlay, theme: UiThemeDto) -> EditorOverlay {
+    let mut view = EditorOverlay::from_overlay(overlay, vec![]).unwrap();
+    view.apply_preferences(&UiPreferencesDto {
+        theme,
+        language: UiLanguageDto::ZhCn,
+        ..Default::default()
+    });
+    view
+}
+
+#[test]
+fn one_row_maps_all_tools_and_shows_only_the_active_properties() {
+    let mut view = editor(solid(900, 520), UiThemeDto::Dark);
+    view.select_monitor();
+    let mut ctx = Context::new(night_flight());
+    let mut screen = Offscreen::new(900., 520., 1.).unwrap();
+    ctx.frame(&mut screen, &mut view);
+    // Full-monitor selection places the 728 × 40 row 12px above the bottom.
+    let at = |s: &Offscreen, x, y| s.snapshot().pixels[y * 900 + x];
+    assert_eq!(at(&screen, 220usize, 468usize), 0xff3a4254);
+    assert_eq!(at(&screen, 220, 469), 0xff1b1f27);
+    assert_eq!(at(&screen, 870, 480), 0xff5b9cf6);
+    assert_eq!(at(&screen, 192, 442), 0xffee7733);
+    for (i, (tool, _)) in TOOLS.into_iter().enumerate() {
+        assert!(TOOLS[..i].iter().all(|(t, _)| t.icon() != tool.icon()));
+        click(&mut ctx, 192. + 32. * i as f32, 488.);
+        ctx.frame(&mut screen, &mut view);
+        assert_eq!(view.tool(), tool);
+        if tool == Tool::Rect {
+            assert_eq!(at(&screen, 192, 442), 0xfff24955);
+            click(&mut ctx, 224., 442.);
+            ctx.frame(&mut screen, &mut view);
+            click(&mut ctx, 488., 442.);
+            ctx.frame(&mut screen, &mut view);
+            view.pointer_down(p(60, 80));
+            view.pointer_up(p(90, 95)).unwrap();
+            let layer = &view.document().layers()[0];
+            assert_eq!(layer.style.color, [73, 200, 255, 255]);
+            assert_eq!(layer.style.stroke_width, 12);
+        }
+    }
+    for (x, n) in [(648., 0), (680., 1)] {
+        click(&mut ctx, x, 488.);
+        ctx.frame(&mut screen, &mut view);
+        assert_eq!(view.document().layers().len(), n);
+    }
+    click(&mut ctx, 192., 488.);
+    ctx.frame(&mut screen, &mut view);
+    assert_eq!(at(&screen, 192, 442), 0xffee7733);
+    click(&mut ctx, 712., 488.);
+    ctx.frame(&mut screen, &mut view);
+    assert!(view.beautify.open);
+    click(&mut ctx, 612., 442.);
+    ctx.frame(&mut screen, &mut view);
+    assert!(view.beautify.preset.is_some());
+    click(&mut ctx, 812., 442.);
+    ctx.frame(&mut screen, &mut view);
+    assert_eq!(view.beautify.watermark, Watermark::Badge);
+}
+
+#[test]
+fn more_uses_the_active_language_and_dismisses_without_touching_the_crop() {
+    let mut view = editor(solid(900, 520), UiThemeDto::Light);
+    view.select_monitor();
+    let crop = view.selection();
+    let mut ctx = Context::new(daylight());
+    let mut screen = Offscreen::new(900., 520., 1.).unwrap();
+    ctx.frame(&mut screen, &mut view);
+    click(&mut ctx, 776., 488.);
+    ctx.frame(&mut screen, &mut view);
+    assert_eq!(ctx.locale(), cpui::Locale::zh_cn());
+    let first = |s: &Offscreen| s.snapshot().pixels[278 * 900..308 * 900].to_vec();
+    let chinese = first(&screen);
+    view.apply_preferences(&UiPreferencesDto {
+        theme: UiThemeDto::Light,
+        language: UiLanguageDto::En,
+        ..Default::default()
+    });
+    ctx.frame(&mut screen, &mut view);
+    assert_eq!(ctx.locale(), cpui::Locale::en());
+    assert!(chinese != first(&screen));
+    for escape in [true, false] {
+        if escape {
+            ctx.input.push_key(Key::Escape);
+        } else {
+            click(&mut ctx, 270., 180.);
+        }
+        ctx.frame(&mut screen, &mut view);
+        assert_eq!(view.selection(), crop);
+        assert!(!view.has_outcome());
+        assert_eq!(screen.snapshot().pixels[280 * 900 + 610], 0xffee7733);
+        click(&mut ctx, 776., 488.);
+        ctx.frame(&mut screen, &mut view);
+        assert_eq!(screen.snapshot().pixels[280 * 900 + 610], 0xffffffff);
+    }
+    click(&mut ctx, 640., 383.);
+    ctx.frame(&mut screen, &mut view);
+    assert_eq!(view.take_outcome(), Some(EditorOutcome::QuickTranslate));
+}
+
+#[test]
+fn physical_size_badge_tracks_a_moving_top_left_corner_at_two_x() {
+    let mut view = editor(solid(1800, 1040), UiThemeDto::DistantHills);
+    let mut ctx = Context::new(night_flight());
+    let mut screen = Offscreen::new(900., 520., 2.).unwrap();
+    view.pointer_down(p(1600, 800));
+    view.pointer_move(p(256, 192));
+    ctx.frame(&mut screen, &mut view);
+    let at = |s: &Offscreen, x: usize, y: usize| s.snapshot().pixels[y * 1800 + x];
+    assert_eq!(at(&screen, 306, 128), 0xff3b4d4d);
+    assert_eq!(at(&screen, 306, 129), 0xff1d2626);
+    view.pointer_move(p(476, 320));
+    ctx.frame(&mut screen, &mut view);
+    assert_ne!(at(&screen, 306, 129), 0xff1d2626);
+    assert_eq!(at(&screen, 526, 257), 0xff1d2626);
+    assert_eq!(view.full_draws(), 1);
+}
+
+#[test]
+fn five_k_capsules_match_full_frames_through_three_buffers_in_all_themes() {
+    let source = Overlay::fixture().unwrap();
+    for theme in [
+        UiThemeDto::Light,
+        UiThemeDto::Dark,
+        UiThemeDto::RicePaper,
+        UiThemeDto::DistantHills,
+    ] {
+        let mut partial = MappedOffscreen::new(5120, 2880, 3).unwrap();
+        let mut oracle = MappedOffscreen::new(5120, 2880, 1).unwrap();
+        let (mut a, mut b) = (editor(source.clone(), theme), editor(source.clone(), theme));
+        let (mut ca, mut cb) = (Context::new(daylight()), Context::new(daylight()));
+        for i in 0..14 {
+            for (view, ctx) in [(&mut a, &mut ca), (&mut b, &mut cb)] {
+                match i {
+                    0 => {
+                        view.pointer_down(p(128, 96));
+                        view.pointer_up(p(4223, 2399)).unwrap();
+                    }
+                    1 => view.pointer_down(p(4224, 2400)),
+                    2..=5 => view.pointer_move(p(4223 + i * 3, 2399 + i * 2)),
+                    6 => view.pointer_up(p(4241, 2411)).unwrap(),
+                    7 => click(ctx, 3566., 2444.),
+                    8 => ctx.input.pointer = Some((3566., 2490.)),
+                    9 => click(ctx, 4118., 2444.),
+                    10 => ctx.input.push_key(Key::Escape),
+                    11 => ctx.input.push_key(Key::Left),
+                    12 => click(ctx, 4053., 2444.),
+                    _ => click(ctx, 3545., 2444.),
+                }
+            }
+            oracle.invalidate();
+            assert!(partial.frame(&mut ca, &mut a).drawn, "{theme:?} {i}");
+            assert!(oracle.frame(&mut cb, &mut b).drawn);
+            assert!(
+                partial.pixels() == oracle.pixels(),
+                "mismatch {theme:?} {i}"
+            );
+        }
+        assert_eq!(a.full_draws(), 3);
+        assert_eq!(b.full_draws(), 14);
+    }
+}
+
+#[test]
+fn five_k_editor_drag_has_no_full_redraws_after_warmup() {
+    let source = Overlay::fixture().unwrap();
+    let mut view = editor(source.clone(), UiThemeDto::Dark);
+    let mut reference = editor(source, UiThemeDto::Dark);
+    let mut oracle = MappedOffscreen::new(5120, 2880, 1).unwrap();
+    let mut oracle_ctx = Context::new(night_flight());
+    reference.pointer_down(p(128, 96));
+    let mut screen = MappedOffscreen::new(5120, 2880, 3).unwrap();
+    let mut ctx = Context::new(night_flight());
+    view.pointer_down(p(128, 96));
+    let mut times = Vec::with_capacity(120);
+    for i in 0..123 {
+        let now = Instant::now();
+        view.pointer_move(p(4223 + i * 3, 2399 + i * 2));
+        assert!(screen.frame(&mut ctx, &mut view).drawn);
+        if i >= 3 {
+            times.push(now.elapsed());
+        } else {
+            assert_eq!(view.full_draws(), i as usize + 1);
+        }
+        // The independent full paint and pixel comparison are outside the timer.
+        reference.pointer_move(p(4223 + i * 3, 2399 + i * 2));
+        oracle.invalidate();
+        assert!(oracle.frame(&mut oracle_ctx, &mut reference).drawn);
+        assert!(screen.pixels() == oracle.pixels(), "frame {i}");
+    }
+    assert_eq!(reference.full_draws(), 123);
+    times.sort_unstable();
+    let ms = |i: usize| times[i].as_secs_f64() * 1000.;
+    println!(
+        "5120x2880 EditorOverlay buffers=3 frames=120 full={} p50={:.6}ms p95={:.6}ms max={:.6}ms",
+        view.full_draws() - 3,
+        (ms(59) + ms(60)) * 0.5,
+        ms(113),
+        ms(119)
+    );
+    assert_eq!(view.full_draws(), 3);
+}
+
+fn pin() -> PinWindowState {
+    let source = solid(500, 300);
+    let desc = editor(source.clone(), UiThemeDto::Light).descriptor();
+    PinWindowState::from_overlay(
+        PinOpenDto {
+            pin_id: 77,
+            title: "Image".into(),
+            snapshot_desc: Some(desc),
+            text_snippet: None,
+            qr_payloads: vec![],
+        },
+        Some(source),
+    )
+    .unwrap()
+}
+
+#[test]
+fn pin_reveals_controls_without_moving_the_image_and_keeps_menus_open() {
+    let mut pin = pin();
+    let mut ctx = Context::new(night_flight());
+    ctx.set_locale(cpui::Locale::zh_cn());
+    let mut screen = Offscreen::new_transparent(502., 302., 1.).unwrap();
+    ctx.frame(&mut screen, &mut pin);
+    let idle = screen.snapshot().pixels.clone();
+    assert_eq!(idle[251], 0xff3a4254);
+    for y in 1..301 {
+        assert!(
+            idle[y * 502 + 1..y * 502 + 501]
+                .iter()
+                .all(|&p| p == 0xffee7733),
+            "row {y}"
+        );
+    }
+    ctx.input.pointer = Some((95., 75.));
+    ctx.frame(&mut screen, &mut pin);
+    assert_ne!(screen.snapshot().pixels[10 * 502 + 251], 0xffee7733);
+    assert_eq!(&screen.snapshot().pixels[60 * 502..], &idle[60 * 502..]);
+    ctx.input.pointer = None;
+    ctx.frame(&mut screen, &mut pin);
+    assert!(screen.snapshot().pixels == idle);
+    let cell = ctx.theme().control_height_sm;
+    let button_from_right =
+        |i: usize| 251. + 3. * (cell + 4.) + 26. - cell * 0.5 - i as f32 * (cell + 4.);
+    ctx.input.pointer = Some((200., 20.));
+    ctx.frame(&mut screen, &mut pin);
+    click(&mut ctx, button_from_right(2), 20.);
+    ctx.frame(&mut screen, &mut pin);
+    assert_eq!(pin.take_command(), Some(PinCommand::Reannotate));
+    click(&mut ctx, button_from_right(1), 20.);
+    ctx.frame(&mut screen, &mut pin);
+    ctx.input.pointer = None;
+    ctx.frame(&mut screen, &mut pin);
+    assert_ne!(screen.snapshot().pixels[10 * 502 + 251], 0xffee7733);
+    ctx.input.push_key(Key::Escape);
+    assert!(!ctx.frame(&mut screen, &mut pin).close_window);
+    ctx.frame(&mut screen, &mut pin);
+    assert!(screen.snapshot().pixels == idle);
+}
+
+#[test]
+fn pin_wheel_changes_zoom_or_opacity_and_preserves_bounds() {
+    let mut pin = pin();
+    let mut ctx = Context::new(daylight());
+    let mut screen = Offscreen::new_transparent(502., 302., 1.).unwrap();
+    ctx.input.pointer = Some((200., 120.));
+    ctx.frame(&mut screen, &mut pin);
+    for (alt, scroll, zoom, opacity) in [
+        (false, -240., 2., 1.),
+        (true, 125., 2., 0.75),
+        (true, 1000., 2., 0.25),
+        (true, -1000., 2., 1.),
+        (false, 240., 1., 1.),
+        (false, -2000., 4., 1.),
+        (false, 2000., 0.25, 1.),
+    ] {
+        ctx.input.alt = alt;
+        ctx.input.scroll = scroll;
+        ctx.frame(&mut screen, &mut pin);
+        assert_eq!((pin.zoom(), pin.opacity()), (zoom, opacity));
+    }
+    ctx.input.alt = false;
+    ctx.input.scroll = -1.;
+    ctx.frame(&mut screen, &mut pin);
+    assert!((0.25..0.26).contains(&pin.zoom()) && pin.zoom() > 0.25);
+}
+
+#[test]
+fn pin_surface_drags_the_window_away_from_ocr_text() {
+    let mut pin = pin();
+    pin.set_highlights(vec![crisp_ipc::OcrHighlightDto {
+        x: 0.2,
+        y: 0.4,
+        w: 0.2,
+        h: 0.2,
+        text: "Hello".into(),
+        confidence: 1.,
+    }]);
+    let mut ctx = Context::new(daylight());
+    let mut screen = Offscreen::new_transparent(502., 302., 1.).unwrap();
+    ctx.input.pointer = Some((360., 190.));
+    ctx.frame(&mut screen, &mut pin);
+    ctx.input.pressed = true;
+    ctx.input.down = true;
+    ctx.frame(&mut screen, &mut pin);
+    ctx.input.pointer = Some((400., 220.));
+    assert!(ctx.frame(&mut screen, &mut pin).drag_window);
+    assert!(pin.selected_text().is_empty());
+}
