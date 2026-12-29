@@ -80,9 +80,30 @@ jobs:
       - *checkout
       - *rust
       - &xcode
-        name: Select the macOS 26 SDK for the Swift translation bridge
+        name: Select a macOS 26+ SDK for the Swift translation bridge
         if: runner.os == 'macOS'
-        run: echo 'DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer' >> "$GITHUB_ENV"
+        run: |
+          shopt -s nullglob
+          best_dir=""
+          best_ver="0"
+          for app in /Applications/Xcode*.app; do
+            dev="$app/Contents/Developer"
+            ver=$(DEVELOPER_DIR="$dev" xcrun --sdk macosx --show-sdk-version 2>/dev/null || true)
+            major=${ver%%.*}
+            if [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 26 )); then
+              if [[ -z "$best_dir" ]] || [[ "$(printf '%s\n%s\n' "$best_ver" "$ver" | sort -V | tail -n1)" == "$ver" ]]; then
+                best_dir="$dev"
+                best_ver="$ver"
+              fi
+            fi
+          done
+          if [[ -z "$best_dir" ]]; then
+            echo "No Xcode with macOS 26+ SDK found in /Applications:" >&2
+            ls -d /Applications/Xcode*.app >&2 || true
+            exit 1
+          fi
+          echo "Selected $best_dir (macOS SDK $best_ver)"
+          echo "DEVELOPER_DIR=$best_dir" >> "$GITHUB_ENV"
       - &linux
         name: Install Linux build dependencies
         if: runner.os == 'Linux'
