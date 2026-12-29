@@ -1,10 +1,12 @@
 #![forbid(unsafe_code)]
 
-use crate::{Availability, TranslationProvider, child, translate::guess_language};
+use crate::{
+    Availability, TranslationProvider, child, pack::StagedHelper, translate::guess_language,
+};
 use serde::Deserialize;
 use std::{
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, Read},
     path::{Component, Path, PathBuf},
     process::Command,
     time::Duration,
@@ -22,19 +24,11 @@ struct Manifest {
 }
 
 struct StagedPack {
-    directory: tempfile::TempDir,
+    helper: StagedHelper,
     models_dir: PathBuf,
 }
 
 impl StagedPack {
-    fn binary(&self) -> PathBuf {
-        self.directory.path().join(if cfg!(windows) {
-            "helper.exe"
-        } else {
-            "helper"
-        })
-    }
-
     fn stage(pack: Manifest) -> io::Result<Self> {
         let expected = pack
             .binary_blake3
@@ -56,76 +50,22 @@ impl StagedPack {
         {
             return Err(invalid());
         }
-        let mut source = File::open(&pack.binary)?;
+        let source = File::open(&pack.binary)?;
         let metadata = source.metadata()?;
         if !metadata.is_file() {
             return Err(invalid());
         }
-        let mut builder = tempfile::Builder::new();
-        builder.prefix("crisp-bergamot-").rand_bytes(24);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::{MetadataExt, PermissionsExt};
-            if metadata.mode() & 0o111 == 0
-                || original.dev() != metadata.dev()
-                || original.ino() != metadata.ino()
-            {
-                return Err(invalid());
-            }
-            builder.permissions(fs::Permissions::from_mode(0o700));
-        }
-        let staged = Self {
-            directory: builder.tempdir()?,
-            models_dir: pack.models_dir,
-        };
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            let dir = fs::symlink_metadata(staged.directory.path())?;
-            if !dir.is_dir()
-                || dir.mode() & 0o777 != 0o700
-                || dir.uid() != rustix::process::geteuid().as_raw()
-            {
+            if original.dev() != metadata.dev() || original.ino() != metadata.ino() {
                 return Err(invalid());
             }
         }
-        let mut options = File::options();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut copy = options.open(staged.binary())?;
-        let mut hasher = blake3::Hasher::new();
-        let mut buffer = [0; 32 * 1024];
-        loop {
-            let n = source.read(&mut buffer)?;
-            if n == 0 {
-                break;
-            }
-            hasher.update(&buffer[..n]);
-            copy.write_all(&buffer[..n])?;
-        }
-        if expected.is_some_and(|hash| hash != hasher.finalize()) {
-            return Err(invalid());
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::{MetadataExt, PermissionsExt};
-            copy.set_permissions(fs::Permissions::from_mode(0o500))?;
-            let meta = copy.metadata()?;
-            if meta.mode() & 0o777 != 0o500
-                || meta.nlink() != 1
-                || meta.uid() != rustix::process::geteuid().as_raw()
-            {
-                return Err(invalid());
-            }
-        }
-        // Close the writer before exec. TempDir removes even a partial copy
-        // on a failed check, spawn error, timeout or normal return.
-        drop(copy);
-        Ok(staged)
+        Ok(Self {
+            helper: StagedHelper::new("crisp-bergamot-", source, expected)?,
+            models_dir: pack.models_dir,
+        })
     }
 }
 
@@ -228,7 +168,7 @@ impl TranslationProvider for BergamotPackProvider {
             "models_dir": pack.models_dir.to_str().ok_or_else(invalid)?,
         }))?;
         input.push(b'\n');
-        let mut cmd = Command::new(pack.binary());
+        let mut cmd = Command::new(pack.helper.binary());
         cmd.current_dir(&self.pack_dir);
         let bytes = child::exchange(&mut cmd, input, 1 << 20, self.timeout)?;
         #[derive(Deserialize)]
@@ -266,7 +206,7 @@ mod tests {
         })
         .unwrap();
         fs::write(&binary, b"#!/bin/sh\nprintf replaced").unwrap();
-        let path = staged.binary();
+        let path = staged.helper.binary();
         assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o500);
         assert_eq!(
             path.parent()

@@ -28,6 +28,14 @@ impl<'a> BgraImageRef<'a> {
         Ok(image)
     }
 
+    /// Visible rows of a validated image, excluding padding and trailing data.
+    pub(crate) fn rows(self) -> impl Iterator<Item = &'a [u8]> {
+        self.pixels
+            .chunks_exact(self.stride as usize)
+            .take(self.height as usize)
+            .map(move |row| &row[..(self.width * 4) as usize])
+    }
+
     pub fn validate(&self) -> io::Result<()> {
         if self.width == 0
             || self.height == 0
@@ -78,16 +86,35 @@ pub struct VisionCapabilities {
     pub table_extract: Availability,
 }
 
-pub const fn capabilities() -> VisionCapabilities {
-    let native = if cfg!(target_os = "macos") {
-        Availability::Available
-    } else {
-        Availability::Unsupported
+pub fn capabilities() -> VisionCapabilities {
+    use Availability::Available;
+    #[cfg(not(target_os = "macos"))]
+    use Availability::Unsupported;
+    #[cfg(target_os = "macos")]
+    let (ocr, barcode) = (Available, Available);
+    #[cfg(not(target_os = "macos"))]
+    let (ocr, barcode) = {
+        let pack = crate::OcrPackProvider::discover()
+            .and_then(|p| p.manifest())
+            .ok();
+        let ocr = if crate::windows_ocr_availability() == Available
+            || pack.as_ref().is_some_and(|p| !p.languages.is_empty())
+        {
+            Available
+        } else {
+            Unsupported
+        };
+        let barcode = if pack.is_some_and(|p| p.barcodes) {
+            Available
+        } else {
+            Unsupported
+        };
+        (ocr, barcode)
     };
     VisionCapabilities {
-        ocr: native,
-        barcode: native,
-        pii_redaction: Availability::Available,
-        table_extract: Availability::Available,
+        ocr,
+        barcode,
+        pii_redaction: Available,
+        table_extract: Available,
     }
 }

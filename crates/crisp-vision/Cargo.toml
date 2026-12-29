@@ -27,7 +27,17 @@ name = "apple"
 harness = false
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "1", features = ["fs", "process"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Networking_WinHttp"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Networking_WinHttp",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_LibraryLoader",
+] }
+
+# Reuse the integration test executable as a native mock on every platform.
+[[test]]
+name = "ocr_pack"
+harness = false
