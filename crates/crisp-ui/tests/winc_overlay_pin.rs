@@ -223,8 +223,17 @@ fn five_k_capsules_match_full_frames_through_three_buffers_in_all_themes() {
         let mut oracle = MappedOffscreen::new(5120, 2880, 1).unwrap();
         let (mut a, mut b) = (editor(source.clone(), theme), editor(source.clone(), theme));
         let (mut ca, mut cb) = (Context::new(daylight()), Context::new(daylight()));
-        for i in 0..14 {
+        let start = Instant::now();
+        for i in 0..19 {
             for (view, ctx) in [(&mut a, &mut ca), (&mut b, &mut cb)] {
+                ctx.input.time = Some(
+                    start
+                        + std::time::Duration::from_millis(if i == 18 {
+                            1500
+                        } else {
+                            i as u64 * 10
+                        }),
+                );
                 match i {
                     0 => {
                         view.pointer_down(p(128, 96));
@@ -239,7 +248,14 @@ fn five_k_capsules_match_full_frames_through_three_buffers_in_all_themes() {
                     10 => ctx.input.push_key(Key::Escape),
                     11 => ctx.input.push_key(Key::Left),
                     12 => click(ctx, 4053., 2444.),
-                    _ => click(ctx, 3545., 2444.),
+                    13 => click(ctx, 3545., 2444.),
+                    14..=16 => {
+                        view.set_tool(Tool::Select);
+                        ctx.input.pointer = Some((420., 310.));
+                        ctx.input.push_key(Key::Tab);
+                    }
+                    17 => ctx.input.push_shortcut(cpui::Shortcut::new('c')),
+                    _ => {}
                 }
             }
             oracle.invalidate();
@@ -251,15 +267,26 @@ fn five_k_capsules_match_full_frames_through_three_buffers_in_all_themes() {
             );
         }
         assert_eq!(a.full_draws(), 3);
-        assert_eq!(b.full_draws(), 14);
+        assert_eq!(b.full_draws(), 19);
     }
 }
 
 #[test]
 fn five_k_editor_drag_has_no_full_redraws_after_warmup() {
     let source = Overlay::fixture().unwrap();
-    let mut view = editor(source.clone(), UiThemeDto::Dark);
-    let mut reference = editor(source, UiThemeDto::Dark);
+    for theme in [
+        UiThemeDto::Light,
+        UiThemeDto::Dark,
+        UiThemeDto::RicePaper,
+        UiThemeDto::DistantHills,
+    ] {
+        measure_editor_drag(source.clone(), theme);
+    }
+}
+
+fn measure_editor_drag(source: Overlay, theme: UiThemeDto) {
+    let mut view = editor(source.clone(), theme);
+    let mut reference = editor(source, theme);
     let mut oracle = MappedOffscreen::new(5120, 2880, 1).unwrap();
     let mut oracle_ctx = Context::new(night_flight());
     reference.pointer_down(p(128, 96));
@@ -280,19 +307,22 @@ fn five_k_editor_drag_has_no_full_redraws_after_warmup() {
         reference.pointer_move(p(4223 + i * 3, 2399 + i * 2));
         oracle.invalidate();
         assert!(oracle.frame(&mut oracle_ctx, &mut reference).drawn);
-        assert!(screen.pixels() == oracle.pixels(), "frame {i}");
+        assert!(screen.pixels() == oracle.pixels(), "{theme:?} frame {i}");
     }
     assert_eq!(reference.full_draws(), 123);
     times.sort_unstable();
     let ms = |i: usize| times[i].as_secs_f64() * 1000.;
     println!(
-        "5120x2880 EditorOverlay buffers=3 frames=120 full={} p50={:.6}ms p95={:.6}ms max={:.6}ms",
+        "5120x2880 EditorOverlay buffers=3 frames=120 full={} p50={:.6}ms p95={:.6}ms max={:.6}ms theme={theme:?} matched=123/123",
         view.full_draws() - 3,
         (ms(59) + ms(60)) * 0.5,
         ms(113),
         ms(119)
     );
     assert_eq!(view.full_draws(), 3);
+    if !cfg!(debug_assertions) {
+        assert!(ms(113) <= 6., "{theme:?} exceeded the 120 Hz budget");
+    }
 }
 
 fn pin() -> PinWindowState {
