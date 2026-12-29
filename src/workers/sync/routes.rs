@@ -179,9 +179,9 @@ impl Discovery {
         let mut result: Vec<_> = peers
             .iter()
             .map(|peer| {
-                let routes = node
-                    .and_then(|n| n.candidate_routes(peer.device_id).ok())
-                    .unwrap_or_else(|| peer.routes.clone());
+                let (peer, routes) = node
+                    .and_then(|n| n.inspect_peer(peer.device_id).ok())
+                    .unwrap_or_else(|| (peer.clone(), peer.routes.clone()));
                 let online = node.is_some_and(|n| n.recently_seen(peer.device_id));
                 ipc::SyncRoutePeerDto {
                     peer: ipc::SyncPeerDto {
@@ -201,9 +201,10 @@ impl Discovery {
             .collect();
         for msg in self.lan.iter().flat_map(|b| b.peers()) {
             let id = hex(msg.device_id);
-            if let Some(entry) = result.iter_mut().find(|p| p.peer.device_id_hex == id) {
-                entry.peer.online = true;
-            } else if result.len() < ipc::MAX_SYNC_PEERS {
+            // An unauthenticated beacon must not mark a pinned device online.
+            if result.len() < ipc::MAX_SYNC_PEERS
+                && !result.iter().any(|p| p.peer.device_id_hex == id)
+            {
                 result.push(unpaired(id, &msg.name, &msg.lan_addrs, true));
             }
         }

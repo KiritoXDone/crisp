@@ -64,10 +64,12 @@ impl PairedPeer {
     fn validate(&self) -> Result<()> {
         let mut seen = HashSet::new();
         if !(1..=MAX_SYNC_ROUTES).contains(&self.routes.len())
-            || self
-                .routes
-                .iter()
-                .any(|r| !seen.insert(r.address) || classify_endpoint(r.address) != Some(r.kind))
+            || self.routes.iter().any(|r| {
+                r.source == RouteSource::Discovered
+                    || !seen.insert(r.address)
+                    || classify_endpoint(r.address) != Some(r.kind)
+            })
+            || !self.routes.is_sorted_by_key(|route| route.kind)
             || self.active_route.is_some_and(|a| !seen.contains(&a))
             || self.last_address != self.active_route.unwrap_or(self.routes[0].address)
             || self.via_tailscale != is_tailscale_ip(self.last_address.ip())
@@ -325,6 +327,13 @@ impl SyncStateDir {
             if let Some(address) = active {
                 peer.active_route = Some(address);
             }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn clear_active_route(&mut self, id: DeviceId) -> Result<()> {
+        self.edit(id, |peer| {
+            peer.active_route = None;
             Ok(())
         })
     }

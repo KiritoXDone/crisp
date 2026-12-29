@@ -554,6 +554,24 @@ fn real_lan_failover_stickiness_recovery_and_remote_loopback_filtering() -> Resu
         Err(SyncError::EchoSuppressed)
     ));
     eprintln!("verified direct {primary} -> fallback {backup} -> sticky -> recovered {primary}");
+
+    // A newly received LAN announcement can cut the cooldown short.
+    drop(b);
+    let b = create("b", &[backup])?;
+    deliver(&a, &b, b"away again", backup)?;
+    drop(b);
+    let b = create("b", &[primary, backup])?;
+    a.inject_lan_hint(b.id(), primary)?;
+    assert_eq!(a.active_route(b.id()), Some(backup));
+    deliver(&a, &b, b"fresh hint", primary)?;
+
+    // Even inside the cooldown, losing Tailscale must leave LAN as a backup.
+    drop(b);
+    let b = create("b", &[backup])?;
+    deliver(&a, &b, b"sticky again", backup)?;
+    drop(b);
+    let b = create("b", &[primary])?;
+    deliver(&a, &b, b"tail down", primary)?;
     Ok(())
 }
 
@@ -588,5 +606,57 @@ fn rogue_beacon_cannot_see_an_offer_or_replace_a_pin_and_falls_back() -> Result<
     })?;
     assert_eq!(a.peers(), [original]);
     assert!(rogue.peers().is_empty());
+    Ok(())
+}
+
+#[test]
+fn failed_probes_clear_selection_and_a_fresh_hint_requires_pinned_authentication() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut a, mut b) = (
+        bind(&dir.path().join("a"), local())?,
+        bind(&dir.path().join("b"), local())?,
+    );
+    pair(&mut a, &mut b)?;
+    let peer = b.id();
+    let old = b.local_addr()?;
+    drop(b);
+    let report = a.probe_peer(peer)?;
+    assert!(report.selected.is_none() && report.selected_kind.is_none());
+    assert!(report.routes[0].error.is_some() && report.routes[0].rtt_ms.is_none());
+    assert_eq!(a.active_route(peer), None);
+    let rogue = bind(&dir.path().join("rogue"), local())?;
+    a.inject_lan_hint(peer, rogue.local_addr()?)?;
+    thread::scope(|scope| -> Result<()> {
+        let job = scope.spawn(|| a.probe_peer(peer));
+        assert!(matches!(
+            rogue.receive(&mut Sink::default()),
+            Err(SyncError::UntrustedPeer)
+        ));
+        let report = job.join().unwrap()?;
+        assert_eq!(report.selected, None);
+        assert_eq!(
+            report.routes[1].error,
+            Some(SyncError::UntrustedPeer.to_string())
+        );
+        Ok(())
+    })?;
+    assert_eq!(a.peers()[0].last_address, old);
+    assert_eq!(a.peers()[0].routes.len(), 1);
+    a.remove_peer_route(peer, old).unwrap_err();
+    drop(rogue);
+    let b = bind(&dir.path().join("b"), local())?;
+    let addr = b.local_addr()?;
+    a.inject_lan_hint(peer, addr)?;
+    assert_eq!(a.active_route(peer), None);
+    deliver(&a, &b, b"fresh address", addr)?;
+    drop(a);
+    let stored = SyncStateDir::open(&dir.path().join("a"))?;
+    assert_eq!(stored.peers()[0].active_route, Some(addr));
+    assert!(
+        stored.peers()[0]
+            .routes
+            .iter()
+            .any(|r| r.address == addr && r.source == crisp_sync::RouteSource::Learned)
+    );
     Ok(())
 }

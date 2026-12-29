@@ -240,12 +240,16 @@ fn ordered_endpoints<'a>(addrs: impl Iterator<Item = (&'a str, Option<bool>)>) -
     let mut seen = std::collections::HashSet::new();
     let mut tail = false;
     for (addr, expected) in addrs {
-        let Some(kind) = endpoint(addr) else {
+        let Ok(parsed) = addr.parse::<std::net::SocketAddr>() else {
             return false;
         };
+        let Some(class) = crisp_core::sync_route::classify_endpoint(parsed) else {
+            return false;
+        };
+        let kind = class == crisp_core::sync_route::RouteKind::Tailscale;
         if expected.is_some_and(|k| k != kind)
             || tail && !kind
-            || !seen.insert(addr.parse::<std::net::SocketAddr>().unwrap())
+            || !seen.insert(parsed)
             || seen.len() > MAX_SYNC_ROUTES
         {
             return false;
@@ -258,13 +262,17 @@ fn ordered_endpoints<'a>(addrs: impl Iterator<Item = (&'a str, Option<bool>)>) -
 fn valid_route_peer(entry: &SyncRoutePeerDto) -> bool {
     let peer = &entry.peer;
     let routes = &entry.routes;
-    let Some(primary) = routes.iter().find(|r| r.active).or_else(|| routes.first()) else {
-        return false;
-    };
+    let primary = routes.iter().find(|r| r.active).or_else(|| {
+        // A LAN hint can precede the first saved route without being promoted.
+        routes.iter().find(|r| {
+            r.address == peer.address
+                && (!peer.paired || r.source != SyncRouteSourceDto::Discovered)
+        })
+    });
     device_id(&peer.device_id_hex)
         && name(&peer.name)
-        && peer.address == primary.address
-        && peer.via_tailscale == primary.via_tailscale
+        && primary
+            .is_some_and(|p| p.address == peer.address && p.via_tailscale == peer.via_tailscale)
         && routes.iter().filter(|r| r.active).count() <= 1
         && routes.iter().all(|r| {
             let hint = r.source == SyncRouteSourceDto::Discovered;

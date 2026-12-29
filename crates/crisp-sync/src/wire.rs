@@ -220,6 +220,22 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn reject_invalid_peer_routes_before_learning() {
+        let local = std::net::SocketAddr::from(([127, 0, 0, 1], 41738));
+        let oversized = (1..=17).map(|port| ([10, 0, 0, 1], port).into()).collect();
+        for routes in [
+            vec![],
+            vec![local, local],
+            oversized,
+            vec![([10, 0, 0, 1], 0).into()],
+            vec![([8, 8, 8, 8], 41738).into()],
+        ] {
+            let encoded = postcard::to_stdvec(&Message::PeerRoutes(routes)).unwrap();
+            assert!(decode::<Message>(&encoded).is_err());
+        }
+    }
+
+    #[test]
     fn counter_never_wraps() {
         let mut tx = Direction::new(&[1; 32]);
         tx.next = u64::MAX - 1;

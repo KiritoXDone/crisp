@@ -1686,3 +1686,41 @@ fn multi_route_controls_keep_existing_tags_and_validate_both_directions() {
         challenge_id: "ab".repeat(8),
     }));
 }
+
+#[test]
+fn a_new_lan_hint_may_precede_but_cannot_replace_the_saved_endpoint() {
+    let mut entry = SyncRoutePeerDto {
+        peer: SyncPeerDto {
+            device_id_hex: "ef".repeat(32),
+            name: "Desktop".into(),
+            address: "100.64.1.1:1".into(),
+            via_tailscale: true,
+            online: false,
+            paired: true,
+        },
+        routes: vec![
+            SyncRouteDto {
+                address: "10.1.0.2:1".into(),
+                via_tailscale: false,
+                active: false,
+                source: SyncRouteSourceDto::Discovered,
+            },
+            SyncRouteDto {
+                address: "100.64.1.1:1".into(),
+                via_tailscale: true,
+                active: false,
+                source: SyncRouteSourceDto::Paired,
+            },
+        ],
+    };
+    roundtrip(Message::SyncControlResponse(
+        SyncControlResponse::RoutePeers(vec![entry.clone()]),
+    ));
+    entry.peer.address = entry.routes[0].address.clone();
+    entry.peer.via_tailscale = false;
+    reject(
+        80,
+        SyncControlResponse::RoutePeers(vec![entry]),
+        Message::SyncControlResponse,
+    );
+}

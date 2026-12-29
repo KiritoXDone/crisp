@@ -86,8 +86,16 @@ impl Registry {
         tried_lan: bool,
     ) -> Result<()> {
         self.check(epoch, peer)?;
+        let previous = self.peer(peer)?.active_route;
         self.state.merge_peer_routes(peer, routes, active)?;
         let h = self.health.entry(peer).or_default();
+        if let Some(last) = previous {
+            if is_lan_ip(last.ip()) {
+                h.last_lan = previous;
+            } else {
+                h.last_tail = previous;
+            }
+        }
         h.seen = Some(Instant::now());
         if let Some(address) = active {
             if is_lan_ip(address.ip()) {
@@ -307,8 +315,20 @@ impl SyncNode {
         ))
     }
 
-    pub fn candidate_routes(&self, peer: DeviceId) -> Result<Vec<PeerRoute>> {
-        Ok(self.plan(peer, true)?.0)
+    /// Take the active route and its candidates under the same lock. Never
+    /// combine a pre-transfer pin snapshot with post-transfer route metadata.
+    pub fn inspect_peer(&self, id: DeviceId) -> Result<(PairedPeer, Vec<PeerRoute>)> {
+        let reg = self.registry();
+        let peer = reg.peer(id)?;
+        let routes = reg
+            .health
+            .get(&id)
+            .map_or_else(|| peer.routes.clone(), |h| h.candidates(peer, false));
+        Ok((peer.clone(), routes))
+    }
+
+    pub fn candidate_routes(&self, id: DeviceId) -> Result<Vec<PeerRoute>> {
+        Ok(self.inspect_peer(id)?.1)
     }
 
     pub fn pair_with(
@@ -507,6 +527,7 @@ impl SyncNode {
                 routes.iter().any(|r| r.kind == RouteKind::Lan),
             )?;
         } else {
+            reg.state.clear_active_route(peer)?;
             reg.health.entry(peer).or_default().seen = None;
         }
         Ok(PeerProbeReport {
