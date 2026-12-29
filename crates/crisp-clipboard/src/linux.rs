@@ -4,7 +4,7 @@
 
 use crate::{
     Bytes, ClipboardBackend, ClipboardSnapshot, NativeRepresentation, Platform, Transfer,
-    x11_transfer::{Incoming, MIME, targets},
+    x11_transfer::{CHUNK, Incoming, MIME, Outgoing, TIMEOUT, targets},
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::{
@@ -33,8 +33,6 @@ use x11rb::{
 };
 
 const LIMIT: usize = 256 << 20;
-const TIMEOUT: Duration = Duration::from_secs(3);
-const CHUNK: usize = 64 << 10;
 
 x11rb::atom_manager! {
     Atoms: Cookies { CLIPBOARD, TARGETS, TIMESTAMP, INCR, CRISP_SELECTION, }
@@ -239,14 +237,6 @@ fn check_deadline(deadline: Instant) -> io::Result<Timespec> {
         .map_err(io::Error::other)
 }
 
-struct Outgoing {
-    requestor: Window,
-    property: Atom,
-    target: Atom,
-    offset: usize,
-    expires: Instant,
-}
-
 struct Owner {
     display: Display,
     sequence: Arc<AtomicU64>,
@@ -289,7 +279,13 @@ impl Owner {
             target: req.target,
             property: NONE,
         };
-        if req.selection == a.CLIPBOARD && !self.snapshot.native.is_empty() {
+        if req.selection == a.CLIPBOARD
+            && !self.snapshot.native.is_empty()
+            && !self
+                .outgoing
+                .iter()
+                .any(|t| t.requestor == win && t.property == prop)
+        {
             if req.target == a.TARGETS {
                 let mut offered = vec![a.TARGETS, a.TIMESTAMP];
                 offered.extend(
@@ -313,11 +309,8 @@ impl Owner {
                 if data.len() <= CHUNK {
                     c.change_property8(PropMode::REPLACE, win, prop, req.target, data)?;
                     notify.property = prop;
-                } else if self.outgoing.len() < 8
-                    && !self
-                        .outgoing
-                        .iter()
-                        .any(|t| t.requestor == win && t.property == prop)
+                } else if let Some(transfer) =
+                    Outgoing::accept(&self.outgoing, win, prop, req.target, data)
                 {
                     c.change_window_attributes(
                         win,
@@ -330,13 +323,7 @@ impl Owner {
                         a.INCR,
                         &[data.len() as u32],
                     )?;
-                    self.outgoing.push(Outgoing {
-                        requestor: win,
-                        property: prop,
-                        target: req.target,
-                        offset: 0,
-                        expires: Instant::now() + TIMEOUT,
-                    });
+                    self.outgoing.push(transfer);
                     notify.property = prop;
                 }
             }
@@ -364,23 +351,21 @@ impl Owner {
         else {
             return Ok(());
         };
-        let t = &self.outgoing[i];
-        let Some(data) = self.data(t.target) else {
+        let t = &mut self.outgoing[i];
+        if t.expires <= Instant::now() {
             return self.finish(i);
-        };
-        let end = data.len().min(t.offset + CHUNK);
+        }
+        let (requestor, property, target) = (t.requestor, t.property, t.target);
+        let chunk = t.next_chunk();
         self.display.conn.change_property8(
             PropMode::REPLACE,
-            t.requestor,
-            t.property,
-            t.target,
-            &data[t.offset..end],
+            requestor,
+            property,
+            target,
+            chunk,
         )?;
-        if end == t.offset {
+        if chunk.is_empty() {
             self.finish(i)?;
-        } else {
-            self.outgoing[i].offset = end;
-            self.outgoing[i].expires = Instant::now() + TIMEOUT;
         }
         Ok(())
     }
@@ -420,7 +405,7 @@ impl Owner {
             self.handle(event)?;
         }
         for i in (0..self.outgoing.len()).rev() {
-            if self.snapshot.native.is_empty() || self.outgoing[i].expires <= Instant::now() {
+            if self.outgoing[i].expires <= Instant::now() {
                 self.finish(i)?;
             }
         }
@@ -465,9 +450,7 @@ impl Owner {
             .get_selection_owner(selection)?
             .reply()?
             .owner;
-        while !self.outgoing.is_empty() {
-            self.finish(0)?;
-        }
+        // Accepted INCR requests keep their own immutable generation.
         self.snapshot = snapshot;
         self.drain()?;
         let after = self.sequence.load(Ordering::Acquire);
