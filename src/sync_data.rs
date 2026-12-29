@@ -292,18 +292,19 @@ impl Transfer {
             native.push(entry);
         }
         if !self.item.policy.restrict(self.item.flags).allow_history {
-            let marker = match platform {
-                Platform::Windows => "ExcludeClipboardContentFromMonitorProcessing",
-                Platform::MacOs => "org.nspasteboard.TransientType",
-                // The X11 backend cannot publish exclusion markers. Do not
-                // expose a sync-only item to other clipboard monitors.
-                Platform::X11 | Platform::Wayland => return Err(io::ErrorKind::Unsupported.into()),
+            let (marker, value): (&str, &[u8]) = match platform {
+                Platform::Windows => (
+                    "ExcludeClipboardContentFromMonitorProcessing",
+                    &[1, 0, 0, 0],
+                ),
+                Platform::MacOs => ("org.nspasteboard.TransientType", &[1, 0, 0, 0]),
+                Platform::X11 | Platform::Wayland => ("x-kde-passwordManagerHint", b"secret"),
             };
             native.push(NativeRepresentation::new(
                 platform,
                 0,
                 marker,
-                Bytes::from_static(&[1, 0, 0, 0]),
+                Bytes::from_static(value),
             ));
         }
         Ok(ClipboardSnapshot { native })
@@ -425,17 +426,29 @@ mod tests {
         ));
         let data = transfer(&snapshot);
         assert!(!data.item.policy.allow_history);
-        assert!(
-            data.snapshot_for(Platform::Windows)?
-                .exclusion_flags()
-                .exclude_history
-        );
-        assert!(
-            data.snapshot_for(Platform::MacOs)?
-                .exclusion_flags()
-                .transient
-        );
-        assert!(data.snapshot_for(Platform::X11).is_err());
+        for platform in [
+            Platform::MacOs,
+            Platform::Windows,
+            Platform::X11,
+            Platform::Wayland,
+        ] {
+            let published = data.snapshot_for(platform)?;
+            let policy = published.privacy_policy(PrivacyPolicy::default(), &Default::default());
+            assert!(!policy.allow_history, "{platform:?}");
+            assert_eq!(published.derive()[0].plain_text.as_deref(), Some("截图📷"));
+            match platform {
+                Platform::MacOs => assert!(published.exclusion_flags().transient),
+                Platform::Windows => assert!(published.exclusion_flags().exclude_history),
+                Platform::X11 | Platform::Wayland => {
+                    assert!(published.native.contains(&NativeRepresentation::new(
+                        platform,
+                        0,
+                        "x-kde-passwordManagerHint",
+                        Bytes::from_static(b"secret"),
+                    )));
+                }
+            }
+        }
         Ok(())
     }
 
