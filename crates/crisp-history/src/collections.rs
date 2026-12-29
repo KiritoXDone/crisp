@@ -2,7 +2,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::{ActionRule, Error, EventId, History, Result, SavedPin};
 
-fn require_live(db: &Connection, id: EventId) -> Result<()> {
+pub(super) fn require_live(db: &Connection, id: EventId) -> Result<()> {
     if !db
         .prepare_cached(
             "SELECT EXISTS(SELECT 1 FROM events WHERE event_id=?1 AND

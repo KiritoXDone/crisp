@@ -225,7 +225,7 @@ fn expiry_overrides_protection_but_age_retention_preserves_curated_events() -> R
     let id = h.insert(&expired)?;
     h.set_favorite(id, true)?;
     h.set_pinned(id, true)?;
-    h.set_snippet(id, Some("expiring"))?;
+    assert!(h.set_snippet(id, Some("expiring")).is_err());
     assert!(h.get(id)?.is_none());
     assert!(h.snippet("expiring")?.is_none());
     assert!(h.search(Search::new("screenshot"))?.is_empty());
@@ -241,6 +241,29 @@ fn expiry_overrides_protection_but_age_retention_preserves_curated_events() -> R
     assert_eq!(h.search(Search::new("screenshot"))?.len(), 3);
     assert!(h.open_blob(blake3::hash(b"d")).is_err());
     assert!(h.open_thumbnail(blake3::hash(b"small"))?.is_some());
+    Ok(())
+}
+
+#[test]
+fn live_event_can_reclaim_an_expired_shortcut_before_pruning() -> Result<()> {
+    let dir = common::private_tempdir()?;
+    let mut h = History::open(dir.path())?;
+    let old = h.insert(&capture(b"old"))?;
+    let live = h.insert(&capture(b"live"))?;
+    h.set_snippet(old, Some("logo"))?;
+    h.set_snippet(live, Some("prior"))?;
+    assert!(h.set_snippet(live, Some("logo")).is_err());
+    assert_eq!(h.snippet("prior")?, Some(live));
+    drop(h);
+    let db = rusqlite::Connection::open(dir.path().join("history.sqlite3"))?;
+    db.execute("UPDATE events SET expiry_ms=1 WHERE event_id=?", [old.0])?;
+    drop(db);
+    let mut h = History::open(dir.path())?;
+    assert!(h.set_snippet(old, Some("gone")).is_err());
+    assert!(h.set_snippet(EventId(9999), Some("logo")).is_err());
+    h.set_snippet(live, Some("logo"))?;
+    assert_eq!(h.snippet("prior")?, None);
+    assert_eq!(h.snippet("logo")?, Some(live));
     Ok(())
 }
 
