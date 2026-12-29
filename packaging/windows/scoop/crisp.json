@@ -4,7 +4,7 @@
     "description": "Native screenshot and clipboard manager with annotation and searchable history.",
     "homepage": "https://github.com/KiritoXDone/crisp",
     "license": {
-        "identifier": "LicenseRef-MITNA-1.0",
+        "identifier": "GPL-3.0-or-later",
         "url": "https://github.com/KiritoXDone/crisp/blob/main/LICENSE"
     },
     "architecture": {

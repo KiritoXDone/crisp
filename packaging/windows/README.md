@@ -21,5 +21,5 @@ Use the same Rust, SDK and PowerShell versions when comparing archive hashes.
 placeholder that fails verification. For a published `vX.Y.Z` tag, set the
 version to `X.Y.Z`, update both download URLs and replace each placeholder
 with the ZIP's SHA-256 from the release's `SHA256SUMS.txt`. Verify the download
-against that digest before testing the manifests. Keep the custom license
-identifier `LicenseRef-MITNA-1.0`.
+against that digest before testing the manifests. Keep the license identifier
+`GPL-3.0-or-later`.

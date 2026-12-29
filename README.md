@@ -1,22 +1,82 @@
-# Crisp
+<p align="center">
+  <img src="./packaging/linux/crisp.svg" alt="Crisp" width="128" />
+</p>
 
-Crisp is a native screenshot and clipboard manager built in Rust with [CPUI](https://cpui.io). One executable runs the resident agent, interactive UI, CLI, MCP adapter and disposable workers. The agent owns SQLite. Ordinary profiles open lazily on the first history operation or image projection that needs saved rules. The UI requests history over private IPC. See the [architecture specification](docs/ARCHITECTURE.md) for the process model, privacy rules and release budgets.
+<h1 align="center">Crisp</h1>
 
-## Start the agent
+<p align="center">
+  <strong>C</strong>PUI · <strong>R</strong>ust · <strong>I</strong>nstant · <strong>S</strong>nip &amp; <strong>P</strong>aste
+</p>
 
-Use Rust 1.89 or newer. The default macOS build also needs Swift and a macOS 26 or newer SDK. Run these commands from the repository root. Keep the agent running and use a second shell with the same `PATH` and runtime settings for client commands.
+<p align="center">
+  A lighter, faster, native screenshot and clipboard manager built with Rust and CPUI.
+</p>
 
-```sh
-export PATH="$HOME/.cargo/bin:$PWD/target/release:$PATH"
-cargo build --release
-crisp agent
-```
+<p align="center">
+  English | <a href="./README.zh-CN.md">简体中文</a>
+</p>
 
-Running `crisp` alone starts the agent or activates the existing instance. The default agent runs without windows. Use `crisp ping` to check connectivity, `crisp status` for process and lease counters, `crisp pressure` to exercise memory-pressure eviction and `crisp shutdown` to stop the agent and its children. The warm idle timeout defaults to 25 seconds. Set it with `crisp agent --warm-idle-ms 350` or `CRISP_WARM_IDLE_MS`. The flag takes precedence.
+<p align="center">
+  <a href="https://github.com/KiritoXDone/crisp/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/KiritoXDone/crisp/actions/workflows/ci.yml/badge.svg" /></a>
+  <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/License-GPL--3.0--or--later-blue" /></a>
+  <a href="https://github.com/DEEIX-AI/cpui"><img alt="Built with CPUI" src="https://img.shields.io/badge/Built%20with-CPUI-6e40c9" /></a>
+  <a href="./Cargo.toml"><img alt="Rust 1.89+" src="https://img.shields.io/badge/Rust-1.89%2B-b7410e" /></a>
+  <img alt="Platforms" src="https://img.shields.io/badge/Platforms-macOS%20%7C%20Linux%20%7C%20Windows-555" />
+</p>
 
-### macOS app and tray
+## Overview
 
-Double-click `Crisp.app` in Finder to start the agent with its menu bar icon and global shortcuts. Opening the app again brings up Clipboard History. To build and launch the app from a shell, use the following commands. The build uses an ad hoc signature by default.
+Crisp is a cross-platform native screenshot and clipboard manager written in Rust with [CPUI](https://github.com/DEEIX-AI/cpui) (pure CPU-rendered immediate-mode UI — zero GPU context, zero WebView). One stripped executable (`≤ 8 MiB`) runs the resident agent, disposable interactive UI, CLI, permission-scoped MCP server, and on-demand workers. When you finish a capture or close a window, the UI process exits after a short warm window and returns memory to the operating system instead of ratcheting RAM upward.
+
+What **Crisp** stands for:
+
+- **C — CPUI**: Pure CPU-rendered immediate-mode UI with zero GPU context and zero WebView bloat.
+- **R — Rust**: Native multi-role process architecture (`agent` / `ui` / `worker`) in a single `≤ 8 MiB` binary with deterministic whole-process-tree memory reclamation.
+- **I — Instant**: Zero-copy read-only shared-memory handoff, 5K 120 Hz dirty-region redraw, and millisecond CJK + OCR history recall.
+- **S — Snip**: 5K region, window, and multi-monitor capture, bidirectional scrolling stitch, screen recording, non-destructive annotation, OCR, and irreversible PII redaction.
+- **P — Paste**: Full-format clipboard history, hybrid CJK search, ownership-aware smart terminal path paste, and hover-reveal floating pins.
+
+| Measure | Result | Budget |
+| --- | ---: | ---: |
+| Stripped core binary (macOS arm64 / Linux arm64) | 5.64 MiB / 7.78 MiB | ≤ 8 MiB |
+| Cold idle (`agent` only, `phys_footprint` / RSS) | 2.22 MiB / 8.23 MiB | ≤ 12 MiB |
+| Warm idle (`agent + ui`, 25 s TTL, `phys_footprint` / RSS) | 4.50 MiB / 16.44 MiB | ≤ 28 MiB |
+| After 100 captures + 60 s cooldown (`phys_footprint` growth) | 2.30 MiB (+0.08 MiB) | ≤ 16 MiB (≤ 4 MiB) |
+| 5K (`5120 × 2880`) shared-memory handoff (P95) | 3.02 ms | ≤ 8 ms |
+| 5K interactive CPU frame at 60 / 120 Hz (P95) | 0.69 ms (0 misses) | ≤ 12 / 6 ms |
+| 100,000-event hybrid CJK + OCR search (worst warm / cold P95) | 6.78 ms / 6.81 ms | ≤ 25 ms |
+| `5120 × 28000` scrolling stitch peak (`phys_footprint`) | 58.19 MiB (0 errors) | ≤ 128 MiB |
+
+Measured on Apple M5 Pro (macOS, synthetic release benchmarks). See [benchmarks/REPORT.md](benchmarks/REPORT.md) for complete macOS and Linux ARM64 VM results, and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the process model, privacy invariants, and release budgets.
+
+## Features
+
+| Area | Capabilities |
+| --- | --- |
+| Capture | Region, window, monitor, all-display, and delayed capture over read-only shared memory (`ScreenCaptureKit` on macOS, X11 MIT-SHM / wlroots layer-shell on Linux, Win32/DXGI on Windows); reopen any of the last 256 captures via `recall` without re-reading the screen |
+| Annotation & Redaction | Non-destructive vector layers (arrows, shapes, freehand ink, highlighter, CJK IME text, step counters, blur/mosaic, crop, backdrops, watermarks), full-screen whiteboard (`draw`), and irreversible **Secure Redaction** with local PII detection that flattens covered pixels, scrubs original OCR text, and regenerates thumbnails on export |
+| Floating Pins | Frameless hover-reveal image, text, and temporary file cards with zoom, opacity, click-through, drag-out, and named pin workspaces (`save` / `restore`) |
+| Clipboard & History | Ditto-grade multi-format storage backed by SQLite WAL and BLAKE3 content-addressed blobs; hybrid CJK unigram/bigram + word FTS5 and OCR span search; nested folders, tags, snippets, paste queue, format inspector, provenance timeline, 11 text transforms, and local automation rules |
+| Smart Terminal Paste | Ownership-aware foreground clipboard projection with zero global keylogging: recognized terminals receive a private 24 h temp PNG path alongside image formats, while chat apps and browsers strictly receive images only; includes a lightweight [VS Code / Cursor extension](extensions/vscode) |
+| Privacy & Vault | Independently honors local history exclusions, cloud/sync exclusions, concealed/transient markers, and blocked password managers; optional `--vault` mode encrypts database snapshots and blobs at rest (`ChaCha20-Poly1305`) |
+| Vision & Translation | Offline vision worker for native OCR with bounding boxes, QR/barcodes, PII detection, table-to-Markdown, LaTeX/SVG math rendering, and code-preserving screen/text translation (offline Apple Translation, optional Bergamot packs, bundled glossary, plus opt-in Ollama / OpenAI-compatible / DeepL) |
+| Scrolling, Recording & Studio | Bidirectional disk-backed scrolling stitch (`≤ 128 MiB` RAM), region recording with live ink and lossless LZ4 timeline trimming to GIF / APNG / WebP (plus optional hardware H.264/HEVC MP4 on macOS), Top Staging Shelf, Collage Studio (`h` / `v` / `grid` / `bento`), image splitting, multi-page PDF, and batch PNG export |
+| Interface | Pure CPU-rendered Winc-inspired UI with `cpui-icons`, four built-in themes (**Night Flight**, **Daylight**, **Rice Paper**, **Distant Hills**, plus `System`), English and Simplified Chinese localization, and customizable toolbars |
+| MCP & Sync | Permission-scoped MCP server over stdio (`crisp_status` by default; `capture`, `history`, and `ocr` granted explicitly per session) and optional `--features sync` encrypted LAN / Tailscale clipboard exchange |
+
+## Platforms
+
+| Platform | Requirements | Packaging |
+| --- | --- | --- |
+| macOS | macOS 14+ runtime (macOS 26+ SDK & Swift for default source builds), Apple silicon | Signed `Crisp.app` (`packaging/macos/build_app.sh`), release tarball |
+| Linux | x86_64 or ARM64, glibc (Ubuntu 24.04+), X11 or Wayland | Tarball (`packaging/linux/build_tarball.sh`), AppImage (`packaging/linux/build_appimage.sh`) |
+| Windows | Windows 10/11 x86_64, MSVC toolchain & Windows SDK | Portable ZIP (`packaging/windows/build_zip.ps1`), Scoop & winget templates |
+
+Prebuilt release archives are published on [GitHub Releases](https://github.com/KiritoXDone/crisp/releases). For platform packaging details, see [packaging/linux/README.md](packaging/linux/README.md) and [packaging/windows/README.md](packaging/windows/README.md).
+
+### macOS App & Menu Bar Tray
+
+Double-click `Crisp.app` in Finder to start the agent with its menu bar icon and global shortcuts. Opening the app again brings up Clipboard History. To build and launch the signed bundle from a shell (ad hoc signed by default):
 
 ```sh
 packaging/macos/build_app.sh
@@ -24,35 +84,58 @@ codesign --verify --deep --strict target/release/Crisp.app
 open target/release/Crisp.app
 ```
 
-From the CLI, `crisp agent` and the unbundled `crisp` start headless. Use `crisp agent --tray` to opt into the menu bar. An existing headless agent can open history but stays headless. Run `crisp shutdown` before opening the app to switch modes. Setting `CRISP_RUNTIME_DIR` disables automatic tray startup even inside the bundle.
+From the CLI, `crisp agent` and the unbundled `crisp` start headless. Pass `crisp agent --tray` to opt into the menu bar. An existing headless agent can open history while staying headless; run `crisp shutdown` before opening `Crisp.app` to switch modes. Setting `CRISP_RUNTIME_DIR` disables automatic tray startup even inside the bundle.
 
-The tray registers **Cmd+Option+A** for a region, **Cmd+Option+S** for the primary display and **Cmd+Option+V** for history. Use the menu if another app owns a shortcut. For live capture, grant Screen Recording access to the running app. If access is missing, choose **Settings & Permissions...** in the menu bar and click **Open Privacy Settings**, or click **Grant Screen Recording...** in the launcher. Crisp rechecks access when you return. The macOS integration uses ScreenCaptureKit, the native pasteboard and Apple Vision. Support for native services on Windows and Linux depends on the platform backend. The agent reports unavailable services.
+The menu bar registers **Cmd+Option+A** (region capture), **Cmd+Option+S** (primary display), and **Cmd+Option+V** (clipboard history). For live capture, grant Screen Recording access via **Settings & Permissions... → Open Privacy Settings** in the menu bar or **Grant Screen Recording...** in the launcher; Crisp rechecks access when you return.
 
-### Data and isolation
+## Command Line
 
-- The data directory defaults to `~/Library/Application Support/Crisp` on macOS, `%LOCALAPPDATA%\Crisp` on Windows and `$XDG_DATA_HOME/crisp` or `~/.local/share/crisp` on Linux. Override it with `--data-dir PATH` or `CRISP_DATA_DIR`, in that order.
-- Use `crisp agent --no-clipboard` or `CRISP_NO_CLIPBOARD=1` to disable clipboard access. A normal macOS agent monitors the general pasteboard.
-- Set `CRISP_RUNTIME_DIR` for a separate private endpoint. On Unix, choose a short, user-owned directory with mode `0700`. On Windows this setting namespaces the local user-only named pipe. Unless overridden, data goes under `$CRISP_RUNTIME_DIR/data`. Isolated agents disable clipboard access by default. Only macOS supports a private named pasteboard through `CRISP_PASTEBOARD_NAME`. Leave it unset on Windows and Linux, and use `--no-clipboard` to explicitly disable system clipboard access.
+Start the resident agent in one shell (or open `Crisp.app`), then invoke client commands from any shell sharing the same `PATH` and runtime directory:
 
-### Encrypted history
+```sh
+crisp agent                               # start headless resident agent (25 s warm UI TTL)
+crisp ui                                  # open standalone CPUI launcher
+crisp capture --live                      # interactive region capture (or --mode monitor|all|delay-ms N)
+crisp recall                              # reopen latest stored capture in the editor (recall 1 for previous)
+crisp history                             # open Clipboard History workbench
+crisp clip search 截图 --limit 10          # hybrid CJK + OCR history search
+crisp clip paste 42                       # restore native formats to clipboard (add --plain for plain text)
+crisp pin input.png                       # open floating pin (or --text "..." / --file report.pdf)
+crisp ocr input.png                       # offline OCR, barcodes, PII, and table extraction (JSON)
+crisp translate --live                    # drag over screen text for live code-preserving translation
+crisp prefs --theme dark --cards          # configure appearance (system|light|dark, --cards|--list, --hide-tool)
+crisp status                              # inspect agent/UI PIDs, leases, and last handoff timing
+crisp shutdown                            # stop the agent and all children cleanly
+```
 
-Start the agent with `--vault` and exactly one of `CRISP_VAULT_PASSPHRASE_FILE` or `CRISP_VAULT_PASSPHRASE`. Supply a nonempty UTF-8 passphrase, preferably generated and stored in a private file. Trailing line endings are stripped. For example, with an existing credential file, run the following.
+Running `crisp` with no arguments starts the agent or activates the existing instance. Use `crisp ping` to check connectivity, `crisp pressure` to exercise memory-pressure eviction, and `crisp agent --warm-idle-ms 350` (or `CRISP_WARM_IDLE_MS`) to tune the warm UI timeout.
+
+<details>
+<summary>Data isolation &amp; encrypted vault</summary>
+
+- **Data directory:** Defaults to `~/Library/Application Support/Crisp` on macOS, `%LOCALAPPDATA%\Crisp` on Windows, and `$XDG_DATA_HOME/crisp` or `~/.local/share/crisp` on Linux. Override with `--data-dir PATH` or `CRISP_DATA_DIR` (flag takes precedence).
+- **Disable clipboard monitoring:** `crisp agent --no-clipboard` or `CRISP_NO_CLIPBOARD=1`.
+- **Isolated runtime:** Set `CRISP_RUNTIME_DIR` for a separate private endpoint (on Unix, use a short user-owned `0700` directory; on Windows, this namespaces the current-user-only named pipe). Unless overridden, data is placed under `$CRISP_RUNTIME_DIR/data` and isolated agents disable system clipboard access by default. macOS also supports a private named pasteboard via `CRISP_PASTEBOARD_NAME`.
+- **Encrypted history (`--vault`):** Start the agent with `--vault` and exactly one of `CRISP_VAULT_PASSPHRASE_FILE` or `CRISP_VAULT_PASSPHRASE` (nonempty UTF-8 passphrase; trailing line endings stripped):
 
 ```sh
 CRISP_VAULT_PASSPHRASE_FILE="$HOME/.config/crisp/vault-key" crisp agent --vault
 ```
 
-The agent unlocks a separate `vault` directory at startup and stores encrypted database snapshots and blobs. Starting without the flag uses the original plain history. There is no automatic migration or password recovery. Vault mode omits file-based history thumbnails. Saved images, temporary paste paths, sync identity and paired devices remain outside the vault.
+Vault mode unlocks a separate `vault` directory storing encrypted database snapshots and blobs, with no automatic migration or password recovery and without file-based history thumbnails. Saved images, temporary paste paths, UI preferences, sync identity, and paired devices remain outside the vault.
 
-## Capture, OCR and floating pins
+</details>
+
+<details>
+<summary>Capture, recall, pins, whiteboard &amp; preferences</summary>
 
 ```sh
 crisp capture --live
 crisp capture --live --mode monitor
 crisp capture --live --mode all
 crisp capture --live --mode delay-ms 1500
-crisp capture --file input.png --action save
-crisp recall
+crisp capture --file input.png --action save   # copy | path | save | pin | ocr
+crisp recall                                   # offset 0..255
 crisp recall 1
 crisp ocr input.png
 crisp pin input.png
@@ -64,36 +147,23 @@ crisp pin workspace list
 crisp pin workspace restore desk
 crisp draw
 crisp draw close
-```
-
-Live capture defaults to `region`. The interactive host receives read-only display snapshots. Confirm an edit to copy the image, copy a PNG path, save, pin or run OCR. The agent consumes the flattened private PNG before acknowledging the edit. `capture --file` takes an existing PNG through the same export protocol without reading the screen. Its actions are `copy`, `path`, `save`, `pin` and `ocr`. The default save destination is the data directory's `captures` folder. Use the returned `pin_id` to close a floating pin.
-
-`recall [OFFSET]` reopens a stored PNG capture in the editor without reading the live screen. Offset 0 (the default) selects the newest, 1 selects the previous capture, and 255 is the maximum. Expired events, clipboard images and standalone pins are skipped. Opening a capture leaves history unchanged.
-
-The editor offers regions and window selection, annotation layers, filters, crop, backgrounds and redaction. Blur and mosaic are cosmetic. Use secure redaction to flatten the covered pixels before export. Check automatic PII matches before sharing. When OCR cannot locate a value precisely, Crisp covers the full text span, which may include the label. `draw` opens a full-screen ink surface. Open pins keep the UI alive. Saving a named workspace stores its history references, text, zoom, opacity and the last window geometry reported by the host. Restore opens surviving pins alongside current windows. Positioning depends on the window system.
-
-`pin --file PATH` opens a card for an existing regular file. You can drag the file, reveal it or copy its path. File cards are temporary references and stay out of history and saved workspaces. Closing a card with `pin --close ID` leaves the source file untouched.
-
-`crisp ocr` returns JSON with recognized text and boxes, barcodes, sensitive fields and table extraction. It sends the PNG to the agent for processing in the offline vision worker and leaves history unchanged. The editor's OCR action records the sanitized capture with searchable text and boxes when history is enabled.
-
-`crisp ui` opens the standalone CPUI launcher. It shows screen capture availability and offers region capture, recall, screen translation, whiteboard, history, shelf, collage and settings. If the agent is unavailable, start it and retry the action in the same launcher. The agent starts `ui --interactive` for overlays, pins and history. Plain `crisp capture` runs a synthetic 5120 × 2880 BGRA8 transport probe with the headless `ui --managed` child. Neither internal child mode needs to be started manually.
-
-### Appearance and editor tools
-
-```sh
+crisp settings
 crisp prefs
 crisp prefs --theme dark --cards --hide-tool pen --hide-tool blur
 crisp prefs --theme system --list
 ```
 
-`prefs` prints the current settings as JSON. Set the theme to `system`, `light` or `dark`, and use `--cards` or `--list` for history. Repeat `--hide-tool NAME` with toolbar labels such as `arrow`, `pen` and `blur`. Select stays visible. Use `crisp settings` to show a hidden tool again.
+- `capture --file` runs an existing PNG through the export protocol (`copy`, `path`, `save`, `pin`, `ocr`) without reading the screen. Plain `crisp capture` runs the synthetic `5120 × 2880` BGRA8 transport probe against headless `ui --managed`.
+- `recall [OFFSET]` reopens stored PNG captures (`0..255`), skipping expired events, clipboard images, and standalone pins without modifying history.
+- Open pins keep the UI process alive; file cards (`pin --file`) stay out of history and saved workspaces and never modify the source file on close.
+- UI preferences persist in `ui_prefs.json` without starting the UI or opening SQLite. Select stays visible in the editor toolbar; use `crisp settings` to switch between all four themes (**Night Flight**, **Daylight**, **Rice Paper**, **Distant Hills**), language (**English** / **简体中文**), and hidden tools.
 
-The agent loads `ui_prefs.json` from the data directory when an interactive UI starts or a client requests preferences. Updates apply to open windows and persist across restarts. Reading or changing preferences alone starts no UI and opens no history database. Appearance settings remain outside the vault.
+</details>
 
-## Clipboard and history
+<details>
+<summary>Clipboard organization, rules &amp; VS Code / Cursor terminal bridge</summary>
 
 ```sh
-crisp history
 crisp clip status
 crisp clip list --limit 20
 crisp clip search 图
@@ -107,15 +177,8 @@ crisp clip delete 42
 crisp clip prune
 crisp clip pause
 crisp clip resume
-```
 
-`history` opens the history window. Use an event ID from the JSON list or search results in place of `42`. `fav` and `pin` toggle history flags. `prune` removes expired entries. `paste` restores native formats to the clipboard, or plain text with `--plain`. Paste into the destination yourself. Crisp never replays global keystrokes.
-
-The monitor skips paused, concealed, transient and locally excluded items and blocked password managers. Cloud exclusions are independent of local history. Automatic path projection only updates a clipboard generation still owned by Crisp. Recognized terminals can receive a temporary PNG path alongside image formats. Chat apps, browsers and unknown targets get image formats only. `clip path` explicitly requests the path for an image. Temporary PNGs use a private `tmp-pngs` directory with a 24-hour expiry policy.
-
-### Organize, search and paste in order
-
-```sh
+# Folders, tags, snippets, semantic ranking, transforms & paste queue
 crisp clip folders create Projects
 crisp clip folders create Screenshots 1
 crisp clip folders move 42 2
@@ -131,16 +194,8 @@ crisp clip queue enqueue 42
 crisp clip queue status
 crisp clip queue pop
 crisp clip queue clear
-```
 
-Use the IDs returned by your own history. `folders` lists folders. Use `folders move 42 -` to unfile an item, `folders delete 2` to delete a folder, `tags remove 42 review` to remove a tag and `snippets remove 42` to remove a shortcut. Both `list` and `search` accept tag and folder filters. Search indexes short CJK terms and OCR spans. Semantic search ranks a bounded set of local lexical matches with TF-IDF and a small bilingual synonym list. The format inspector shows native formats, and the timeline follows stored provenance links.
-
-The queue allows repeats. Pop restores the next item to the clipboard before removing it. `transform` returns a preview up to 16 KiB and preserves the source. The eleven names are `trim`, `plain-text`, `json-pretty`, `json-minify`, `url-encode`, `url-decode`, `base64-encode`, `base64-decode`, `uppercase`, `lowercase` and `title-case`.
-
-### Local rules and the terminal bridge
-
-```sh
-crisp settings
+# Local automation rules
 crisp clip rules set notes copy-text '*invoice*' 'tag:billing|folder:Invoices|expire:86400'
 crisp clip rules set shots capture '*' 'tag:screen'
 crisp clip rules set words ocr '*review*' 'transform:trim|tag:review'
@@ -150,51 +205,53 @@ crisp clip rules remove notes
 crisp clip path --json
 ```
 
-Rules run after privacy checks. `set` replaces a rule by ID. Append `off` to save it disabled. Patterns are case insensitive and `*` matches any sequence. `copy` or `copy-text` matches text, `ocr` matches the editor's OCR output, and `copy-image` and `capture` match the source application. Join actions with `|` to tag, file, set expiry in seconds, transform derived text, `pin` or materialize an owned image with `copy-path`. A `paste` rule matches the destination and takes one of `transform:KIND`, `image-only` or `terminal`. Terminal projection still requires a recognized terminal.
+- `paste` restores native formats (or plain text with `--plain`) without ever replaying global keystrokes. Temporary PNGs live in a private `tmp-pngs` directory with a 24-hour expiry policy.
+- `transform` returns a preview up to 16 KiB while preserving the source (`trim`, `plain-text`, `json-pretty`, `json-minify`, `url-encode`, `url-decode`, `base64-encode`, `base64-decode`, `uppercase`, `lowercase`, `title-case`).
+- Rules execute after privacy checks. Triggers include `copy` / `copy-text`, `ocr`, `copy-image`, `capture`, and `paste`; append `off` to store disabled.
+- The [VS Code / Cursor extension](extensions/vscode) calls `crisp clip path --json` on a terminal-focused gesture (**Cmd+Option+Shift+V** on macOS, **Ctrl+Alt+Shift+V** elsewhere), returning `{"path":"/absolute/file.png"}` only while Crisp owns the active image generation without touching the global clipboard.
 
-The [VS Code and Cursor extension](extensions/vscode) uses `clip path --json` on a terminal-focused gesture. It returns only `{"path":"/absolute/file.png"}` while Crisp owns the current image generation. A stale or missing owner gives a nonzero exit with no path on stdout. The command leaves the global clipboard unchanged. Set `crisp.binaryPath` to the local executable or expose `crisp` on the extension host's `PATH`. The default gesture is Cmd+Option+Shift+V on macOS or Ctrl+Alt+Shift+V elsewhere.
+</details>
 
-### Shelf, collage and split
+<details>
+<summary>Shelf, collage, image splitting, PDF &amp; batch PNG export</summary>
 
 ```sh
 crisp shelf add 42
 crisp shelf
 crisp shelf remove 42
 crisp shelf clear
+
 crisp collage
 crisp collage horizontal strip.png a.png b.png
 crisp collage 'grid;gap=8;padding=12;radius=6;backdrop=Ocean' grid.png a.png b.png
 crisp collage bento hero.png a.png b.png c.png
 crisp split strip.png 2 vertical slices
-```
 
-The shelf stages history items by ID. Bare `collage` opens the studio. A collage made from history thumbnails uses preview resolution. Supply original PNGs for full resolution. Layouts include horizontal and vertical strips (`h` and `v`), a two-column grid and a left-hand hero in `bento`. Backdrops include `Transparent`, `Sunset`, `Ocean`, `Slate`, `Emerald`, `CleanLight` and `CleanDark`. Total decoded input is limited to 128 MiB. Vertical cuts divide width and horizontal cuts divide height. Numbered outputs start at `slice-0001.png`. Choose new filenames for exports.
-
-### PDF and batch PNG export
-
-```sh
 crisp pdf report.pdf --page a4 first.png second.png
 crisp pdf scroll.pdf --split-height 1800 tall.png
 crisp batch-export previews --scale-percent 50 first.png second.png
 crisp batch-export thumbnails --max-dim 256 first.png second.png
 ```
 
-The agent writes an image-only PDF 1.4 in input order. Use `--page fit` (the default, 144 dpi), `a4` or `letter`. With one PNG, `--split-height N` starts a new page every N pixels and keeps the final partial page. Supply up to 256 static PNGs totaling at most 128 MiB decoded. Transparent pixels are composited over white. Choose a new file in an existing directory. The agent publishes the finished PDF atomically and refuses existing files and links.
+- Collage supports `h` / `horizontal`, `v` / `vertical`, `grid`, and `bento` layouts with `Transparent`, `Sunset`, `Ocean`, `Slate`, `Emerald`, `CleanLight`, and `CleanDark` backdrops (128 MiB decoded input limit).
+- `pdf` writes an atomic image-only PDF 1.4 (`--page fit|a4|letter`, optional `--split-height N`, up to 256 static PNGs / 128 MiB decoded) and refuses to overwrite existing files or links.
+- `batch-export` stages metadata-free PNGs (`batch-0001.png`, ...) with optional `--scale-percent 1..100` or `--max-dim N` without enlarging smaller images.
 
-`batch-export` writes metadata-free PNGs in input order, starting at `batch-0001.png`. Choose one of `--scale-percent 1` through `100` or `--max-dim N` to cap the longest edge without enlarging small images. Omit both for original dimensions. Each of up to 256 inputs may use 128 MiB decoded. The agent stages the batch before publishing and never replaces existing outputs.
+</details>
 
-## MCP over stdio
+<details>
+<summary>MCP server over stdio</summary>
 
-Configure an MCP client to launch `crisp` with argument `mcp` and the same runtime directory as the running agent. The adapter accepts newline-delimited JSON-RPC 2.0 with `initialize`, `tools/list` and `tools/call`. The agent checks the tool name on every call. Only `crisp_status` is available by default. A denied tool returns `PermissionDenied` (JSON-RPC code `-32001`).
+Configure an MCP client to launch `crisp mcp` with the same runtime directory as the running agent. The adapter speaks newline-delimited JSON-RPC 2.0 (`initialize`, `tools/list`, `tools/call`). Only `crisp_status` is enabled by default; denied calls return `PermissionDenied` (`-32001`).
 
 | Tool | Required grant | Arguments |
 | --- | --- | --- |
 | `crisp_status` | None | Empty object |
-| `crisp_capture` | `capture` | Optional `mode` of `region`, `monitor` or `all`. Opens an interactive overlay and returns status counters. |
+| `crisp_capture` | `capture` | Optional `mode` (`region`, `monitor`, or `all`) |
 | `crisp_history_search` | `history` | `query` and optional `limit`, `substring`, `favorites` |
 | `crisp_ocr` | `ocr` | Absolute PNG `path` outside agent storage and private exports |
 
-Grants apply to all MCP clients of this agent and reset on shutdown. Only the local control CLI can change them. Replace `history` below with `capture` or `ocr` to manage those capabilities separately. Grant OCR only to clients you trust to select local PNG files.
+Grants apply per running agent session and reset on shutdown; only the local control CLI can change them:
 
 ```sh
 crisp mcp grant history
@@ -207,26 +264,19 @@ RPC
 crisp mcp revoke history
 ```
 
-## Vision, scrolling capture and media
+</details>
 
-The default features are `vision` and `media`. The vision worker exits after 25 idle seconds by default. Pressure and shutdown also stop it. Use `crisp math 'x² + y² = z²' --svg` for LaTeX and a locally rendered SVG.
-
-### Translation
+<details>
+<summary>Translation, math &amp; optional Bergamot offline packs</summary>
 
 ```sh
+crisp math 'x² + y² = z²' --svg
 crisp translate status
 crisp translate zh 'Hello `cargo test` world' --side-by-side
 crisp translate --provider glossary en '截图'
 crisp translate --live
-```
 
-Text and pin OCR produce structured blocks and Markdown. Fenced code stays local through the matching closing fence or the end of the input. Inline code, identifiers, paths and URLs are masked and restored after translation. Quote paths that contain spaces or escape each space with a backslash. A missing or duplicated placeholder fails the request. With `--live`, drag over text to preview a translation. OCR runs locally and the crop stays out of history. Live translation requires native capture and OCR support, plus Screen Recording access on macOS.
-
-**Offline by default.** `auto` tries installed Apple Translation languages on macOS 15+, then an installed Bergamot pair, then the bundled 12-entry English–Chinese glossary. The glossary copies unknown words unchanged. An explicit provider runs alone. Use `--provider apple` to check a specific pair. For `NeedsUserGesture`, download languages under System Settings → General → Language & Region → Translation Languages.
-
-**Opt-in HTTP providers.** Choosing one sends masked text to that endpoint, including OCR text from live and pin translations. A one-off `--provider` leaves preferences unchanged. Each of these examples selects a persistent default.
-
-```sh
+# Persistent HTTP provider configuration (opt-in)
 crisp translate config --provider ollama --model llama3.2
 crisp translate config --provider openai --endpoint http://127.0.0.1:1234/v1/chat/completions --model local-model
 crisp translate config --reset --provider openai --api-key-env OPENAI_API_KEY --model gpt-4o-mini
@@ -234,51 +284,47 @@ crisp translate config --provider deepl --api-key-file "$HOME/.config/crisp/deep
 crisp translate config --reset
 ```
 
-Ollama defaults to `http://127.0.0.1:11434/api/chat`, OpenAI to `https://api.openai.com/v1/chat/completions`, and DeepL to `https://api-free.deepl.com/v2/translate`. Supply a full endpoint without credentials or query parameters. Only loopback OpenAI-compatible servers can omit the key. Remote endpoints require HTTPS unless you explicitly set `"allow_insecure_http": true` in `translate.json`. HTTPS uses NSURLSession, WinHTTP or the system `curl` on Linux.
-
-The worker reloads `<data_dir>/translate.json` for each request. Config writes are atomic (Unix mode `0600`). Use a private key file (`chmod 600`) or an environment variable name. Changing the endpoint clears saved key references. Switching away from an HTTP provider also clears its endpoint and model. Set overrides in the **agent's** environment before launch using `CRISP_TRANSLATE_PROVIDER`, `CRISP_TRANSLATE_ENDPOINT`, `CRISP_TRANSLATE_MODEL`, `CRISP_TRANSLATE_API_KEY`, `CRISP_TRANSLATE_API_KEY_FILE` or `CRISP_TRANSLATE_PACK_DIR`. The raw key stays out of preferences and status. Status checks English → Simplified Chinese offline support and HTTP configuration readiness without contacting servers.
-
-**Optional Bergamot offline pack.** Install a trusted executable adapter and models in `<data_dir>/packs/translate/` or use `crisp translate config --pack-dir PATH`. Place this `manifest.json` at the pack root.
+- **Offline by default:** `auto` tries Apple Translation (macOS 15+), then an installed Bergamot pack, then the bundled 12-entry English–Chinese glossary. Fenced code blocks remain local; inline code, identifiers, paths, and URLs are masked and restored.
+- **Opt-in HTTP providers:** Config is saved atomically (`0600`) in `<data_dir>/translate.json` without persisting raw API keys. Remote endpoints require HTTPS unless `"allow_insecure_http": true` is explicitly set. Agent launch env overrides: `CRISP_TRANSLATE_PROVIDER`, `CRISP_TRANSLATE_ENDPOINT`, `CRISP_TRANSLATE_MODEL`, `CRISP_TRANSLATE_API_KEY`, `CRISP_TRANSLATE_API_KEY_FILE`, `CRISP_TRANSLATE_PACK_DIR`.
+- **Optional Bergamot offline pack:** Place a trusted executable adapter, models, and `manifest.json` in `<data_dir>/packs/translate/` (or set `--pack-dir PATH`):
 
 ```json
 {"schema":1,"name":"bergamot","binary":"bergamot-cli","models_dir":"models","pairs":[["en","zh"],["zh","en"]]}
 ```
 
-Use an `.exe` on Windows. Paths must stay inside the pack. An optional `binary_blake3` field pins the executable to a 64-digit hex digest. Crisp hashes the adapter as it copies it into a private temporary directory and runs the staged copy. The temporary filesystem must allow execution. The adapter reads one JSON line with `source`, `target`, `text` and `models_dir`, writes `{"translated":"…"}` and exits within 20 seconds. It must preserve tokens such as `[[CRISP_0]]`. Select `--provider bergamot` to require that pack.
+Optional `binary_blake3` pins a 64-hex-digit digest; Crisp hashes and stages the binary into a private temp directory before execution.
 
-### Live jobs
+</details>
+
+<details>
+<summary>Scrolling capture, live recording &amp; animation / video exports</summary>
 
 ```sh
+# Live desktop jobs (physical coordinates X Y WIDTH HEIGHT within one display)
 crisp scroll start 100 100 960 720
+crisp scroll start 100 100 960 720 --auto
 crisp scroll status
 crisp scroll stop
+
 crisp record start webp region.webp 24 100 100 960 720
 crisp record status
 crisp record stop --trim 100 -
-```
 
-Use physical desktop coordinates `X Y WIDTH HEIGHT` within one display. The region can start at a negative coordinate. A worker acquires frames into a reusable mapping and reports progress to the agent and floating controls. One live job or frame export runs at a time. Grant Screen Recording access for live jobs. A permission or backend error leaves file-based jobs available.
-
-Scroll the target manually with overlapping views. `scroll start X Y WIDTH HEIGHT --auto` also requests wheel injection. If input access is denied or unavailable, retry without `--auto`. If alignment fails or scrolling stalls, continue manually and stop explicitly. The stitcher tracks motion in either direction, excludes fixed elements and writes strips to disk. Stop returns the PNG path under `captures` in the data directory.
-
-### Animation and video exports
-
-```sh
+# File-based exports (up to 4,096 equal-size PNGs; lossless LZ4 spool + timeline trim)
 crisp media gif preview.gif 100 a.png b.png c.png
 crisp media apng animation.png 100 a.png b.png c.png --trim 100 270
 crisp media webp animation.webp 100 a.png b.png c.png
 crisp worker media apng standalone.png 100 a.png b.png
 ```
 
-Supply a new output path, positive frame duration in milliseconds and up to 4,096 equal-size PNGs. `media` asks the agent to launch a one-shot worker. Direct `worker media` accepts the same arguments without an agent. The LZ4 disk spool supports lossless timeline trimming before encoding. `--trim START_MS END_MS` selects frames starting at or after the start and before the exclusive end. The last frame can be shortened. Use `-` for either open endpoint. GIF uses palette colors and merges frames that round to the same centisecond. APNG and WebP support lossless image data. WebP allows up to 8,388,608 pixels per frame and 16,384 pixels per side to bound encoder memory.
+Build with `cargo build --release --features hardware-mp4` for optional `h264` and `hevc` MP4 output on supported macOS hardware encoders (even frame dimensions required).
 
-Build with `cargo build --release --features hardware-mp4` for optional `h264` and `hevc` MP4 output. These video-only formats need a supported macOS hardware encoder and even frame dimensions. Unsupported codecs return an error. The formats accepted by `record start FORMAT OUTPUT FPS X Y WIDTH HEIGHT` match the file exporter.
+</details>
 
-## Optional Tailscale and LAN sync
+<details>
+<summary>Optional Tailscale &amp; LAN clipboard sync (<code>--features sync</code>)</summary>
 
-Build with `cargo build --release --features sync` on both devices and run that binary as the agent and CLI. A default build responds with `Unsupported`. Each session starts disabled. `status` and `peers` can read local trust state and run `tailscale status --json` for discovery without opening a listener. A discovered host has no authenticated Crisp ID until paired. Its placeholder ID is all zeros. Tailscale is optional for a private LAN.
-
-The default bind address is `127.0.0.1:0` for loopback testing. On each device, set `CRISP_SYNC_BIND` **when starting its agent** to that device's own private or Tailscale IP and stable port. Wildcard and public addresses are rejected. For example, on device A with local address `192.168.1.20`, use the following commands. Run the CLI commands in another shell.
+Build with `cargo build --release --features sync` on both devices (default builds report `Unsupported`). Each session starts disabled; set `CRISP_SYNC_BIND` to the device's own private LAN or Tailscale IP and port when launching its agent (wildcard and public addresses are rejected):
 
 ```sh
 CRISP_SYNC_BIND=192.168.1.20:47621 crisp agent
@@ -287,52 +333,75 @@ crisp sync peers
 crisp sync enable
 ```
 
-1. Enable both devices. Use A's reported `listen_addr` in place of the example address.
-2. On A run `crisp sync accept`. Within 25 seconds run `crisp sync pair 192.168.1.20:47621` on B.
-3. Compare both six-digit codes independently. If they match, run `crisp sync confirm listen yes` on A and `crisp sync confirm 192.168.1.20:47621 yes` on B within the prompt window. Start both confirmations before waiting for either to finish. Use `no` to reject.
-4. Inspect `crisp sync peers`. Remove trust locally with `crisp sync unpair ID` using the authenticated 64-digit hexadecimal device ID. `crisp sync disable` stops the worker. Pressure or agent shutdown also ends the active session. The identity and peer list persist under `sync`.
+1. Enable sync on both devices.
+2. On device A run `crisp sync accept`; within 25 seconds run `crisp sync pair 192.168.1.20:47621` on device B.
+3. Independently verify both six-digit SAS codes, then confirm on both devices using each prompt's 16-hex-character `challenge_id`: `crisp sync confirm <CHALLENGE_ID> yes` (or `no` to reject).
+4. Manage peers with `crisp sync peers`, `crisp sync unpair <64-HEX-ID>`, and `crisp sync disable`.
 
-While enabled, eligible new copies can travel to paired peers in encrypted sessions. Supported formats include UTF-8 plain text, HTML, RTF and PNG with an 8 MiB automatic transfer limit. Saving a capture, running OCR or opening a pin alone keeps it local. A copied screenshot sends its image without its temporary path. Remote copies carry peer provenance and are filtered for echoes. History exclusions and sync exclusions are checked separately. Pausing the monitor also suspends clipboard exchange. This is live, best-effort clipboard exchange with no historical backfill.
+Eligible new copies (UTF-8 plain text, HTML, RTF, PNG up to 8 MiB) sync live in encrypted sessions while honoring independent sync-exclusion markers and omitting temporary image paths.
 
-## Verification
+</details>
+
+## Building from Source
+
+Crisp builds with Rust 1.89 or newer (`edition = "2024"`). On macOS, the default `vision` build also requires Swift and a macOS 26+ SDK for the Apple Translation bridge.
+
+```sh
+export PATH="$HOME/.cargo/bin:$PWD/target/release:$PATH"
+cargo build --release
+crisp agent
+```
+
+Optional Cargo features:
+- Default features: `vision`, `media`
+- `--features hardware-mp4`: adds macOS hardware H.264 / HEVC MP4 encoding
+- `--features sync`: enables opt-in paired-device encrypted LAN / Tailscale sync
+- `--no-default-features`: minimal core agent + UI + clipboard + capture build
+
+## Development
 
 ```sh
 cargo fmt --all -- --check
 cargo check --workspace --all-targets
-cargo check --no-default-features
-cargo check --all-features
+cargo check --workspace --all-targets --no-default-features
+cargo check --workspace --all-targets --all-features
 cargo clippy --workspace --all-targets -- -D warnings
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo clippy --workspace --all-targets --no-default-features -- -D warnings
 cargo test --workspace
 cargo test --workspace --all-features
-cargo test --no-default-features
 node --test extensions/vscode/extension.test.js
-cargo check --workspace --all-targets --target x86_64-pc-windows-gnu
-cargo check --workspace --all-targets --target x86_64-unknown-linux-gnu
-cargo build --release
-packaging/macos/build_app.sh
-codesign --verify --deep --strict target/release/Crisp.app
+python3 -B -u benchmarks/suite.py              # reproduce macOS release benchmarks
+python3 -B -u benchmarks/handoff.py --runs 100 --cooldown
 ```
 
-Cross-checks require the corresponding Rust targets and target C toolchains for bundled SQLite and BLAKE3. The macOS end-to-end suite uses a private runtime and named pasteboard, a generated vision fixture and an interactive PNG export. Run it in a graphical session with the Xcode command line tools installed.
+Crisp uses a three-tier process model: a thin native resident `agent` (owning tray, hotkeys, capture acquisition, SQLite, privacy rules, and IPC), a disposable pure-CPU `ui` process (`CPUI` + `winit`, auto-evicting after 25 s idle or ≤ 2 s under OS memory pressure), and short-lived `vision` / `media` / `sync` workers. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for full invariants and the scoped `CPUI` / `winit` patch set in `patches/`.
 
-Windows and Linux cross-checks cover compilation. Native clipboard support depends on the platform backend. The macOS integration tests also exercise the real extension provider when Node is installed. The sync test pairs two isolated loopback agents with separate pasteboards and no Tailscale executable.
+The workspace is split into crates by responsibility:
 
-Release tags must match the full Cargo workspace version, including any prerelease suffix. For `vX.Y.Z` and `vX.Y.Z-rc.1`, both macOS bundle version fields use `X.Y.Z` and the Windows assembly version uses `X.Y.Z.0`. Tags with a suffix publish as GitHub prereleases.
+| Crate | Responsibility |
+| --- | --- |
+| `crisp-core` | IDs, formats, geometry, privacy policies, lifecycle config, and `Availability` |
+| `crisp-ipc` | Versioned `postcard` framing, private sockets/pipes, and read-only shared-memory leases |
+| `crisp-platform` | OS traits and native backends for macOS, Windows, X11, and Wayland (capture, tray, hotkeys, drag-out, memory pressure) |
+| `crisp-history` | SQLite WAL storage, BLAKE3 blobs, hybrid CJK FTS5 search, retention, and `ChaCha20-Poly1305` vault encryption |
+| `crisp-clipboard` | Multi-format clipboard engine, ownership tokens, privacy rules, and smart terminal path projection |
+| `crisp-capture` | Capture sessions, ranked window detection, and disk-backed bidirectional scrolling stitcher |
+| `crisp-document` | Non-destructive `AnnotationDocument`, `256×256` BGRA tile LRU cache, and irreversible secure redaction export |
+| `crisp-ui` | Pure CPU-rendered CPUI host, per-monitor 5K overlays, floating pins, history workbench, shelf, collage, and settings |
+| `crisp-vision` | Native OCR, QR/barcode, PII redaction, table-to-Markdown, LaTeX math, and pluggable translation adapters |
+| `crisp-media` | Live recording, live ink, LZ4 disk spool with lossless timeline trim, GIF/APNG/WebP, and optional hardware MP4 |
+| `crisp-sync` | Opt-in paired-device encrypted LAN / Tailscale clipboard exchange (`--features sync`) |
+| `crisp` | Single multi-call executable dispatching `agent`, `ui`, `worker`, CLI, and MCP modes |
 
-## Reproduce the release benchmarks
+Release tags must match the full Cargo workspace version, including any prerelease suffix (e.g., `vX.Y.Z` or `vX.Y.Z-rc.1`).
 
-```sh
-python3 -B -u benchmarks/suite.py
-```
+## Links
 
-On macOS this builds the locked default release, verifies the signed app and runs the 100-capture handoff test with cooldown, the 5K renderer, 100,000-event history search, document redaction, 5120 × 28000 stitching and 120-frame 1080p media workloads. It prints JSON and Markdown and updates `target/release/benchmarks.json` and only the marked macOS section of the [published measurements and budget comparison](benchmarks/REPORT.md). Close other heavy workloads first. Reproduction uses synthetic inputs. Competitor figures in the report are architecture references only.
-
-Run `python3 -B -u benchmarks/handoff.py --runs 100 --cooldown` for the transport test alone. The macOS probe starts a private agent, includes the first capture, and reports the median and nearest-rank P95. The agent starts its clock just before shared-memory allocation, after initiating any UI spawn. `handoff_ns` ends on receipt of `SnapshotMapped` after descriptor, backing, generation and boundary pixel checks. `release_ns` also includes a full byte comparison, unmapping and receipt of `SnapshotReleased`. The CLI waits for release. These times exclude CLI startup, native screen acquisition and visible rendering.
-
-The probe sums process-tree `phys_footprint` from `footprint` and RSS from `ps`, checks `vmmap` summaries and counts open descriptors with `lsof`. The gate fails if the counts do not stabilize or if either process retains more open descriptors after the last capture than after the first. The optional cooldown waits 60 seconds for the default idle policy to return to the agent alone.
+- [Architecture Specification](docs/ARCHITECTURE.md)
+- [Release Benchmarks](benchmarks/REPORT.md)
+- [CPUI](https://github.com/DEEIX-AI/cpui)
+- [Winc](https://github.com/DEEIX-AI/Winc)
+- [Rust](https://www.rust-lang.org)
 
 ## License
 
-Crisp is licensed under the **MIT + NO ANTHROPIC License (MITNA-1.0)** (`LicenseRef-MITNA-1.0`). See [LICENSE](LICENSE) for the full terms.
+Crisp is licensed under the **[GNU General Public License, version 3](LICENSE)** or (at your option) any later version (`GPL-3.0-or-later`). See [LICENSE](LICENSE) for the full terms.
