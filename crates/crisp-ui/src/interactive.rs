@@ -186,6 +186,8 @@ struct Host {
     error: Rc<RefCell<Option<io::Error>>>,
     next_tag: u32,
     batch: Option<Batch>,
+    // Busy replies do not retract handles already queued by the agent.
+    rejected: Vec<(u64, usize)>,
     intent: Option<(u64, CaptureIntent)>,
     leases: Vec<Lease>,
     editors: Vec<Panel<EditorOverlay>>,
@@ -241,6 +243,24 @@ impl Host {
             return Ok(());
         }
         let request = frame.request_id;
+        if let Some((_, remaining)) = self.rejected.iter_mut().find(|(id, _)| *id == request) {
+            match &frame.message {
+                Message::SnapshotReady(desc) if *remaining > 0 => {
+                    self.generations.accept(desc)?;
+                    let image = ReadOnlySnapshot::receive(&self.channel, desc)?;
+                    *remaining -= 1;
+                    self.send(request, Message::SnapshotMapped(desc.key()))?;
+                    drop(image);
+                    return self.send(request, Message::SnapshotReleased(desc.key()));
+                }
+                Message::CaptureRecall { .. }
+                | Message::QuickTranslateCapture
+                | Message::OverlayExport(_)
+                | Message::OverlayCancel
+                | Message::Cancel => return Ok(()),
+                _ => {}
+            }
+        }
         match frame.message {
             Message::SnapshotReady(desc) => {
                 self.generations.accept(&desc)?;
@@ -268,11 +288,18 @@ impl Host {
                 mode,
                 windows,
             } => {
+                // The ordered channel carries OverlayExport after the last
+                // handle, so keep a completed rejection until the next open.
+                self.rejected.retain(|&(_, remaining)| remaining != 0);
                 if self.batch.is_some()
                     || !self.editors.is_empty()
                     || self.encoding.is_some()
                     || self.exports.iter().any(|(id, _)| *id == request)
                 {
+                    self.rejected.push((request, display_count.into()));
+                    if self.intent.is_some_and(|(id, _)| id == request) {
+                        self.intent = None;
+                    }
                     return self.send(request, Message::Error(ipc::ErrorCode::Busy));
                 }
                 self.batch = Some(Batch {
@@ -512,7 +539,9 @@ impl Host {
         let Some(batch) = &self.batch else {
             return Ok(());
         };
-        if self.leases.iter().filter(|l| !l.claimed).count() < batch.count {
+        let request = batch.request;
+        let belongs = |l: &&mut Lease| !l.claimed && l.request == request;
+        if self.leases.iter_mut().filter(belongs).count() < batch.count {
             return Ok(());
         }
         // Freeze all monitors before making any of the panels visible.
@@ -524,12 +553,7 @@ impl Host {
             .map(|(_, intent)| intent)
             .unwrap_or_default();
         let mut scenes = Vec::with_capacity(batch.count);
-        for lease in self
-            .leases
-            .iter_mut()
-            .filter(|l| !l.claimed)
-            .take(batch.count)
-        {
+        for lease in self.leases.iter_mut().filter(belongs).take(batch.count) {
             lease.claimed = true;
             let mut scene =
                 EditorOverlay::from_overlay(lease.source.clone(), batch.windows.clone())?;
@@ -590,9 +614,16 @@ impl Host {
     fn close_overlay(&mut self, app: &mut AppControl<'_>, cancel: bool) -> io::Result<()> {
         self.intent = None;
         let request = if let Some(batch) = self.batch.take() {
-            for l in &mut self.leases {
-                l.claimed = true;
+            let mut remaining = batch.count;
+            for lease in self
+                .leases
+                .iter_mut()
+                .filter(|l| !l.claimed && l.request == batch.request)
+            {
+                lease.claimed = true;
+                remaining = remaining.saturating_sub(1);
             }
+            self.rejected.push((batch.request, remaining));
             batch.request
         } else if let Some(editor) = self.editors.first() {
             editor.request
@@ -958,35 +989,8 @@ pub(crate) fn run(
     generations: Generations,
     initial: Option<Control>,
 ) -> Result<(), cpui::Error> {
-    let error = Rc::new(RefCell::new(None));
-    let host = Host {
-        channel,
-        session,
-        generations,
-        initial,
-        reader: None,
-        error: error.clone(),
-        next_tag: 0,
-        batch: None,
-        intent: None,
-        leases: vec![],
-        editors: vec![],
-        pins: vec![],
-        editing_pin: false,
-        pending_pins: vec![],
-        history: None,
-        views: views::Views::default(),
-        preferences: ipc::UiPreferencesDto::default(),
-        preferences_supported: false,
-        open_view: None,
-        encoding: None,
-        imports: Vec::new(),
-        exports: vec![],
-        vision: None,
-        ttl,
-        idle: WarmIdle::default(),
-        timer: None,
-    };
+    let host = Host::new(channel, session, ttl, generations, initial);
+    let error = host.error.clone();
     cpui::run_in_background(Options::default().nonactivating(), host)?;
     // A disconnect may surface on the reader, or on the last release
     // notification when CPUI tears down an already-open native window.
@@ -1001,4 +1005,198 @@ pub(crate) fn run(
         return Err(e.into());
     }
     Ok(())
+}
+
+impl Host {
+    fn new(
+        channel: Channel,
+        session: SessionId,
+        ttl: Duration,
+        generations: Generations,
+        initial: Option<Control>,
+    ) -> Self {
+        Self {
+            channel,
+            session,
+            generations,
+            initial,
+            reader: None,
+            error: Rc::default(),
+            next_tag: 0,
+            batch: None,
+            rejected: vec![],
+            intent: None,
+            leases: vec![],
+            editors: vec![],
+            pins: vec![],
+            editing_pin: false,
+            pending_pins: vec![],
+            history: None,
+            views: views::Views::default(),
+            preferences: ipc::UiPreferencesDto::default(),
+            preferences_supported: false,
+            open_view: None,
+            encoding: None,
+            imports: Vec::new(),
+            exports: vec![],
+            vision: None,
+            ttl,
+            idle: WarmIdle::default(),
+            timer: None,
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crisp_core::Generation;
+    use std::process::Command;
+
+    fn host() -> (Host, Channel) {
+        let (ui, peer) = Channel::pair().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        (
+            Host::new(
+                ui,
+                SessionId(1),
+                Duration::from_secs(25),
+                Generations::default(),
+                None,
+            ),
+            peer,
+        )
+    }
+
+    fn frame(request_id: u64, message: Message) -> Control {
+        Control {
+            request_id,
+            session_id: SessionId(1),
+            message,
+        }
+    }
+
+    fn open(id: u64, display_count: u16) -> Control {
+        frame(
+            id,
+            Message::OverlayOpen {
+                display_count,
+                mode: CaptureMode::FullMonitor,
+                windows: vec![],
+            },
+        )
+    }
+
+    fn desc(id: u64) -> ipc::SnapshotDesc {
+        let mut desc = ipc::probe::descriptor(Generation(id));
+        desc.id = crisp_core::SnapshotId(id);
+        (desc.width, desc.height, desc.stride, desc.byte_len) = (80, 40, 320, 12800);
+        desc
+    }
+
+    fn snapshot(host: &mut Host, app: &mut AppControl<'_>, peer: &Channel, request: u64, id: u64) {
+        let desc = desc(id);
+        let mut child = Command::new("true").spawn().unwrap();
+        ipc::Snapshot::create(desc, |bytes| bytes.fill(255))
+            .unwrap()
+            .send(peer, &child)
+            .unwrap();
+        child.wait().unwrap();
+        host.receive(app, frame(request, Message::SnapshotReady(desc)))
+            .unwrap();
+        assert_eq!(
+            Control::read(peer).unwrap(),
+            frame(request, Message::SnapshotMapped(desc.key()))
+        );
+    }
+
+    #[test]
+    fn busy_pin_edit_drains_rejected_handles_and_isolates_the_next_capture() {
+        let (mut host, peer) = host();
+        cpui::doctest::update(|app| {
+            let source = Overlay::fixture_for(desc(1)).unwrap();
+            let pin = PinWindowState::from_overlay(
+                PinOpenDto {
+                    pin_id: 7,
+                    title: String::new(),
+                    snapshot_desc: Some(desc(1)),
+                    text_snippet: None,
+                    qr_payloads: vec![],
+                },
+                Some(source),
+            )
+            .unwrap();
+            host.editors.push(Panel {
+                tag: 1,
+                request: 7,
+                view: pin.editor().unwrap(),
+            });
+            host.editing_pin = true;
+            host.receive(app, open(8, 2)).unwrap();
+            assert_eq!(
+                Control::read(&peer).unwrap(),
+                frame(8, Message::Error(ipc::ErrorCode::Busy))
+            );
+            host.receive(app, frame(8, Message::QuickTranslateCapture))
+                .unwrap();
+            host.receive(app, frame(8, Message::CaptureRecall { offset: 0 }))
+                .unwrap();
+            for id in [2, 3] {
+                snapshot(&mut host, app, &peer, 8, id);
+                assert_eq!(
+                    Control::read(&peer).unwrap(),
+                    frame(8, Message::SnapshotReleased(desc(id).key()))
+                );
+            }
+            host.receive(
+                app,
+                frame(
+                    8,
+                    Message::OverlayExport(ipc::CaptureCommitAction::CopyImage),
+                ),
+            )
+            .unwrap();
+            assert!(host.leases.is_empty() && !host.editors[0].view.has_outcome());
+            host.close_overlay(app, true).unwrap();
+
+            // An unclaimed lease for a pin with a different request must
+            // survive both a partial cancellation and the next open.
+            snapshot(&mut host, app, &peer, 9, 4);
+            host.receive(app, open(10, 2)).unwrap();
+            snapshot(&mut host, app, &peer, 10, 5);
+            assert!(host.editors.is_empty());
+            host.close_overlay(app, false).unwrap();
+            assert_eq!(
+                Control::read(&peer).unwrap(),
+                frame(10, Message::SnapshotReleased(desc(5).key()))
+            );
+            assert_eq!(
+                Control::read(&peer).unwrap(),
+                frame(10, Message::OverlayClosed)
+            );
+            snapshot(&mut host, app, &peer, 10, 6);
+            assert_eq!(
+                Control::read(&peer).unwrap(),
+                frame(10, Message::SnapshotReleased(desc(6).key()))
+            );
+            host.receive(app, open(11, 1)).unwrap();
+            snapshot(&mut host, app, &peer, 11, 7);
+            assert_eq!(host.editors[0].view.descriptor(), desc(7));
+            host.receive(
+                app,
+                frame(
+                    12,
+                    Message::PinOpen(PinOpenDto {
+                        pin_id: 12,
+                        title: String::new(),
+                        snapshot_desc: Some(desc(4)),
+                        text_snippet: None,
+                        qr_payloads: vec![],
+                    }),
+                ),
+            )
+            .unwrap();
+            assert_eq!(host.pins[0].view.descriptor(), Some(desc(4)));
+        });
+    }
 }
