@@ -1,22 +1,19 @@
 //! Platform probes are read-only. Never infer a permission or a sync connection.
+use crate::theme;
 pub(crate) use crate::theme::appearance;
 use crate::{
     editor::{TOOLS, Tool},
     i18n::{self, Locale, SettingsSection, t},
 };
-use cpui::{Options, Ui};
+use cpui::{IconName, Options, Shortcut, Ui};
 use crisp_core::{Availability, PlatformCapabilities};
 use crisp_ipc::{
     ActionRuleDto, MAX_HIDDEN_TOOLS, Message, SettingsRequest, SettingsResponse,
     SyncControlRequest as SyncRequest, SyncControlResponse as SyncReply, SyncPeerDto,
-    UiLanguageDto, UiPreferencesDto, UiThemeDto,
+    TranslationSettingsDto, UiLanguageDto, UiPreferencesDto, UiThemeDto,
 };
 use crisp_platform::{Native, PermissionPane, Platform, open_permission_settings};
 use std::{io, time::Duration};
-
-pub(crate) fn availability_label(availability: Availability) -> &'static str {
-    i18n::availability_label(Locale::En, availability)
-}
 
 #[derive(Default)]
 pub(crate) struct ScreenPermission {
@@ -40,9 +37,10 @@ impl ScreenPermission {
             return;
         }
         if ui.button(label).small().clicked() {
-            self.notice = Some(permission_notice(open_permission_settings(
-                PermissionPane::ScreenRecording,
-            )));
+            self.notice = Some(permission_notice(
+                crate::locale(ui),
+                open_permission_settings(PermissionPane::ScreenRecording),
+            ));
         }
         if let Some(notice) = self.notice {
             ui.text(notice).muted().w_fill();
@@ -50,17 +48,60 @@ impl ScreenPermission {
     }
 }
 
-fn permission_notice(result: io::Result<()>) -> &'static str {
+fn permission_notice(l: Locale, result: io::Result<()>) -> &'static str {
     match result {
-        Ok(()) => "Enable Screen Recording for Crisp, then return here.",
-        Err(e) if e.kind() == io::ErrorKind::Unsupported => {
-            "Opening privacy settings is unsupported on this platform."
-        }
-        Err(_) => "Could not open System Settings. Check Screen Recording manually.",
+        Ok(()) => t(
+            l,
+            "请在系统设置中授权 Crisp，然后返回。",
+            "Allow Crisp in System Settings, then return here.",
+        ),
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => t(
+            l,
+            "当前平台不支持打开隐私设置。",
+            "Opening privacy settings is unsupported on this platform.",
+        ),
+        Err(_) => t(
+            l,
+            "无法打开系统设置，请手动检查权限。",
+            "Could not open System Settings. Check permissions manually.",
+        ),
+    }
+}
+
+fn card<R>(ui: &mut Ui<'_>, content: impl FnOnce(&mut Ui<'_>) -> R) -> R {
+    ui.column()
+        .w_fill()
+        .p(14)
+        .gap(10)
+        .bg_surface()
+        .bordered()
+        .rounded_lg()
+        .children(content)
+}
+
+const SECTIONS: [(SettingsSection, IconName); 6] = [
+    (SettingsSection::Appearance, IconName::Palette),
+    (SettingsSection::Shortcuts, IconName::Keyboard),
+    (SettingsSection::Translation, IconName::Globe),
+    (SettingsSection::Rules, IconName::ListOrdered),
+    (SettingsSection::Sync, IconName::Sync),
+    (SettingsSection::Permissions, IconName::ShieldCheck),
+];
+
+fn title(l: Locale, section: SettingsSection) -> &'static str {
+    match section {
+        SettingsSection::Appearance => t(l, "外观与语言", "Appearance & Language"),
+        SettingsSection::Sync => t(l, "设备同步", "LAN & Tailscale Sync"),
+        SettingsSection::Permissions => t(l, "权限与诊断", "Permissions & Diagnostics"),
+        _ => i18n::section_name(l, section),
     }
 }
 
 pub struct SettingsView {
+    section: SettingsSection,
+    translation: TranslationDraft,
+    translation_error: Option<String>,
+    translation_lines: String,
     pub preferences: UiPreferencesDto,
     pub(crate) session_only: bool,
     pub capabilities: PlatformCapabilities,
@@ -77,6 +118,10 @@ pub struct SettingsView {
 impl SettingsView {
     pub fn new(capabilities: PlatformCapabilities, warm_idle: Duration) -> Self {
         Self {
+            section: SettingsSection::Appearance,
+            translation: TranslationDraft::default(),
+            translation_error: None,
+            translation_lines: String::new(),
             preferences: UiPreferencesDto::default(),
             session_only: false,
             capabilities,
@@ -92,8 +137,8 @@ impl SettingsView {
 
     pub fn options() -> Options {
         Options::new("Crisp settings")
-            .size(640, 620)
-            .min_size(420, 350)
+            .size(780, 580)
+            .min_size(640, 460)
             .centered()
     }
 
@@ -112,8 +157,17 @@ impl SettingsView {
     pub fn handle(&mut self, message: Message) {
         match message {
             Message::UiPreferencesState(prefs) => self.preferences = prefs,
-            Message::TranslationInfo(info) => self.translation_info = Some(info),
-            Message::TranslationError(error) => self.notice = error,
+            Message::TranslationInfo(info) => {
+                if self.translation_error.take().as_ref() == Some(&self.notice) {
+                    self.notice.clear();
+                }
+                self.translation_lines = status_lines(&info);
+                self.translation_info = Some(info);
+            }
+            Message::TranslationError(error) => {
+                self.translation_error = Some(error.clone());
+                self.notice = error;
+            }
             Message::SettingsResponse(SettingsResponse::ActionRules(rules)) => self.rules = rules,
             Message::SyncControlResponse(response @ SyncReply::Status { .. }) => {
                 self.status = Some(response)
@@ -122,9 +176,23 @@ impl SettingsView {
             Message::SettingsResponse(SettingsResponse::Ack(text))
             | Message::SyncControlResponse(SyncReply::Ack(text)) => self.notice = text,
             Message::SyncControlResponse(SyncReply::SasPrompt { .. }) => {
-                self.notice = "Pairing requires confirmation on both devices".into()
+                self.notice = t(
+                    i18n::resolve_locale(self.preferences.language),
+                    "请在两台设备上确认配对",
+                    "Pairing requires confirmation on both devices",
+                )
+                .into()
             }
-            Message::Error(code) => self.notice = format!("Request failed ({code:?})"),
+            Message::Error(code) => {
+                self.notice = format!(
+                    "{} ({code:?})",
+                    t(
+                        i18n::resolve_locale(self.preferences.language),
+                        "请求失败",
+                        "Request failed"
+                    )
+                )
+            }
             _ => {}
         }
     }
@@ -147,7 +215,12 @@ impl SettingsView {
         let hidden = &mut self.preferences.hidden_tools;
         if visible {
             if hidden.len() >= MAX_HIDDEN_TOOLS {
-                self.notice = "Hidden tool limit reached".into();
+                self.notice = t(
+                    i18n::resolve_locale(self.preferences.language),
+                    "已达隐藏工具数量上限",
+                    "Hidden tool limit reached",
+                )
+                .into();
                 return None;
             }
             hidden.push(tool.label().to_ascii_lowercase());
@@ -160,118 +233,231 @@ impl SettingsView {
     pub fn show(&mut self, ui: &mut Ui<'_>) -> Option<Message> {
         self.permission
             .refresh(ui.window_focused(), &mut self.capabilities);
-        crate::theme::apply_theme(ui, self.preferences.theme);
-        let locale = i18n::apply_language(ui, self.preferences.language);
+        theme::apply_theme(ui, self.preferences.theme);
+        let l = i18n::apply_language(ui, self.preferences.language);
+        let palette = theme::palette_for(self.preferences.theme, ui.theme().is_dark());
         let mut message = None;
-        ui.scroll().fill().p(20).gap(10).children(|ui| {
-            ui.heading(i18n::section_name(locale, SettingsSection::Appearance));
-            if self.session_only {
-                ui.text("This agent keeps appearance changes for the current UI session only.")
-                    .muted()
-                    .w_fill();
-            }
+        ui.column().fill().gap(0).children(|ui| {
+            ui.row().fill().gap(0).children(|ui| {
+                let before = self.section;
+                ui.column()
+                    .w(184)
+                    .h_fill()
+                    .bg(palette.rail_bg)
+                    .gap(2)
+                    .px(8)
+                    .py(16)
+                    .children(|ui| {
+                        theme::panel_header(
+                            ui,
+                            IconName::Settings,
+                            t(l, "设置", "Settings"),
+                            "",
+                            |_| {},
+                        );
+                        for (section, icon) in SECTIONS {
+                            let name = match section {
+                                SettingsSection::Appearance => t(l, "外观与语言", "Appearance"),
+                                SettingsSection::Translation => t(l, "翻译源", "Translation"),
+                                SettingsSection::Permissions => t(l, "权限与诊断", "Permissions"),
+                                _ => i18n::section_name(l, section),
+                            };
+                            ui.sidebar_item(&mut self.section, section, name)
+                                .icon(icon)
+                                .tooltip(title(l, section));
+                        }
+                        if self.section != SettingsSection::Permissions {
+                            ui.spacer();
+                            self.permission.show(
+                                ui,
+                                self.capabilities.screen_capture,
+                                t(l, "打开隐私设置", "Open Privacy Settings"),
+                            );
+                        }
+                    });
+                ui.column()
+                    .w(1)
+                    .h_fill()
+                    .bg(palette.hairline)
+                    .children(|_| {});
+                if before != self.section && self.section == SettingsSection::Translation {
+                    message = Some(Message::TranslationStatus);
+                }
+                let section = self.section;
+                ui.key(section as u8, |ui| {
+                    ui.scroll().fill().p(18).gap(12).children(|ui| {
+                        ui.heading(title(l, section));
+                        match section {
+                            SettingsSection::Appearance => self.appearance(ui, l, &mut message),
+                            SettingsSection::Shortcuts => shortcuts(ui, l),
+                            SettingsSection::Translation => self.translation(ui, l, &mut message),
+                            SettingsSection::Rules => self.rules(ui, l, &mut message),
+                            SettingsSection::Sync => self.sync(ui, l, &mut message),
+                            SettingsSection::Permissions => self.permissions(ui, l),
+                        }
+                    });
+                });
+            });
+            let idle = format!(
+                "{} · {} s",
+                t(l, "热待机", "Warm idle"),
+                self.warm_idle.as_secs_f32()
+            );
+            let notice = if !self.notice.is_empty() {
+                &self.notice
+            } else if self.session_only {
+                t(
+                    l,
+                    "外观更改仅在当前会话有效",
+                    "Appearance changes apply to this session only",
+                )
+            } else {
+                title(l, self.section)
+            };
+            theme::status_bar(ui, palette, &[notice], &[&idle]);
+        });
+        message
+    }
+
+    fn appearance(&mut self, ui: &mut Ui<'_>, l: Locale, message: &mut Option<Message>) {
+        card(ui, |ui| {
+            ui.text(t(l, "主题", "Theme")).font_semibold();
+            let colors = ui.theme();
             ui.flow().w_fill().gap(6).children(|ui| {
-                for theme in [
+                for preset in [
                     UiThemeDto::System,
                     UiThemeDto::Light,
                     UiThemeDto::Dark,
                     UiThemeDto::RicePaper,
                     UiThemeDto::DistantHills,
                 ] {
-                    if ui
-                        .button(i18n::theme_name(locale, theme))
-                        .when(self.preferences.theme == theme, |b| b.primary())
-                        .clicked()
-                    {
-                        message = Some(self.set_theme(theme));
+                    let selected = self.preferences.theme == preset;
+                    let (button, tile) = ui
+                        .row()
+                        .items_center()
+                        .gap(2)
+                        .pl(7)
+                        .pr(2)
+                        .py(3)
+                        .rounded_md()
+                        .border(
+                            1,
+                            if selected {
+                                colors.accent
+                            } else {
+                                colors.border
+                            },
+                        )
+                        .when(selected, |r| r.bg(colors.selection))
+                        .hover(|s| s.border(1, colors.accent))
+                        .children_with_response(|ui| {
+                            ui.column()
+                                .w(16)
+                                .h(16)
+                                .rounded_full()
+                                .border(1, colors.border_strong)
+                                .bg(theme::palette_for(preset, colors.is_dark()).swatch)
+                                .children(|_| {});
+                            ui.button(i18n::theme_name(l, preset))
+                                .small()
+                                .ghost()
+                                .clicked()
+                        });
+                    if (button || tile.clicked()) && !selected {
+                        *message = Some(self.set_theme(preset));
                     }
                 }
             });
-            ui.flow().w_fill().items_center().gap(6).children(|ui| {
-                ui.text(t(locale, "界面语言", "Language")).font_semibold();
-                for language in [
-                    UiLanguageDto::System,
-                    UiLanguageDto::ZhCn,
-                    UiLanguageDto::En,
-                ] {
-                    if ui
-                        .button(i18n::language_name(locale, language))
-                        .when(self.preferences.language == language, |b| b.primary())
-                        .clicked()
-                    {
-                        message = Some(self.set_language(language));
-                    }
+            ui.separator();
+            ui.row().w_fill().items_center().gap(6).children(|ui| {
+                let label = t(l, "界面语言", "Language");
+                ui.text(label).w_fill();
+                let mut language = self.preferences.language;
+                if ui
+                    .segmented(&mut language)
+                    .aria_label(label)
+                    .small()
+                    .children(|group| {
+                        group.item(UiLanguageDto::System, t(l, "跟随系统", "System"));
+                        group.item(UiLanguageDto::ZhCn, "简体中文");
+                        group.item(UiLanguageDto::En, "English");
+                    })
+                {
+                    *message = Some(self.set_language(language));
                 }
             });
             if ui
-                .checkbox(
+                .switch(
                     &mut self.preferences.history_card_layout,
-                    t(
-                        locale,
-                        "以卡片网格显示历史记录",
-                        "Show history as a card grid",
-                    ),
+                    t(l, "以卡片网格显示历史记录", "Show history as a card grid"),
                 )
                 .changed()
             {
-                message = Some(Message::UpdateUiPreferences(self.preferences.clone()));
+                *message = Some(Message::UpdateUiPreferences(self.preferences.clone()));
             }
-            ui.text(t(locale, "编辑器工具栏", "Editor toolbar"))
+        });
+        card(ui, |ui| {
+            ui.text(t(l, "编辑器工具栏", "Editor toolbar"))
                 .font_semibold();
-            ui.flow().w_fill().gap(8).children(|ui| {
-                for (tool, _) in TOOLS {
-                    let mut visible = tool.visible(&self.preferences);
-                    if ui
-                        .checkbox(&mut visible, i18n::tool_label(locale, tool))
-                        .disabled(tool == Tool::Select)
-                        .changed()
-                    {
-                        message = self.toggle_tool(tool);
+            for row in TOOLS.chunks(2) {
+                ui.row().w_fill().gap(8).children(|ui| {
+                    for &(tool, _) in row {
+                        ui.column().w_fill().children(|ui| {
+                            let mut visible = tool.visible(&self.preferences);
+                            if ui
+                                .switch(&mut visible, i18n::tool_label(l, tool))
+                                .disabled(tool == Tool::Select)
+                                .changed()
+                            {
+                                *message = self.toggle_tool(tool);
+                            }
+                        });
                     }
-                }
-            });
-            ui.heading("Platform capabilities");
-            for (label, availability) in self.matrix() {
-                ui.row().w_fill().items_center().children(|ui| {
-                    ui.text(label).w_fill();
-                    ui.badge(i18n::availability_label(locale, availability));
                 });
             }
-            self.permission.show(
-                ui,
-                self.capabilities.screen_capture,
-                "Open Privacy Settings",
-            );
-            ui.text(format_args!(
-                "Warm idle · {} s after the last window closes",
-                self.warm_idle.as_secs_f32()
-            ));
-            ui.text("Default shortcuts · Cmd/Ctrl + Alt + A region, S display, V history")
-                .w_fill()
-                .muted();
-            ui.row().w_fill().items_center().children(|ui| {
-                ui.text("Local action rules").w_fill().font_semibold();
-                if ui.button("Load rules").small().clicked() {
-                    message = Some(Message::SettingsRequest(SettingsRequest::ListActionRules));
-                }
+        });
+    }
+
+    fn rules(&self, ui: &mut Ui<'_>, l: Locale, message: &mut Option<Message>) {
+        if ui
+            .button(t(l, "加载规则", "Load rules"))
+            .icon(IconName::Refresh)
+            .small()
+            .clicked()
+        {
+            *message = Some(Message::SettingsRequest(SettingsRequest::ListActionRules));
+        }
+        for rule in &self.rules {
+            card(ui, |ui| {
+                ui.row().w_fill().items_center().children(|ui| {
+                    ui.text(&rule.id).font_semibold().truncate().w_fill();
+                    enabled_badge(ui, l, rule.enabled);
+                });
+                detail(ui, t(l, "触发条件", "Trigger"), &rule.trigger);
+                detail(ui, t(l, "匹配模式", "Pattern"), &rule.match_pattern);
+                detail(ui, t(l, "执行操作", "Action"), &rule.action);
             });
-            for rule in &self.rules {
-                ui.text(format_args!(
-                    "{} · {} · {} → {}",
-                    if rule.enabled { "On" } else { "Off" },
-                    rule.trigger,
-                    rule.match_pattern,
-                    rule.action
-                ))
-                .w_fill();
-            }
-            ui.row().w_fill().gap(6).items_center().children(|ui| {
-                ui.text("LAN sync").font_semibold().w_fill();
-                if ui.button("Refresh status").small().clicked() {
-                    message = Some(Message::SyncControlRequest(SyncRequest::Status));
+        }
+    }
+
+    fn sync(&self, ui: &mut Ui<'_>, l: Locale, message: &mut Option<Message>) {
+        card(ui, |ui| {
+            ui.row().w_fill().items_center().gap(6).children(|ui| {
+                if ui
+                    .button(t(l, "刷新状态", "Refresh status"))
+                    .icon(IconName::Refresh)
+                    .small()
+                    .clicked()
+                {
+                    *message = Some(Message::SyncControlRequest(SyncRequest::Status));
                 }
-                if ui.button("List peers").small().clicked() {
-                    message = Some(Message::SyncControlRequest(SyncRequest::ListPeers));
+                if ui
+                    .button(t(l, "查看设备", "List peers"))
+                    .icon(IconName::Laptop)
+                    .small()
+                    .clicked()
+                {
+                    *message = Some(Message::SyncControlRequest(SyncRequest::ListPeers));
                 }
             });
             if let Some(SyncReply::Status {
@@ -282,45 +468,478 @@ impl SettingsView {
                 tailscale_available,
             }) = &self.status
             {
-                ui.text(format_args!(
-                    "{} · {} paired · Tailscale {}",
-                    if *enabled { "Enabled" } else { "Disabled" },
-                    paired_count,
-                    if *tailscale_available {
-                        "available"
+                ui.row().items_center().gap(8).children(|ui| {
+                    enabled_badge(ui, l, *enabled);
+                    ui.text(format_args!(
+                        "{} · {paired_count}",
+                        t(l, "已配对", "Paired")
+                    ));
+                    ui.badge(if *tailscale_available {
+                        t(l, "Tailscale 可用", "Tailscale available")
                     } else {
-                        "unavailable"
-                    }
-                ));
-                ui.text(format_args!(
-                    "{} · {}",
-                    device_id_hex,
-                    listen_addr.as_deref().unwrap_or("No listener")
-                ))
-                .w_fill()
-                .text_sm()
-                .selectable();
+                        t(l, "Tailscale 不可用", "Tailscale unavailable")
+                    });
+                });
+                detail(ui, t(l, "设备 ID", "Device ID"), device_id_hex);
+                detail(
+                    ui,
+                    t(l, "监听地址", "Listener"),
+                    listen_addr
+                        .as_deref()
+                        .unwrap_or(t(l, "未监听", "No listener")),
+                );
             } else {
-                ui.text("Sync status unknown").muted();
+                ui.text(t(l, "同步状态未知", "Sync status unknown")).muted();
             }
-            for peer in &self.peers {
-                ui.text(format_args!(
-                    "{} · {} · {}",
-                    peer.name,
+        });
+        for peer in &self.peers {
+            card(ui, |ui| {
+                ui.row().w_fill().items_center().gap(8).children(|ui| {
+                    ui.text(&peer.name).w_fill().font_semibold().truncate();
+                    if peer.paired {
+                        ui.badge(t(l, "已配对", "Paired"))
+                            .success()
+                            .icon(IconName::ShieldCheck);
+                    } else {
+                        ui.badge(t(l, "未配对", "Unpaired")).warning();
+                    }
+                    ui.badge(if peer.online {
+                        t(l, "在线", "Online")
+                    } else {
+                        t(l, "离线", "Offline")
+                    });
+                });
+                detail(
+                    ui,
                     if peer.via_tailscale {
                         "Tailscale"
                     } else {
                         "LAN"
                     },
-                    if peer.online { "online" } else { "offline" }
-                ))
-                .w_fill();
+                    &peer.address,
+                );
+            });
+        }
+    }
+
+    fn permissions(&mut self, ui: &mut Ui<'_>, l: Locale) {
+        card(ui, |ui| {
+            for ((en, access), zh) in self.matrix().into_iter().zip([
+                "屏幕截取",
+                "全屏覆盖层",
+                "剪贴板监听",
+                "全局快捷键",
+                "智能终端粘贴",
+                "离线文字识别",
+            ]) {
+                ui.row().w_fill().items_center().children(|ui| {
+                    ui.text(t(l, zh, en)).w_fill();
+                    ui.badge(i18n::availability_label(l, access))
+                        .when(access == Availability::Available, |b| b.success())
+                        .when(access == Availability::NeedsPermission, |b| b.warning());
+                });
             }
-            if !self.notice.is_empty() {
-                ui.text(&self.notice).w_fill();
+            ui.separator();
+            for (pane, label) in [
+                (
+                    PermissionPane::ScreenRecording,
+                    t(l, "打开录屏设置", "Open Screen Recording Settings"),
+                ),
+                (
+                    PermissionPane::Accessibility,
+                    t(l, "打开辅助功能设置", "Open Accessibility Settings"),
+                ),
+            ] {
+                if ui
+                    .button(label)
+                    .icon(IconName::ExternalLink)
+                    .small()
+                    .clicked()
+                {
+                    self.notice = permission_notice(l, open_permission_settings(pane)).into();
+                }
             }
         });
-        message
+        card(ui, |ui| {
+            ui.text(format_args!(
+                "{} · {} s",
+                t(
+                    l,
+                    "最后一个窗口关闭后保持热待机",
+                    "Warm idle after the last window closes"
+                ),
+                self.warm_idle.as_secs_f32()
+            ))
+            .w_fill();
+        });
+    }
+
+    fn translation(&mut self, ui: &mut Ui<'_>, l: Locale, message: &mut Option<Message>) {
+        if let Some(error) = &self.translation_error {
+            ui.alert(error).danger().icon(IconName::Warning);
+        }
+        card(ui, |ui| {
+            ui.row().w_fill().items_center().children(|ui| {
+                ui.text(t(l, "翻译服务状态", "Provider status"))
+                    .w_fill()
+                    .font_semibold();
+                if ui
+                    .button(t(l, "刷新", "Refresh"))
+                    .icon(IconName::Refresh)
+                    .small()
+                    .clicked()
+                {
+                    *message = Some(Message::TranslationStatus);
+                }
+            });
+            if self.translation_info.is_some() {
+                ui.scroll()
+                    .w_fill()
+                    .h(88)
+                    .bg_muted()
+                    .rounded_md()
+                    .p(6)
+                    .children(|ui| {
+                        ui.text(&self.translation_lines)
+                            .w_fill()
+                            .text_sm()
+                            .selectable();
+                    });
+            } else {
+                ui.text(t(l, "尚未收到状态", "No status received"))
+                    .muted()
+                    .text_sm();
+            }
+        });
+        card(ui, |ui| {
+            if let Some(request) = self.translation.form(ui, l) {
+                match request {
+                    Ok(settings) => {
+                        *message = Some(Message::TranslationConfig(settings));
+                        self.translation_error = None;
+                        self.notice.clear();
+                    }
+                    Err(error) => {
+                        self.translation_error = Some(error.into());
+                        self.notice = error.into();
+                    }
+                }
+            }
+        });
+    }
+}
+
+fn detail(ui: &mut Ui<'_>, name: &str, value: &str) {
+    ui.row().w_fill().gap(8).children(|ui| {
+        ui.text(name).w(90).muted().text_sm();
+        ui.text(value).w_fill().text_sm().selectable();
+    });
+}
+
+fn enabled_badge(ui: &mut Ui<'_>, l: Locale, on: bool) {
+    let text = if on {
+        t(l, "已启用", "Enabled")
+    } else {
+        t(l, "已停用", "Disabled")
+    };
+    ui.badge(text).when(on, |b| b.success());
+}
+
+fn shortcuts(ui: &mut Ui<'_>, l: Locale) {
+    let global = |key| Shortcut::command(key).alt().to_string();
+    for (title, rows) in [
+        (
+            t(l, "全局快捷键", "Global shortcuts"),
+            &[
+                (t(l, "区域截屏", "Capture region"), global('a')),
+                (t(l, "整屏截取", "Capture display"), global('s')),
+                (t(l, "剪贴板历史", "Clipboard history"), global('v')),
+            ][..],
+        ),
+        (
+            t(l, "启动器与历史记录", "Launcher & history"),
+            &[
+                (
+                    t(l, "启动器 · 最近截屏", "Launcher · Recall last"),
+                    global('r'),
+                ),
+                (t(l, "粘贴", "Paste"), "Enter".into()),
+                (t(l, "粘贴纯文本", "Paste plain text"), "Shift+Enter".into()),
+            ][..],
+        ),
+        (
+            t(l, "编辑器", "Editor"),
+            &[
+                (t(l, "复制图片", "Copy image"), "Enter".into()),
+                (t(l, "撤销", "Undo"), Shortcut::command('z').to_string()),
+                (
+                    t(l, "屏幕翻译", "Translate screen"),
+                    Shortcut::new('c').alt().to_string(),
+                ),
+                (t(l, "取消", "Cancel"), "Esc".into()),
+            ][..],
+        ),
+    ] {
+        card(ui, |ui| {
+            ui.text(title).font_semibold();
+            for (name, key) in rows {
+                ui.row().w_fill().items_center().children(|ui| {
+                    ui.text(name).w_fill();
+                    theme::keycap(ui, key);
+                });
+            }
+        });
+    }
+}
+
+// Format worker JSON for display only. Never turn effective settings (which may
+// include environment overrides) back into a configuration patch. Leave quoted
+// paths, escapes, the language pair and unknown non-JSON responses intact.
+fn status_lines(raw: &str) -> String {
+    let value = raw.trim();
+    if !value.starts_with('{') || !value.ends_with('}') || value == "{}" {
+        return raw.into();
+    }
+    let mut lines = String::new();
+    let mut quoted = false;
+    let mut escaped = false;
+    let mut depth = 0usize;
+    let mut array = false;
+    for c in value.chars() {
+        if quoted {
+            if c != '"' || escaped {
+                lines.push(c);
+            }
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                quoted = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => quoted = true,
+            '{' if depth < 2 => {
+                if depth > 0 {
+                    lines.push_str("\n    ");
+                }
+                depth += 1;
+            }
+            '}' if depth > 0 => depth -= 1,
+            ',' if array => lines.push_str(", "),
+            ',' => lines.push_str(if depth == 2 { "\n    " } else { "\n" }),
+            ':' => lines.push_str("  ·  "),
+            '[' if !array => array = true,
+            ']' if array => array = false,
+            '[' | ']' => return raw.into(),
+            '{' | '}' => return raw.into(),
+            _ if !c.is_whitespace() => lines.push(c),
+            _ => {}
+        }
+    }
+    if quoted || array || depth != 0 {
+        raw.into()
+    } else {
+        lines
+    }
+}
+
+#[derive(Default)]
+struct TranslationDraft {
+    provider: Option<&'static str>,
+    endpoint: String,
+    model: String,
+    pack_dir: String,
+    api_key_env: String,
+    api_key_file: String,
+}
+
+fn field_input(ui: &mut Ui<'_>, field: &mut String, label: &str, hint: &str) -> bool {
+    ui.row().w_fill().items_center().gap(6).children(|ui| {
+        ui.text(label).w(120).text_sm();
+        ui.text_input(field)
+            .w_fill()
+            .small()
+            .aria_label(label)
+            .placeholder(hint)
+            .clearable()
+            .max_length(4096)
+            .changed()
+    })
+}
+
+impl TranslationDraft {
+    fn form(
+        &mut self,
+        ui: &mut Ui<'_>,
+        l: Locale,
+    ) -> Option<Result<TranslationSettingsDto, &'static str>> {
+        ui.text(t(
+            l,
+            "更改翻译源 · 留空保留原设置",
+            "Provider changes · Leave blank to keep current values",
+        ))
+        .font_semibold()
+        .w_fill();
+        ui.flow().w_fill().gap(4).children(|ui| {
+            for provider in ["auto", "apple", "bergamot", "ollama", "openai", "deepl"] {
+                let selected = self.provider == Some(provider);
+                if ui
+                    .button(provider)
+                    .small()
+                    .when(selected, |b| b.primary())
+                    .clicked()
+                {
+                    self.provider = (!selected).then_some(provider);
+                    self.endpoint.clear();
+                    self.model.clear();
+                    self.api_key_env.clear();
+                    self.api_key_file.clear();
+                }
+            }
+        });
+        ui.text(t(
+            l,
+            "切勿输入 API 密钥。仅通过 IPC 发送环境变量名或权限为 0600 的密钥文件路径。",
+            "Never enter an API key. Use a variable name or a 0600 key file path. Only the reference is sent over IPC.",
+        )).w_fill().text_sm().muted();
+        if field_input(
+            ui,
+            &mut self.endpoint,
+            t(l, "服务地址", "Endpoint"),
+            "https://…",
+        ) {
+            // Never resubmit a previous server's key reference to a new endpoint.
+            self.api_key_env.clear();
+            self.api_key_file.clear();
+        }
+        for (field, label, hint) in [
+            (&mut self.model, t(l, "模型", "Model"), "gpt-4o-mini"),
+            (
+                &mut self.pack_dir,
+                t(l, "语言包目录", "Pack directory"),
+                "/path/to/pack",
+            ),
+            (
+                &mut self.api_key_env,
+                t(l, "密钥环境变量名", "API key env name"),
+                "OPENAI_API_KEY",
+            ),
+            (
+                &mut self.api_key_file,
+                t(l, "密钥文件路径", "Key file path"),
+                "/path/to/key",
+            ),
+        ] {
+            field_input(ui, field, label, hint);
+        }
+        ui.flow().w_fill().gap(8).children(|ui| {
+            let save = ui
+                .button(t(l, "保存配置", "Save configuration"))
+                .small()
+                .icon(IconName::Save)
+                .primary()
+                .clicked();
+            let reset = ui
+                .button(t(l, "恢复默认设置", "Reset to defaults"))
+                .small()
+                .icon(IconName::RotateCcw)
+                .clicked();
+            if reset {
+                *self = Self::default();
+                Some(Ok(TranslationSettingsDto {
+                    reset: true,
+                    ..Default::default()
+                }))
+            } else {
+                save.then(|| self.settings(l))
+            }
+        })
+    }
+
+    fn settings(&self, l: Locale) -> Result<TranslationSettingsDto, &'static str> {
+        let optional = |s: &str| (!s.trim().is_empty()).then(|| s.trim().to_owned());
+        let settings = TranslationSettingsDto {
+            provider: self.provider.map(str::to_owned),
+            endpoint: optional(&self.endpoint),
+            model: optional(&self.model),
+            pack_dir: optional(&self.pack_dir),
+            api_key_env: optional(&self.api_key_env),
+            api_key_file: optional(&self.api_key_file),
+            reset: false,
+        };
+        if settings.api_key_env.is_some() && settings.api_key_file.is_some() {
+            return Err(t(
+                l,
+                "环境变量名与密钥文件路径只能填一项",
+                "Choose either a variable name or a key file path",
+            ));
+        }
+        if settings.api_key_env.as_deref().is_some_and(|s| {
+            s.len() > 256
+                || s.as_bytes()[0].is_ascii_digit()
+                || !s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        }) {
+            return Err(t(
+                l,
+                "请输入环境变量名，例如 OPENAI_API_KEY",
+                "Enter a variable name such as OPENAI_API_KEY",
+            ));
+        }
+        if settings
+            .api_key_file
+            .as_deref()
+            .is_some_and(|s| !std::path::Path::new(s).is_absolute())
+        {
+            return Err(t(
+                l,
+                "请输入密钥文件的绝对路径",
+                "Enter an absolute path to a private key file",
+            ));
+        }
+        if settings.endpoint.as_deref().is_some_and(|s| {
+            !(s.starts_with("https://") || s.starts_with("http://"))
+                || s.contains(['@', '?', '#'])
+                || s.chars().any(char::is_whitespace)
+        }) {
+            return Err(t(
+                l,
+                "请输入不含凭据或查询参数的 HTTP(S) 地址",
+                "Use an HTTP(S) endpoint without credentials or query parameters",
+            ));
+        }
+        for field in [
+            &settings.endpoint,
+            &settings.model,
+            &settings.pack_dir,
+            &settings.api_key_env,
+            &settings.api_key_file,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if field.len() > 4096
+                || field.chars().any(char::is_control)
+                || field.split(['/', ' ']).any(|part| part.starts_with("sk-"))
+                || field.to_ascii_lowercase().contains("bearer ")
+            {
+                return Err(t(
+                    l,
+                    "请检查字段长度和内容，切勿输入密钥",
+                    "Check field length and content. Never enter API keys",
+                ));
+            }
+        }
+        if settings.model.as_ref().is_some_and(|m| m.len() > 256) {
+            return Err(t(
+                l,
+                "模型名称不能超过 256 字节",
+                "Model name must fit in 256 bytes",
+            ));
+        }
+        Ok(settings)
     }
 }
 
@@ -353,6 +972,7 @@ mod tests {
                 ..Default::default()
             };
             let mut panel = Panel(SettingsView::new(caps, Duration::from_secs(25)));
+            panel.0.preferences.language = UiLanguageDto::En;
             let mut ctx = Context::new(Theme::light());
             ctx.frame(&mut screen, &mut panel);
             let button = ctx
@@ -368,7 +988,7 @@ mod tests {
 
     #[test]
     fn unsupported_privacy_link_has_an_explicit_notice() {
-        let notice = permission_notice(Err(io::ErrorKind::Unsupported.into()));
+        let notice = permission_notice(Locale::En, Err(io::ErrorKind::Unsupported.into()));
         assert!(notice.contains("unsupported"));
     }
 }

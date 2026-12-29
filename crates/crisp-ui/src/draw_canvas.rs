@@ -1,5 +1,11 @@
 //! Live ink stays vector-only. Coordinates are logical pixels relative to the display.
-use cpui::{App, Color, FileDialog, Frame, Key, Options, Place, Rect, Sizing, Stroke, Ui};
+use crate::{
+    i18n::{Locale, t},
+    icon_button, locale, theme,
+};
+use cpui::{
+    App, Color, FileDialog, Frame, IconName, Key, Options, Place, Rect, Sizing, Stroke, Ui,
+};
 use crisp_ipc::{CaptureMode, Message};
 use std::{
     io,
@@ -97,7 +103,30 @@ pub const TOOLS: [(InkTool, &str); 8] = [
     (InkTool::ClickRipple, "Ripple"),
 ];
 
+impl InkTool {
+    pub(crate) fn button(self, l: Locale) -> (IconName, &'static str) {
+        match self {
+            Self::Pen => (IconName::PenTool, t(l, "画笔", "Pen")),
+            Self::Highlighter => (IconName::Highlight, t(l, "荧光笔", "Highlight")),
+            Self::Arrow => (IconName::ArrowUpRight, t(l, "箭头", "Arrow")),
+            Self::Rect => (IconName::WindowMaximize, t(l, "矩形", "Rectangle")),
+            Self::Ellipse => (IconName::Circle, t(l, "椭圆", "Ellipse")),
+            Self::Spotlight => (IconName::Locate, t(l, "聚光灯", "Spotlight")),
+            Self::Line => (IconName::Minus, t(l, "直线", "Line")),
+            Self::ClickRipple => (IconName::Mouse, t(l, "点击波纹", "Ripple")),
+        }
+    }
+    fn default_color(self) -> u32 {
+        if self == Self::Highlighter {
+            0xffcb17
+        } else {
+            0xf44959
+        }
+    }
+}
+
 struct Mark {
+    color: u32,
     tool: InkTool,
     points: Vec<Point>,
     expires: Option<Instant>,
@@ -117,7 +146,7 @@ impl Mark {
         let alpha = self.expires.map_or(1., |end| {
             (end.saturating_duration_since(now).as_secs_f32() / 0.6).min(1.)
         });
-        let color = Color::hex(0xf44959).alpha(alpha);
+        let color = Color::hex(self.color).alpha(alpha);
         let (x, y) = self.points[0];
         let (u, v) = *self.points.last().unwrap();
         let bounds = between((x, y), (u, v));
@@ -127,7 +156,7 @@ impl Mark {
                 let (width, color) = if self.tool == InkTool::Pen {
                     (3., color)
                 } else {
-                    (16., Color::hex(0xffcb17).alpha(0.38 * alpha))
+                    (16., Color::hex(self.color).alpha(0.38 * alpha))
                 };
                 let mut segments = Vec::new();
                 if self.points.len() == 1 {
@@ -187,6 +216,7 @@ pub struct DrawCanvas {
     // Switching between the board and slide keeps at most one decoded slide.
     saved_slide: Option<DrawBackdrop>,
     pub tool: InkTool,
+    color: Option<u32>,
     pub fade: bool,
     marks: Vec<Mark>,
     redo: Vec<Mark>,
@@ -260,6 +290,7 @@ impl DrawCanvas {
         }
         self.live = Some(Mark {
             tool: self.tool,
+            color: self.color.unwrap_or_else(|| self.tool.default_color()),
             points: vec![point],
             expires: None,
         });
@@ -433,77 +464,134 @@ impl DrawCanvas {
         }
         if self.snapshot_at.is_none() && !self.snapshot_pending {
             let (w, h) = ui.window_size();
-            ui.overlay(Place::At(((w - 780.) * 0.5).max(0.), (h - 138.).max(0.)))
-                .w(w.min(780.))
-                .gap(4)
-                .p(6)
-                .bg_surface()
-                .rounded_md()
+            let width = w.min(694.);
+            let bottom = if w < 720. || !self.notice.is_empty() {
+                106.
+            } else {
+                68.
+            };
+            ui.overlay(Place::At(((w - width) * 0.5).max(0.), (h - bottom).max(0.)))
+                .w(width)
+                .items_center()
                 .children(|ui| {
-                    ui.flow().w_fill().gap(4).children(|ui| {
-                        for (number, label) in [
-                            (1, "1 Screen"),
-                            (2, "2 Whiteboard"),
-                            (3, "3 Blackboard"),
-                            (4, "4 Slide…"),
-                        ] {
-                            if ui
-                                .button(label)
-                                .small()
-                                .when(self.backdrop.number() == number, |b| b.primary())
-                                .clicked()
-                            {
-                                self.choose(number, ui);
-                            }
-                        }
-                    });
-                    ui.flow().w_fill().gap(4).children(|ui| {
-                        for (tool, label) in TOOLS {
-                            if ui
-                                .button(label)
-                                .small()
-                                .when(self.tool == tool, |b| b.primary())
-                                .clicked()
-                            {
-                                self.tool = tool;
-                            }
-                        }
-                    });
-                    ui.flow().w_fill().gap(4).children(|ui| {
-                        if ui.button("Undo").small().clicked() {
-                            self.undo();
-                        }
-                        if ui.button("Redo").small().clicked() {
-                            self.redo();
-                        }
-                        if ui.button("Clear").small().clicked() {
-                            self.clear();
-                        }
-                        if ui
-                            .button(if self.fade { "Fade 2.6s" } else { "Persistent" })
-                            .small()
-                            .clicked()
-                        {
-                            self.fade = !self.fade;
-                        }
-                        if ui.button("Pass 15s").small().clicked() {
-                            self.set_click_through(true);
-                            ui.request_repaint();
-                        }
-                        if ui.button("Copy snapshot").small().primary().clicked() {
-                            self.quick_snapshot();
-                            ui.request_repaint();
-                        }
-                        if ui.button("Done").small().clicked() {
-                            ui.close_window();
-                        }
-                        if !self.notice.is_empty() {
-                            ui.text(&self.notice).text_sm();
-                        }
+                    theme::capsule_surface(ui, crate::palette(ui), |ui| {
+                        ui.flow()
+                            .w((width - 12.).max(1.))
+                            .gap(3)
+                            .items_center()
+                            .justify_center()
+                            .children(|ui| self.tools(ui, locale(ui)));
                     });
                 });
         }
         request
+    }
+
+    fn tools(&mut self, ui: &mut Ui<'_>, l: Locale) {
+        for (number, icon, name) in [
+            (1, IconName::Monitor, t(l, "1 屏幕", "1 Screen")),
+            (2, IconName::Sun, t(l, "2 白板", "2 Whiteboard")),
+            (3, IconName::Moon, t(l, "3 黑板", "3 Blackboard")),
+            (4, IconName::Image, t(l, "4 幻灯片…", "4 Slide…")),
+        ] {
+            if icon_button(ui, icon, name, self.backdrop.number() == number, false) {
+                self.choose(number, ui);
+            }
+        }
+        ui.vertical_separator();
+        for (tool, _) in TOOLS {
+            let (icon, label) = tool.button(l);
+            if icon_button(ui, icon, label, self.tool == tool, false) {
+                self.tool = tool;
+            }
+        }
+        ui.vertical_separator();
+        for (rgb, name) in [
+            (0xf44959, t(l, "红色", "Red")),
+            (0xffcb17, t(l, "黄色", "Yellow")),
+            (0x2388ed, t(l, "蓝色", "Blue")),
+            (0x21b589, t(l, "绿色", "Green")),
+            (0x252731, t(l, "墨黑", "Black")),
+        ] {
+            let active = self.color.unwrap_or_else(|| self.tool.default_color()) == rgb;
+            let swatch = cpui::Theme {
+                radius: 16.,
+                radius_sm: 16.,
+                ..ui.theme().with_accent(Color::hex(rgb))
+            };
+            if ui.with_theme(swatch, |ui| {
+                ui.button(name)
+                    .icon(if active {
+                        IconName::Check
+                    } else {
+                        IconName::Circle
+                    })
+                    .small()
+                    .icon_only()
+                    .tooltip(name)
+                    .primary()
+                    .clicked()
+            }) {
+                self.color = Some(rgb);
+            }
+        }
+        ui.vertical_separator();
+        if icon_button(
+            ui,
+            IconName::Undo,
+            t(l, "撤销", "Undo"),
+            false,
+            self.marks.is_empty(),
+        ) {
+            self.undo();
+        }
+        if icon_button(
+            ui,
+            IconName::Redo,
+            t(l, "重做", "Redo"),
+            false,
+            self.redo.is_empty(),
+        ) {
+            self.redo();
+        }
+        if icon_button(ui, IconName::Trash, t(l, "清空", "Clear"), false, false) {
+            self.clear();
+        }
+        if icon_button(
+            ui,
+            IconName::Timer,
+            t(l, "2.6 秒淡出", "Fade after 2.6 s"),
+            self.fade,
+            false,
+        ) {
+            self.fade = !self.fade;
+        }
+        if icon_button(
+            ui,
+            IconName::Mouse,
+            t(l, "穿透 15 秒", "Pass through for 15 s"),
+            self.click_through(),
+            false,
+        ) {
+            self.set_click_through(true);
+            ui.request_repaint();
+        }
+        if icon_button(
+            ui,
+            IconName::Camera,
+            t(l, "复制快照", "Copy snapshot"),
+            true,
+            false,
+        ) {
+            self.quick_snapshot();
+            ui.request_repaint();
+        }
+        if icon_button(ui, IconName::Close, t(l, "完成", "Done"), false, false) {
+            ui.close_window();
+        }
+        if !self.notice.is_empty() {
+            ui.text(&self.notice).text_sm().w_fill().truncate();
+        }
     }
 
     pub(crate) fn draw(&mut self, frame: &mut Frame<'_>, rect: Rect) {

@@ -1,5 +1,6 @@
 //! The agent owns membership. Only a ShelfState reply changes the staged list.
-use cpui::{Key, Options, Rect, Ui};
+use crate::{i18n::t, icon_button, locale, theme};
+use cpui::{IconName, Key, Options, Rect, Ui};
 use crisp_core::EventId;
 use crisp_ipc::{HistoryActionDto as Action, HistoryHitDto, Message};
 use crisp_platform::{DisplayInfo, DragOutRequest};
@@ -25,7 +26,7 @@ impl Shelf {
     /// Logical points, including on monitors left of or above the primary.
     pub fn placement(screen: Rect, notch_inset: f32) -> Rect {
         let width = screen.w.min(780.);
-        let height = screen.h.min(116.);
+        let height = screen.h.min(94.);
         let y = (notch_inset.max(0.) + 6.).min(screen.h - height);
         Rect::new(
             screen.x + (screen.w - width) * 0.5,
@@ -43,6 +44,7 @@ impl Shelf {
             .nonactivating()
             .always_on_top(true)
             .decorations(false)
+            .transparent(true)
             .resizable(false)
     }
 
@@ -66,103 +68,156 @@ impl Shelf {
 
     pub fn show(&mut self, ui: &mut Ui<'_>) -> Option<Message> {
         let mut message = None;
-        ui.column().fill().gap(4).p(6).children(|ui| {
-            ui.row().w_fill().gap(6).items_center().children(|ui| {
-                ui.text(format_args!("Shelf · {}", self.items.len()))
-                    .font_semibold();
-                ui.text(&self.notice).w_fill().text_sm().truncate();
-                if ui
-                    .button("Collage")
-                    .small()
-                    .disabled(!self.items.iter().any(|h| h.has_image))
-                    .clicked()
-                {
-                    message = Some(Message::CollageOpen(
-                        self.items
-                            .iter()
-                            .filter(|h| h.has_image)
-                            .map(|h| h.event_id)
-                            .collect(),
-                    ));
-                }
-                if ui
-                    .button("Clear")
-                    .small()
-                    .disabled(self.items.is_empty())
-                    .clicked()
-                {
-                    message = Some(Self::clear());
-                }
-                if ui.button("×").small().clicked() || ui.key_pressed(Key::Escape) {
-                    ui.close_window();
-                }
-            });
-            if self.items.is_empty() {
-                ui.text("Use Stage in clipboard history to add an item.")
-                    .muted();
-            }
-            ui.scroll().fill().both_axes().children(|ui| {
-                ui.row().gap(8).children(|ui| {
-                    for item in &self.items {
-                        let event_id = item.event_id;
-                        ui.column()
-                            .w(225)
-                            .bg_muted()
-                            .rounded_md()
-                            .gap(3)
-                            .p(3)
-                            .children(|ui| {
-                                let title: String = item
-                                    .preview_text
-                                    .lines()
-                                    .next()
-                                    .unwrap_or("Image")
-                                    .chars()
-                                    .take(24)
-                                    .collect();
-                                let source = ui
-                                    .button(title)
-                                    .w_fill()
-                                    .small()
-                                    .tooltip("Drag the available preview out")
-                                    .response();
-                                if let Some(path) = item.thumbnail_path.as_ref() {
-                                    if let Err(e) = crate::drag::file(ui, &source, || {
-                                        Ok(DragOutRequest {
-                                            file_path: path.into(),
-                                            mime_type: "image/png".into(),
-                                        })
-                                    }) {
-                                        self.notice = e.to_string();
-                                    }
-                                } else if !item.preview_text.is_empty() {
-                                    ui.drag_out(&source, || {
-                                        cpui::DragOut::text(&item.preview_text)
+        let l = locale(ui);
+        let (w, h) = ui.window_size();
+        ui.column().fill().p(5).children(|ui| {
+            theme::capsule_surface(ui, crate::palette(ui), |ui| {
+                ui.column()
+                    .w((w - 20.).max(1.))
+                    .h((h - 20.).max(1.))
+                    .gap(4)
+                    .children(|ui| {
+                        ui.row().w_fill().items_center().gap(6).children(|ui| {
+                            ui.badge(format_args!(
+                                "{} · {}",
+                                t(l, "暂存架", "Shelf"),
+                                self.items.len()
+                            ))
+                            .icon(IconName::Layers)
+                            .primary();
+                            ui.text(&self.notice).w_fill().text_sm().truncate();
+                            if icon_button(
+                                ui,
+                                IconName::SplitView,
+                                t(l, "拼图", "Collage"),
+                                false,
+                                !self.items.iter().any(|h| h.has_image),
+                            ) {
+                                message = Some(Message::CollageOpen(
+                                    self.items
+                                        .iter()
+                                        .filter(|h| h.has_image)
+                                        .map(|h| h.event_id)
+                                        .collect(),
+                                ));
+                            }
+                            if icon_button(
+                                ui,
+                                IconName::Trash,
+                                t(l, "清空", "Clear"),
+                                false,
+                                self.items.is_empty(),
+                            ) {
+                                message = Some(Self::clear());
+                            }
+                            if icon_button(ui, IconName::Close, t(l, "关闭", "Close"), false, false)
+                                || ui.key_pressed(Key::Escape)
+                            {
+                                ui.close_window();
+                            }
+                        });
+                        if self.items.is_empty() {
+                            ui.text(t(
+                                l,
+                                "在剪贴板历史中点击暂存即可添加项目",
+                                "Use Stage in clipboard history to add an item.",
+                            ))
+                            .muted();
+                        }
+                        ui.scroll().fill().both_axes().children(|ui| {
+                            ui.row().gap(6).children(|ui| {
+                                for item in &self.items {
+                                    let event_id = item.event_id;
+                                    ui.key(event_id.0, |ui| {
+                                        ui.row()
+                                            .w(236)
+                                            .items_center()
+                                            .p(5)
+                                            .gap(2)
+                                            .bg_muted()
+                                            .bordered()
+                                            .rounded(theme::CAPSULE_RADIUS)
+                                            .children(|ui| {
+                                                let title = item
+                                                    .preview_text
+                                                    .lines()
+                                                    .next()
+                                                    .unwrap_or(t(l, "图像", "Image"))
+                                                    .chars()
+                                                    .take(18)
+                                                    .collect::<String>();
+                                                let source = ui
+                                                    .button(title)
+                                                    .w_fill()
+                                                    .small()
+                                                    .ghost()
+                                                    .tooltip(t(
+                                                        l,
+                                                        "拖出预览",
+                                                        "Drag the available preview out",
+                                                    ))
+                                                    .response();
+                                                if let Some(path) = &item.thumbnail_path {
+                                                    if let Err(e) =
+                                                        crate::drag::file(ui, &source, || {
+                                                            Ok(DragOutRequest {
+                                                                file_path: path.into(),
+                                                                mime_type: "image/png".into(),
+                                                            })
+                                                        })
+                                                    {
+                                                        self.notice = e.to_string();
+                                                    }
+                                                } else if !item.preview_text.is_empty() {
+                                                    ui.drag_out(&source, || {
+                                                        cpui::DragOut::text(&item.preview_text)
+                                                    });
+                                                }
+                                                if icon_button(
+                                                    ui,
+                                                    IconName::Copy,
+                                                    t(l, "复制", "Copy"),
+                                                    false,
+                                                    false,
+                                                ) {
+                                                    message = Some(Message::HistoryAction(
+                                                        Action::Paste {
+                                                            event_id,
+                                                            plain_text: false,
+                                                        },
+                                                    ));
+                                                }
+                                                let pin = if item.pinned {
+                                                    t(l, "取消置顶", "Unpin")
+                                                } else {
+                                                    t(l, "置顶", "Pin")
+                                                };
+                                                if icon_button(
+                                                    ui,
+                                                    IconName::Pin,
+                                                    pin,
+                                                    item.pinned,
+                                                    false,
+                                                ) {
+                                                    message = Some(Message::HistoryAction(
+                                                        Action::TogglePin { event_id },
+                                                    ));
+                                                }
+                                                if icon_button(
+                                                    ui,
+                                                    IconName::Close,
+                                                    t(l, "移除", "Remove"),
+                                                    false,
+                                                    false,
+                                                ) {
+                                                    message = Some(Self::remove(event_id));
+                                                }
+                                            });
                                     });
                                 }
-                                ui.row().gap(3).children(|ui| {
-                                    if ui.button("Copy").small().clicked() {
-                                        message = Some(Message::HistoryAction(Action::Paste {
-                                            event_id,
-                                            plain_text: false,
-                                        }));
-                                    }
-                                    if ui
-                                        .button(if item.pinned { "Unpin" } else { "Pin" })
-                                        .small()
-                                        .clicked()
-                                    {
-                                        message = Some(Message::HistoryAction(Action::TogglePin {
-                                            event_id,
-                                        }));
-                                    }
-                                    if ui.button("Remove").small().clicked() {
-                                        message = Some(Self::remove(event_id));
-                                    }
-                                });
                             });
-                    }
-                });
+                        });
+                    });
             });
         });
         message
