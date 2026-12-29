@@ -10,9 +10,14 @@ packaging/linux/build_tarball.sh
 tar -tzf target/release/crisp-linux-x86_64.tar.gz
 ```
 
-The archive name follows the Rust target architecture. The script checks the
-stripped executable against the 8 MiB limit before staging it. Linux packages
-keep the default Cargo features and dynamically link the distribution's
+The archive name follows the Rust target architecture. The script builds the
+locked release with `--features sync` and checks the stripped executable
+against the 8 MiB limit before staging it. Sync stays off until you enable it.
+[CI run 52474789247](https://github.com/KiritoXDone/crisp/actions/runs/52474789247)
+at `514823a` measured **7.82 MiB** for the Linux x86_64 executable. Live
+desktop smoke testing is ongoing.
+
+Linux packages dynamically link the distribution's
 `libsqlite3.so.0` with FTS5 and serialization support. Ordinary Cargo builds
 use bundled SQLite. Release builds use `panic = "abort"`, so the Linux package
 omits dead unwind tables and enables LLD safe ICF with packed relative
@@ -39,3 +44,7 @@ fontconfig, fonts and display libraries.
 - GNOME and KDE Wayland report that capture needs a user gesture. A portal
   capture flow is pending. Use `crisp capture --file input.png --action save`
   for an existing image.
+
+See the [changelog](../../CHANGELOG.md) for the Winc two-pane History,
+shelf thumbnails and streamlined capture capsule preview. Other packaging
+guides cover [macOS](../macos/README.md) and [Windows](../windows/README.md).

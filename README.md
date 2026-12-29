@@ -36,20 +36,39 @@ What **Crisp** stands for:
 - **S — Snip**: 5K region, window, and multi-monitor capture, bidirectional scrolling stitch, screen recording, non-destructive annotation, OCR, and irreversible PII redaction.
 - **P — Paste**: Full-format clipboard history, hybrid CJK search, ownership-aware smart terminal path paste, and hover-reveal floating pins.
 
+### Release builds
+
+[CI run 52474789247](https://github.com/KiritoXDone/crisp/actions/runs/52474789247) at `514823a` measured the stripped release executables. All three fit the **8 MiB** limit with `--features sync` built in. Sync stays off until you enable it.
+
+| Platform and packaging guide | Release archive | Executable size |
+| --- | --- | ---: |
+| [macOS arm64](packaging/macos/README.md) | `Crisp-macos-arm64.tar.gz` | 5.85 MiB (5.87 MiB ad hoc signed) |
+| [Windows x86_64](packaging/windows/README.md) | `crisp-windows-x86_64.zip` | 7.05 MiB |
+| [Linux x86_64](packaging/linux/README.md) | `crisp-linux-x86_64.tar.gz` | 7.82 MiB |
+
+### macOS benchmarks
+
+The synthetic benchmarks used an Apple M5 Pro (Mac17,9, 24 GiB, macOS 27.3) and a separate stripped release build with full LTO, size optimization and the default `vision` and `media` features. Idle memory includes the entire live process tree.
+
 | Measure | Result | Budget |
 | --- | ---: | ---: |
-| Stripped core binary (macOS arm64 / Linux arm64) | 5.81 MiB / 7.78 MiB | ≤ 8 MiB |
 | Cold idle (`agent` only, `phys_footprint` / RSS) | 2.25 MiB / 9.53 MiB | ≤ 12 MiB |
 | Warm idle (`agent + ui`, 25 s TTL, `phys_footprint` / RSS) | 4.58 MiB / 19.02 MiB | ≤ 28 MiB |
-| After 100 captures + 60 s cooldown (`phys_footprint` growth) | 2.36 MiB (+0.11 MiB) | ≤ 16 MiB (≤ 4 MiB) |
+| After 100 captures + 60 s cooldown (`phys_footprint` / RSS) | 2.36 MiB / 9.91 MiB (+0.11 MiB footprint) | ≤ 16 MiB (≤ 4 MiB growth) |
 | 5K (`5120 × 2880`) shared-memory handoff (P95) | 3.16 ms | ≤ 8 ms |
-| 5K interactive CPU frame at 60 / 120 Hz (P95) | 0.75 ms (0 misses) | ≤ 12 / 6 ms |
+| 5K offscreen selection drag at 60 / 120 Hz (CPU frame P95) | 0.75 ms (0 misses, 0/120 full redraws) | ≤ 12 / 6 ms |
 | 100,000-event hybrid CJK + OCR search (worst warm / cold P95) | 7.67 ms / 7.64 ms | ≤ 25 ms |
-| `5120 × 28000` scrolling stitch peak (`phys_footprint`) | 58.17 MiB (0 errors) | ≤ 128 MiB |
+| `5120 × 28000` scrolling stitch peak (standalone `phys_footprint` / RSS) | 58.17 MiB / 58.72 MiB (0 errors) | ≤ 128 MiB |
 
-Measured on Apple M5 Pro (macOS, synthetic release benchmarks). See [benchmarks/REPORT.md](benchmarks/REPORT.md) for complete macOS and Linux ARM64 VM results, and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the process model, privacy invariants, and release budgets.
+The [benchmark report](benchmarks/REPORT.md) also covers a Linux ARM64 VM. Windows and Linux x86_64 builds and tests passed in CI. Live desktop smoke testing is ongoing on both platforms. See the [architecture guide](docs/ARCHITECTURE.md) for the process model, privacy invariants and release budgets.
 
 ## Features
+
+**[v0.1.0 interface preview](CHANGELOG.md#interface-preview)**
+
+- **Winc two-pane Clipboard History** puts search results next to the selected clip in a floating window. Inline text transforms run only when you choose one.
+- **Top Staging Shelf** shows image thumbnails so you can spot the right clip before dragging it out or opening Collage.
+- **Streamlined capture capsule** keeps common tools in reach. Use Settings to choose among 13 annotation tools and pin actions such as OCR or translation.
 
 | Area | Capabilities |
 | --- | --- |
@@ -62,17 +81,17 @@ Measured on Apple M5 Pro (macOS, synthetic release benchmarks). See [benchmarks/
 | Vision & Translation | Offline vision worker for native OCR with bounding boxes (Apple Vision on macOS, `Windows.Media.Ocr` on Windows, optional `BLAKE3`-pinned external OCR/barcode packs on Linux/Windows), QR/barcodes, PII detection, table-to-Markdown, LaTeX/SVG math rendering, and code-preserving screen/text translation (offline Apple Translation, optional Bergamot packs, bundled glossary, plus opt-in Ollama / OpenAI-compatible / DeepL) |
 | Scrolling, Recording & Studio | Bidirectional disk-backed scrolling stitch (`≤ 128 MiB` RAM), region recording with live ink and lossless LZ4 timeline trimming to GIF / APNG / WebP (plus optional hardware H.264/HEVC MP4 on macOS), Top Staging Shelf, Collage Studio (`h` / `v` / `grid` / `bento`), image splitting, multi-page PDF, and batch PNG export |
 | Interface | Pure CPU-rendered Winc-inspired UI with `cpui-icons`, four built-in themes (**Night Flight**, **Daylight**, **Rice Paper**, **Distant Hills**, plus `System`), English and Simplified Chinese localization, and customizable toolbars |
-| MCP & Sync | Permission-scoped MCP server over stdio (`crisp_status` by default; `capture`, `history`, and `ocr` granted explicitly per session) and optional `--features sync` encrypted LAN / Tailscale clipboard exchange |
+| MCP & Sync | Permission-scoped MCP server over stdio (`crisp_status` by default, `capture`, `history` and `ocr` granted explicitly per session) and opt-in encrypted clipboard sync with LAN preference and Tailscale failover |
 
 ## Platforms
 
 | Platform | Requirements | Packaging |
 | --- | --- | --- |
-| macOS | macOS 14+ runtime (macOS 26+ SDK & Swift for default source builds), Apple silicon | Signed `Crisp.app` (`packaging/macos/build_app.sh`), release tarball |
+| macOS | macOS 14+ runtime (macOS 26+ SDK & Swift for default source builds), Apple silicon | Ad hoc signed `Crisp.app` (`packaging/macos/build_app.sh`), release tarball, Homebrew Cask template |
 | Linux | x86_64 or ARM64, glibc (Ubuntu 24.04+), X11 or Wayland | Tarball (`packaging/linux/build_tarball.sh`), AppImage (`packaging/linux/build_appimage.sh`) |
 | Windows | Windows 10/11 x86_64, MSVC toolchain & Windows SDK | Portable ZIP (`packaging/windows/build_zip.ps1`), Scoop & winget templates |
 
-Prebuilt release archives are published on [GitHub Releases](https://github.com/KiritoXDone/crisp/releases). For platform packaging details, see [packaging/linux/README.md](packaging/linux/README.md) and [packaging/windows/README.md](packaging/windows/README.md).
+See the [changelog](CHANGELOG.md) for release notes and [GitHub Releases](https://github.com/KiritoXDone/crisp/releases) for published archives and `SHA256SUMS.txt`. Replace the placeholder hashes in the Homebrew, Scoop and winget templates before installing from them.
 
 ### macOS App & Menu Bar Tray
 
@@ -324,7 +343,7 @@ Build with `cargo build --release --features hardware-mp4` for optional `h264` a
 <details>
 <summary>Optional LAN-first &amp; Tailscale clipboard sync (<code>--features sync</code>)</summary>
 
-Prebuilt release archives from [GitHub Releases](https://github.com/KiritoXDone/crisp/releases) include `--features sync` out of the box (still disabled at runtime with zero sockets or memory overhead until enabled). When building from source, pass `cargo build --release --features sync` on both devices (default source builds report `Unsupported`).
+All three official release packages include sync, disabled by default. When building from source, pass `cargo build --release --features sync` on both devices (default source builds report `Unsupported`).
 
 1. Run `crisp sync enable` on both devices, then inspect `crisp sync status` to view all explicit private LAN and Tailscale listeners (Crisp prefers port `41738`, falls back to an ephemeral port on busy interfaces, uses loopback only if no private NIC is available, and never binds `0.0.0.0` or `::`).
 2. On device A run `crisp sync accept`; within 25 seconds run `crisp sync pair <ADDR>` on device B using device A's reported endpoint. Both peers automatically learn each other's LAN and Tailscale routes after mutual authentication.
@@ -399,6 +418,13 @@ The workspace is split into crates by responsibility:
 | `crisp` | Single multi-call executable dispatching `agent`, `ui`, `worker`, CLI, and MCP modes |
 
 Release tags must match the full Cargo workspace version, including any prerelease suffix (e.g., `vX.Y.Z` or `vX.Y.Z-rc.1`).
+
+Before tagging, run the offline preflight with Python 3.9+ and Bash. It checks versions, manifests, scripts, icons and release notes. Published archive hashes are filled in separately.
+
+```sh
+python3 -B packaging/test_verify_release.py
+python3 packaging/verify_release.py --tag v0.1.0
+```
 
 ## Links
 

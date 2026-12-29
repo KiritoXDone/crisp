@@ -36,20 +36,39 @@ Crisp 是使用 Rust 与纯 CPU 即时渲染界面库 [CPUI](https://github.com/
 - **S — Snip**：5K 选区 / 窗口 / 多屏截屏、双向滚动长图、录屏、无损矢量标注、离线 OCR 与不可逆隐私脱敏。
 - **P — Paste**：全格式剪贴板历史、混合中英检索、基于所有权的终端智能路径粘贴与悬停显隐置顶贴图。
 
+### 发布构建
+
+[CI 运行 52474789247](https://github.com/KiritoXDone/crisp/actions/runs/52474789247) 在提交 `514823a` 上测量了发布构建中裁剪后的可执行文件。三个平台均内置 `--features sync` 且符合 **8 MiB** 的体积上限。同步默认关闭，需手动启用。
+
+| 平台与打包指南 | 发布归档 | 可执行文件体积 |
+| --- | --- | ---: |
+| [macOS arm64](packaging/macos/README.md) | `Crisp-macos-arm64.tar.gz` | 5.85 MiB（临时签名后 5.87 MiB） |
+| [Windows x86_64](packaging/windows/README.md) | `crisp-windows-x86_64.zip` | 7.05 MiB |
+| [Linux x86_64](packaging/linux/README.md) | `crisp-linux-x86_64.tar.gz` | 7.82 MiB |
+
+### macOS 基准测试
+
+以下合成基准在 Apple M5 Pro（Mac17,9，24 GiB，macOS 27.3）上单独测得。测试使用默认启用 `vision` 和 `media` 的发布构建，启用完整 LTO、体积优化和符号裁剪。空闲内存统计覆盖整个存活进程树。
+
 | 指标 | 实测结果 | 预算门禁 |
 | --- | ---: | ---: |
-| 裁剪后核心二进制体积（macOS arm64 / Linux arm64） | 5.81 MiB / 7.78 MiB | ≤ 8 MiB |
 | 冷空闲内存（仅 `agent`，`phys_footprint` / RSS） | 2.25 MiB / 9.53 MiB | ≤ 12 MiB |
 | 温空闲内存（`agent + ui`，25 s TTL，`phys_footprint` / RSS） | 4.58 MiB / 19.02 MiB | ≤ 28 MiB |
-| 连续 100 次截屏并冷却 60 s 后（`phys_footprint` 增长） | 2.36 MiB（+0.11 MiB） | ≤ 16 MiB（≤ 4 MiB） |
+| 连续 100 次截屏并冷却 60 s 后（`phys_footprint` / RSS） | 2.36 MiB / 9.91 MiB（占用增长 0.11 MiB） | ≤ 16 MiB（增长 ≤ 4 MiB） |
 | 5K（`5120 × 2880`）共享内存交接耗时（P95） | 3.16 ms | ≤ 8 ms |
-| 5K 交互式 CPU 帧耗时（60 / 120 Hz，P95） | 0.75 ms（0 丢帧） | ≤ 12 / 6 ms |
+| 5K 离屏拖动选区（60 / 120 Hz，CPU 帧耗时 P95） | 0.75 ms（0 帧超时，全量重绘 0/120） | ≤ 12 / 6 ms |
 | 10 万条混合中英 + OCR 检索（最慢热 / 冷查询 P95） | 7.67 ms / 7.64 ms | ≤ 25 ms |
-| `5120 × 28000` 滚动长图拼接峰值（`phys_footprint`） | 58.17 MiB（0 像素误差） | ≤ 128 MiB |
+| `5120 × 28000` 滚动长图拼接峰值（独立进程 `phys_footprint` / RSS） | 58.17 MiB / 58.72 MiB（0 像素误差） | ≤ 128 MiB |
 
-以上在 Apple M5 Pro（macOS，合成发布基准）测得；完整 macOS 与 Linux ARM64 虚拟机数据见 [benchmarks/REPORT.md](benchmarks/REPORT.md)，进程模型、隐私不变量与发布预算见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+[基准报告](benchmarks/REPORT.md) 另收录了 Linux ARM64 虚拟机的测试结果。Windows 和 Linux x86_64 均已通过 CI 构建和测试，两个平台的真实桌面冒烟测试仍在进行。进程模型、隐私约束与发布预算见[架构指南](docs/ARCHITECTURE.md)。
 
 ## 功能
+
+**[v0.1.0 界面预览](CHANGELOG.md#interface-preview)**
+
+- **Winc 双栏悬浮剪贴板历史**将搜索结果与所选条目的预览并排显示。行内文本转换只在手动选择后执行。
+- **顶部暂存架**显示图片缩略图，方便确认内容后拖出图片或打开拼图工坊。
+- **精简截屏胶囊工具栏**默认展示常用工具。可在设置中选择显示哪些标注工具（共 13 种），并固定 OCR、翻译等操作。
 
 | 方面 | 能力 |
 | --- | --- |
@@ -62,17 +81,17 @@ Crisp 是使用 Rust 与纯 CPU 即时渲染界面库 [CPUI](https://github.com/
 | 识图与翻译 | 离线视觉工作进程支持原生 OCR 词框识别（macOS Apple Vision、Windows 原生 `Windows.Media.Ocr`、Linux/Windows 可选 `BLAKE3` 校验外置 OCR/条码扩展包）、二维码/条码识别、PII 敏感信息检测、表格转 Markdown、LaTeX/SVG 数学公式渲染，以及保留代码结构的划屏/文本翻译（默认离线：Apple Translation、可选 Bergamot 离线包、内置词汇表；按需启用 Ollama / OpenAI 兼容接口 / DeepL） |
 | 长图、录屏与工坊 | 磁盘分条双向滚动长图拼接（`≤ 128 MiB` 内存）、带实时画笔与 LZ4 无损时间轴裁剪的区域录屏（导出 GIF / APNG / WebP，macOS 可选硬件 H.264/HEVC MP4）、顶部暂存架、拼图工坊（横向/纵向/网格/Bento）、图片切分、多页 PDF 与批量 PNG 导出 |
 | 界面与主题 | 纯 CPU 渲染的 Winc 风格界面与 `cpui-icons` 矢量图标，内置四套主题（**夜航 Night Flight**、**日光 Daylight**、**宣纸 Rice Paper**、**远山 Distant Hills** 及跟随系统），完整支持简体中文与英文界面及自定义工具栏 |
-| MCP 与同步 | 基于 stdio 的权限隔离 MCP 服务（默认仅开放 `crisp_status`，`capture` / `history` / `ocr` 需按会话显式授权）与可选 `--features sync` 加密局域网 / Tailscale 剪贴板同步 |
+| MCP 与同步 | 基于 stdio 的权限隔离 MCP 服务（默认仅开放 `crisp_status`，`capture` / `history` / `ocr` 需按会话显式授权）与按需启用的加密剪贴板同步，优先局域网直连，连接失败时切换至 Tailscale |
 
 ## 平台支持
 
 | 平台 | 运行与构建环境 | 打包方式 |
 | --- | --- | --- |
-| macOS | macOS 14+ 运行时（源码默认构建需 macOS 26+ SDK 与 Swift），Apple Silicon | 签名 `Crisp.app`（`packaging/macos/build_app.sh`）、发布压缩包 |
+| macOS | macOS 14+ 运行时（源码默认构建需 macOS 26+ SDK 与 Swift），Apple Silicon | 临时签名的 `Crisp.app`（`packaging/macos/build_app.sh`）、发布压缩包、Homebrew Cask 模板 |
 | Linux | x86_64 或 ARM64，glibc（Ubuntu 24.04+），X11 或 Wayland | 压缩包（`packaging/linux/build_tarball.sh`）、AppImage（`packaging/linux/build_appimage.sh`） |
 | Windows | Windows 10/11 x86_64，MSVC 工具链与 Windows SDK | 便携 ZIP（`packaging/windows/build_zip.ps1`）、Scoop 与 winget 清单模板 |
 
-预构建归档发布在 [GitHub Releases](https://github.com/KiritoXDone/crisp/releases)。各平台打包说明详见 [packaging/linux/README.md](packaging/linux/README.md) 与 [packaging/windows/README.md](packaging/windows/README.md)。
+各版变更见[更新日志](CHANGELOG.md)，发布归档和 `SHA256SUMS.txt` 见 [GitHub Releases](https://github.com/KiritoXDone/crisp/releases)。使用 Homebrew、Scoop 或 winget 模板安装前，请先替换其中的占位哈希值。
 
 ### macOS 应用与菜单栏托盘
 
@@ -324,7 +343,7 @@ crisp worker media apng standalone.png 100 a.png b.png
 <details>
 <summary>可选 LAN 优先与 Tailscale 剪贴板同步（<code>--features sync</code>）</summary>
 
-[GitHub Releases](https://github.com/KiritoXDone/crisp/releases) 预构建安装包已内置 `--features sync`（默认仍处于停用状态，未开启前零监听、零内存占用）。从源码构建时请在两端使用 `cargo build --release --features sync`（默认源码构建返回 `Unsupported`）。
+三个平台的官方发布包都内置同步功能，默认关闭。从源码构建时请在两端使用 `cargo build --release --features sync`（默认源码构建返回 `Unsupported`）。
 
 1. 两端分别执行 `crisp sync enable`，通过 `crisp sync status` 查看自动绑定的所有显式私有局域网与 Tailscale 监听端点（默认优先端口 `41738`，冲突时回退临时端口，仅无可用私网网卡时回退回环，绝不绑定 `0.0.0.0` 或 `::`）。
 2. 在设备 A 运行 `crisp sync accept`；25 秒内在设备 B 运行 `crisp sync pair <ADDR>`。双向认证通过后，两端自动交换并持久化彼此的全部 LAN 与 Tailscale 路由。
@@ -399,6 +418,13 @@ Crisp 采用三层进程模型：极简原生常驻 `agent`（负责托盘、全
 | `crisp` | 单一多角色可执行文件入口（分发 `agent` / `ui` / `worker` / CLI / MCP） |
 
 发布标签须与 Cargo 工作区完整版本号一致（包括预发布后缀，如 `vX.Y.Z` 或 `vX.Y.Z-rc.1`）。
+
+打标签前，使用 Python 3.9+ 和 Bash 在本地离线检查版本号、清单、脚本、图标和更新日志。发布归档的哈希值需在发布后单独填写。
+
+```sh
+python3 -B packaging/test_verify_release.py
+python3 packaging/verify_release.py --tag v0.1.0
+```
 
 ## 相关链接
 

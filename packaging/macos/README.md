@@ -14,6 +14,11 @@ The script builds the locked release with `--features sync`. Sync stays off
 until you enable it. For a local build without sync, run
 `CRISP_RELEASE_FEATURES="" packaging/macos/build_app.sh`.
 
+[CI run 52474789247](https://github.com/KiritoXDone/crisp/actions/runs/52474789247)
+at `514823a` measured **5.85 MiB** for the stripped macOS arm64 executable
+with sync and **5.87 MiB** for the ad hoc signed executable in the bundle.
+Both fit the 8 MiB limit.
+
 ## Signing and archiving
 
 The script and release CI use an **ad hoc** signature. It provides local
@@ -40,10 +45,11 @@ shasum -a 256 "$archive"
 
 ## Homebrew Cask
 
-[crisp.rb](homebrew/crisp.rb) is a template for a local tap. After the
-[release](https://github.com/KiritoXDone/crisp/releases) is published, set
-`version` to the tag without `v`. Replace the all-zero `sha256` with the
-`Crisp-macos-arm64.tar.gz` digest from that release's `SHA256SUMS.txt`.
+[crisp.rb](homebrew/crisp.rb) is a template for a local tap. Before tagging,
+set `version` to the tag without `v`. After the
+[release](https://github.com/KiritoXDone/crisp/releases) is published,
+replace the all-zero `sha256` with the `Crisp-macos-arm64.tar.gz` digest
+from that release's `SHA256SUMS.txt`.
 The placeholder deliberately fails verification.
 
 ```sh
@@ -58,3 +64,7 @@ the menu bar agent. Grant Screen Recording access for live capture. Use a
 normal uninstall to keep local history. The cask's `--zap` paths use lowercase
 `crisp`, so on case-sensitive volumes check `~/Library/Application Support/Crisp`
 separately.
+
+See the [changelog](../../CHANGELOG.md) for the Winc two-pane History,
+shelf thumbnails and streamlined capture capsule preview. Other packaging
+guides cover [Windows](../windows/README.md) and [Linux](../linux/README.md).
