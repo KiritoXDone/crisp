@@ -82,12 +82,10 @@ pub struct Screenshot {
 
 impl Screenshot {
     fn project(&self, platform: Platform, path: Option<&str>) -> ClipboardSnapshot {
-        let (png, native, text) = match platform {
-            Platform::MacOs => ("public.png", "public.tiff", "public.utf8-plain-text"),
-            Platform::Windows => ("PNG", "CF_DIBV5", "CF_UNICODETEXT"),
-            Platform::X11 | Platform::Wayland => {
-                ("image/png", "image/bmp", "text/plain;charset=utf-8")
-            }
+        let (png, native) = match platform {
+            Platform::MacOs => ("public.png", "public.tiff"),
+            Platform::Windows => ("PNG", "CF_DIBV5"),
+            Platform::X11 | Platform::Wayland => ("image/png", "image/bmp"),
         };
         let rep = |format: &str, bytes| NativeRepresentation::new(platform, 0, format, bytes);
         let mut formats = vec![
@@ -95,15 +93,7 @@ impl Screenshot {
             rep(native, self.native_image.clone()),
         ];
         if let Some(path) = path {
-            let data = if platform == Platform::Windows {
-                path.encode_utf16()
-                    .chain([0])
-                    .flat_map(u16::to_le_bytes)
-                    .collect()
-            } else {
-                Bytes::copy_from_slice(path.as_bytes())
-            };
-            formats.push(rep(text, data));
+            formats.push(NativeRepresentation::plain_text(platform, path));
         }
         ClipboardSnapshot { native: formats }
     }

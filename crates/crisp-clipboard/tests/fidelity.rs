@@ -180,6 +180,28 @@ fn wide(s: &str) -> Vec<u8> {
 }
 
 #[test]
+fn native_plain_text_encodes_and_decodes_non_bmp_characters() {
+    let text = "截图📷";
+    for (platform, name) in [
+        (Platform::MacOs, "public.utf8-plain-text"),
+        (Platform::X11, "text/plain;charset=utf-8"),
+        (Platform::Wayland, "text/plain;charset=utf-8"),
+        (Platform::Windows, "CF_UNICODETEXT"),
+    ] {
+        let mut rep = NativeRepresentation::plain_text(platform, text);
+        assert_eq!(rep.format, name);
+        if platform == Platform::Windows {
+            assert_eq!(rep.bytes, wide("截图📷\0"));
+            rep.bytes = [rep.bytes.as_ref(), &[0, 216, 0]].concat().into();
+        } else {
+            assert_eq!(rep.bytes, text.as_bytes());
+        }
+        let snapshot = ClipboardSnapshot { native: vec![rep] };
+        assert_eq!(snapshot.plain_text(&[]).unwrap().as_deref(), Some(text));
+    }
+}
+
+#[test]
 fn multi_format_native_bytes_order_and_transfer_survive_derivation() {
     let mut files = vec![0; 20];
     files[0] = 20;
