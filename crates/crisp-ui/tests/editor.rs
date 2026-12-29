@@ -436,11 +436,12 @@ fn partial_editor_draws_match_full_frames_through_three_buffers() {
 }
 
 #[test]
-fn tab_cycles_while_copy_preserves_the_readout_and_expires_cleanly() {
+fn tab_cycles_color_after_lock_and_copy_expires_cleanly() {
     use std::time::{Duration, Instant};
     let mut e = editor();
     let mut ctx = Context::new(Theme::dark());
     let mut screen = cpui::Offscreen::new(320., 240., 1.).unwrap();
+    e.select_monitor();
     ctx.input.pointer = Some((103., 42.));
     let mut now = Instant::now();
     for format in [
@@ -578,4 +579,74 @@ fn filter_drags_respect_masks_across_preview_settle_and_undo() {
         assert_eq!(target.snapshot().pixels[50 * 320 + 110], 0xff000000);
         assert_eq!(target.snapshot().pixels[50 * 320 + 121], 0xffe8e7e6);
     }
+}
+
+#[test]
+fn hover_cycles_both_ways_and_click_locks_the_chosen_parent_after_an_async_offer() {
+    use std::{sync::mpsc, time::Duration};
+    let mut e = editor();
+    let mut ctx = Context::new(Theme::dark());
+    let mut screen = cpui::Offscreen::new(320., 240., 1.).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let control = rect(-5, -5, 30, 30);
+    e.set_element_probe(
+        Box::new(move |point, budget| {
+            assert_eq!(point, p(10, 10));
+            assert!(budget <= Duration::from_millis(60));
+            vec![control]
+        }),
+        cpui::Waker::new(move || {
+            let _ = tx.send(());
+        }),
+    )
+    .unwrap();
+    ctx.input.pointer = Some((110., 50.));
+    ctx.frame(&mut screen, &mut e);
+    assert_eq!(e.candidates().len(), 3);
+    ctx.input.push_key(cpui::Key::Tab);
+    ctx.frame(&mut screen, &mut e);
+    let parent = e.candidate().unwrap();
+    assert_eq!(parent.source, Detection::Window);
+    rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert!(!e.poll_elements());
+    assert_eq!(e.candidate(), Some(parent));
+    assert_eq!(e.candidates().len(), 4);
+    ctx.input.shift = true;
+    ctx.input.push_key(cpui::Key::Tab);
+    ctx.frame(&mut screen, &mut e);
+    assert_eq!(e.selection(), Some(control));
+    ctx.input.shift = false;
+    ctx.input.push_key(cpui::Key::Tab);
+    ctx.frame(&mut screen, &mut e);
+    ctx.input.pressed = true;
+    ctx.input.released = true;
+    ctx.frame(&mut screen, &mut e);
+    assert_eq!(e.selection(), Some(parent.bounds));
+    assert!(e.candidates().is_empty());
+}
+
+#[test]
+fn accessibility_probes_are_debounced_and_leave_rendering_on_the_ui_thread() {
+    use std::{sync::mpsc, time::Duration};
+    let mut e = editor();
+    let (tx, rx) = mpsc::channel();
+    let (ready, received) = mpsc::channel();
+    let ui_thread = std::thread::current().id();
+    e.set_element_probe(
+        Box::new(move |p, _| {
+            assert_ne!(std::thread::current().id(), ui_thread);
+            tx.send(p).unwrap();
+            vec![rect(-65, 0, 30, 20)]
+        }),
+        cpui::Waker::new(move || ready.send(()).unwrap()),
+    )
+    .unwrap();
+    for x in -65..=-50 {
+        e.hover(p(x, 10));
+    }
+    received.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert_eq!(rx.try_recv().unwrap(), p(-50, 10));
+    assert!(e.poll_elements());
+    assert_eq!(e.candidate().unwrap().source, Detection::Accessibility);
+    assert!(!e.poll_elements());
 }

@@ -9,6 +9,8 @@ pub(crate) use capsule::quick_actions;
 mod color;
 mod export;
 pub use export::PreparedCommit;
+mod probe;
+pub use probe::ElementProbe;
 mod translate;
 mod view;
 pub(crate) use color::srgb as p3_to_srgb;
@@ -21,7 +23,7 @@ use crate::{
 };
 use cpui::{Color, Options, Rect};
 use crisp_capture::{
-    BgraFrame, Candidate, CaptureSession, Detection, Direction, Monitor, detect_edge_box,
+    BgraFrame, Candidate, CaptureSession, Detection, Direction, Monitor, detect_edge_boxes,
 };
 use crisp_core::{ColorSpaceRef, PointI32, RectI32, SizeU32};
 use crisp_document::{
@@ -73,7 +75,7 @@ struct Stroke {
 enum Gesture {
     Select {
         drag: Drag,
-        click: Option<RectI32>,
+        click: bool,
         previous: Option<RectI32>,
         start: PointI32,
     },
@@ -105,6 +107,7 @@ pub struct EditorOverlay {
     image_editor: bool,
     viewport: Rect,
     session: CaptureSession,
+    probe: Option<probe::Probe>,
     windows: Vec<WindowCandidateDto>,
     document: AnnotationDocument,
     tiles: VisibleTileCache,
@@ -178,7 +181,7 @@ impl EditorOverlay {
             scale: d.scale,
             color_space: d.color_space,
         };
-        let session = CaptureSession::new(vec![monitor], Duration::from_millis(60))
+        let session = CaptureSession::new(vec![monitor], probe::TIMEOUT)
             .ok_or_else(|| io::Error::other("invalid display"))?;
         let chrome = capsule::Chrome::new(
             UiThemeDto::System,
@@ -193,6 +196,7 @@ impl EditorOverlay {
             viewport: source.bounds(),
             source,
             session,
+            probe: None,
             windows,
             document: AnnotationDocument::new(bounds).map_err(io::Error::other)?,
             filter_preview: None,
@@ -314,6 +318,9 @@ impl EditorOverlay {
     pub fn candidate(&self) -> Option<Candidate> {
         self.session.candidate()
     }
+    pub fn candidates(&self) -> &[Candidate] {
+        self.session.candidates()
+    }
     pub fn has_outcome(&self) -> bool {
         self.outcome.is_some()
     }
@@ -401,6 +408,9 @@ impl EditorOverlay {
         if self.gesture.is_some() {
             return None;
         }
+        if self.pointer == p && self.candidate().is_some() {
+            return self.candidate();
+        }
         self.pointer = self.clamp(p);
         let now = Instant::now();
         let id = self.session.begin_detection(p, now)?;
@@ -420,8 +430,11 @@ impl EditorOverlay {
             self.descriptor().stride as usize,
             self.source.bytes(),
         )?;
-        if let Some(edge) = detect_edge_box(frame, canvas.origin, p) {
+        for edge in detect_edge_boxes(frame, canvas.origin, p) {
             self.session.offer(id, edge, now);
+        }
+        if let Some(probe) = &self.probe {
+            probe.submit(id, p, now);
         }
         self.candidate()
     }
@@ -522,7 +535,6 @@ impl EditorOverlay {
         }
         self.clear_translation();
         let p = self.clamp(p);
-        self.pointer = p;
         self.notice.clear();
         let last_click = self.last_click.take();
         if self.tool == Tool::Select {
@@ -532,7 +544,7 @@ impl EditorOverlay {
                 .filter(|c| {
                     self.intent != CaptureIntent::QuickTranslate || c.source != Detection::Display
                 })
-                .map(|c| c.bounds);
+                .is_some();
             let previous = self.selection().filter(|_| self.candidate().is_none());
             let r = previous
                 .map(|r| self.rect(r))
@@ -552,7 +564,7 @@ impl EditorOverlay {
                 }
                 // Leave the locked crop intact until this press becomes a drag.
                 self.last_click = Some((now, p));
-            } else {
+            } else if !click {
                 self.session.begin_drag(self.physical(drag.fixed), None);
                 self.session
                     .drag_to(self.physical(drag.endpoint(self.local(p))));
@@ -564,6 +576,7 @@ impl EditorOverlay {
                 start: p,
             });
         } else if self.tool == Tool::Text {
+            self.pointer = p;
             self.text.at = Some(p);
         } else {
             self.gesture = Some(Gesture::Draw(Stroke {
@@ -577,22 +590,21 @@ impl EditorOverlay {
 
     pub fn pointer_move(&mut self, p: PointI32) {
         let p = self.clamp(p);
-        self.pointer = p;
         let Some(mut gesture) = self.gesture.take() else {
             if self.tool == Tool::Select {
                 self.hover(p);
+            } else {
+                self.pointer = p;
             }
             return;
         };
+        self.pointer = p;
         match &mut gesture {
             Gesture::Select {
                 drag, click, start, ..
             } => {
-                if p != *start {
-                    *click = None;
-                    if self.last_click.take().is_some() {
-                        self.session.begin_drag(*start, None);
-                    }
+                if p != *start && (std::mem::take(click) || self.last_click.take().is_some()) {
+                    self.session.begin_drag(*start, None);
                 }
                 let end = self.physical(drag.endpoint(self.local(p)));
                 self.session
@@ -682,8 +694,8 @@ impl EditorOverlay {
         }
         match self.gesture.take() {
             Some(Gesture::Select { click, .. }) => {
-                if let Some(r) = click {
-                    self.lock(r);
+                if click {
+                    self.session.lock_hover();
                 } else {
                     self.session.end_drag();
                 }

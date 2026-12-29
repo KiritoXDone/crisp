@@ -74,6 +74,7 @@ impl Tool {
 pub(super) struct Hud {
     selection: RectI32,
     hovering: bool,
+    layer: Option<(usize, usize)>,
     pointer: PointI32,
     format: ColorFormat,
     loupe: Option<Rect>,
@@ -114,7 +115,12 @@ impl EditorOverlay {
         let translating = self.intent == CaptureIntent::QuickTranslate;
         let hovering = self.candidate().is_some();
         let selected = !hovering && !selection.size.is_empty();
-        let crop = if selected {
+        let layer = self
+            .session
+            .active_candidate_index()
+            .filter(|_| self.candidates().len() > 1)
+            .map(|index| (index + 1, self.candidates().len()));
+        let crop = if selected || hovering {
             scaled(self.rect(selection), scale)
         } else {
             Rect::default()
@@ -139,10 +145,11 @@ impl EditorOverlay {
                 let (w, h) = (208., 148.);
                 Rect::new(place(x, w, screen.w), place(y, h, screen.h), w, h)
             });
-        let badge = selected.then(|| {
+        let badge = (selected || hovering).then(|| {
             let size = selection.size;
             let digits = size.width.ilog10() + size.height.ilog10() + 2;
-            let width = (42. + 8. * digits as f32).min(screen.w);
+            let extra = layer.map_or(0., |(i, n)| 88. + 8. * (i.ilog10() + n.ilog10()) as f32);
+            let width = (42. + 8. * digits as f32 + extra).min(screen.w);
             let x = crop.x.min(screen.w - width);
             let y = if crop.y >= 32. {
                 crop.y - 32.
@@ -163,6 +170,7 @@ impl EditorOverlay {
         Hud {
             selection,
             hovering,
+            layer,
             pointer: self.pointer,
             format: self.format,
             loupe,
@@ -242,7 +250,7 @@ impl EditorOverlay {
             update(
                 old.badge,
                 now.badge,
-                old.selection.size != now.selection.size,
+                old.selection.size != now.selection.size || old.layer != now.layer,
             );
             update(old.copied, now.copied, old.locale != now.locale);
             let primary = |h: Hud| h.capsules.map(|c| c.primary.rect);
@@ -469,7 +477,11 @@ impl EditorOverlay {
         }
         if input.preedit.is_empty() && !input.alt && !input.command {
             if input.keys.contains(&Key::Tab) {
-                self.cycle_color();
+                if self.gesture.is_none() && self.candidates().len() > 1 {
+                    self.session.cycle_candidate(!input.shift);
+                } else {
+                    self.cycle_color();
+                }
             }
             if ui.shortcut_pressed(Shortcut::new('c')) || input.text.eq_ignore_ascii_case("c") {
                 ui.copy_text(self.picked_color());
@@ -497,8 +509,23 @@ impl EditorOverlay {
         } else if ui.input().pressed && !ui.input().cancel {
             ui.focus_window();
         }
+        let previous_pointer = self.pointer;
+        let had_layers = self.candidates().len() > 1;
+        if self.poll_elements() {
+            ui.request_repaint();
+        }
         if let Err(error) = self.interact(ui) {
             self.notice = error.to_string();
+        }
+        // A non-activating panel needs keyboard delivery for Tab before the
+        // first press. Only the monitor being pointed at may request it.
+        if !self.exporting
+            && !ui.window_focused()
+            && ui.input().pointer.is_some()
+            && self.candidates().len() > 1
+            && (!had_layers || self.pointer != previous_pointer)
+        {
+            ui.focus_window();
         }
         if let Some(until) = self.copied_until {
             let left = until.saturating_sub(ui.elapsed());
@@ -697,7 +724,10 @@ impl EditorOverlay {
             frame.within_damage(r, |f| {
                 self.chrome.surface(f, r);
                 let size = hud.selection.size;
-                let text = format!("{} × {}", size.width, size.height);
+                let mut text = format!("{} × {}", size.width, size.height);
+                if let Some((i, n)) = hud.layer {
+                    text.push_str(&format!(" · {i}/{n} · Tab"));
+                }
                 let font = Font::mono(13.);
                 let x = r.x + (r.w - f.measure(font, &text)) * 0.5;
                 f.text(font, (x, r.y + 16.), &text, self.chrome.ink, r);
