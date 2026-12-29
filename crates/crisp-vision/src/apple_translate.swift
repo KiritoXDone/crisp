@@ -79,7 +79,10 @@ public func appleTranslate(_ src: UnsafePointer<CChar>?, _ dst: UnsafePointer<CC
     let source = Locale.Language(identifier: sourceTag)
     let result = ResultBox()
     let job = Task.detached {
-        if let text, source.languageCode == target.languageCode {
+        // Locale.Language normalizes subtags and infers scripts from regions.
+        // Equal language codes alone would silently skip zh-Hans ↔ zh-Hant.
+        if let text, let code = source.languageCode, code == target.languageCode,
+           source.script == target.script {
             return result.finish(0, text)
         }
         switch await LanguageAvailability().status(from: source, to: target) {

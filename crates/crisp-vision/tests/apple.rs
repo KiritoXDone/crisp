@@ -39,4 +39,15 @@ fn main() {
             "Hello world"
         );
     }
+    #[cfg(target_os = "macos")]
+    for (source, target, input) in [
+        ("zh-Hans", "zh-Hant", "这是简体中文。"),
+        ("zh-Hant", "zh-Hans", "這是繁體中文。"),
+    ] {
+        // Some systems have no script conversion models. In that case
+        // surface the provider error instead of returning identity success.
+        if let Ok(output) = AppleTranslationProvider.translate(input, Some(source), target) {
+            assert_ne!(output, input);
+        }
+    }
 }
