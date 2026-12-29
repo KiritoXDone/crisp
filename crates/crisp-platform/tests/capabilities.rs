@@ -115,6 +115,7 @@ fn x11_requires_live_outputs_and_shm_for_native_capture() {
     let mut expected = PlatformCapabilities {
         fullscreen_overlay: Available,
         global_hotkeys: Available,
+        smart_terminal_paste: Available,
         ..Default::default()
     };
     assert_eq!(session.capabilities(), expected);

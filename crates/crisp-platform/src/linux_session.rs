@@ -91,6 +91,7 @@ impl LinuxSession<'_> {
                 screen_capture: if self.x11_shm { Available } else { Unsupported },
                 fullscreen_overlay: Available,
                 global_hotkeys: Available,
+                smart_terminal_paste: Available,
                 ..Default::default()
             };
         }

@@ -12,7 +12,7 @@ use {
 };
 
 /// Drops the native subscription. macOS delivers notifications on the
-/// workspace run loop. Windows uses a dedicated message thread.
+/// workspace run loop. Windows and X11 use dedicated event threads.
 #[must_use]
 pub struct ForegroundWatcher {
     #[cfg(target_os = "macos")]
@@ -21,6 +21,8 @@ pub struct ForegroundWatcher {
     _notify: Arc<dyn Fn(FrontmostApp) + Send + Sync>,
     #[cfg(windows)]
     _thread: crate::windows::events::MessageThread,
+    #[cfg(target_os = "linux")]
+    _thread: crate::linux::events::EventThread,
 }
 
 #[cfg(target_os = "macos")]
@@ -79,7 +81,8 @@ pub fn watch_foreground(
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = notify;
-        Err(io::ErrorKind::Unsupported.into())
+        Ok(ForegroundWatcher {
+            _thread: crate::linux::window::watch(notify)?,
+        })
     }
 }

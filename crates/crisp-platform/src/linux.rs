@@ -1,6 +1,7 @@
 mod capture;
 pub(super) mod events;
 pub(super) mod hotkey;
+pub(super) mod window;
 pub(super) mod xdnd;
 use super::*;
 pub(super) use capture::source;
@@ -263,6 +264,9 @@ impl Platform for Native {
         frame::snapshot(display, generation)
     }
     fn frontmost(&self) -> io::Result<Option<FrontmostApp>> {
-        Err(io::Error::from(io::ErrorKind::Unsupported))
+        window::frontmost()
+    }
+    fn windows(&self) -> io::Result<Vec<WindowInfo>> {
+        window::enumerate()
     }
 }
