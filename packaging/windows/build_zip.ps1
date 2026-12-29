@@ -20,7 +20,11 @@ Push-Location -LiteralPath "$PSScriptRoot/../.."
 $previousLink = $env:_LINK_
 try {
     $env:_LINK_ = "$previousLink /Brepro"
-    cargo build --release --locked --bin crisp --target x86_64-pc-windows-msvc --target-dir target
+    $features = if ($null -ne $env:CRISP_RELEASE_FEATURES) { $env:CRISP_RELEASE_FEATURES } else { 'sync' }
+    $cargoArgs = @('build', '--release', '--locked')
+    if ($features) { $cargoArgs += @('--features', $features) }
+    $cargoArgs += @('--bin', 'crisp', '--target', 'x86_64-pc-windows-msvc', '--target-dir', 'target')
+    & cargo @cargoArgs
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
 
     $out = [IO.Directory]::CreateDirectory("$PWD/target/release").FullName

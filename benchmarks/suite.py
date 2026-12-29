@@ -62,7 +62,7 @@ def collect():
     host.update(macOS=run("sw_vers", "-productVersion"), build=run("sw_vers", "-buildVersion"),
                 arch=platform.machine(), rustc=run("rustc", "--version"))
     run("cargo", "build", "--locked", "--release", "--bin", "crisp")
-    run("packaging/macos/build_app.sh")
+    run("env", "CRISP_RELEASE_FEATURES=", "packaging/macos/build_app.sh")
     app = RELEASE / "Crisp.app"
     run("codesign", "--verify", "--deep", "--strict", app)
     core = (RELEASE / "crisp").stat().st_size

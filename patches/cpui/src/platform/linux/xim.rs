@@ -1032,7 +1032,7 @@ fn decode_compound_text(bytes: &[u8]) -> Option<String> {
                 if label.eq_ignore_ascii_case(b"utf8") || label.eq_ignore_ascii_case(b"utf-8") {
                     out.push_str(&String::from_utf8_lossy(payload));
                 } else {
-                    let enc = encoding_rs::Encoding::for_label(label)?;
+                    let enc = extended_encoding(label)?;
                     out.push_str(&enc.decode_without_bom_handling(payload).0);
                 }
                 i = end;
@@ -1148,6 +1148,45 @@ fn decode_compound_text(bytes: &[u8]) -> Option<String> {
     }
 
     Some(out)
+}
+
+fn extended_encoding(label: &[u8]) -> Option<&'static encoding_rs::Encoding> {
+    let mut trimmed = label;
+    while let Some((&b, rest)) = trimmed.split_first() {
+        if b.is_ascii_whitespace() {
+            trimmed = rest;
+        } else {
+            break;
+        }
+    }
+    while let Some((&b, rest)) = trimmed.split_last() {
+        if b.is_ascii_whitespace() {
+            trimmed = rest;
+        } else {
+            break;
+        }
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    Some(match lower.as_slice() {
+        b"iso8859-1" | b"iso-8859-1" | b"latin1" | b"windows-1252" => encoding_rs::WINDOWS_1252,
+        b"iso8859-2" | b"iso-8859-2" | b"latin2" => encoding_rs::ISO_8859_2,
+        b"iso8859-3" | b"iso-8859-3" | b"latin3" => encoding_rs::ISO_8859_3,
+        b"iso8859-4" | b"iso-8859-4" | b"latin4" => encoding_rs::ISO_8859_4,
+        b"iso8859-5" | b"iso-8859-5" => encoding_rs::ISO_8859_5,
+        b"iso8859-6" | b"iso-8859-6" => encoding_rs::ISO_8859_6,
+        b"iso8859-7" | b"iso-8859-7" => encoding_rs::ISO_8859_7,
+        b"iso8859-8" | b"iso-8859-8" => encoding_rs::ISO_8859_8,
+        b"iso8859-9" | b"iso-8859-9" | b"windows-1254" => encoding_rs::WINDOWS_1254,
+        b"iso8859-10" | b"iso-8859-10" => encoding_rs::ISO_8859_10,
+        b"iso8859-13" | b"iso-8859-13" => encoding_rs::ISO_8859_13,
+        b"iso8859-14" | b"iso-8859-14" => encoding_rs::ISO_8859_14,
+        b"iso8859-15" | b"iso-8859-15" => encoding_rs::ISO_8859_15,
+        b"iso8859-16" | b"iso-8859-16" => encoding_rs::ISO_8859_16,
+        b"gb2312" | b"gbk" | b"gb18030" => encoding_rs::GB18030,
+        b"euc-jp" | b"eucjp" => encoding_rs::EUC_JP,
+        b"euc-kr" | b"euckr" => encoding_rs::EUC_KR,
+        _ => return None,
+    })
 }
 
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {

@@ -27,7 +27,12 @@ if [[ "$target" == x86_64-unknown-linux-gnu ]]; then
     rm -f "$probe"
     export RUSTFLAGS="$RUSTFLAGS -Clink-arg=-Wl,-z,pack-relative-relocs"
 fi
-cargo build --release --locked --bin crisp --target "$target" --target-dir "$PWD/target"
+features=${CRISP_RELEASE_FEATURES-sync}
+feature_args=()
+if [[ -n "$features" ]]; then
+    feature_args=(--features "$features")
+fi
+cargo build --release --locked "${feature_args[@]}" --bin crisp --target "$target" --target-dir "$PWD/target"
 binary="target/$target/release/crisp"
 bytes=$(wc -c < "$binary")
 echo "$binary is $bytes bytes (limit 8388608)" >&2

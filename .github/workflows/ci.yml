@@ -158,7 +158,6 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           test "$(uname -m)" = arm64
-          cargo build --release --locked
           packaging/macos/build_app.sh
           codesign --verify --deep --strict target/release/Crisp.app
           for binary in target/release/crisp target/release/Crisp.app/Contents/MacOS/crisp; do

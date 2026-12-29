@@ -324,7 +324,7 @@ crisp worker media apng standalone.png 100 a.png b.png
 <details>
 <summary>可选 LAN 优先与 Tailscale 剪贴板同步（<code>--features sync</code>）</summary>
 
-两端设备需使用 `cargo build --release --features sync` 构建（默认构建返回 `Unsupported`）。每次启动默认关闭，停用状态下零监听、零网络开销。
+[GitHub Releases](https://github.com/KiritoXDone/crisp/releases) 预构建安装包已内置 `--features sync`（默认仍处于停用状态，未开启前零监听、零内存占用）。从源码构建时请在两端使用 `cargo build --release --features sync`（默认源码构建返回 `Unsupported`）。
 
 1. 两端分别执行 `crisp sync enable`，通过 `crisp sync status` 查看自动绑定的所有显式私有局域网与 Tailscale 监听端点（默认优先端口 `41738`，冲突时回退临时端口，仅无可用私网网卡时回退回环，绝不绑定 `0.0.0.0` 或 `::`）。
 2. 在设备 A 运行 `crisp sync accept`；25 秒内在设备 B 运行 `crisp sync pair <ADDR>`。双向认证通过后，两端自动交换并持久化彼此的全部 LAN 与 Tailscale 路由。

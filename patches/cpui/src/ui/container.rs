@@ -1257,17 +1257,21 @@ impl<'u, 'a> Container<'u, 'a> {
 
     /// The container takes the pointer if `respond` or it has an interaction look.
     fn place<R>(&mut self, f: impl FnOnce(&mut Ui<'a>) -> R, respond: bool) -> (R, Response) {
+        self.placed = true;
         let mut f = Some(f);
         let mut out = None;
         let response = self.place_dyn(
             &mut |ui| {
-                out = Some((f.take().unwrap())(ui));
+                if let Some(f) = f.take() {
+                    out = Some(f(ui));
+                }
             },
             respond,
         );
         (out.unwrap(), response)
     }
 
+    #[inline(never)]
     fn place_dyn(&mut self, f: &mut dyn FnMut(&mut Ui<'a>), respond: bool) -> Response {
         self.placed = true;
         let ui = &mut *self.ui;

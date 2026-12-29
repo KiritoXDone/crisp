@@ -3,9 +3,16 @@ set -euo pipefail
 export PATH="$HOME/.cargo/bin:$PATH"
 cd "$(dirname "$0")/../.."
 out="$PWD/target/release"
+# Prebuilt release bundles ship opt-in LAN/Tailscale sync (disabled at runtime
+# until enabled). Override CRISP_RELEASE_FEATURES="" for a sync-free bundle.
+features=${CRISP_RELEASE_FEATURES-sync}
+feature_args=()
+if [[ -n "$features" ]]; then
+    feature_args=(--features "$features")
+fi
 # Cargo also honors build.target in config files. Only package the binary
 # reported by this invocation, including for a fresh (cached) artifact.
-binary=$(cargo build --locked --release --bin crisp --target-dir "$PWD/target" \
+binary=$(cargo build --locked --release "${feature_args[@]}" --bin crisp --target-dir "$PWD/target" \
     --message-format=json-render-diagnostics | python3 -c '
 import json, os, sys
 

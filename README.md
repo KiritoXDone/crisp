@@ -324,7 +324,7 @@ Build with `cargo build --release --features hardware-mp4` for optional `h264` a
 <details>
 <summary>Optional LAN-first &amp; Tailscale clipboard sync (<code>--features sync</code>)</summary>
 
-Build with `cargo build --release --features sync` on both devices (default builds report `Unsupported`). Sync starts disabled and opens zero sockets until enabled.
+Prebuilt release archives from [GitHub Releases](https://github.com/KiritoXDone/crisp/releases) include `--features sync` out of the box (still disabled at runtime with zero sockets or memory overhead until enabled). When building from source, pass `cargo build --release --features sync` on both devices (default source builds report `Unsupported`).
 
 1. Run `crisp sync enable` on both devices, then inspect `crisp sync status` to view all explicit private LAN and Tailscale listeners (Crisp prefers port `41738`, falls back to an ephemeral port on busy interfaces, uses loopback only if no private NIC is available, and never binds `0.0.0.0` or `::`).
 2. On device A run `crisp sync accept`; within 25 seconds run `crisp sync pair <ADDR>` on device B using device A's reported endpoint. Both peers automatically learn each other's LAN and Tailscale routes after mutual authentication.
