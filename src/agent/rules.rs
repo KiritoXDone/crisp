@@ -198,12 +198,8 @@ impl Agent {
             && let Some(text) = snapshot.plain_text(&[])?
         {
             let value = clip::apply_transform(&text, step)?;
-            snapshot.native = vec![clip::NativeRepresentation::new(
-                clip::Platform::MacOs,
-                0,
-                "public.utf8-plain-text",
-                value.into(),
-            )];
+            let platform = snapshot.native[0].platform;
+            super::clipboard::replace_text(snapshot, platform, &value);
         }
         Ok(())
     }

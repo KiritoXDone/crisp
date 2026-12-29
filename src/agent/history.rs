@@ -1,7 +1,7 @@
 //! One lazy SQLite writer. Only bounded previews, cursors and OCR matches cross IPC.
 use super::{Agent, clipboard::Clipboard};
 use crisp_clipboard::{
-    Bytes, ClipboardSnapshot, ForegroundAppIdentity, NativeRepresentation, Platform,
+    Bytes, ClipboardSnapshot, ForegroundAppIdentity, NativeRepresentation, Platform, Transfer,
 };
 use crisp_core::{EventId, PrivacyPolicy, SnapshotId};
 use crisp_history::{self as db, History, Origin};
@@ -76,6 +76,55 @@ fn hit(
             .collect(),
     }
 }
+fn native_tags(platform: &str, transfer: &str) -> io::Result<(Platform, Transfer)> {
+    let invalid = || io::Error::from(io::ErrorKind::InvalidData);
+    let platform = match platform {
+        "Windows" => Platform::Windows,
+        "MacOs" => Platform::MacOs,
+        "X11" => Platform::X11,
+        "Wayland" => Platform::Wayland,
+        _ => return Err(invalid()),
+    };
+    let transfer = match transfer {
+        "Immediate" => Transfer::Immediate,
+        "Promised" => Transfer::Promised,
+        "Stream" => Transfer::Stream,
+        value => Transfer::VirtualFile {
+            descriptor_index: value
+                .strip_prefix("VirtualFile { descriptor_index: ")
+                .and_then(|s| s.strip_suffix(" }"))
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(invalid)?,
+        },
+    };
+    Ok((platform, transfer))
+}
+
+#[test]
+fn stored_tags_roundtrip() {
+    for platform in [
+        Platform::MacOs,
+        Platform::Windows,
+        Platform::X11,
+        Platform::Wayland,
+    ] {
+        for transfer in [
+            Transfer::Immediate,
+            Transfer::Promised,
+            Transfer::Stream,
+            Transfer::VirtualFile {
+                descriptor_index: 37,
+            },
+        ] {
+            assert_eq!(
+                native_tags(&format!("{platform:?}"), &format!("{transfer:?}")).unwrap(),
+                (platform, transfer)
+            );
+        }
+    }
+    assert!(native_tags("unknown", "Immediate").is_err());
+}
+
 impl Agent {
     pub(super) fn hits(
         &mut self,
@@ -307,12 +356,14 @@ impl Agent {
                     Bytes::from_owner(db.read_blob(hash).map_err(io::Error::other)?)
                 }
             };
-            snapshot.native.push(NativeRepresentation::new(
-                Platform::MacOs,
-                item.item_order as usize,
-                item.format_name,
+            let (platform, transfer) = native_tags(&item.platform, &item.transfer_semantics)?;
+            snapshot.native.push(NativeRepresentation {
+                platform,
+                transfer,
+                item_index: item.item_order as usize,
+                format: item.format_name,
                 bytes,
-            ));
+            });
         }
         if !path && !plain {
             self.apply_paste_rules(&mut snapshot, &event.source_app, event.privacy_policy)?;
