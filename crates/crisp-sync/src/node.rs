@@ -1,135 +1,413 @@
-//! Explicit, blocking sync operations over the host's TCP stack.
-
+//! Explicit listeners, authenticated route learning, and per-peer failover.
+use std::collections::HashMap;
 use std::io::{self, Read};
-use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+};
 use std::time::{Duration, Instant};
 
 use crate::storage::validate_name;
 use crate::transfer::Offer;
 use crate::wire::Message;
 use crate::{
-    BlobRef, BlobSink, ClipboardSyncItem, DeviceId, EchoFilter, PairedPeer, Result, Role,
-    SyncError, SyncSession, SyncStateDir, SyncTransferPolicy, TransferStats, validate_bind_addr,
+    BlobRef, BlobSink, ClipboardSyncItem, DeviceId, DeviceIdentity, EchoFilter, MAX_SYNC_ROUTES,
+    PairedPeer, PeerProbeReport, PeerRoute, Result, Role, RouteKind, RouteProbe, RouteSource,
+    SyncError, SyncSession, SyncStateDir, SyncTransferPolicy, TransferStats, TrustStore,
+    classify_ip, is_lan_ip, is_tailscale_ip, validate_bind_addr,
 };
 
-/// One listener and identity. Each push uses a new authenticated connection.
-/// A monitor may push while another thread is waiting to receive. Only the
-/// short fingerprint operations share a lock, never the socket or blob I/O.
-pub struct SyncNode {
-    listener: TcpListener,
+#[derive(Default)]
+struct Health {
+    lan_failed_at: Option<Instant>,
+    last_lan: Option<SocketAddr>,
+    last_tail: Option<SocketAddr>,
+    hints: Vec<(PeerRoute, Instant)>,
+    seen: Option<Instant>,
+}
+
+impl Health {
+    fn candidates(&self, peer: &PairedPeer, sticky: bool) -> Vec<PeerRoute> {
+        let mut routes = peer.routes.clone();
+        for &(route, ts) in &self.hints {
+            if routes.len() < MAX_SYNC_ROUTES
+                && ts.elapsed() < Duration::from_secs(30)
+                && !routes.iter().any(|r| r.address == route.address)
+            {
+                routes.push(route);
+            }
+        }
+        routes.sort_by_key(|r| {
+            let previous = if r.kind == RouteKind::Lan {
+                self.last_lan
+            } else {
+                self.last_tail
+            };
+            (
+                (r.kind == RouteKind::Tailscale) != sticky,
+                Some(r.address) != peer.active_route,
+                Some(r.address) != previous,
+            )
+        });
+        routes
+    }
+}
+
+// Serialize changes to the one on-disk writer. Socket and blob I/O always use snapshots.
+struct Registry {
     state: SyncStateDir,
+    health: HashMap<DeviceId, Health>,
+    epoch: u64,
+}
+
+impl Registry {
+    fn peer(&self, id: DeviceId) -> Result<&PairedPeer> {
+        self.state
+            .peers()
+            .iter()
+            .find(|p| p.device_id == id)
+            .ok_or(SyncError::UntrustedPeer)
+    }
+
+    fn check(&self, epoch: u64, peer: DeviceId) -> Result<()> {
+        if self.epoch != epoch {
+            return Err(SyncError::UntrustedPeer);
+        }
+        self.peer(peer).map(|_| ())
+    }
+
+    fn record(
+        &mut self,
+        peer: DeviceId,
+        epoch: u64,
+        routes: &[SocketAddr],
+        active: Option<SocketAddr>,
+        tried_lan: bool,
+    ) -> Result<()> {
+        self.check(epoch, peer)?;
+        self.state.merge_peer_routes(peer, routes, active)?;
+        let h = self.health.entry(peer).or_default();
+        h.seen = Some(Instant::now());
+        if let Some(address) = active {
+            if is_lan_ip(address.ip()) {
+                h.lan_failed_at = None;
+                h.last_lan = active;
+            } else {
+                if tried_lan {
+                    h.lan_failed_at = Some(Instant::now());
+                }
+                h.last_tail = active;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub struct SyncNode {
+    listeners: Vec<(SocketAddr, TcpListener)>,
+    next: AtomicUsize,
+    nonblocking: AtomicBool,
+    registry: Arc<Mutex<Registry>>,
+    identity: Arc<DeviceIdentity>,
     policy: SyncTransferPolicy,
     echoes: Arc<Mutex<EchoFilter>>,
 }
 
 impl SyncNode {
-    /// Port zero chooses an ephemeral port. Reuse the returned local address
-    /// on restart for peers to reconnect at the same address.
     pub fn bind(
         address: SocketAddr,
         state: SyncStateDir,
         policy: SyncTransferPolicy,
     ) -> Result<Self> {
-        validate_bind_addr(address)?;
-        if policy.connect_timeout.is_zero() || policy.io_timeout.is_zero() {
+        Self::bind_many(&[address], state, policy)
+    }
+
+    pub fn bind_many(
+        addrs: &[SocketAddr],
+        state: SyncStateDir,
+        policy: SyncTransferPolicy,
+    ) -> Result<Self> {
+        Self::bind_all(addrs, state, policy, false)
+    }
+
+    pub fn bind_preferred_port(
+        ips: &[IpAddr],
+        port: u16,
+        state: SyncStateDir,
+        policy: SyncTransferPolicy,
+    ) -> Result<Self> {
+        let addrs: Vec<_> = ips.iter().map(|&ip| SocketAddr::new(ip, port)).collect();
+        Self::bind_all(&addrs, state, policy, true)
+    }
+
+    fn bind_all(
+        addrs: &[SocketAddr],
+        state: SyncStateDir,
+        policy: SyncTransferPolicy,
+        preferred: bool,
+    ) -> Result<Self> {
+        if policy.connect_timeout.is_zero()
+            || policy.io_timeout.is_zero()
+            || policy.lan_connect_timeout.is_zero()
+        {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "zero sync timeout").into());
         }
+        let mut unique = Vec::new();
+        for &addr in addrs {
+            validate_bind_addr(addr)?;
+            if !unique.contains(&addr) {
+                unique.push(addr);
+            }
+            if unique.len() > MAX_SYNC_ROUTES {
+                return Err(SyncError::InvalidState);
+            }
+        }
+        if unique.is_empty() {
+            return Err(SyncError::UnsafeBindAddress);
+        }
+        unique.sort_by_key(|a| classify_ip(a.ip()));
+        let mut listeners = Vec::new();
+        for addr in unique {
+            let listener = match TcpListener::bind(addr) {
+                Err(e) if preferred && e.kind() == io::ErrorKind::AddrInUse => {
+                    TcpListener::bind((addr.ip(), 0))?
+                }
+                other => other?,
+            };
+            listener.set_nonblocking(true)?;
+            listeners.push((listener.local_addr()?, listener));
+        }
         Ok(Self {
-            listener: TcpListener::bind(address)?,
-            state,
+            listeners,
+            next: AtomicUsize::new(0),
+            nonblocking: AtomicBool::new(false),
+            identity: state.identity.clone(),
+            registry: Arc::new(Mutex::new(Registry {
+                state,
+                health: HashMap::new(),
+                epoch: 0,
+            })),
             policy,
             echoes: Arc::default(),
         })
     }
 
-    /// Poll the listener between control commands. Accepted sockets still
-    /// use the transfer policy's blocking I/O deadlines.
+    fn registry(&self) -> std::sync::MutexGuard<'_, Registry> {
+        self.registry.lock().expect("sync registry poisoned")
+    }
+
     pub fn set_nonblocking(&self, enabled: bool) -> io::Result<()> {
-        self.listener.set_nonblocking(enabled)
+        self.nonblocking.store(enabled, Ordering::Relaxed);
+        Ok(())
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
-        self.listener.local_addr()
+        Ok(self.listeners[0].0)
     }
-
+    pub fn listen_addrs(&self) -> Vec<SocketAddr> {
+        self.listeners.iter().map(|l| l.0).collect()
+    }
     pub fn id(&self) -> DeviceId {
-        self.state.identity().id()
+        self.identity.id()
+    }
+    pub fn peers(&self) -> Vec<PairedPeer> {
+        self.registry().state.peers().to_vec()
+    }
+    pub fn active_route(&self, peer: DeviceId) -> Option<SocketAddr> {
+        self.registry().peer(peer).ok()?.active_route
     }
 
-    pub fn peers(&self) -> &[PairedPeer] {
-        self.state.peers()
+    pub fn recently_seen(&self, peer: DeviceId) -> bool {
+        self.registry()
+            .health
+            .get(&peer)
+            .and_then(|h| h.seen)
+            .is_some_and(|ts| ts.elapsed() < Duration::from_secs(30))
     }
 
-    pub fn forget(&mut self, id: DeviceId) -> Result<bool> {
-        self.state.forget(id)
+    pub fn forget(&self, id: DeviceId) -> Result<bool> {
+        let mut reg = self.registry();
+        let removed = reg.state.forget(id)?;
+        if removed {
+            reg.epoch += 1;
+            reg.health.remove(&id);
+        }
+        Ok(removed)
     }
 
-    /// On explicit user request, compare the six digits out of band. The
-    /// friendly name is chosen locally and never supplied by the remote.
+    pub fn add_peer_route(&self, id: DeviceId, address: SocketAddr) -> Result<()> {
+        let mut reg = self.registry();
+        reg.state.add_peer_route(id, address)?;
+        if is_lan_ip(address.ip()) {
+            reg.health.entry(id).or_default().lan_failed_at = None;
+        }
+        Ok(())
+    }
+
+    pub fn remove_peer_route(&self, id: DeviceId, address: SocketAddr) -> Result<()> {
+        let mut reg = self.registry();
+        reg.state.remove_peer_route(id, address)?;
+        reg.epoch += 1;
+        reg.health
+            .entry(id)
+            .or_default()
+            .hints
+            .retain(|(r, _)| r.address != address);
+        Ok(())
+    }
+
+    pub fn inject_lan_hint(&self, peer: DeviceId, addr: SocketAddr) -> Result<()> {
+        if !is_lan_ip(addr.ip()) {
+            return Err(SyncError::UnsafeBindAddress);
+        }
+        self.sync_runtime_hints(peer, &[addr])
+    }
+
+    pub fn sync_runtime_hints(&self, peer: DeviceId, addresses: &[SocketAddr]) -> Result<()> {
+        if addresses.len() > MAX_SYNC_ROUTES {
+            return Err(SyncError::InvalidState);
+        }
+        let routes = addresses
+            .iter()
+            .map(|&a| PeerRoute::new(a, RouteSource::Discovered))
+            .collect::<Result<Vec<_>>>()?;
+        let mut reg = self.registry();
+        reg.peer(peer)?;
+        let h = reg.health.entry(peer).or_default();
+        let now = Instant::now();
+        for route in routes {
+            if route.kind == RouteKind::Lan {
+                h.lan_failed_at = None;
+            }
+            h.hints.retain(|(r, _)| r.address != route.address);
+            h.hints.insert(0, (route, now));
+            h.hints.truncate(MAX_SYNC_ROUTES);
+        }
+        Ok(())
+    }
+
+    fn plan(&self, id: DeviceId, probe: bool) -> Result<(Vec<PeerRoute>, TrustStore, u64)> {
+        let reg = self.registry();
+        let peer = reg.peer(id)?;
+        let empty = Health::default();
+        let h = reg.health.get(&id).unwrap_or(&empty);
+        let sticky = !probe
+            && peer.active_route.is_some_and(|a| is_tailscale_ip(a.ip()))
+            && h.lan_failed_at
+                .is_some_and(|t| t.elapsed() < self.policy.lan_recovery_interval);
+        Ok((
+            h.candidates(peer, sticky),
+            reg.state.trust_store(),
+            reg.epoch,
+        ))
+    }
+
+    pub fn candidate_routes(&self, peer: DeviceId) -> Result<Vec<PeerRoute>> {
+        Ok(self.plan(peer, true)?.0)
+    }
+
     pub fn pair_with(
-        &mut self,
+        &self,
         address: SocketAddr,
         name: &str,
         verify: impl FnOnce(DeviceId, &str) -> bool,
     ) -> Result<DeviceId> {
         validate_name(name)?;
-        let stream = self.connect(address)?;
-        let local = self.local_addr()?;
-        // The responder combines our observed source IP with our listen port.
-        if stream.local_addr()?.ip() != local.ip() {
-            return Err(io::Error::new(
-                io::ErrorKind::AddrNotAvailable,
-                "bind the listener on the interface used to reach this peer",
-            )
-            .into());
-        }
+        let route = PeerRoute::new(address, RouteSource::Paired)?;
+        let stream = TcpStream::connect_timeout(&address, self.timeout(route.kind))?;
+        self.configure(&stream)?;
+        let local = stream.local_addr()?.ip();
         let mut session =
-            SyncSession::pair_confirmed(stream, Role::Initiator, self.state.identity(), verify)?;
+            SyncSession::pair_confirmed(stream, Role::Initiator, &self.identity, verify)?;
+        let remote = exchange_routes(&mut session, self.listen_addrs(), local, address, true)?;
         let channel = session.channel.as_mut().ok_or(SyncError::Closed)?;
-        channel.send(&Message::ListenPort(local.port()))?;
+        channel.send(&Message::Ack)?;
         if !matches!(channel.receive()?, Message::Ack) {
             return Err(SyncError::Protocol);
         }
-        self.state.save_peer(&session, name, address)?;
-        Ok(session.peer_id())
+        self.save_pair(&session, name, remote)
     }
 
-    /// Wait for one interactive pairing attempt. Never called by receive.
     pub fn accept_pair(
-        &mut self,
+        &self,
         name: &str,
         verify: impl FnOnce(DeviceId, &str) -> bool,
     ) -> Result<DeviceId> {
         validate_name(name)?;
-        let (stream, mut address) = self.accept()?;
+        let (stream, observed) = self.accept()?;
+        let local = stream.local_addr()?.ip();
         let mut session =
-            SyncSession::pair_confirmed(stream, Role::Responder, self.state.identity(), verify)?;
-        // Trust the authenticated return port only. A peer cannot redirect us
-        // to another host, or cause us to save the ephemeral TCP source port.
-        let Message::ListenPort(port) = session
-            .channel
-            .as_mut()
-            .ok_or(SyncError::Closed)?
-            .receive()?
-        else {
-            return Err(SyncError::Protocol);
-        };
-        if port == 0 {
+            SyncSession::pair_confirmed(stream, Role::Responder, &self.identity, verify)?;
+        let remote = exchange_routes(&mut session, self.listen_addrs(), local, observed, false)?;
+        if !matches!(
+            session
+                .channel
+                .as_mut()
+                .ok_or(SyncError::Closed)?
+                .receive()?,
+            Message::Ack
+        ) {
             return Err(SyncError::Protocol);
         }
-        address.set_port(port);
-        self.state.save_peer(&session, name, address)?;
+        let id = self.save_pair(&session, name, remote)?;
         session
             .channel
             .as_mut()
             .ok_or(SyncError::Closed)?
             .send(&Message::Ack)?;
-        Ok(session.peer_id())
+        Ok(id)
     }
 
-    /// Enforce effective privacy, the unique-byte limit and echo suppression
-    /// before opening either a TCP connection or a blob reader.
+    fn save_pair(
+        &self,
+        session: &SyncSession,
+        name: &str,
+        remote: RemoteRoutes,
+    ) -> Result<DeviceId> {
+        let id = session.peer_id();
+        let mut reg = self.registry();
+        reg.state
+            .save_paired_routes(session, name, &remote.addresses, remote.observed)?;
+        reg.health.insert(
+            id,
+            Health {
+                seen: Some(Instant::now()),
+                ..Default::default()
+            },
+        );
+        Ok(id)
+    }
+
+    fn timeout(&self, kind: RouteKind) -> Duration {
+        if kind == RouteKind::Lan {
+            self.policy.lan_connect_timeout
+        } else {
+            self.policy.connect_timeout
+        }
+    }
+
+    fn authenticate(
+        &self,
+        route: PeerRoute,
+        peer: DeviceId,
+        pins: &TrustStore,
+    ) -> Result<(SyncSession, IpAddr)> {
+        let timeout = self.timeout(route.kind);
+        let deadline = deadline(timeout.min(self.policy.io_timeout))?;
+        let stream = TcpStream::connect_timeout(&route.address, timeout)?;
+        let local = stream.local_addr()?.ip();
+        let session = SyncSession::authenticate_until(
+            stream,
+            Role::Initiator,
+            &self.identity,
+            pins,
+            peer,
+            Some(deadline),
+        )?;
+        Ok((session, local))
+    }
+
     pub fn push<R: Read>(
         &self,
         peer: DeviceId,
@@ -148,59 +426,134 @@ impl SyncNode {
         {
             return Err(SyncError::EchoSuppressed);
         }
-        let address = self
-            .peers()
-            .iter()
-            .find(|entry| entry.device_id == peer)
-            .ok_or(SyncError::UntrustedPeer)?
-            .last_address;
-        let mut session = SyncSession::authenticate(
-            self.connect(address)?,
-            Role::Initiator,
-            self.state.identity(),
-            &self.state.trust_store(),
-            peer,
-        )?;
-        session.send_offer(offer, open)
+        let (routes, pins, epoch) = self.plan(peer, false)?;
+        let mut last = SyncError::UntrustedPeer;
+        let mut tried_lan = false;
+        for route in routes {
+            self.registry().check(epoch, peer)?;
+            tried_lan |= route.kind == RouteKind::Lan;
+            let attempt = self
+                .authenticate(route, peer, &pins)
+                .and_then(|(mut session, local)| {
+                    let remote = exchange_routes(
+                        &mut session,
+                        self.listen_addrs(),
+                        local,
+                        route.address,
+                        true,
+                    )?;
+                    Ok((session, remote))
+                });
+            let (mut session, remote) = match attempt {
+                Ok(success) => success,
+                Err(e) => {
+                    last = e;
+                    continue;
+                }
+            };
+            self.registry().check(epoch, peer)?;
+            session
+                .channel
+                .as_mut()
+                .ok_or(SyncError::Closed)?
+                .set_deadline(deadline(self.policy.io_timeout)?);
+            // Sending the offer is the commit point. No retry, even on a lost ACK.
+            let mut stats = session.send_offer(offer, open)?;
+            stats.route = Some(route.address);
+            stats.route_kind = Some(route.kind);
+            self.registry()
+                .record(peer, epoch, &remote.addresses, stats.route, tried_lan)?;
+            return Ok(stats);
+        }
+        Err(last)
     }
 
-    /// Wait for one push from any pinned device. Preserve the sender's policy
-    /// and namespace event IDs by the authenticated device. Record the echo
-    /// before returning the verified item to the local clipboard publisher.
+    pub fn probe_peer(&self, peer: DeviceId) -> Result<PeerProbeReport> {
+        let (candidates, pins, epoch) = self.plan(peer, true)?;
+        let mut routes = Vec::new();
+        let mut reachable = Vec::new();
+        for route in candidates {
+            self.registry().check(epoch, peer)?;
+            let start = Instant::now();
+            let result = self
+                .authenticate(route, peer, &pins)
+                .and_then(|(s, _)| s.goodbye());
+            if result.is_ok() {
+                reachable.push(route.address);
+            }
+            routes.push(RouteProbe {
+                address: route.address,
+                kind: route.kind,
+                reachable: result.is_ok(),
+                rtt_ms: result
+                    .is_ok()
+                    .then(|| start.elapsed().as_millis().min(u32::MAX as u128) as u32),
+                error: result.err().map(|e| e.to_string()),
+            });
+        }
+        let selected = reachable.first().copied();
+        let mut reg = self.registry();
+        reg.check(epoch, peer)?;
+        if selected.is_some() {
+            reg.record(
+                peer,
+                epoch,
+                &reachable,
+                selected,
+                routes.iter().any(|r| r.kind == RouteKind::Lan),
+            )?;
+        } else {
+            reg.health.entry(peer).or_default().seen = None;
+        }
+        Ok(PeerProbeReport {
+            device_id: peer,
+            selected,
+            selected_kind: selected.and_then(|a| classify_ip(a.ip())),
+            routes,
+        })
+    }
+
     pub fn receive(&self, sink: &mut impl BlobSink) -> Result<(DeviceId, ClipboardSyncItem)> {
         self.accept_incoming()?.receive(sink)
     }
 
-    /// Accept just the socket. The listener and writer lock stay with the
-    /// control thread. Recheck current pins before publishing the result.
     pub fn accept_incoming(&self) -> Result<Incoming> {
-        let (stream, _) = self.accept()?;
-        let deadline = Instant::now()
-            .checked_add(self.policy.io_timeout.min(self.policy.connect_timeout))
-            .ok_or(SyncError::InvalidState)?;
+        let (stream, observed) = self.accept()?;
+        let reg = self.registry();
         Ok(Incoming {
             stream,
-            deadline,
+            observed,
+            listeners: self.listen_addrs(),
+            deadline: deadline(self.policy.io_timeout.min(self.policy.connect_timeout))?,
             transfer_timeout: self.policy.io_timeout,
-            identity: self.state.identity.clone(),
-            trust: self.state.trust_store(),
+            identity: self.identity.clone(),
+            trust: reg.state.trust_store(),
+            registry: self.registry.clone(),
+            epoch: reg.epoch,
             echoes: self.echoes.clone(),
         })
     }
 
-    fn connect(&self, address: SocketAddr) -> Result<TcpStream> {
-        validate_bind_addr(address)?;
-        let stream = TcpStream::connect_timeout(&address, self.policy.connect_timeout)?;
-        self.configure(&stream)?;
-        Ok(stream)
-    }
-
     fn accept(&self) -> Result<(TcpStream, SocketAddr)> {
-        let (stream, address) = self.listener.accept()?;
-        validate_bind_addr(address)?;
-        stream.set_nonblocking(false)?;
-        self.configure(&stream)?;
-        Ok((stream, address))
+        loop {
+            let first = self.next.load(Ordering::Relaxed);
+            for offset in 0..self.listeners.len() {
+                let index = (first + offset) % self.listeners.len();
+                let (stream, address) = match self.listeners[index].1.accept() {
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                    other => other?,
+                };
+                self.next.store(index + 1, Ordering::Relaxed);
+                validate_bind_addr(address)?;
+                stream.set_nonblocking(false)?;
+                self.configure(&stream)?;
+                return Ok((stream, address));
+            }
+            if self.nonblocking.load(Ordering::Relaxed) {
+                return Err(io::Error::from(io::ErrorKind::WouldBlock).into());
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
 
     fn configure(&self, stream: &TcpStream) -> io::Result<()> {
@@ -209,33 +562,106 @@ impl SyncNode {
     }
 }
 
-/// One accepted connection. No mutable node state is borrowed during socket I/O.
+fn deadline(timeout: Duration) -> Result<Instant> {
+    Instant::now()
+        .checked_add(timeout)
+        .ok_or(SyncError::InvalidState)
+}
+
+struct RemoteRoutes {
+    addresses: Vec<SocketAddr>,
+    observed: Option<SocketAddr>,
+}
+
+fn advertised(mut addresses: Vec<SocketAddr>, local: IpAddr) -> Message {
+    addresses.sort_by_key(|a| a.ip() != local);
+    Message::PeerRoutes(addresses)
+}
+
+fn remote_routes(
+    mut addresses: Vec<SocketAddr>,
+    socket: SocketAddr,
+    outbound: bool,
+) -> Result<RemoteRoutes> {
+    addresses.retain(|a| socket.ip().is_loopback() || !a.ip().is_loopback());
+    // Never store a client's ephemeral source port. Only combine a matching
+    // advertised listener with the observed source IP.
+    let observed = if outbound {
+        Some(socket)
+    } else {
+        addresses.iter().copied().find(|a| a.ip() == socket.ip())
+    };
+    if outbound && !addresses.contains(&socket) {
+        addresses.truncate(MAX_SYNC_ROUTES - 1);
+        addresses.push(socket);
+    }
+    if addresses.is_empty() {
+        return Err(SyncError::Protocol);
+    }
+    Ok(RemoteRoutes {
+        addresses,
+        observed,
+    })
+}
+
+fn exchange_routes(
+    session: &mut SyncSession,
+    addresses: Vec<SocketAddr>,
+    local: IpAddr,
+    socket: SocketAddr,
+    outbound: bool,
+) -> Result<RemoteRoutes> {
+    let channel = session.channel.as_mut().ok_or(SyncError::Closed)?;
+    channel.send(&advertised(addresses, local))?;
+    let Message::PeerRoutes(routes) = channel.receive()? else {
+        return Err(SyncError::Protocol);
+    };
+    remote_routes(routes, socket, outbound)
+}
+
 pub struct Incoming {
     stream: TcpStream,
+    observed: SocketAddr,
+    listeners: Vec<SocketAddr>,
     deadline: Instant,
     transfer_timeout: Duration,
-    identity: Arc<crate::DeviceIdentity>,
-    trust: crate::TrustStore,
+    identity: Arc<DeviceIdentity>,
+    trust: TrustStore,
+    epoch: u64,
+    registry: Arc<Mutex<Registry>>,
     echoes: Arc<Mutex<EchoFilter>>,
 }
 
 impl Incoming {
     pub fn receive(self, sink: &mut impl BlobSink) -> Result<(DeviceId, ClipboardSyncItem)> {
+        let local = self.stream.local_addr()?.ip();
         let mut session =
             SyncSession::accept_pinned(self.stream, &self.identity, &self.trust, self.deadline)?;
-        let deadline = Instant::now()
-            .checked_add(self.transfer_timeout)
-            .ok_or(SyncError::InvalidState)?;
-        session
-            .channel
-            .as_mut()
-            .ok_or(SyncError::Closed)?
-            .set_deadline(deadline);
-        let item = session.receive_item(sink)?.ok_or(SyncError::Closed)?;
+        let peer = session.peer_id();
+        let channel = session.channel.as_mut().ok_or(SyncError::Closed)?;
+        channel.set_deadline(deadline(self.transfer_timeout)?);
+        let (first, remote) = match channel.receive()? {
+            Message::PeerRoutes(routes) => {
+                let remote = remote_routes(routes, self.observed, false)?;
+                channel.send(&advertised(self.listeners, local))?;
+                (channel.receive()?, Some(remote))
+            }
+            first => (first, None), // low-level SyncSession or a probe
+        };
+        let item = session
+            .receive_after(first, sink)?
+            .ok_or(SyncError::Closed)?;
+        {
+            let mut reg = self.registry.lock().map_err(|_| SyncError::InvalidState)?;
+            reg.check(self.epoch, peer)?;
+            if let Some(remote) = remote {
+                reg.record(peer, self.epoch, &remote.addresses, remote.observed, false)?;
+            }
+        }
         self.echoes
             .lock()
             .map_err(|_| SyncError::InvalidState)?
             .record_received(&item, Instant::now());
-        Ok((session.peer_id(), item))
+        Ok((peer, item))
     }
 }

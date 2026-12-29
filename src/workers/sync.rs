@@ -227,7 +227,7 @@ pub fn run() -> io::Result<()> {
     reply(
         &channel,
         &first,
-        Ok(describe(request, node.id(), node.peers(), Some(addr))),
+        Ok(describe(request, node.id(), &node.peers(), Some(addr))),
     )?;
     let mut reader = ipc::reply_reader(&channel)?;
     let (tx, rx) = mpsc::sync_channel(4);
@@ -305,7 +305,7 @@ pub fn run() -> io::Result<()> {
                     Request::Pair { address } => Arc::get_mut(&mut node)
                         .ok_or_else(exclusive)
                         .and_then(|n| pair(n, address, &mut frame, &channel, &rx)),
-                    Request::Unpair(id) => find(node.peers(), id).and_then(|id| {
+                    Request::Unpair(id) => find(&node.peers(), id).and_then(|id| {
                         Arc::get_mut(&mut node)
                             .ok_or_else(exclusive)?
                             .forget(id)
@@ -319,7 +319,7 @@ pub fn run() -> io::Result<()> {
                         return reply(&channel, &frame, Ok(Reply::Ack("disabled".into())));
                     }
                     Request::ConfirmSas { .. } => Err(io::ErrorKind::PermissionDenied.into()),
-                    _ => Ok(describe(&request, node.id(), node.peers(), Some(addr))),
+                    _ => Ok(describe(&request, node.id(), &node.peers(), Some(addr))),
                 };
                 reply(&channel, &frame, result)?;
             }

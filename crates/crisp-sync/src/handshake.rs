@@ -176,12 +176,23 @@ impl SyncSession {
         trust: &TrustStore,
         expected: DeviceId,
     ) -> Result<Self> {
+        Self::authenticate_until(stream, role, identity, trust, expected, None)
+    }
+
+    pub(crate) fn authenticate_until(
+        stream: TcpStream,
+        role: Role,
+        identity: &DeviceIdentity,
+        trust: &TrustStore,
+        expected: DeviceId,
+        deadline: Option<Instant>,
+    ) -> Result<Self> {
         handshake(
             stream,
             role,
             identity,
             Mode::Pinned(trust, Some(expected)),
-            None,
+            deadline,
         )?
         .confirm()
     }

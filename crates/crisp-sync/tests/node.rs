@@ -228,8 +228,8 @@ fn accepts_multiple_pins_on_one_ip_and_remembers_revocations() -> Result<()> {
 fn declined_sas_never_persists_a_pin() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (a_dir, b_dir) = (root.path().join("a"), root.path().join("b"));
-    let mut a = bind(&a_dir, local())?;
-    let mut b = bind(&b_dir, local())?;
+    let a = bind(&a_dir, local())?;
+    let b = bind(&b_dir, local())?;
     let addr = b.local_addr()?;
     thread::scope(|scope| {
         let client = scope.spawn(|| a.pair_with(addr, "b", |_, _| true));
@@ -322,5 +322,127 @@ fn slow_drip_cannot_extend_inbound_handshake() -> Result<()> {
     );
     assert!(start.elapsed() < Duration::from_millis(800));
     writer.join().unwrap();
+    Ok(())
+}
+
+#[test]
+fn multi_listener_pairing_probes_and_refreshes_authenticated_return_addresses() -> Result<()> {
+    use crisp_sync::RouteKind;
+    let dir = tempfile::tempdir()?;
+    let endpoints = [local(), "[::1]:0".parse().unwrap(), local()];
+    let bind_many = |name: &str| {
+        SyncNode::bind_many(
+            &endpoints,
+            SyncStateDir::open(&dir.path().join(name))?,
+            Default::default(),
+        )
+    };
+    let (mut a, mut b) = (bind_many("a")?, bind_many("b")?);
+    pair(&mut a, &mut b)?;
+    for (node, peer) in [(&a, &b), (&b, &a)] {
+        let addrs = peer.listen_addrs();
+        assert_eq!(addrs.len(), 2);
+        assert_eq!(peer.local_addr()?, addrs[0]);
+        assert_eq!(
+            node.peers()[0]
+                .routes
+                .iter()
+                .map(|r| r.address)
+                .collect::<Vec<_>>(),
+            addrs
+        );
+    }
+    thread::scope(|scope| -> Result<()> {
+        let probe = scope.spawn(|| a.probe_peer(b.id()));
+        for _ in 0..2 {
+            assert!(matches!(
+                b.receive(&mut Sink::default()),
+                Err(SyncError::Closed)
+            ));
+        }
+        let report = probe.join().unwrap()?;
+        assert_eq!(report.selected, Some(b.local_addr()?));
+        assert_eq!(report.selected_kind, Some(RouteKind::Lan));
+        assert_eq!(report.routes.len(), 2);
+        assert!(
+            report
+                .routes
+                .iter()
+                .all(|r| r.reachable && r.rtt_ms.is_some() && r.error.is_none())
+        );
+        Ok(())
+    })?;
+    let old = b.listen_addrs();
+    drop(b);
+    let b = bind(&dir.path().join("b"), local())?;
+    transfer(&b, &a, &text(b"changed port"), b"changed port")?;
+    assert_eq!(a.active_route(b.id()), Some(b.local_addr()?));
+    assert!(a.peers()[0].routes.iter().any(|r| r.address == old[1]));
+    transfer(&a, &b, &text(b"reply"), b"reply")?;
+    Ok(())
+}
+
+#[test]
+fn no_retry_after_authenticated_offer_or_open_and_no_tcp_for_private_items() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut a, mut b) = (
+        bind(&dir.path().join("a"), local())?,
+        bind(&dir.path().join("b"), local())?,
+    );
+    pair(&mut a, &mut b)?;
+    let backup = TcpListener::bind(local())?;
+    backup.set_nonblocking(true)?;
+    a.add_peer_route(b.id(), backup.local_addr()?)?;
+    b.set_nonblocking(true)?;
+    for marker in 0..5 {
+        let mut item = text(b"private");
+        match marker {
+            0 => item.flags.concealed = true,
+            1 => item.flags.transient = true,
+            2 => item.flags.auto_generated = true,
+            3 => item.flags.exclude_sync = true,
+            _ => item.policy.allow_sync = false,
+        }
+        assert!(matches!(
+            a.push(b.id(), &item, never_open),
+            Err(SyncError::SyncExcluded)
+        ));
+    }
+    assert!(
+        matches!(b.accept_incoming(),Err(SyncError::Io(e)) if e.kind()==io::ErrorKind::WouldBlock)
+    );
+    b.set_nonblocking(false)?;
+    thread::scope(|scope| {
+        let sender = scope.spawn(|| {
+            a.push(b.id(), &text(b"broken"), |_| -> io::Result<io::Empty> {
+                Err(io::ErrorKind::UnexpectedEof.into())
+            })
+        });
+        assert!(b.receive(&mut Sink::default()).is_err());
+        assert!(sender.join().unwrap().is_err());
+    });
+    assert_eq!(
+        backup.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    Ok(())
+}
+
+#[test]
+fn reject_unsafe_batch_before_binding_and_allow_only_automatic_port_fallback() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let state = || SyncStateDir::open(dir.path());
+    let occupied = TcpListener::bind(local())?;
+    let addr = occupied.local_addr()?;
+    for addrs in [vec![], vec![addr, "[::]:0".parse().unwrap()]] {
+        assert!(matches!(
+            SyncNode::bind_many(&addrs, state()?, Default::default()),
+            Err(SyncError::UnsafeBindAddress)
+        ));
+    }
+    assert!(SyncNode::bind_many(&[addr], state()?, Default::default()).is_err());
+    let node =
+        SyncNode::bind_preferred_port(&[addr.ip()], addr.port(), state()?, Default::default())?;
+    assert_ne!(node.local_addr()?, addr);
     Ok(())
 }

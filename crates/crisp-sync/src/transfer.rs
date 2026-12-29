@@ -29,6 +29,8 @@ pub struct TransferStats {
     pub blobs: u32,
     pub chunks: u64,
     pub bytes: u64,
+    pub route: Option<std::net::SocketAddr>,
+    pub route_kind: Option<crate::RouteKind>,
 }
 
 /// Own the exact checked offer across the node's connect and authenticate steps.
@@ -110,8 +112,17 @@ impl SyncSession {
 
     /// Return one complete item, or None on an authenticated goodbye.
     pub fn receive_item(&mut self, sink: &mut impl BlobSink) -> Result<Option<ClipboardSyncItem>> {
+        let message = self.channel.as_mut().ok_or(SyncError::Closed)?.receive()?;
+        self.receive_after(message, sink)
+    }
+
+    pub(crate) fn receive_after(
+        &mut self,
+        message: Message,
+        sink: &mut impl BlobSink,
+    ) -> Result<Option<ClipboardSyncItem>> {
         let mut channel = self.channel.take().ok_or(SyncError::Closed)?;
-        let item = match channel.receive()? {
+        let item = match message {
             Message::Goodbye => return Ok(None),
             Message::ClipboardSyncItem(item) => prepare_sync_item(&item)?,
             _ => return Err(SyncError::Protocol),

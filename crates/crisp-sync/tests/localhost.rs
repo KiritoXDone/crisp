@@ -413,6 +413,7 @@ fn multiformat_transfer_reuses_existing_and_duplicate_hashes() -> Result<()> {
                     blobs: 3,
                     chunks: 5,
                     bytes: source.values().map(|v| v.len() as u64).sum(),
+                    ..Default::default()
                 }
             );
             let stats = sender.send_item(&item, |_| -> io::Result<io::Empty> {
