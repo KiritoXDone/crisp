@@ -1,6 +1,7 @@
 mod capture;
 pub(super) mod events;
 pub(super) mod hotkey;
+pub(super) mod scroll;
 pub(super) mod window;
 pub(super) mod xdnd;
 use super::*;
