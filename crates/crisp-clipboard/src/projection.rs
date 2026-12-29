@@ -169,6 +169,7 @@ struct Owned {
     token: ClipboardOwnershipToken,
     published_text: Option<String>,
     path: Option<PathBuf>,
+    revoke_pending: bool,
 }
 
 pub struct SmartPasteCoordinator<B> {
@@ -208,18 +209,40 @@ impl<B: ClipboardBackend> SmartPasteCoordinator<B> {
         self.availability
     }
 
-    /// Invoke on every OS sequence notification, including our own. Uncertain
-    /// ownership is permanently relinquished until the next explicit copy.
+    /// Invoke on every OS sequence notification, including our own. Also retry
+    /// a failed path removal when polling without another foreground change.
     pub fn ownership(&mut self) -> io::Result<Option<ClipboardOwnershipToken>> {
-        let Some(owned) = self.owned.take() else {
+        if self.owned.as_ref().is_some_and(|o| o.revoke_pending) {
+            self.reproject(Mode::ImageOnly)?;
+            return Ok(self.owned.as_ref().map(|o| o.token));
+        }
+        self.verified_token()
+    }
+
+    fn verified_token(&mut self) -> io::Result<Option<ClipboardOwnershipToken>> {
+        let Some(owned) = &self.owned else {
             return Ok(None);
         };
         let token = owned.token;
         if self.backend.change_count()? != token.change_count {
+            self.owned = None;
             return Ok(None);
         }
-        self.owned = Some(owned);
         Ok(Some(token))
+    }
+
+    fn request_revocation(&mut self) {
+        if let Some(owned) = &mut self.owned {
+            owned.revoke_pending = owned.published_text.is_some();
+        }
+    }
+
+    /// Remove any temporary path and relinquish the claim at shutdown.
+    /// On contention the caller can retry without overwriting a newer copy.
+    pub fn revoke_projection(&mut self) -> io::Result<PasteOutcome> {
+        let outcome = self.reproject(Mode::ImageOnly)?;
+        self.owned = None;
+        Ok(outcome)
     }
 
     /// Return only the text actually published under the current ownership token.
@@ -257,7 +280,7 @@ impl<B: ClipboardBackend> SmartPasteCoordinator<B> {
                 "both image formats required",
             ));
         }
-        self.owned = None;
+        self.request_revocation();
         let expected = self.backend.change_count()?;
         self.publish(screenshot, self.automatic_mode(app), None, expected)
     }
@@ -319,10 +342,18 @@ impl<B: ClipboardBackend> SmartPasteCoordinator<B> {
     }
 
     fn reproject(&mut self, mode: Mode) -> io::Result<PasteOutcome> {
-        let Some(token) = self.ownership()? else {
+        if mode == Mode::ImageOnly {
+            self.request_revocation();
+        }
+        let Some(token) = self.verified_token()? else {
             return Ok(PasteOutcome::NotOwned);
         };
         let owned = self.owned.as_ref().expect("verified ownership");
+        let mode = if owned.revoke_pending {
+            Mode::ImageOnly
+        } else {
+            mode
+        };
         if mode == Mode::ImageOnly && owned.published_text.is_none() {
             return Ok(PasteOutcome::Unchanged);
         }
@@ -351,7 +382,7 @@ impl<B: ClipboardBackend> SmartPasteCoordinator<B> {
                 .as_ref()
                 .is_some_and(|o| o.published_text.as_ref() == Some(&text))
             {
-                return Ok(if self.ownership()?.is_some() {
+                return Ok(if self.verified_token()?.is_some() {
                     PasteOutcome::Unchanged
                 } else {
                     PasteOutcome::NotOwned
@@ -367,8 +398,8 @@ impl<B: ClipboardBackend> SmartPasteCoordinator<B> {
             .generation
             .next()
             .ok_or_else(|| io::Error::other("clipboard generation exhausted"))?;
-        self.owned = None;
         let Some(change_count) = self.backend.write(&snapshot, Some(expected))? else {
+            self.owned = None;
             return Ok(PasteOutcome::NotOwned);
         };
         let token = ClipboardOwnershipToken {
@@ -382,6 +413,7 @@ impl<B: ClipboardBackend> SmartPasteCoordinator<B> {
             token,
             published_text: text,
             path,
+            revoke_pending: false,
         });
         Ok(PasteOutcome::Published(token))
     }
