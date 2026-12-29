@@ -73,6 +73,17 @@ impl Buffer {
         Ok((file, buffer))
     }
 
+    fn normalize(&self, pixels: &mut [u8]) {
+        if matches!(self.format, ABGR | XBGR) {
+            for pixel in pixels.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+                pixel[3] = 255;
+            }
+        } else {
+            crate::frame::make_opaque(pixels);
+        }
+    }
+
     // Only read after ready. pread avoids ever aliasing the compositor's
     // writable mapping with a Rust slice or exposing the IPC buffer to it.
     pub fn read(
@@ -116,8 +127,15 @@ impl Buffer {
         }
         let row = width as usize * 4;
         let stride = stride as usize;
+        // Full-width, tightly packed rows can go straight to the destination
+        // in one read, including vertically cropped ext frames.
+        if !transpose && !mirror && !flip && row == stride && row == self.stride as usize {
+            let pixels = &mut dest[..row * height as usize];
+            file.read_exact_at(pixels, u64::from(y * self.stride))?;
+            self.normalize(pixels);
+            return Ok(());
+        }
         let mut scratch = if transpose { vec![0; row] } else { Vec::new() };
-        let swap = matches!(self.format, ABGR | XBGR);
         for i in 0..height {
             let offset = u64::from((y + i) * self.stride + x * 4);
             let line = if flip { height - 1 - i } else { i } as usize;
@@ -127,12 +145,7 @@ impl Buffer {
                 &mut dest[line * stride..][..row]
             };
             file.read_exact_at(out, offset)?;
-            if swap {
-                for pixel in out.as_chunks_mut::<4>().0 {
-                    pixel.swap(0, 2);
-                }
-            }
-            crate::frame::make_opaque(out);
+            self.normalize(out);
             if mirror {
                 out.as_chunks_mut::<4>().0.reverse();
             }

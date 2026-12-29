@@ -489,3 +489,98 @@ fn ext_without_usable_shm_falls_back_to_wlr_and_crops_unaligned_edges() {
     assert_eq!(out, [3, 4, 5, 255]);
     peer.join().unwrap();
 }
+
+#[test]
+fn tightly_packed_rows_keep_the_vertical_crop_and_trailing_bytes() {
+    let file = tempfile::tempfile().unwrap();
+    file.write_all_at(&[12; 24], 0).unwrap();
+    file.write_all_at(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16], 8)
+        .unwrap();
+    let size = SizeU32 {
+        width: 2,
+        height: 3,
+    };
+    let bounds = RectI32 {
+        origin: PointI32::default(),
+        size,
+    };
+    let region = RectI32 {
+        origin: PointI32 { x: 0, y: 1 },
+        size: SizeU32 {
+            width: 2,
+            height: 2,
+        },
+    };
+    for format in [0, 1, ABGR, XBGR] {
+        let mut data = [42; 20];
+        Buffer {
+            size,
+            stride: 8,
+            format,
+            transform: 0,
+            inverted: false,
+        }
+        .read(file.try_clone().unwrap(), bounds, region, &mut data, 8)
+        .unwrap();
+        let expected = if format <= 1 {
+            [1, 2, 3, 255, 5, 6, 7, 255, 9, 10, 11, 255, 13, 14, 15, 255]
+        } else {
+            [3, 2, 1, 255, 7, 6, 5, 255, 11, 10, 9, 255, 15, 14, 13, 255]
+        };
+        assert_eq!(data[..16], expected);
+        assert_eq!(data[16..], [42; 4]);
+    }
+}
+
+#[test]
+fn all_output_transforms_preserve_the_pixel_order_and_padding() {
+    let file = tempfile::tempfile().unwrap();
+    for n in 0..6 {
+        file.write_all_at(&[n, 0, 0, 0], u64::from(n) * 4).unwrap();
+    }
+    let rotations = [
+        [0, 1, 2, 3, 4, 5],
+        [4, 2, 0, 5, 3, 1],
+        [5, 4, 3, 2, 1, 0],
+        [1, 3, 5, 0, 2, 4],
+        [1, 0, 3, 2, 5, 4],
+        [0, 2, 4, 1, 3, 5],
+        [4, 5, 2, 3, 0, 1],
+        [5, 3, 1, 4, 2, 0],
+    ];
+    for (transform, expected) in rotations.into_iter().enumerate() {
+        let size = SizeU32 {
+            width: 2,
+            height: 3,
+        };
+        let buffer = Buffer {
+            size,
+            stride: 8,
+            format: 1,
+            transform: transform as u32,
+            inverted: false,
+        };
+        let mut bounds = RectI32 {
+            origin: PointI32::default(),
+            size,
+        };
+        if transform % 2 == 1 {
+            bounds.size = SizeU32 {
+                width: 3,
+                height: 2,
+            };
+        }
+        let mut data = [99; 48];
+        buffer
+            .read(file.try_clone().unwrap(), bounds, bounds, &mut data, 16)
+            .unwrap();
+        let width = bounds.size.width as usize;
+        for (i, n) in expected.into_iter().enumerate() {
+            let start = (i / width) * 16 + (i % width) * 4;
+            assert_eq!(data[start..][..4], [n, 0, 0, 255]);
+        }
+        for row in data.as_chunks::<16>().0 {
+            assert!(row[width * 4..].iter().all(|&v| v == 99));
+        }
+    }
+}
