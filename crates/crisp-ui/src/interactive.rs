@@ -318,6 +318,15 @@ impl Host {
                     return Err(io::Error::other("duplicate live display lease"));
                 }
                 let image = ReadOnlySnapshot::receive(&self.channel, &desc)?;
+                if let Some(i) = self
+                    .views
+                    .previews
+                    .iter()
+                    .position(|p| p.request == request)
+                {
+                    self.send(request, Message::SnapshotMapped(desc.key()))?;
+                    return self.preview_frame(i, desc, image);
+                }
                 let source = Overlay::new(desc, image)?;
                 self.leases.push(Lease {
                     request,
@@ -450,6 +459,7 @@ impl Host {
             }
             Message::SettingsOpen
             | Message::LiveRegionFrame(_)
+            | Message::RecordPreviewReady(_)
             | Message::RecordPausedState { .. }
             | Message::RecordStatus { .. }
             | Message::ScrollCaptureStatus { .. }
@@ -1196,6 +1206,11 @@ impl App for Host {
             .editors
             .iter()
             .any(|e| e.window() == window && e.view.exporting)
+            && !self
+                .views
+                .previews
+                .iter()
+                .any(|p| p.window() == window && p.view.exporting)
     }
 
     fn update(&mut self, app: &mut AppControl<'_>) {
@@ -1263,6 +1278,8 @@ impl App for Host {
             && draw.tag == tag
         {
             draw.view.draw(frame, rect);
+        } else if let Some(p) = self.views.previews.iter().find(|p| p.tag == tag) {
+            p.view.draw(frame, rect);
         } else if let Some(p) = self.views.finders.iter().find(|p| p.tag == tag) {
             p.view.draw(frame, rect);
         } else if let Some(p) = self.views.collages.iter().find(|p| p.tag == tag) {
@@ -1399,6 +1416,83 @@ mod tests {
             Control::read(peer).unwrap(),
             frame(request, Message::SnapshotMapped(desc.key()))
         );
+    }
+
+    fn preview_info() -> ipc::RecordPreviewDto {
+        ipc::RecordPreviewDto {
+            total_frames: 4,
+            duration_ms: 400,
+            width: 80,
+            height: 40,
+            fps: 10,
+            format: ipc::RecordFormat::Webp,
+            default_output_path: "/tmp/preview.webp".into(),
+            timestamps_ms: vec![0, 100, 200, 300],
+        }
+    }
+
+    #[test]
+    fn preview_export_locks_close_until_failure_or_completion_on_the_same_request() {
+        let (mut host, peer) = host();
+        cpui::doctest::update(|app| {
+            host.receive(app, frame(7, Message::RecordPreviewReady(preview_info())))
+                .unwrap();
+            assert_eq!(
+                Control::read(&peer).unwrap(),
+                frame(7, Message::RecordPreviewSeek(0))
+            );
+            snapshot(&mut host, app, &peer, 7, 1);
+            assert_eq!(
+                Control::read(&peer).unwrap(),
+                frame(7, Message::SnapshotReleased(desc(1).key()))
+            );
+            let window = host.views.previews[0].window();
+            host.views.previews[0].view.exporting = true;
+            assert!(!host.close_requested(window));
+            host.receive(app, frame(7, Message::Error(ipc::ErrorCode::Unsupported)))
+                .unwrap();
+            assert!(host.close_requested(window));
+            host.views.previews[0].view.exporting = true;
+            let finished = Message::RecordStatus {
+                active: false,
+                frames: 4,
+                duration_ms: 400,
+                output_path: Some("/tmp/preview.webp".into()),
+            };
+            host.receive(app, frame(8, finished.clone())).unwrap();
+            assert!(host.activity().trim_preview);
+            host.receive(app, frame(7, finished)).unwrap();
+            assert!(!host.activity().trim_preview);
+            assert!(host.rejected.is_empty());
+        });
+    }
+
+    #[test]
+    fn preview_releases_each_handle_before_latest_seek_and_drains_after_native_close() {
+        let (mut host, peer) = host();
+        cpui::doctest::update(|app| {
+            host.receive(app, frame(7, Message::RecordPreviewReady(preview_info())))
+                .unwrap();
+            assert!(host.activity().trim_preview);
+            let read = || Control::read(&peer).unwrap();
+            assert_eq!(read(), frame(7, Message::RecordPreviewSeek(0)));
+            let preview = &mut host.views.previews[0].view;
+            for index in [1, 2, 3] {
+                preview.seek(index);
+                assert!(preview.next_seek().is_none());
+            }
+            snapshot(&mut host, app, &peer, 7, 1);
+            assert_eq!(read(), frame(7, Message::SnapshotReleased(desc(1).key())));
+            assert_eq!(read(), frame(7, Message::RecordPreviewSeek(3)));
+            assert!(host.leases.is_empty());
+            // The doctest host only reports Window::MAIN as still open.
+            host.view_outcomes(app).unwrap();
+            assert!(!host.activity().trim_preview);
+            assert_eq!(read(), frame(7, Message::RecordPreviewDiscard));
+            snapshot(&mut host, app, &peer, 7, 2);
+            assert_eq!(read(), frame(7, Message::SnapshotReleased(desc(2).key())));
+            assert!(host.leases.is_empty());
+        });
     }
 
     #[test]

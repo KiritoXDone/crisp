@@ -6,6 +6,7 @@ use crate::{
     hud::Hud,
     settings::SettingsView,
     shelf::{Shelf, display_rect},
+    trim_preview::TrimPreview,
     viewfinder::Viewfinder,
 };
 use crisp_platform::{Native, Platform};
@@ -16,6 +17,7 @@ pub(super) struct Views {
     draw_owner: Option<u64>,
     local_draw: bool,
     hud: Vec<Panel<Hud>>,
+    pub(super) previews: Vec<Panel<TrimPreview>>,
     pub(super) finders: Vec<Panel<Viewfinder>>,
     pub(super) collages: Vec<Panel<CollageView>>,
     shelf: Option<Panel<Shelf>>,
@@ -33,6 +35,7 @@ pub struct WindowActivity {
     pub draw: bool,
     pub hud: bool,
     pub viewfinder: bool,
+    pub trim_preview: bool,
     pub collage: bool,
     pub shelf: bool,
     pub settings: bool,
@@ -52,6 +55,7 @@ impl WarmIdle {
             windows.pins,
             windows.collage
                 || windows.draw
+                || windows.trim_preview
                 || windows.viewfinder
                 || windows.hud
                 || windows.history
@@ -110,6 +114,7 @@ impl Host {
             collage: !self.views.collages.is_empty(),
             hud: !self.views.hud.is_empty(),
             viewfinder: !self.views.finders.is_empty(),
+            trim_preview: !self.views.previews.is_empty(),
             shelf: self.views.shelf.is_some(),
             settings: self.views.settings.is_some(),
         }
@@ -122,6 +127,40 @@ impl Host {
             self.send(request, Message::ShelfOpen)?;
         }
         Ok(())
+    }
+
+    pub(super) fn preview_frame(
+        &mut self,
+        index: usize,
+        desc: ipc::SnapshotDesc,
+        image: ReadOnlySnapshot,
+    ) -> io::Result<()> {
+        let panel = &mut self.views.previews[index];
+        let request = panel.request;
+        let key = match Overlay::new(desc, image) {
+            Ok(frame) => panel.view.accept_frame(frame),
+            Err(error) => {
+                panel.view.fail(error.to_string());
+                desc.key()
+            }
+        };
+        let next = panel.view.next_seek();
+        // The spool worker accepts its next seek only after release.
+        self.send(request, Message::SnapshotReleased(key))?;
+        if let Some(command) = next {
+            self.send(request, command)?;
+        }
+        Ok(())
+    }
+
+    fn retire_preview(&mut self, index: usize) -> Panel<TrimPreview> {
+        let panel = self.views.previews.remove(index);
+        if panel.view.seeking() {
+            // A reply already queued when this window closed still has a
+            // native handle. Drain and acknowledge it like a rejected overlay.
+            self.rejected.push((panel.request, 1));
+        }
+        panel
     }
 
     pub(super) fn view_message(
@@ -178,6 +217,28 @@ impl Host {
                 self.views.draw_owner = None;
                 self.views.local_draw = false;
             }
+            Message::RecordPreviewReady(meta) => {
+                if let Some(p) = self.views.previews.iter().find(|p| p.request == request) {
+                    app.focus_window(p.window());
+                    return Ok(());
+                }
+                if self.views.draw_owner == Some(request) {
+                    self.view_message(app, request, Message::FullScreenDrawClose)?;
+                }
+                if let Some(i) = self.views.hud.iter().position(|p| p.request == request) {
+                    app.close_window(self.views.hud.remove(i).window());
+                }
+                if let Some(i) = self.views.finders.iter().position(|p| p.request == request) {
+                    app.close_window(self.views.finders.remove(i).window());
+                }
+                let mut view = TrimPreview::new(meta);
+                let seek = view
+                    .next_seek()
+                    .expect("a new preview starts at frame zero");
+                let panel = self.open(app, request, view, TrimPreview::options());
+                self.views.previews.push(panel);
+                self.send(request, seek)?;
+            }
             Message::LiveRegionFrame(state) => {
                 if let Some(i) = self.views.finders.iter().position(|p| p.request == request) {
                     let panel = &mut self.views.finders[i];
@@ -205,6 +266,19 @@ impl Host {
             Message::RecordPausedState { .. }
             | Message::RecordStatus { .. }
             | Message::ScrollCaptureStatus { .. } => {
+                if let Some(i) = self
+                    .views
+                    .previews
+                    .iter()
+                    .position(|p| p.request == request)
+                {
+                    // The worker also stops on preview expiry or cancellation.
+                    if matches!(message, Message::RecordStatus { active: false, .. }) {
+                        let panel = self.retire_preview(i);
+                        app.close_window(panel.window());
+                    }
+                    return Ok(());
+                }
                 if let Some(p) = self.views.hud.iter_mut().find(|p| p.request == request) {
                     p.view.update(&message);
                     if !p.view.active && self.views.draw_owner == Some(request) {
@@ -259,6 +333,14 @@ impl Host {
     }
 
     pub(super) fn view_outcomes(&mut self, app: &mut AppControl<'_>) -> io::Result<()> {
+        for i in (0..self.views.previews.len()).rev() {
+            if !app.windows().contains(&self.views.previews[i].window()) {
+                let panel = self.retire_preview(i);
+                if !panel.view.discarded && !panel.view.exporting {
+                    self.send(panel.request, Message::RecordPreviewDiscard)?;
+                }
+            }
+        }
         if let Some(request) = closed(&mut self.views.draw, app) {
             if let Some(owner) = self.views.draw_owner.take() {
                 if let Some(p) = self.views.hud.iter_mut().find(|p| p.request == owner) {
@@ -315,6 +397,14 @@ impl Host {
 
     pub(super) fn view_ui(&mut self, ui: &mut Ui<'_>) -> Option<(u64, Message)> {
         let window = ui.window();
+        if let Some(p) = self
+            .views
+            .previews
+            .iter_mut()
+            .find(|p| p.window() == window)
+        {
+            return p.view.show(ui, p.tag).map(|m| (p.request, m));
+        }
         if let Some(p) = self
             .views
             .collages
@@ -401,6 +491,19 @@ impl Views {
             return true;
         }
         if let Message::Error(code) = &frame.message {
+            if let Some(p) = self
+                .previews
+                .iter_mut()
+                .find(|p| p.request == frame.request_id)
+            {
+                let label = if p.view.exporting {
+                    t(l, "导出失败", "Export failed")
+                } else {
+                    t(l, "预览失败", "Preview failed")
+                };
+                p.view.fail(format!("{label} ({code:?})"));
+                return true;
+            }
             if let Some(p) = &mut self.draw
                 && p.request == frame.request_id
                 && p.view.snapshot_pending

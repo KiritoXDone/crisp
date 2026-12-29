@@ -12,6 +12,7 @@ pub use export::PreparedCommit;
 mod probe;
 mod record;
 pub use probe::ElementProbe;
+pub(crate) use record::FORMATS;
 mod translate;
 mod view;
 pub(crate) use color::srgb as p3_to_srgb;
