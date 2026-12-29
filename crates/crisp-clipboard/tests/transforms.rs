@@ -55,9 +55,27 @@ fn all_portable_actions_and_decoding_failures() {
     }
     for (kind, input) in [
         (JsonPretty, "{"),
+        (JsonPretty, "[1,]"),
+        (JsonMinify, "{} trailing"),
         (UrlDecode, "%zz"),
         (Base64Decode, "/w=="),
     ] {
         assert!(apply_transform(input, kind).is_err());
     }
+    assert_eq!(
+        apply_transform(
+            r#"{"z":{},"a":[],"s":"a\"b\\c","n":123456789012345678901234567890}"#,
+            JsonPretty
+        )
+        .unwrap(),
+        "{\n  \"z\": {},\n  \"a\": [],\n  \"s\": \"a\\\"b\\\\c\",\n  \"n\": 123456789012345678901234567890\n}"
+    );
+    assert_eq!(
+        apply_transform(
+            "<head><title>x</title></head><!--skip--><style>p{}</style><div title=\"a>b\">1 < 2 &amp; &#65;&#x4E2D;&nbsp;<br/>end</div>",
+            PlainText
+        )
+        .unwrap(),
+        "1 < 2 & A中\u{00A0}\nend"
+    );
 }

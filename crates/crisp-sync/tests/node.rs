@@ -23,6 +23,7 @@ fn bind(path: &Path, address: SocketAddr) -> Result<SyncNode> {
         SyncStateDir::open(path)?,
         SyncTransferPolicy {
             io_timeout: TIMEOUT,
+            lan_connect_timeout: TIMEOUT,
             ..Default::default()
         },
     )

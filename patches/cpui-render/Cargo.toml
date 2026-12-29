@@ -55,7 +55,7 @@ version = "0.16.2"
 version = "0.9"
 
 [dependencies.miniz_oxide]
-version = "0.9"
+version = "0.8"
 
 [dependencies.skrifa]
 version = "0.50"

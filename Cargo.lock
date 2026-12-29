@@ -522,7 +522,7 @@ dependencies = [
  "harfrust",
  "libc",
  "memmap2",
- "miniz_oxide 0.9.1",
+ "miniz_oxide 0.8.9",
  "ndk",
  "objc2 0.6.5",
  "objc2-core-foundation",
@@ -597,13 +597,13 @@ dependencies = [
  "bytes",
  "crisp-core",
  "getrandom 0.3.4",
- "html5gum",
  "memmap2",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "percent-encoding",
  "rustix 1.1.7",
+ "serde",
  "serde_json",
  "tempfile",
  "windows-sys 0.61.2",
@@ -1159,12 +1159,6 @@ name = "hermit-abi"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
-
-[[package]]
-name = "html5gum"
-version = "0.8.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "428502d3ec1742c35e015871aef742bc4722a9acfcb616b8ff79b519922e1c36"
 
 [[package]]
 name = "icu_collections"
@@ -2288,8 +2282,6 @@ version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
- "foldhash",
- "indexmap",
  "itoa",
  "memchr",
  "serde",
