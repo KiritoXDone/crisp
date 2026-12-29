@@ -133,6 +133,28 @@ pub trait App: 'static {
     }
 }
 
+impl App for Box<dyn App> {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        (**self).ui(ui);
+    }
+
+    fn paint(&mut self, tag: u32, frame: &mut Frame<'_>, rect: Rect) {
+        (**self).paint(tag, frame, rect);
+    }
+
+    fn window_open_failed(&mut self, window: Window, error: &Error) {
+        (**self).window_open_failed(window, error);
+    }
+
+    fn close_requested(&mut self, window: Window) -> bool {
+        (**self).close_requested(window)
+    }
+
+    fn update(&mut self, app: &mut AppControl<'_>) {
+        (**self).update(app);
+    }
+}
+
 /// Opens and closes windows and quits from [`App::update`], where no window is being built.
 ///
 /// # Examples
@@ -1404,6 +1426,12 @@ impl From<std::io::Error> for Error {
 /// ```
 #[cfg(not(target_os = "android"))]
 pub fn run(options: Options, app: impl App) -> Result<(), Error> {
+    run_boxed(options, Box::new(app))
+}
+
+#[cfg(not(target_os = "android"))]
+#[inline(never)]
+fn run_boxed(options: Options, app: Box<dyn App>) -> Result<(), Error> {
     let mut builder = EventLoop::<runner::Event>::with_user_event();
     crate::platform::prepare_event_loop(&mut builder, options.nonactivating);
     let event_loop = builder.build().map_err(|e| Error(e.to_string()))?;
@@ -1452,6 +1480,12 @@ pub fn run(options: Options, app: impl App) -> Result<(), Error> {
 /// ```
 #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 pub fn run_in_background(options: Options, app: impl App) -> Result<(), Error> {
+    run_in_background_boxed(options, Box::new(app))
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+#[inline(never)]
+fn run_in_background_boxed(options: Options, app: Box<dyn App>) -> Result<(), Error> {
     let mut builder = EventLoop::<runner::Event>::with_user_event();
     crate::platform::prepare_event_loop(&mut builder, options.nonactivating);
     let event_loop = builder.build().map_err(|e| Error(e.to_string()))?;
@@ -1497,23 +1531,23 @@ pub fn run(android: AndroidApp, options: Options, app: impl App) -> Result<(), E
         .with_android_app(android)
         .build()
         .map_err(|e| Error(e.to_string()))?;
-    drive(event_loop, options, app)
+    drive(event_loop, options, Box::new(app))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn drive(
     event_loop: EventLoop<runner::Event>,
     options: Options,
-    app: impl App,
+    app: Box<dyn App>,
 ) -> Result<(), Error> {
     let runner = Runner::new(options, app, event_loop.create_proxy(), true);
     run_loop(event_loop, runner)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn run_loop<A: App>(
+fn run_loop(
     event_loop: EventLoop<runner::Event>,
-    mut runner: Runner<A>,
+    mut runner: Runner<Box<dyn App>>,
 ) -> Result<(), Error> {
     event_loop.run_app(&mut runner).map_err(|e| Error(e.to_string()))?;
     runner.error.take().map_or(Ok(()), Err)
@@ -1524,7 +1558,7 @@ fn run_loop<A: App>(
 fn drive(
     event_loop: EventLoop<runner::Event>,
     options: Options,
-    app: impl App,
+    app: Box<dyn App>,
 ) -> Result<(), Error> {
     use winit::platform::web::EventLoopExtWebSys;
     crate::platform::web::log_panics();

@@ -131,7 +131,7 @@ jobs:
       - name: Run workspace tests
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
-            xvfb-run -a cargo test --workspace --locked
+            xvfb-run -a -s "-screen 0 1280x720x24 -noreset" cargo test --workspace --locked
           else
             cargo test --workspace --locked
           fi
