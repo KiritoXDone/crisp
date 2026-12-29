@@ -46,12 +46,17 @@ jobs:
         name: Install stable Rust
         run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy --no-self-update
       - run: cargo fmt --all -- --check
-      - run: node --test extensions/vscode/extension.test.js
-      - name: Check packaging scripts
+      - run: node --test tools/vscode/extension.test.js
+      - name: Check release scripts and preflight
         run: |
-          for script in packaging/*/*.sh; do
+          for script in release/*/*.sh; do
             bash -n "$script"
           done
+          if [[ "$RUNNER_OS" != Windows ]]; then
+            python3 -B release/common/test_verify_release.py
+            python3 -B release/common/verify_release.py
+            python3 -B -m unittest discover -s tools/benchmarks
+          fi
       - name: Validate workflows and package metadata
         if: runner.os == 'Linux'
         run: |
@@ -63,15 +68,15 @@ jobs:
           from xml.etree import ElementTree
           import yaml
 
-          for path in [*Path('.github/workflows').glob('*.yml'), *Path('packaging/windows/winget').glob('*.yaml')]:
+          for path in [*Path('.github/workflows').glob('*.yml'), *Path('release/windows/winget').glob('*.yaml')]:
               yaml.safe_load(path.read_text())
-          for path in ('packaging/windows/crisp.exe.manifest', 'packaging/macos/Info.plist',
-                       'packaging/linux/io.github.kiritoxdone.Crisp.metainfo.xml', 'packaging/linux/crisp.svg'):
+          for path in ('release/windows/crisp.exe.manifest', 'release/macos/Info.plist',
+                       'release/linux/io.github.kiritoxdone.Crisp.metainfo.xml', 'release/linux/crisp.svg'):
               ElementTree.parse(path)
-          json.loads(Path('packaging/windows/scoop/crisp.json').read_text())
+          json.loads(Path('release/windows/scoop/crisp.json').read_text())
           PY
-          desktop-file-validate packaging/linux/crisp.desktop
-          appstreamcli validate --no-net packaging/linux/io.github.kiritoxdone.Crisp.metainfo.xml
+          desktop-file-validate release/linux/crisp.desktop
+          appstreamcli validate --no-net release/linux/io.github.kiritoxdone.Crisp.metainfo.xml
 
   check-and-test:
     strategy: *platforms
@@ -158,7 +163,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           test "$(uname -m)" = arm64
-          packaging/macos/build_app.sh
+          release/macos/build_app.sh
           codesign --verify --deep --strict target/release/Crisp.app
           for binary in target/release/crisp target/release/Crisp.app/Contents/MacOS/crisp; do
             bytes=$(stat -f %z "$binary")
@@ -172,14 +177,14 @@ jobs:
       - name: Build and check Linux x86_64 (8 MiB maximum)
         if: runner.os == 'Linux'
         run: |
-          packaging/linux/build_tarball.sh
+          release/linux/build_tarball.sh
           tar -xzf "target/release/${{ matrix.package }}" -C "$RUNNER_TEMP"
           "$RUNNER_TEMP/bin/crisp" --help
       - name: Build and check Windows x86_64 (8 MiB maximum)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          ./packaging/windows/build_zip.ps1
+          ./release/windows/build_zip.ps1
           Expand-Archive -LiteralPath "target/release/${{ matrix.package }}" -DestinationPath "$env:RUNNER_TEMP/package"
           & "$env:RUNNER_TEMP/package/crisp.exe" --help
       - name: Upload the gated package for release

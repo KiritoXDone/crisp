@@ -4,7 +4,7 @@
 >
 > **Mission:** Deliver the lowest resident memory footprint, fullest feature set, and fastest interaction of any desktop screenshot + clipboard tool — decisively beating **SnowShot**, **Ditto**, and **MSnip**.
 >
-> Full specification and empirical M5 Pro measurements live in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Read it before making cross-cutting architectural changes.
+> Full architecture specification lives in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), reproducible release measurements in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md), Phase 0 native host probes in [`docs/SPIKES.md`](docs/SPIKES.md), and scoped renderer patches in [`patches/README.md`](patches/README.md).
 
 ---
 
@@ -19,72 +19,85 @@
 
 ## 2. Process Topology & Three-Tier Lifecycle
 
-Ship **one default multi-call executable `crisp`** (`≤ 8 MiB` stripped per native arch):
+Ship **one multi-call executable `crisp`** (`≤ 8 MiB` stripped per native arch):
 
 ```text
-crisp                        → start agent or activate existing instance
-crisp agent                  → native resident daemon (tray, hotkeys, capture, clipboard, SQLite, IPC)
-crisp ui                     → disposable CPUI process (overlay, editor, pins, history, shelf, collage)
-crisp worker vision          → native OS OCR, QR/barcode, PII redaction, table-to-Markdown
-crisp worker media           → hardware H.264/HEVC recording, live ink, LZ4 GIF/APNG/WebP, trim
-crisp worker sync            → opt-in encrypted LAN P2P sync (excluded from default core build)
-crisp capture | clip | mcp   → lightweight CLI & permission-scoped MCP client over agent IPC
+crisp                             → start agent or activate existing instance
+crisp agent                       → native resident daemon (tray, hotkeys, capture, clipboard, SQLite, IPC)
+crisp ui                          → disposable CPUI process (overlay, editor, pins, history, shelf, collage, settings)
+crisp worker vision               → native OS OCR / external signed OCR packs, QR/barcode, PII, table-to-MD, translate
+crisp worker media                → LZ4 disk-spool recording, live ink, lossless trim, GIF/APNG/WebP, optional HW MP4
+crisp worker sync                 → opt-in encrypted LAN-first + Tailscale clipboard sync
+crisp capture | recall | history  → lightweight CLI triggers over agent IPC
+crisp clip | pin | ocr | translate | prefs | sync | mcp | status | ping | pressure | shutdown
 ```
+
+### Feature & Packaging Rules
+- **Cargo defaults:** `default = ["vision", "media"]`; `sync` and `hardware-mp4` are optional Cargo features.
+- **Official prebuilt release packages** (`release/{macos,windows,linux}/build_*`) compile with `CRISP_RELEASE_FEATURES=sync` (override to `""` for sync-free builds) so users get opt-in encrypted sync out of the box with **zero** runtime memory or listeners until explicitly enabled — while every platform executable stays **≤ 8 MiB**.
 
 ### Lifecycle Rules
 - **Cold Idle (`agent` only):** Zero CPUI, zero font caches, zero capture buffers.
 - **Warm Idle (`agent + ui`):** `crisp ui` stays warm for **25 s** after the last visible window/pin closes, retains **zero** full-resolution capture buffers, and exits within **≤ 2 s** under OS memory pressure (`DISPATCH_SOURCE_TYPE_MEMORYPRESSURE` / `CreateMemoryResourceNotification` / Linux PSI). Open pins count as active UI.
-- **Workers:** `vision` exits after **25 s** idle; `media` and `sync` exit immediately upon job completion. Heavy third-party runtimes (e.g., ONNX PaddleOCR for Linux/Win) ship as separately signed optional packs, never linked into the default core binary.
+- **Workers:** `vision` exits after **25 s** idle; `media` exits immediately upon job completion; `sync` runs only while sync is enabled and exits when disabled/stopped. Heavy third-party runtimes (e.g., ONNX PaddleOCR / Bergamot) ship as separately installed external packs, never linked into the core binary.
 - **Hotkey Capture Sequence (macOS/Win/Linux):**
   1. Agent catches hotkey/CLI trigger and immediately snapshots frontmost app identity (PID, bundle ID/exe, window handle), cursor, and monitor topology.
   2. Agent starts screen capture AND wakes/spawns `crisp ui` **concurrently** (macOS: `posix_spawn` inside signed `Crisp.app` with `LSUIElement=true`, startup activation suppressed).
-  3. Agent materializes pixels into read-only shared memory (`~4 ms` P95 on 5K), hands off descriptor + handle over private IPC, and immediately drops OS acquisition buffers.
+  3. Agent materializes pixels into read-only shared memory (`~3–4 ms` P95 on 5K), hands off descriptor + handle over private IPC, and immediately drops OS acquisition buffers.
   4. UI draws frozen frame, shows non-activating overlay(s), and takes keyboard focus only when actively editing (e.g., text IME).
 
 ---
 
 ## 3. Workspace Layout & Hard Dependency Boundaries
 
+Root `Cargo.toml` is a **pure virtual workspace** (`default-members = ["crates/crisp"]`), aligned with Winc's top-level minimalism:
+
 ```text
 crisp/
-├── Cargo.toml                 # workspace root + multi-call core binary
-├── src/
-│   ├── main.rs                # mode dispatch (agent / ui / workers / cli / mcp)
-│   ├── agent/                 # resident lifecycle, IPC server, coordinator
-│   ├── cli/                   # CLI client & permission-scoped MCP adapter
-│   └── workers/               # vision, media, sync entrypoints
+├── Cargo.toml                     # pure virtual workspace root + profiles + [patch.crates-io]
 ├── crates/
-│   ├── crisp-core/            # IDs, formats, geometry, privacy, Availability
-│   ├── crisp-ipc/             # versioned Envelope, postcard framing, shm handles & leases
-│   ├── crisp-platform/        # OS traits + macos/, windows/, x11/, wayland/
-│   ├── crisp-history/         # SQLite WAL, BLAKE3 blobs, hybrid CJK FTS5, retention/encryption
-│   ├── crisp-clipboard/       # multi-format engine, ownership tokens, smart terminal projection
-│   ├── crisp-capture/         # capture sessions, ranked detection, bidirectional stitching
-│   ├── crisp-document/        # non-destructive AnnotationDocument, 256px tiles, secure export
-│   ├── crisp-ui/              # CPUI host, per-monitor overlay, pins, history, Top Shelf, collage
-│   ├── crisp-vision/          # OCR, QR, PII redaction, table-to-MD, translation adapters
-│   ├── crisp-media/           # recording, live ink, LZ4 GIF/APNG/WebP, lossless trim
-│   └── crisp-sync/            # optional paired-device encrypted LAN sync
-├── extensions/vscode/         # lightweight VS Code / Cursor integrated-terminal paste bridge
-├── packaging/{macos,windows,linux}/
-├── benchmarks/
-├── tests/
-└── docs/ARCHITECTURE.md
+│   ├── crisp/                     # multi-call executable (src/{main.rs,agent/,cli/,workers/}, tests/, build.rs)
+│   ├── crisp-core/                # IDs, formats, geometry, privacy, Availability (zero OS/UI/DB deps)
+│   ├── crisp-ipc/                 # versioned Envelope, BoundedVec postcard framing, shm handles & leases
+│   ├── crisp-platform/            # OS traits + macos/, windows/, linux/ (X11/Wayland), tray, focus, scroll
+│   ├── crisp-history/             # SQLite WAL, BLAKE3 blobs, hybrid CJK FTS5, retention, ChaCha20 vault
+│   ├── crisp-clipboard/           # multi-format engine, Wayland/X11/macOS/Win backends, smart terminal projection
+│   ├── crisp-capture/             # capture sessions, ranked window detection, disk-backed bidirectional stitcher
+│   ├── crisp-document/            # non-destructive AnnotationDocument, 256px BGRA tile LRU, secure redaction export
+│   ├── crisp-ui/                  # Winc-styled CPUI host, 5K overlays, pins, 2-pane history, shelf, collage, settings
+│   ├── crisp-vision/              # Apple Vision, Windows WinRT OCR, signed external packs, QR, PII, tables, translate
+│   ├── crisp-media/               # live recording, live ink, LZ4 spool & lossless trim, GIF/APNG/WebP, opt HW MP4
+│   └── crisp-sync/                # paired-device X25519 + ChaCha20-Poly1305 multi-route LAN / Tailscale sync
+├── docs/
+│   ├── ARCHITECTURE.md            # full architectural specification
+│   ├── BENCHMARKS.md              # reproducible macOS & Linux ARM64 VM release measurements
+│   ├── SPIKES.md                  # Phase 0 native capture, overlay, teardown & pressure measurements
+│   └── site/                      # static GitHub Pages website (deployed by .github/workflows/pages.yml)
+├── patches/                       # pinned upstreamable CPUI / cpui-render / winit P1–P4 patches (until merged)
+├── release/
+│   ├── common/                    # verify_release.py, test_verify_release.py, icons/generate.py
+│   ├── macos/                     # build_app.sh, Info.plist, AppIcon.icns, homebrew/crisp.rb
+│   ├── windows/                   # build_zip.ps1, crisp.exe.manifest, crisp.rc/.ico, scoop/, winget/
+│   └── linux/                     # build_tarball.sh, build_appimage.sh, .desktop, .svg, AppStream metainfo
+└── tools/
+    ├── benchmarks/                # suite.py, handoff.py, test_benchmarks.py, spike345_* harnesses
+    └── vscode/                    # lightweight VS Code / Cursor integrated-terminal path paste extension
 ```
 
 ### Hard Dependency Invariants (Enforce Strictly!)
 - `crisp-core` and `crisp-document` MUST NOT depend on `cpui`, `cpui-render`, `rusqlite`, or OS windowing APIs.
-- `crisp agent` code paths MUST NOT require initializing CPUI, HarfRust, Skrifa, inference runtimes, or video encoders. Keep `vision`, `media`, and `sync` cleanly feature-gated (`sync` off by default).
-- `crisp-ui` NEVER opens SQLite directly; `crisp agent` owns persistent storage, retention, and privacy enforcement.
+- `crisp agent` code paths MUST NOT require initializing CPUI, HarfRust, Skrifa, inference runtimes, or video encoders. Keep `vision`, `media`, and `sync` cleanly feature-gated.
+- `crisp-ui` NEVER opens SQLite directly; `crisp agent` owns persistent storage, retention, thumbnail generation, and privacy enforcement.
 - Large capture buffers (e.g., 56.25 MiB 5K snapshots) MUST use OS page-backed allocations (`mmap`/`munmap`, `VirtualAlloc`/`VirtualFree`, or shared memory mappings) — NEVER ordinary heap `Vec<u8>` that stays trapped in allocator free lists.
 - Pixel buffers NEVER travel through JSON, Base64, or control messages.
+- Keep `Cargo.lock` lean: avoid adding dependencies or duplicating crate versions that threaten the `≤ 8 MiB` per-platform executable budget (especially Linux x86_64).
 
 ---
 
 ## 4. IPC & Shared-Memory Transport Contract (`crisp-ipc`)
 
 - **Control Channel:** Inherited private Unix `socketpair` (macOS/Linux) / authenticated current-user-only Named Pipe (Windows) for child processes; separate per-user endpoint for CLI/MCP triggers.
-- **Framing:** Fixed little-endian header (`Envelope { version: u16, kind: u16, request_id: u64, session_id: u64, payload_len: u32 }`) + `postcard` payload, strict **1 MiB** max control message size.
+- **Framing:** Fixed little-endian header (`Envelope { version: u16, kind: u16, request_id: u64, session_id: u64, payload_len: u32 }`) + single-pass `BoundedVec` `postcard` payload, strict **1 MiB** max control message size.
 - **Pixel Handoff:**
   - macOS: unlinked POSIX shared memory (`shm_open` + `shm_unlink`), read-only FD via `SCM_RIGHTS` (future: `IOSurfaceCreateXPCObject` / transferred Mach rights — never global IDs).
   - Windows: unnamed `CreateFileMappingW`, read-only duplicated handle.
@@ -93,32 +106,42 @@ crisp/
 
 ---
 
-## 5. 5K Rendering & Scoped CPUI/winit Patch Plan (P1–P4)
+## 5. 5K Rendering, Winc UI & Scoped CPUI/winit Patches (`patches/`)
 
-- **Overlay Architecture:** One **opaque, borderless CPUI window per participating monitor** (canvas, handles, magnifier, color picker, toolbar, and CJK IME in the same window). Reserve transparency (`WS_EX_LAYERED` on Windows) for pins and small utility HUDs — never 5K capture overlays.
+- **Overlay Architecture:** One **opaque, borderless CPUI window per participating monitor** (canvas, handles, magnifier, OKLCH/HEX/RGB/HSL color picker, toolbar, and CJK IME in the same window). Reserve transparency (`WS_EX_LAYERED` on Windows) for pins and small utility HUDs — never 5K capture overlays.
 - **Tiled Scene Pipeline:** Stable background revision + disjoint strip symmetric-difference damage on selection drag + `256×256` physical-pixel BGRA tile LRU (`256 KiB`/tile) + explicit source revision for Blur/Mosaic + raw pointer history preserved for freehand strokes.
-- **Required Upstreamable Patches (`[patch.crates-io]` until merged into `DEEIX-AI/cpui`):**
-  - **P1 — Disjoint Custom Damage:** Caller-provided dirty rects on `CustomArea`; decompose overlapping strips into disjoint spans before merging; expand bounded region from 3 to ~16 disjoint rects while preserving buffer-age repair (fixes `region.rs` 4 px overlap → 64% full-screen redraw regression).
-  - **P2 — Deterministic Surface Teardown:** Call `set_occluded(true)`, clear native layer/surface refs, and unmap buffers across every close/destroy path (fixes 56.25 MiB `IOSurface` retention on macOS).
-  - **P3 — Non-Activating Host Policy:** Skip startup `activateIgnoringOtherApps` in winit macOS adapter; genuine macOS `NSPanel` (`NSNonactivatingPanelMask`, `CanJoinAllSpaces | FullScreenAuxiliary`); persist Windows `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW` inside winit's extended-style generator; Wayland `wlr-layer-shell` surface creation path.
-  - **P4 — Fast BGRA Blit & Display Color:** Stride-aware opaque BGRA row-copy fast path on `Frame`; source-matching `CGColorSpace` (Display P3) on macOS `IOSurface` (zero P3 color flash); Windows FP16 HDR → SDR tone-mapping on capture.
-- *Linux `DragOut`:* CPUI 0.4.3 supports macOS & Windows only; implement Linux X11 XDND / Wayland `wl_data_device.start_drag` in `crisp-platform`.
+- **Implemented Upstreamable Patches** (`[patch.crates-io]` until merged into `DEEIX-AI/cpui` and `winit`; details in [`patches/README.md`](patches/README.md)):
+  - **P1 — Disjoint Custom Damage:** Caller-provided dirty rects on `CustomArea`; disjoint span decomposition; bounded region expanded to 16 disjoint rects with buffer-age repair (`0/120` full redraws on 5K selection drag).
+  - **P2 — Deterministic Surface Teardown:** Occlusion transition, `CALayer` detach with disabled animations, and `IOSurface` pool release across every close/destroy path.
+  - **P3 — Non-Activating Host Policy:** Startup activation suppression + genuine macOS `NSPanel` (`NSNonactivatingPanelMask`, `CanJoinAllSpaces | FullScreenAuxiliary`); Win32 `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`; Wayland `wlr-layer-shell` surface path; Linux omits `wayland-csd-adwaita` and gates `accesskit_unix` behind `linux-a11y`.
+  - **P4 — Fast BGRA Blit & Display Color:** Stride-aware `Frame::bgra_opaque` / `bgra_premultiplied`; source-matching `CGColorSpace` (Display P3 / sRGB) on macOS `IOSurface`; Windows FP16 scRGB → SDR tone-mapping in `crisp-platform`.
+  - **Size & Ergonomics Refinements:** `Container::place_dyn` trampoline, type-erased `Runner<Box<dyn App>>` event loop, `cpui_icons` re-export, and `Alt/Option` modifier propagation for pin controls.
+- **Winc UI Surface Invariants (`crisp-ui`):**
+  - Four Winc themes (`Daylight`, `RicePaper`, `NightSail`, `DistantHills`) with bilingual (`en` / `zh-CN`) UI.
+  - **Clipboard History:** Floating two-pane Winc card layout (no persistent 3rd sidebar, no grid toggle, no unrelated studio jumps, no top preview tabs); visual-first left feed with date grouping, `46×34` thumbnails/swatches, unified scope pills + `Groups` popover; content-first right inspector with strictly manual-only inline text transforms, inline `🏷` / `ⓘ` drawers, adaptive bottom action bar, and 25 px status bar.
+  - **Top Staging Shelf:** Displays bounded agent-provided PNG thumbnails for direct drag-out and Collage.
+  - **Capture Capsule:** Defaults to 8 core tools + 6 core actions (14 controls, zero duplication with `⋯`); users can toggle all 13 annotation tools and pin extended actions in Settings.
+- *Linux `DragOut`:* Implemented in `crisp-platform` (X11 XDND / Wayland `wl_data_device.start_drag`).
 
 ---
 
-## 6. Clipboard, Search, Smart Paste & Security Invariants
+## 6. Clipboard, Search, Smart Paste, Sync & Security Invariants
 
 - **Data Model:** Separate `HistoryEvent` (id, timestamp, origin, source_app, privacy_policy, provenance) from `NativeRepresentation[]` (registered format names, item order, transfer semantics, blob ref) and `DerivedRepresentation[]` (searchable text, portable HTML/plain text, thumbnail, OCR spans + bounding boxes).
+- **Platform Clipboard Backends:** Native macOS `NSPasteboard`, Windows Win32 (`CF_DIB`/`CF_DIBV5` thumbnail decoding + focus/paste-back via `SendInput`), pure-Rust `#![forbid(unsafe_code)]` Wayland (`ext-data-control-v1` / `zwlr-data-control-v1`) with X11 (`XFixes` + `image/bmp`) fallback.
 - **Hybrid CJK Search (SQLite FTS5):** Word tokenizer **+** CJK unigram/bigram indexing (NEVER trigram-only, which breaks 1–2 char Chinese queries like `图`, `截图`, `微信`) + optional trigram + OCR span bbox index + keyset pagination + bounded SQLite page cache (`512 KiB–1 MiB` resident).
-- **Smart Terminal Path Paste:** Use **Ownership-Aware Foreground Clipboard Projection** — NEVER per-reader delayed rendering (macOS caches `NSPasteboardItemDataProvider` after first read) and NEVER global keylogging or speculative `Cmd/Ctrl+V` replay.
+- **Smart Terminal Path Paste:** Use **Ownership-Aware Foreground Clipboard Projection** — NEVER per-reader delayed rendering and NEVER global keylogging or speculative `Cmd/Ctrl+V` replay.
   - Re-project ONLY while Crisp still owns the exact clipboard generation token.
   - `Terminal` (Ghostty, iTerm2, Terminal.app, Windows Terminal, Alacritty, Kitty, WezTerm, Claude Code/Codex CLI): project `PNG + native image + plain-text temp PNG path` (private `0700` dir, random name, 24h TTL, WSL path translation on Win).
-  - `Cursor / VS Code` integrated terminal: prefer optional `extensions/vscode` (`terminalFocus` + `sendText(path, false)`) or confirmed AX/UIA focus; otherwise strictly `ImageOnly`.
+  - `Cursor / VS Code` integrated terminal: prefer optional `tools/vscode` (`terminalFocus` + `sendText(path, false)`) or confirmed AX/UIA focus; otherwise strictly `ImageOnly`.
   - `WeChat / Feishu / Slack / Chrome / Cursor Chat / Unknown`: strictly `ImageOnly` (zero path leakage).
   - Always provide explicit `Paste Image` and `Paste Path` actions everywhere.
 - **Privacy & Secure Redaction:**
-  - Honor local history exclusion and cloud/LAN sync exclusion separately (`ExcludeClipboardContentFromMonitorProcessing` vs `CanUploadToCloudClipboard=0`, `org.nspasteboard.ConcealedType` / `TransientType`).
+  - Honor local history exclusion and cloud/LAN sync exclusion separately (`ExcludeClipboardContentFromMonitorProcessing` vs `CanUploadToCloudClipboard=0`, `org.nspasteboard.ConcealedType` / `TransientType`, and Linux `x-kde-passwordManagerHint` across X11 and Wayland).
   - Blur/Mosaic are cosmetic; **Secure Redaction** (including 1-click local PII detection) is reversible during edit, then **irreversibly flattens sanitized pixels, regenerates thumbnails, and strips original OCR text & sensitive metadata** on export.
+- **Encrypted Multi-Route Sync (`crisp-sync`):**
+  - Explicit unicast interface binding only (private LAN + Tailscale interfaces; NEVER `0.0.0.0`/`::`; zero listeners when disabled).
+  - X25519 key pinning + 6-digit SAS pairing + ChaCha20-Poly1305 AEAD; LAN-first (`600 ms` probe) → automatic Tailscale failover with sticky cooldown → automatic LAN failback. Optional LAN discovery beacons are strictly untrusted hints.
 - **Scrolling Capture:** Coarse-to-fine displacement + fixed header/footer/scrollbar exclusion + multi-patch verification + **disk-backed strips/tiles** (`≤ 128 MiB` incremental RAM regardless of length).
 - **MCP Security:** Strictly a client adapter over agent IPC; screen capture and clipboard history reads require separate explicit user authorization.
 
@@ -128,8 +151,8 @@ crisp/
 
 | Metric | macOS | Windows | Linux |
 |---|---:|---:|---:|
-| Stripped core binary (per native arch) | ≤ 8 MiB | ≤ 8 MiB | ≤ 8 MiB |
-| Cold idle (agent only) | **≤ 12 MiB** | **≤ 16 MiB** | **≤ 16 MiB** |
+| Stripped executable (per native arch, incl. `--features sync` in release bundles) | ≤ 8 MiB | ≤ 8 MiB | ≤ 8 MiB |
+| Cold idle (headless agent only) | **≤ 12 MiB** | **≤ 16 MiB** | **≤ 16 MiB** |
 | Warm idle (agent + UI, 25 s TTL) | **≤ 28 MiB** | **≤ 36 MiB** | **≤ 36 MiB** |
 | 100 captures + 60 s cooldown (growth ≤ 4 MiB) | **≤ 16 MiB** | **≤ 20 MiB** | **≤ 20 MiB** |
 | Single 5K SDR capture peak | ≤ 320 MiB | ≤ 320 MiB | ≤ 320 MiB |
@@ -138,33 +161,44 @@ crisp/
 | Indexed search (100k multilingual entries) P95 | ≤ 25 ms | ≤ 25 ms | ≤ 25 ms |
 | 60 / 120 Hz interactive CPU frame P95 | ≤ 12 / 6 ms | ≤ 12 / 6 ms | ≤ 12 / 6 ms |
 
+*Current verified release runs live in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md). Note: macOS AppKit menu bar tray mode carries fixed OS AppKit/ColorSync overhead (~14 MiB) compared to the headless agent baseline (`2.25 MiB`); always report exact mode alongside numbers.*
+
 ---
 
-## 8. Execution Roadmap (Phase 0 First!)
+## 8. Current Maturity & Remaining GA Gates
 
-Do **not** jump ahead to full editor polish before **Phase 0 Spikes 1–5** pass their gates:
+All Phase 0 spikes (1–7) and Phases 1–4 core features (through Wave 13) are implemented and passing 9/9 three-platform GitHub Actions CI (`macos-15`, `ubuntu-24.04`, `windows-latest`, all ≤ 8 MiB with `--features sync`).
 
-1. **Spike 1:** Signed multi-call lifecycle (100 launches, zero Dock flash, zero focus steal, TCC attribution, stripped core ≤ 8 MiB).
-2. **Spike 2:** Real capture + shared-memory handoff (≤ 8 ms P95, zero leaked FDs/handles on cancel or crash).
-3. **Spike 3:** Visible 5K overlay + P1/P2 patches (diagonal drag, magnifier, toolbar, triple-buffer rotation, zero full redraws on ordinary drags, 60/120 Hz budgets).
-4. **Spike 4:** Native host + color accuracy + P3/P4 patches (mixed DPI, negative origins, Spaces/fullscreen, CJK IME, P3 & HDR ΔE00 ≤ 2).
-5. **Spike 5:** Sustained memory (100 captures, 100 history opens, worker crashes, ≤ 2 s pressure eviction, verified with `vmmap`/`footprint`/Task Manager/`smaps`).
-6. **Spike 6:** Clipboard fidelity + Smart Terminal Paste matrix (Ghostty, iTerm2, Windows Terminal, Alacritty, Claude Code, Codex, Cursor/VS Code, WeChat, Slack, Feishu, Chrome).
-7. **Spike 7:** Scale & secure export (100k CJK FTS5 search, 5120×28000 scrolling stitch ≤ 128 MiB, secure-redaction export audit).
-
-Then proceed: **Phase 1 (Daily-Driver MVP)** → **Phase 2 (Beat Ditto & MSnip)** → **Phase 3 (Beat SnowShot)** → **Phase 4 (Unrivaled Unified Intelligence & Published Benchmarks)**.
+Remaining gates before promoting from `v0.1.0-rc.1` preview to `v0.1.0` GA:
+1. **Live Interactive Desktop Smoke Tests:** Verify TCC-authorized live ScreenCaptureKit 5K capture, P3 color fidelity (ΔE00 ≤ 2), multi-monitor/Spaces overlays, CJK IME editing, and smart terminal paste on real macOS, Windows, and Linux (X11 + Sway/Hyprland/KDE Wayland) graphical sessions.
+2. **Cross-Machine Sync Verification:** Validate LAN UDP discovery, LAN → Tailscale failover, and automatic LAN recovery between two distinct physical hosts.
+3. **Signed Distribution & Package Manager Backfill:** Optional Apple Developer ID signing + Notarization / Windows Authenticode signing, plus filling published release SHA-256 digests into `release/macos/homebrew/crisp.rb`, `release/windows/scoop/crisp.json`, and `release/windows/winget/KiritoXDone.Crisp.yaml`.
+4. **Upstream Patch Retirement:** Submit P1–P4 patches in `patches/` upstream to `DEEIX-AI/cpui` and `winit` so `patches/` can be retired once merged.
 
 ---
 
 ## 9. Development & Verification Standards
 
-- **Toolchain:** Rust 1.89+ (`edition = "2024"`). Ensure `$HOME/.cargo/bin` is on `PATH`.
+- **Toolchain:** Rust 1.89+ (`edition = "2024"`). Ensure `$HOME/.cargo/bin` is on `PATH`. On macOS, default `vision` builds require Swift and a macOS 26+ SDK.
 - **Required Checks Before Finishing Any Task:**
   ```bash
   cargo fmt --all -- --check
-  cargo check --workspace --all-targets
-  cargo clippy --workspace --all-targets -- -D warnings
-  cargo test --workspace
+  cargo check --workspace --all-targets --locked
+  cargo check --workspace --all-targets --no-default-features --locked
+  cargo check --workspace --all-targets --all-features --locked
+  cargo clippy --workspace --all-targets --locked -- -D warnings
+  cargo clippy --workspace --all-targets --no-default-features --locked -- -D warnings
+  cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+  cargo test --workspace --locked
+  node --test tools/vscode/extension.test.js
+  python3 -B release/common/test_verify_release.py
+  python3 -B release/common/verify_release.py
+  python3 -B -m unittest discover -s tools/benchmarks
+  ```
+- **Release Size & Bundle Check (macOS):**
+  ```bash
+  release/macos/build_app.sh
+  codesign --verify --deep --strict target/release/Crisp.app
   ```
 - **Unsafe Code:** Confine `unsafe` strictly to `crisp-platform`, `crisp-ipc`, and scoped OS interop modules; every `unsafe` block MUST have a concise `// SAFETY:` justification.
 - **No Silent Degradation or Benchmark Cheating:** Report exact hardware, build profile, and full-process-tree memory when quoting numbers. Keep commits focused, clean, and well-tested.

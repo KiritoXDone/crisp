@@ -39,9 +39,9 @@ jobs:
           core = match[1]
           with open("Cargo.toml", "rb") as f:
               version = tomllib.load(f)["workspace"]["package"]["version"]
-          with open("packaging/macos/Info.plist", "rb") as f:
+          with open("release/macos/Info.plist", "rb") as f:
               info = plistlib.load(f)
-          manifest = ElementTree.parse("packaging/windows/crisp.exe.manifest")
+          manifest = ElementTree.parse("release/windows/crisp.exe.manifest")
           identity = manifest.find("{urn:schemas-microsoft-com:asm.v1}assemblyIdentity")
           for name, actual, expected in [
               ("workspace.package.version", version, tag[1:]),

@@ -1,11 +1,13 @@
 [workspace]
 members = ["crates/*"]
+default-members = ["crates/crisp"]
 resolver = "3"
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
+license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
 crisp-core = { path = "crates/crisp-core" }
@@ -14,38 +16,6 @@ crisp-platform = { path = "crates/crisp-platform" }
 serde = { version = "1", features = ["derive"] }
 memmap2 = "0.9"
 libc = "0.2"
-
-[package]
-name = "crisp"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-license = "GPL-3.0-or-later"
-description = "Lightweight screenshot and clipboard manager built with CPUI."
-
-[features]
-default = ["vision", "media"]
-vision = ["dep:crisp-vision"]
-media = ["dep:crisp-media"]
-hardware-mp4 = ["media", "crisp-media/hardware-mp4"]
-sync = ["dep:crisp-sync"]
-
-[dependencies]
-crisp-core.workspace = true
-crisp-ipc.workspace = true
-crisp-platform.workspace = true
-crisp-capture = { path = "crates/crisp-capture" }
-crisp-document = { path = "crates/crisp-document" }
-crisp-history = { path = "crates/crisp-history" }
-crisp-clipboard = { path = "crates/crisp-clipboard" }
-memmap2.workspace = true
-png = "0.18"
-tempfile = "3"
-serde_json = "1"
-crisp-ui = { path = "crates/crisp-ui" }
-crisp-vision = { path = "crates/crisp-vision", optional = true }
-crisp-media = { path = "crates/crisp-media", optional = true }
-crisp-sync = { path = "crates/crisp-sync", optional = true }
 
 [profile.release]
 lto = true

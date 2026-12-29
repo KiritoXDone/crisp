@@ -27,7 +27,7 @@ and [Semantic Versioning](https://semver.org/).
   snippets and a paste queue.
 - **Smart Terminal Paste.** Recognized terminals can receive a private PNG
   path alongside the image while Crisp still owns that clipboard generation.
-  Chat apps receive the image alone. The [VS Code / Cursor bridge](extensions/vscode)
+  Chat apps receive the image alone. The [VS Code / Cursor bridge](tools/vscode)
   supports explicit path paste in the focused integrated terminal.
 - **Offline vision.** Apple Vision reads text and QR codes on macOS. Windows
   uses WinRT OCR. Windows and Linux support separately signed external OCR
@@ -78,7 +78,7 @@ The 8 MiB limit applies to each executable, excluding the archive and resources.
 | Windows x86_64 | 7.05 MiB | ≤ 8 MiB |
 | Linux x86_64 | 7.82 MiB | ≤ 8 MiB |
 
-The separate [macOS benchmark](benchmarks/REPORT.md) ran on an Apple M5 Pro
+The separate [macOS benchmark](docs/BENCHMARKS.md) ran on an Apple M5 Pro
 (Mac17,9, 24 GiB, macOS 27.3) with the stripped, size-optimized release profile,
 full LTO and default `vision` and `media` features.
 

@@ -15,7 +15,7 @@ This document captures the converged engineering architecture from two rounds of
 | **Ditto** | Best-in-class Windows clipboard format fidelity, SQLite persistence, tree groups, plain-text paste, LAN sync, low native footprint | Windows-only MFC UI, no screenshot/annotation/pinning/OCR workflow, no cross-platform sync | Cross-platform native UI, unified screenshot + clipboard history, OCR-indexed search inside screenshots, cross-OS encrypted LAN sync |
 | **MSnip** | ~3 MB Swift binary, 15 MB launch footprint, ephemeral OCR worker, smart terminal path paste, 1-click redaction, Live Text pins, LZ4 GIF recording, Top Shelf | macOS-only, single-process AppKit/malloc ratchet climbs to 51–62 MB after full feature use, no Ditto-grade clipboard history | Cross-platform (macOS/Win/Linux), disposable UI process snaps back to ≤12–16 MiB after cooldown, full Ditto clipboard + MSnip workflows combined |
 
-The [published macOS release run](../benchmarks/REPORT.md) measured **2.28 MiB** `phys_footprint` and **8.23 MiB** RSS for the entire cold headless Crisp process tree (agent only, Apple M5 Pro, Mac17,9, 24 GiB, default stripped release). The SnowAir figures are project estimates for Windows. Different OS counters, workloads and enabled components prevent a direct memory ranking. Platform capabilities also vary by backend.
+The [published macOS release run](BENCHMARKS.md) measured **2.28 MiB** `phys_footprint` and **8.23 MiB** RSS for the entire cold headless Crisp process tree (agent only, Apple M5 Pro, Mac17,9, 24 GiB, default stripped release). The SnowAir figures are project estimates for Windows. Different OS counters, workloads and enabled components prevent a direct memory ranking. Platform capabilities also vary by backend.
 
 ### Core Thesis: Four Non-Negotiable Engineering Pillars
 1. **True Memory Reclamation as a First-Class Feature:** Never let UI heaps, font caches, or 5K surfaces permanently ratchet resident memory. Measure the **entire process tree**.
@@ -195,7 +195,7 @@ Because experiments proved macOS caches `NSPasteboardItemDataProvider` after the
 2. Watch foreground app changes (`NSWorkspace.didActivateApplicationNotification` on macOS, `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` on Windows, `_NET_ACTIVE_WINDOW` on X11) and **only re-project while Crisp still owns the exact same clipboard generation** (zero risk of overwriting external user copies!).
 3. Projection modes:
    - **`Terminal`** *(Ghostty, iTerm2, Terminal.app, Windows Terminal, Alacritty, Kitty, WezTerm, Claude Code / Codex CLI)* → Project `PNG + native image + plain-text temp PNG path` (preserves native image formats for CLI image-paste hotkeys while standard paste inserts the path; WSL path translation supported on Windows).
-   - **`IDE Integrated Terminal`** *(Cursor / VS Code)* → Prefer lightweight optional extension (`extensions/vscode` using `terminalFocus` + `sendText(path, false)`), or confirmed AX/UIA terminal focus; otherwise default safely to `ImageOnly`.
+   - **`IDE Integrated Terminal`** *(Cursor / VS Code)* → Prefer lightweight optional extension (`tools/vscode` using `terminalFocus` + `sendText(path, false)`), or confirmed AX/UIA terminal focus; otherwise default safely to `ImageOnly`.
    - **`Chat / Browser / Editor / Unknown`** *(WeChat, Feishu, Slack, Chrome, Cursor Chat, unknown apps)* → Strictly **`ImageOnly`** (zero path leakage).
 4. Lazily materialize temp PNGs in a private `0700` directory with random filenames and renewable 24-hour TTL.
 5. **Always expose explicit `Paste Image` and `Paste Path` commands** across all platforms (including restricted Wayland) since foreground transitions can race with rapid paste inputs.
@@ -245,13 +245,9 @@ Every platform service reports `Available | NeedsPermission | NeedsUserGesture |
 
 ```text
 crisp/
-├── Cargo.toml                 # workspace root + multi-call core executable
-├── src/
-│   ├── main.rs                # mode dispatch (agent / ui / workers / cli / mcp)
-│   ├── agent/                 # resident lifecycle, IPC server, coordinator
-│   ├── cli/                   # CLI client & permission-scoped MCP adapter
-│   └── workers/               # vision, media, sync worker entrypoints
+├── Cargo.toml                 # virtual workspace root (default-members = ["crates/crisp"])
 ├── crates/
+│   ├── crisp/                 # multi-call core executable (src/{agent,cli,workers}, tests/, build.rs)
 │   ├── crisp-core/            # IDs, formats, geometry, privacy policy, Availability (zero OS/UI/DB deps)
 │   ├── crisp-ipc/             # versioned Envelope, postcard framing, shared-memory handles & leases
 │   ├── crisp-platform/        # OS traits + macos/, windows/, x11/, wayland/ backends
@@ -262,17 +258,21 @@ crisp/
 │   ├── crisp-ui/              # CPUI host, per-monitor overlay, pins, history, Top Shelf, collage
 │   ├── crisp-vision/          # native OCR, QR, PII redaction, table-to-MD, translation adapters
 │   ├── crisp-media/           # hardware video encoding, live ink, LZ4 GIF/APNG/WebP, lossless trim
-│   └── crisp-sync/            # optional paired-device encrypted LAN sync
-├── extensions/
-│   └── vscode/                # lightweight VS Code / Cursor integrated-terminal path paste bridge
-├── packaging/
-│   ├── macos/                 # Crisp.app bundle, LSUIElement, signing & notarization
-│   ├── windows/               # WinGet / Scoop / MSIX / Per-Monitor V2 manifest
-│   └── linux/                 # AppImage / Flatpak / desktop entries / portal metadata
-├── benchmarks/                # reproducible memory, latency, render, clipboard & stitch suites
-├── tests/                     # integration & cross-platform fixtures
-└── docs/
-    └── ARCHITECTURE.md        # this document
+│   └── crisp-sync/            # optional paired-device encrypted LAN / Tailscale sync
+├── docs/
+│   ├── ARCHITECTURE.md        # this document
+│   ├── BENCHMARKS.md          # reproducible release benchmark report
+│   ├── SPIKES.md              # Phase 0 capture, overlay & pressure measurements
+│   └── site/                  # static GitHub Pages landing site
+├── patches/                   # scoped CPUI / cpui-render / winit P1–P4 patches (until upstreamed)
+├── release/
+│   ├── common/                # preflight verifier, tests, icon generator
+│   ├── macos/                 # Crisp.app bundle, LSUIElement, signing & Homebrew Cask template
+│   ├── windows/               # portable ZIP script, Per-Monitor V2 manifest, Scoop & winget templates
+│   └── linux/                 # tarball / AppImage scripts, desktop entry & AppStream metadata
+└── tools/
+    ├── benchmarks/            # reproducible memory, latency, handoff & native host harnesses
+    └── vscode/                # lightweight VS Code / Cursor integrated-terminal path paste bridge
 ```
 
 **Strict Dependency Rules:**

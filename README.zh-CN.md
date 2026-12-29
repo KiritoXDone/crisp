@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./packaging/linux/crisp.svg" alt="Crisp" width="128" />
+  <img src="./release/linux/crisp.svg" alt="Crisp" width="128" />
 </p>
 
 <h1 align="center">Crisp</h1>
@@ -42,9 +42,9 @@ Crisp 是使用 Rust 与纯 CPU 即时渲染界面库 [CPUI](https://github.com/
 
 | 平台与打包指南 | 发布归档 | 可执行文件体积 |
 | --- | --- | ---: |
-| [macOS arm64](packaging/macos/README.md) | `Crisp-macos-arm64.tar.gz` | 5.85 MiB（临时签名后 5.87 MiB） |
-| [Windows x86_64](packaging/windows/README.md) | `crisp-windows-x86_64.zip` | 7.05 MiB |
-| [Linux x86_64](packaging/linux/README.md) | `crisp-linux-x86_64.tar.gz` | 7.82 MiB |
+| [macOS arm64](release/macos/README.md) | `Crisp-macos-arm64.tar.gz` | 5.85 MiB（临时签名后 5.87 MiB） |
+| [Windows x86_64](release/windows/README.md) | `crisp-windows-x86_64.zip` | 7.05 MiB |
+| [Linux x86_64](release/linux/README.md) | `crisp-linux-x86_64.tar.gz` | 7.82 MiB |
 
 ### macOS 基准测试
 
@@ -60,7 +60,7 @@ Crisp 是使用 Rust 与纯 CPU 即时渲染界面库 [CPUI](https://github.com/
 | 10 万条混合中英 + OCR 检索（最慢热 / 冷查询 P95） | 7.67 ms / 7.64 ms | ≤ 25 ms |
 | `5120 × 28000` 滚动长图拼接峰值（独立进程 `phys_footprint` / RSS） | 58.17 MiB / 58.72 MiB（0 像素误差） | ≤ 128 MiB |
 
-[基准报告](benchmarks/REPORT.md) 另收录了 Linux ARM64 虚拟机的测试结果。Windows 和 Linux x86_64 均已通过 CI 构建和测试，两个平台的真实桌面冒烟测试仍在进行。进程模型、隐私约束与发布预算见[架构指南](docs/ARCHITECTURE.md)。
+[基准报告](docs/BENCHMARKS.md) 另收录了 Linux ARM64 虚拟机的测试结果。Windows 和 Linux x86_64 均已通过 CI 构建和测试，两个平台的真实桌面冒烟测试仍在进行。进程模型、隐私约束与发布预算见[架构指南](docs/ARCHITECTURE.md)。
 
 ## 功能
 
@@ -76,7 +76,7 @@ Crisp 是使用 Rust 与纯 CPU 即时渲染界面库 [CPUI](https://github.com/
 | 标注与脱敏 | 非破坏性矢量图层（箭头、形状、自由画笔、荧光笔、支持中文输入法的文字、步骤编号、模糊/马赛克、裁剪、背景美化、水印），支持 `Shift` 1:1 等比 / 15° 角度吸附、选区双击直出、四格式取色（`HEX` / `RGB` / `HSL` / `OKLCH`）、全屏白板（`draw`），以及带本地 PII 自动识别的不可逆**安全脱敏**（导出时压平像素、擦除原始 OCR 文本并重绘缩略图） |
 | 置顶贴图 | 静息零顶栏、悬停淡入胶囊控制的无边框图片/文字/临时文件贴图，支持滚轮与快捷键缩放/透明度（`+`/`-`/`0`、`[`/`]`、`Cmd/Ctrl+S`、`Esc`）、按住 `Alt` 像素吸管取色、鼠标穿透、文件拖出及命名贴图工作区（`save` / `restore`） |
 | 剪贴板与历史 | Ditto 级多原生格式留存（SQLite WAL + BLAKE3 内容寻址，原生支持 macOS `NSPasteboard`、Windows Win32、Linux 原生 Wayland `ext-data-control`/`zwlr-data-control` 与 X11 `XFixes`）；混合中英单/双字 + 分词 FTS5 与 OCR 词框检索；`Cmd/Ctrl+1..9` 编号直贴、多级文件夹、标签、快捷片段、顺序粘贴队列、格式检查器、来源时间线、11 种文本转换与本地自动化规则 |
-| 终端智能粘贴 | 基于剪贴板所有权令牌的前台安全投影，零全局键盘监听：识别到终端（Ghostty / iTerm2 / Terminal / Windows Terminal / Alacritty / Kitty / WezTerm / Claude Code / Codex 等）时附带 24 小时私有临时 PNG 路径，微信/飞书/Slack/浏览器等聊天与未知窗口严格仅投影图片；配套轻量 [VS Code / Cursor 扩展](extensions/vscode) |
+| 终端智能粘贴 | 基于剪贴板所有权令牌的前台安全投影，零全局键盘监听：识别到终端（Ghostty / iTerm2 / Terminal / Windows Terminal / Alacritty / Kitty / WezTerm / Claude Code / Codex 等）时附带 24 小时私有临时 PNG 路径，微信/飞书/Slack/浏览器等聊天与未知窗口严格仅投影图片；配套轻量 [VS Code / Cursor 扩展](tools/vscode) |
 | 隐私与加密库 | 独立遵守本地历史排除、云端/同步排除、隐私/瞬态标记（macOS `org.nspasteboard.*`、Windows 排除格式、Linux `x-kde-passwordManagerHint`）与密码管理器黑名单；可选 `--vault` 模式使用 `ChaCha20-Poly1305` 加密存储数据库快照与数据块 |
 | 识图与翻译 | 离线视觉工作进程支持原生 OCR 词框识别（macOS Apple Vision、Windows 原生 `Windows.Media.Ocr`、Linux/Windows 可选 `BLAKE3` 校验外置 OCR/条码扩展包）、二维码/条码识别、PII 敏感信息检测、表格转 Markdown、LaTeX/SVG 数学公式渲染，以及保留代码结构的划屏/文本翻译（默认离线：Apple Translation、可选 Bergamot 离线包、内置词汇表；按需启用 Ollama / OpenAI 兼容接口 / DeepL） |
 | 长图、录屏与工坊 | 磁盘分条双向滚动长图拼接（`≤ 128 MiB` 内存）、带实时画笔与 LZ4 无损时间轴裁剪的区域录屏（导出 GIF / APNG / WebP，macOS 可选硬件 H.264/HEVC MP4）、顶部暂存架、拼图工坊（横向/纵向/网格/Bento）、图片切分、多页 PDF 与批量 PNG 导出 |
@@ -87,9 +87,9 @@ Crisp 是使用 Rust 与纯 CPU 即时渲染界面库 [CPUI](https://github.com/
 
 | 平台 | 运行与构建环境 | 打包方式 |
 | --- | --- | --- |
-| macOS | macOS 14+ 运行时（源码默认构建需 macOS 26+ SDK 与 Swift），Apple Silicon | 临时签名的 `Crisp.app`（`packaging/macos/build_app.sh`）、发布压缩包、Homebrew Cask 模板 |
-| Linux | x86_64 或 ARM64，glibc（Ubuntu 24.04+），X11 或 Wayland | 压缩包（`packaging/linux/build_tarball.sh`）、AppImage（`packaging/linux/build_appimage.sh`） |
-| Windows | Windows 10/11 x86_64，MSVC 工具链与 Windows SDK | 便携 ZIP（`packaging/windows/build_zip.ps1`）、Scoop 与 winget 清单模板 |
+| macOS | macOS 14+ 运行时（源码默认构建需 macOS 26+ SDK 与 Swift），Apple Silicon | 临时签名的 `Crisp.app`（`release/macos/build_app.sh`）、发布压缩包、Homebrew Cask 模板 |
+| Linux | x86_64 或 ARM64，glibc（Ubuntu 24.04+），X11 或 Wayland | 压缩包（`release/linux/build_tarball.sh`）、AppImage（`release/linux/build_appimage.sh`） |
+| Windows | Windows 10/11 x86_64，MSVC 工具链与 Windows SDK | 便携 ZIP（`release/windows/build_zip.ps1`）、Scoop 与 winget 清单模板 |
 
 各版变更见[更新日志](CHANGELOG.md)，发布归档和 `SHA256SUMS.txt` 见 [GitHub Releases](https://github.com/KiritoXDone/crisp/releases)。使用 Homebrew、Scoop 或 winget 模板安装前，请先替换其中的占位哈希值。
 
@@ -98,7 +98,7 @@ Crisp 是使用 Rust 与纯 CPU 即时渲染界面库 [CPUI](https://github.com/
 在 Finder 中双击 `Crisp.app` 即可启动带菜单栏图标与全局快捷键的常驻代理；再次打开应用会唤起剪贴板历史窗口。从终端构建并启动签名应用（默认使用临时签名）：
 
 ```sh
-packaging/macos/build_app.sh
+release/macos/build_app.sh
 codesign --verify --deep --strict target/release/Crisp.app
 open target/release/Crisp.app
 ```
@@ -227,7 +227,7 @@ crisp clip path --json
 - `paste` 仅恢复剪贴板内容（加 `--plain` 仅还原纯文本），绝不模拟全局按键回放。临时 PNG 存放在私有 `tmp-pngs` 目录并按 24 小时策略过期清理。
 - `transform` 保留原条目并返回最多 16 KiB 预览，支持 `trim`、`plain-text`、`json-pretty`、`json-minify`、`url-encode`、`url-decode`、`base64-encode`、`base64-decode`、`uppercase`、`lowercase`、`title-case`。
 - 自动化规则在隐私检查之后执行，触发类型包括 `copy` / `copy-text`、`ocr`、`copy-image`、`capture`、`paste`，末尾附加 `off` 可保存为禁用状态。
-- [VS Code / Cursor 扩展](extensions/vscode) 在集成终端获得焦点时响应快捷键（macOS 为 **Cmd+Option+Shift+V**，其他平台为 **Ctrl+Alt+Shift+V**），调用 `crisp clip path --json` 且仅在 Crisp 仍持有当前图片所有权令牌时输出 `{"path":"/absolute/file.png"}`，不改动全局剪贴板。
+- [VS Code / Cursor 扩展](tools/vscode) 在集成终端获得焦点时响应快捷键（macOS 为 **Cmd+Option+Shift+V**，其他平台为 **Ctrl+Alt+Shift+V**），调用 `crisp clip path --json` 且仅在 Crisp 仍持有当前图片所有权令牌时输出 `{"path":"/absolute/file.png"}`，不改动全局剪贴板。
 
 </details>
 
@@ -393,9 +393,9 @@ cargo check --workspace --all-targets --all-features
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test --workspace --all-features
-node --test extensions/vscode/extension.test.js
-python3 -B -u benchmarks/suite.py              # 复现 macOS 发布级基准测试
-python3 -B -u benchmarks/handoff.py --runs 100 --cooldown
+node --test tools/vscode/extension.test.js
+python3 -B -u tools/benchmarks/suite.py              # 复现 macOS 发布级基准测试
+python3 -B -u tools/benchmarks/handoff.py --runs 100 --cooldown
 ```
 
 Crisp 采用三层进程模型：极简原生常驻 `agent`（负责托盘、全局快捷键、抓屏、SQLite、隐私规则与 IPC）、按需启停的纯 CPU `ui` 进程（`CPUI` + `winit`，空闲 25 秒自动退出，系统内存压力下 `≤ 2 秒` 回收）以及短期 `vision` / `media` / `sync` 工作进程。完整架构约束与 `patches/` 中的 `CPUI` / `winit` 补丁见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
@@ -422,14 +422,14 @@ Crisp 采用三层进程模型：极简原生常驻 `agent`（负责托盘、全
 打标签前，使用 Python 3.9+ 和 Bash 在本地离线检查版本号、清单、脚本、图标和更新日志。发布归档的哈希值需在发布后单独填写。
 
 ```sh
-python3 -B packaging/test_verify_release.py
-python3 packaging/verify_release.py --tag v0.1.0
+python3 -B release/common/test_verify_release.py
+python3 release/common/verify_release.py --tag v0.1.0
 ```
 
 ## 相关链接
 
 - [架构设计规范](docs/ARCHITECTURE.md)
-- [发布级性能基准](benchmarks/REPORT.md)
+- [发布级性能基准](docs/BENCHMARKS.md)
 - [CPUI](https://github.com/DEEIX-AI/cpui)
 - [Winc](https://github.com/DEEIX-AI/Winc)
 - [Rust](https://www.rust-lang.org)

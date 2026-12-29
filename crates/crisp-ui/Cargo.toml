@@ -14,7 +14,3 @@ crisp-platform.workspace = true
 memmap2.workspace = true
 tempfile = "3"
 png = "0.18"
-
-[[example]]
-name = "spike345"
-path = "../../benchmarks/spike345.rs"

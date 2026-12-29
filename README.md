@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./packaging/linux/crisp.svg" alt="Crisp" width="128" />
+  <img src="./release/linux/crisp.svg" alt="Crisp" width="128" />
 </p>
 
 <h1 align="center">Crisp</h1>
@@ -42,9 +42,9 @@ What **Crisp** stands for:
 
 | Platform and packaging guide | Release archive | Executable size |
 | --- | --- | ---: |
-| [macOS arm64](packaging/macos/README.md) | `Crisp-macos-arm64.tar.gz` | 5.85 MiB (5.87 MiB ad hoc signed) |
-| [Windows x86_64](packaging/windows/README.md) | `crisp-windows-x86_64.zip` | 7.05 MiB |
-| [Linux x86_64](packaging/linux/README.md) | `crisp-linux-x86_64.tar.gz` | 7.82 MiB |
+| [macOS arm64](release/macos/README.md) | `Crisp-macos-arm64.tar.gz` | 5.85 MiB (5.87 MiB ad hoc signed) |
+| [Windows x86_64](release/windows/README.md) | `crisp-windows-x86_64.zip` | 7.05 MiB |
+| [Linux x86_64](release/linux/README.md) | `crisp-linux-x86_64.tar.gz` | 7.82 MiB |
 
 ### macOS benchmarks
 
@@ -60,7 +60,7 @@ The synthetic benchmarks used an Apple M5 Pro (Mac17,9, 24 GiB, macOS 27.3) and 
 | 100,000-event hybrid CJK + OCR search (worst warm / cold P95) | 7.67 ms / 7.64 ms | ≤ 25 ms |
 | `5120 × 28000` scrolling stitch peak (standalone `phys_footprint` / RSS) | 58.17 MiB / 58.72 MiB (0 errors) | ≤ 128 MiB |
 
-The [benchmark report](benchmarks/REPORT.md) also covers a Linux ARM64 VM. Windows and Linux x86_64 builds and tests passed in CI. Live desktop smoke testing is ongoing on both platforms. See the [architecture guide](docs/ARCHITECTURE.md) for the process model, privacy invariants and release budgets.
+The [benchmark report](docs/BENCHMARKS.md) also covers a Linux ARM64 VM. Windows and Linux x86_64 builds and tests passed in CI. Live desktop smoke testing is ongoing on both platforms. See the [architecture guide](docs/ARCHITECTURE.md) for the process model, privacy invariants and release budgets.
 
 ## Features
 
@@ -76,7 +76,7 @@ The [benchmark report](benchmarks/REPORT.md) also covers a Linux ARM64 VM. Windo
 | Annotation & Redaction | Non-destructive vector layers (arrows, shapes, freehand ink, highlighter, CJK IME text, step counters, blur/mosaic, crop, backdrops, watermarks) with `Shift` 1:1 / 15° snapping, double-click commit, 4-format color picker (`HEX` / `RGB` / `HSL` / `OKLCH`), full-screen whiteboard (`draw`), and irreversible **Secure Redaction** with local PII detection that flattens covered pixels, scrubs original OCR text, and regenerates thumbnails on export |
 | Floating Pins | Frameless hover-reveal image, text, and temporary file cards with zoom, opacity, click-through, keyboard controls (`+`/`-`/`0`, `[`/`]`, `Cmd/Ctrl+S`, `Esc`), `Alt`-hold pixel eyedropper, drag-out, and named pin workspaces (`save` / `restore`) |
 | Clipboard & History | Ditto-grade multi-format storage backed by SQLite WAL and BLAKE3 content-addressed blobs (macOS `NSPasteboard`, Windows Win32, Linux native Wayland `ext-data-control`/`zwlr-data-control` + X11 `XFixes`); hybrid CJK unigram/bigram + word FTS5 and OCR span search; `Cmd/Ctrl+1..9` instant paste, nested folders, tags, snippets, paste queue, format inspector, provenance timeline, 11 text transforms, and local automation rules |
-| Smart Terminal Paste | Ownership-aware foreground clipboard projection with zero global keylogging: recognized terminals receive a private 24 h temp PNG path alongside image formats, while chat apps and browsers strictly receive images only; includes a lightweight [VS Code / Cursor extension](extensions/vscode) |
+| Smart Terminal Paste | Ownership-aware foreground clipboard projection with zero global keylogging: recognized terminals receive a private 24 h temp PNG path alongside image formats, while chat apps and browsers strictly receive images only; includes a lightweight [VS Code / Cursor extension](tools/vscode) |
 | Privacy & Vault | Independently honors local history exclusions, cloud/sync exclusions, concealed/transient markers (`org.nspasteboard.*`, Windows exclusion formats, Linux `x-kde-passwordManagerHint`), and blocked password managers; optional `--vault` mode encrypts database snapshots and blobs at rest (`ChaCha20-Poly1305`) |
 | Vision & Translation | Offline vision worker for native OCR with bounding boxes (Apple Vision on macOS, `Windows.Media.Ocr` on Windows, optional `BLAKE3`-pinned external OCR/barcode packs on Linux/Windows), QR/barcodes, PII detection, table-to-Markdown, LaTeX/SVG math rendering, and code-preserving screen/text translation (offline Apple Translation, optional Bergamot packs, bundled glossary, plus opt-in Ollama / OpenAI-compatible / DeepL) |
 | Scrolling, Recording & Studio | Bidirectional disk-backed scrolling stitch (`≤ 128 MiB` RAM), region recording with live ink and lossless LZ4 timeline trimming to GIF / APNG / WebP (plus optional hardware H.264/HEVC MP4 on macOS), Top Staging Shelf, Collage Studio (`h` / `v` / `grid` / `bento`), image splitting, multi-page PDF, and batch PNG export |
@@ -87,9 +87,9 @@ The [benchmark report](benchmarks/REPORT.md) also covers a Linux ARM64 VM. Windo
 
 | Platform | Requirements | Packaging |
 | --- | --- | --- |
-| macOS | macOS 14+ runtime (macOS 26+ SDK & Swift for default source builds), Apple silicon | Ad hoc signed `Crisp.app` (`packaging/macos/build_app.sh`), release tarball, Homebrew Cask template |
-| Linux | x86_64 or ARM64, glibc (Ubuntu 24.04+), X11 or Wayland | Tarball (`packaging/linux/build_tarball.sh`), AppImage (`packaging/linux/build_appimage.sh`) |
-| Windows | Windows 10/11 x86_64, MSVC toolchain & Windows SDK | Portable ZIP (`packaging/windows/build_zip.ps1`), Scoop & winget templates |
+| macOS | macOS 14+ runtime (macOS 26+ SDK & Swift for default source builds), Apple silicon | Ad hoc signed `Crisp.app` (`release/macos/build_app.sh`), release tarball, Homebrew Cask template |
+| Linux | x86_64 or ARM64, glibc (Ubuntu 24.04+), X11 or Wayland | Tarball (`release/linux/build_tarball.sh`), AppImage (`release/linux/build_appimage.sh`) |
+| Windows | Windows 10/11 x86_64, MSVC toolchain & Windows SDK | Portable ZIP (`release/windows/build_zip.ps1`), Scoop & winget templates |
 
 See the [changelog](CHANGELOG.md) for release notes and [GitHub Releases](https://github.com/KiritoXDone/crisp/releases) for published archives and `SHA256SUMS.txt`. Replace the placeholder hashes in the Homebrew, Scoop and winget templates before installing from them.
 
@@ -98,7 +98,7 @@ See the [changelog](CHANGELOG.md) for release notes and [GitHub Releases](https:
 Double-click `Crisp.app` in Finder to start the agent with its menu bar icon and global shortcuts. Opening the app again brings up Clipboard History. To build and launch the signed bundle from a shell (ad hoc signed by default):
 
 ```sh
-packaging/macos/build_app.sh
+release/macos/build_app.sh
 codesign --verify --deep --strict target/release/Crisp.app
 open target/release/Crisp.app
 ```
@@ -227,7 +227,7 @@ crisp clip path --json
 - `paste` restores native formats (or plain text with `--plain`) without ever replaying global keystrokes. Temporary PNGs live in a private `tmp-pngs` directory with a 24-hour expiry policy.
 - `transform` returns a preview up to 16 KiB while preserving the source (`trim`, `plain-text`, `json-pretty`, `json-minify`, `url-encode`, `url-decode`, `base64-encode`, `base64-decode`, `uppercase`, `lowercase`, `title-case`).
 - Rules execute after privacy checks. Triggers include `copy` / `copy-text`, `ocr`, `copy-image`, `capture`, and `paste`; append `off` to store disabled.
-- The [VS Code / Cursor extension](extensions/vscode) calls `crisp clip path --json` on a terminal-focused gesture (**Cmd+Option+Shift+V** on macOS, **Ctrl+Alt+Shift+V** elsewhere), returning `{"path":"/absolute/file.png"}` only while Crisp owns the active image generation without touching the global clipboard.
+- The [VS Code / Cursor extension](tools/vscode) calls `crisp clip path --json` on a terminal-focused gesture (**Cmd+Option+Shift+V** on macOS, **Ctrl+Alt+Shift+V** elsewhere), returning `{"path":"/absolute/file.png"}` only while Crisp owns the active image generation without touching the global clipboard.
 
 </details>
 
@@ -393,9 +393,9 @@ cargo check --workspace --all-targets --all-features
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test --workspace --all-features
-node --test extensions/vscode/extension.test.js
-python3 -B -u benchmarks/suite.py              # reproduce macOS release benchmarks
-python3 -B -u benchmarks/handoff.py --runs 100 --cooldown
+node --test tools/vscode/extension.test.js
+python3 -B -u tools/benchmarks/suite.py              # reproduce macOS release benchmarks
+python3 -B -u tools/benchmarks/handoff.py --runs 100 --cooldown
 ```
 
 Crisp uses a three-tier process model: a thin native resident `agent` (owning tray, hotkeys, capture acquisition, SQLite, privacy rules, and IPC), a disposable pure-CPU `ui` process (`CPUI` + `winit`, auto-evicting after 25 s idle or ≤ 2 s under OS memory pressure), and short-lived `vision` / `media` / `sync` workers. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for full invariants and the scoped `CPUI` / `winit` patch set in `patches/`.
@@ -422,14 +422,14 @@ Release tags must match the full Cargo workspace version, including any prerelea
 Before tagging, run the offline preflight with Python 3.9+ and Bash. It checks versions, manifests, scripts, icons and release notes. Published archive hashes are filled in separately.
 
 ```sh
-python3 -B packaging/test_verify_release.py
-python3 packaging/verify_release.py --tag v0.1.0
+python3 -B release/common/test_verify_release.py
+python3 release/common/verify_release.py --tag v0.1.0
 ```
 
 ## Links
 
 - [Architecture Specification](docs/ARCHITECTURE.md)
-- [Release Benchmarks](benchmarks/REPORT.md)
+- [Release Benchmarks](docs/BENCHMARKS.md)
 - [CPUI](https://github.com/DEEIX-AI/cpui)
 - [Winc](https://github.com/DEEIX-AI/Winc)
 - [Rust](https://www.rust-lang.org)
