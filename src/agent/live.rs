@@ -2,7 +2,13 @@
 //! and encoders. Only one job can compete for the display at a time.
 use super::{Agent, Client, Peer, failure};
 use crisp_ipc::{ErrorCode, Frame, Message};
-use std::{io, time::Duration};
+use std::{
+    io,
+    time::{Duration, Instant},
+};
+
+const START_TIMEOUT: Duration = Duration::from_secs(15);
+const EXPORT_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -16,6 +22,7 @@ pub(super) struct Job {
     kind: Kind,
     client: Option<Client>,
     stopping: bool,
+    pub deadline: Option<Instant>,
     hud: Option<crisp_core::SessionId>,
 }
 
@@ -64,6 +71,14 @@ impl Agent {
                     kind,
                     client: Some(client),
                     stopping: false,
+                    deadline: Some(
+                        Instant::now()
+                            + if kind == Kind::Sequence {
+                                EXPORT_TIMEOUT
+                            } else {
+                                START_TIMEOUT
+                            },
+                    ),
                     hud: None,
                 })
             }
@@ -93,6 +108,7 @@ impl Agent {
             }
             job.peer.send(job.id, request.clone())?;
             job.stopping = true;
+            job.deadline = Some(Instant::now() + EXPORT_TIMEOUT);
             Ok(())
         })();
         match result {
@@ -167,6 +183,7 @@ impl Agent {
         }
         let active = active.unwrap();
         if active && !job.stopping && job.client.is_some() {
+            job.deadline = None;
             match self.interactive() {
                 Ok(peer) => job.hud = Some(peer.session),
                 Err(e) => eprintln!("capture HUD unavailable, use CLI stop: {e}"),

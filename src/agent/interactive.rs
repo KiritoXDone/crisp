@@ -17,6 +17,7 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     thread,
+    time::Instant,
 };
 
 struct Overlay {
@@ -45,9 +46,13 @@ pub(super) struct Desktop {
     file_pins: BTreeSet<u64>,
     pub(super) queue_next: Option<crisp_core::EventId>,
     pii_scan: Option<u64>,
+    awaiting_map: BTreeMap<crisp_core::Generation, Instant>,
 }
 
 impl Desktop {
+    pub(super) fn deadline(&self) -> Option<Instant> {
+        self.awaiting_map.values().copied().min()
+    }
     pub fn session(&self) -> Option<SessionId> {
         self.host.as_ref().map(|h| h.session)
     }
@@ -229,11 +234,15 @@ impl Agent {
             None => Message::PinOpen(dto),
         };
         peer.send(id, message)?;
-        if let Some(image) = snapshot
-            && let Err(e) = peer.snapshot(image)
-        {
-            self.stop_desktop(Some(Message::Shutdown));
-            return Err(e);
+        if let Some(image) = snapshot {
+            let generation = image.desc().generation;
+            if let Err(e) = peer.snapshot(image) {
+                self.stop_desktop(Some(Message::Shutdown));
+                return Err(e);
+            }
+            self.desktop
+                .awaiting_map
+                .insert(generation, Instant::now() + super::CAPTURE_TIMEOUT);
         }
         self.desktop.pins.insert(id, restored.or(pin));
         Ok(Message::PinOpened(id))
@@ -431,6 +440,11 @@ impl Agent {
         if let Err(e) = send {
             self.stop_desktop(Some(Message::Shutdown));
             return Err(e);
+        }
+        for desc in &displays {
+            self.desktop
+                .awaiting_map
+                .insert(desc.generation, Instant::now() + super::CAPTURE_TIMEOUT);
         }
         self.desktop.overlay = Some(Overlay {
             id,
@@ -653,6 +667,7 @@ impl Agent {
                 }
                 if matches!(frame.message, Message::SnapshotMapped(_)) {
                     leases.mapped(key)?;
+                    self.desktop.awaiting_map.remove(&key.generation);
                     self.stats.mapped += 1;
                 } else {
                     leases.release(key)?;

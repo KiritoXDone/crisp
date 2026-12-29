@@ -36,20 +36,25 @@ pub fn call(message: Message) -> io::Result<Message> {
         }
         _ => Duration::ZERO,
     };
-    ipc::set_timeout(&stream, Some(Duration::from_secs(60) + delay))?;
-    if matches!(
+    let timeout = if matches!(
         message,
-        Message::ExportMedia { .. } | Message::RecordStop { .. } | Message::ScrollCaptureStop
+        Message::ExportMedia { .. }
+            | Message::ExportApng { .. }
+            | Message::RecordStop { .. }
+            | Message::ScrollCaptureStop
     ) {
-        ipc::set_timeout(&stream, None)?;
-    }
+        Duration::from_secs(310)
+    } else {
+        Duration::from_secs(60) + delay
+    };
+    ipc::set_timeout(&stream, Some(timeout))?;
     let request = Frame {
         request_id: 1,
         session_id: SessionId(0),
         message,
     };
     request.write(&mut stream)?;
-    let response = Frame::read(&mut stream)?;
+    let response = ipc::read_until(&stream, Instant::now() + timeout)?;
     if response.request_id != request.request_id || response.session_id != request.session_id {
         return Err(io::Error::other("mismatched control response"));
     }

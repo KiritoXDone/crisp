@@ -533,7 +533,19 @@ impl Agent {
                 self.stop_vision(Some(Message::Shutdown));
                 continue;
             }
+            let mapping = self.desktop.deadline();
+            if mapping.is_some_and(|t| now >= t) {
+                self.stop_desktop(Some(Message::Shutdown));
+                continue;
+            }
+            let media_deadline = self.media.as_ref().and_then(|job| job.deadline);
+            if media_deadline.is_some_and(|t| now >= t) {
+                self.stop_media(None);
+                continue;
+            }
             let wake = [
+                mapping,
+                media_deadline,
                 timeout,
                 vision,
                 self.delayed.as_ref().map(|(t, _)| *t),
