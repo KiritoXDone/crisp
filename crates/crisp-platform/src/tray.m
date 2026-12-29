@@ -3,9 +3,12 @@
 typedef void (^TrayCallback)(int32_t, uint8_t, uint64_t);
 // Keep the action tags in sync with TrayAction::from_tag. Zero requests
 // current state from the coordinator without blocking menu tracking.
-enum { Refresh, Region, FullDisplay, Recall, Translate, Draw, History, Shelf, Collage, Pause, Settings, Quit };
+enum { Refresh, Region, FullDisplay, Recall, Translate, Draw, History, Shelf, Collage, Pause, Settings, Quit, Scroll, Record };
 
-@interface CrispTray : NSObject <NSMenuDelegate, NSApplicationDelegate>
+typedef struct { unichar key; uint32_t flags; } Shortcut;
+@interface CrispTray : NSObject <NSMenuDelegate, NSApplicationDelegate> {
+    Shortcut shortcuts[Record + 1];
+}
 @property(nonatomic, strong) NSStatusItem *item;
 @property(nonatomic, copy) TrayCallback notify;
 @property(nonatomic) uint64_t generation;
@@ -33,13 +36,28 @@ static void stopTray(void) {
     return NO;
 }
 
-- (void)add:(NSString *)title tag:(NSInteger)tag key:(NSString *)key {
+- (void)applyShortcut:(NSMenuItem *)item {
+    Shortcut hint = shortcuts[item.tag];
+    item.keyEquivalent = hint.key ? [NSString stringWithCharacters:&hint.key length:1] : @"";
+    item.keyEquivalentModifierMask =
+        (hint.flags & 1 ? NSEventModifierFlagCommand : 0) |
+        (hint.flags & 2 ? NSEventModifierFlagOption : 0) |
+        (hint.flags & 4 ? NSEventModifierFlagShift : 0);
+}
+
+- (void)setShortcut:(Shortcut)shortcut tag:(NSInteger)tag {
+    if (tag <= Refresh || tag > Record) return;
+    shortcuts[tag] = shortcut;
+    if (self.item.menu.numberOfItems)
+        [self applyShortcut:[self.item.menu itemWithTag:tag]];
+}
+
+- (void)add:(NSString *)title tag:(NSInteger)tag {
     NSMenuItem *entry = [self.item.menu addItemWithTitle:title action:@selector(selected:)
-                                          keyEquivalent:key];
-    if (key.length)
-        entry.keyEquivalentModifierMask = NSEventModifierFlagOption | NSEventModifierFlagCommand;
+                                          keyEquivalent:@""];
     entry.target = self;
     entry.tag = tag;
+    [self applyShortcut:entry];
 }
 
 - (void)updateState {
@@ -52,19 +70,21 @@ static void stopTray(void) {
 // Defer menu item construction and formatting until the first click.
 - (void)menuNeedsUpdate:(NSMenu *)menu {
     if (!menu.numberOfItems) {
-        [self add:@"Capture Region" tag:Region key:@"a"];
-        [self add:@"Capture Full Display" tag:FullDisplay key:@"s"];
-        [self add:@"Recall Last Capture" tag:Recall key:@""];
-        [self add:@"Translate Screen Region" tag:Translate key:@""];
-        [self add:@"Whiteboard / Draw" tag:Draw key:@""];
+        [self add:@"Capture Region" tag:Region];
+        [self add:@"Capture Full Display" tag:FullDisplay];
+        [self add:@"Scroll Capture" tag:Scroll];
+        [self add:@"Record Region" tag:Record];
+        [self add:@"Recall Last Capture" tag:Recall];
+        [self add:@"Translate Screen Region" tag:Translate];
+        [self add:@"Whiteboard / Draw" tag:Draw];
         [menu addItem:NSMenuItem.separatorItem];
-        [self add:@"Clipboard History" tag:History key:@"v"];
-        [self add:@"Top Staging Shelf" tag:Shelf key:@""];
-        [self add:@"Collage Studio" tag:Collage key:@""];
-        [self add:@"Pause Clipboard History" tag:Pause key:@""];
+        [self add:@"Clipboard History" tag:History];
+        [self add:@"Top Staging Shelf" tag:Shelf];
+        [self add:@"Collage Studio" tag:Collage];
+        [self add:@"Pause Clipboard History" tag:Pause];
         [menu addItem:NSMenuItem.separatorItem];
-        [self add:@"Settings & Permissions..." tag:Settings key:@""];
-        [self add:@"Quit Crisp" tag:Quit key:@""];
+        [self add:@"Settings & Permissions..." tag:Settings];
+        [self add:@"Quit Crisp" tag:Quit];
     }
     [self updateState];
 }
@@ -163,4 +183,22 @@ void crisp_tray_destroy(void) {
         [NSStatusBar.systemStatusBar removeStatusItem:tray.item];
         tray = nil;
     }
+}
+
+void crisp_tray_key(uint64_t generation, int32_t tag, unichar key, uint32_t flags) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (tray.generation != generation) return;
+        [tray setShortcut:(Shortcut){ key, flags } tag:tag];
+    });
+}
+
+bool crisp_hotkey_prepare(void) {
+    @autoreleasepool {
+        return NSThread.isMainThread && !NSApp.running &&
+            [NSApplication.sharedApplication setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    }
+}
+
+void crisp_hotkey_stop(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{ stopTray(); });
 }

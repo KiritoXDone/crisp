@@ -16,6 +16,8 @@ pub struct TraySpec {
 pub enum TrayAction {
     CaptureRegion,
     CaptureFullDisplay,
+    ScrollCapture,
+    RecordRegion,
     RecallLastCapture,
     QuickTranslate,
     OpenDraw,
@@ -42,6 +44,8 @@ impl TrayAction {
             9 => Self::TogglePause,
             10 => Self::OpenSettings,
             11 => Self::Quit,
+            12 => Self::ScrollCapture,
+            13 => Self::RecordRegion,
             _ => return None,
         })
     }
@@ -176,6 +180,7 @@ impl TrayController {
         {
             // SAFETY: Only the unique, main-thread controller can start the loop.
             unsafe { crisp_tray_run() };
+            crate::macos::hotkeys::clear();
             Ok(())
         }
         #[cfg(windows)]
@@ -210,6 +215,16 @@ impl TrayHandle {
         crate::windows::tray::post(self.generation, Some(state));
         #[cfg(not(any(target_os = "macos", windows)))]
         let _ = state;
+    }
+
+    /// Replace all shortcut hints. An absent spec clears the previous hint.
+    pub fn update_hotkeys(&self, specs: &[crate::HotkeySpec]) {
+        #[cfg(target_os = "macos")]
+        crate::macos::hotkeys::update_menu(self.generation, specs);
+        #[cfg(windows)]
+        crate::windows::tray::post_hotkeys(self.generation, specs);
+        #[cfg(target_os = "linux")]
+        let _ = specs;
     }
 
     pub fn stop(&self) {
@@ -263,10 +278,12 @@ mod tests {
             (9, TogglePause),
             (10, OpenSettings),
             (11, Quit),
+            (12, ScrollCapture),
+            (13, RecordRegion),
         ] {
             assert_eq!(TrayAction::from_tag(tag), Some(action));
         }
-        for tag in [-1, 0, 12] {
+        for tag in [-1, 0, 14] {
             assert_eq!(TrayAction::from_tag(tag), None);
         }
     }

@@ -35,6 +35,8 @@ enum OverlayIntent {
     Import(Action),
     Recall(u16, crisp_core::EventId),
     QuickTranslate,
+    ScrollSelect,
+    RecordSelect,
 }
 
 #[derive(Default)]
@@ -268,8 +270,15 @@ impl Agent {
         self.capture_for(mode, OverlayIntent::Select)
     }
 
-    pub(super) fn quick_translate(&mut self) -> Result<Message, ErrorCode> {
-        self.capture_for(CaptureMode::Region, OverlayIntent::QuickTranslate)
+    pub(super) fn select_region(&mut self, request: &Message) -> Result<Message, ErrorCode> {
+        let intent = match request {
+            Message::QuickTranslateCapture => OverlayIntent::QuickTranslate,
+            _ if self.media.is_some() => return Err(ErrorCode::Busy),
+            Message::CaptureSelectScroll => OverlayIntent::ScrollSelect,
+            Message::CaptureSelectRecord if cfg!(feature = "media") => OverlayIntent::RecordSelect,
+            _ => return Err(ErrorCode::Unsupported),
+        };
+        self.capture_for(CaptureMode::Region, intent)
     }
 
     fn capture_for(
@@ -427,6 +436,8 @@ impl Agent {
                     peer.send(id, Message::CaptureRecall { offset })?
                 }
                 OverlayIntent::QuickTranslate => peer.send(id, Message::QuickTranslateCapture)?,
+                OverlayIntent::ScrollSelect => peer.send(id, Message::CaptureSelectScroll)?,
+                OverlayIntent::RecordSelect => peer.send(id, Message::CaptureSelectRecord)?,
                 _ => {}
             }
             for frame in frames {
@@ -674,6 +685,17 @@ impl Agent {
                 } else {
                     leases.release(key)?;
                     self.stats.released += 1;
+                }
+            }
+            Message::HotkeysRequest | Message::HotkeysUpdate(_) => {
+                let reply = self.hotkey_request(&frame.message).unwrap_or_else(failure);
+                self.desktop.send(id, reply)?;
+            }
+            Message::CaptureSelectScroll
+            | Message::CaptureSelectRecord
+            | Message::QuickTranslateCapture => {
+                if let Err(code) = self.select_region(&frame.message) {
+                    self.desktop.send(id, Message::Error(code))?;
                 }
             }
             Message::UpdateUiPreferences(prefs) => {

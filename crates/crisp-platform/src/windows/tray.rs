@@ -30,6 +30,7 @@ struct Mailbox {
     generation: usize,
     hwnd: usize,
     update: Option<TrayMenuState>,
+    keys: Option<Vec<crate::HotkeySpec>>,
     stop: bool,
 }
 
@@ -37,16 +38,27 @@ static MAILBOX: Mutex<Mailbox> = Mutex::new(Mailbox {
     generation: 0,
     hwnd: 0,
     update: None,
+    keys: None,
     stop: false,
 });
 
 pub(crate) fn post(generation: usize, state: Option<TrayMenuState>) {
+    enqueue(generation, state, None);
+}
+
+pub(crate) fn post_hotkeys(generation: usize, specs: &[crate::HotkeySpec]) {
+    enqueue(generation, None, Some(specs.to_vec()));
+}
+
+fn enqueue(generation: usize, state: Option<TrayMenuState>, keys: Option<Vec<crate::HotkeySpec>>) {
     let mut mail = MAILBOX.lock().unwrap_or_else(|e| e.into_inner());
     if mail.generation != generation || mail.hwnd == 0 || mail.stop {
         return;
     }
-    let pending = mail.update.is_some();
-    if state.is_some() {
+    let pending = mail.update.is_some() || mail.keys.is_some();
+    if keys.is_some() {
+        mail.keys = keys;
+    } else if state.is_some() {
         mail.update = state;
     } else {
         mail.stop = true;
@@ -58,18 +70,20 @@ pub(crate) fn post(generation: usize, state: Option<TrayMenuState>) {
     }
 }
 
-struct Menu(HMENU);
+struct Menu(HMENU, RefCell<Vec<crate::HotkeySpec>>);
 
 impl Menu {
     fn new(state: TrayMenuState) -> io::Result<Self> {
         // SAFETY: The newly allocated popup belongs exclusively to this guard.
-        let menu = Self(unsafe { CreatePopupMenu() });
+        let menu = Self(unsafe { CreatePopupMenu() }, RefCell::default());
         if menu.0.is_null() {
             return Err(io::Error::last_os_error());
         }
         for (tag, text) in [
             (1, "Capture Region"),
             (2, "Capture Full Display"),
+            (12, "Scroll Capture"),
+            (13, "Record Region"),
             (3, "Recall Last Capture"),
             (4, "Translate Screen Region"),
             (5, "Whiteboard / Draw"),
@@ -94,28 +108,44 @@ impl Menu {
     }
 
     fn update(&self, state: TrayMenuState) -> io::Result<()> {
-        let label: Vec<_> = format!("Clipboard History ({})\0", state.history_count)
-            .encode_utf16()
-            .collect();
+        let history = format!("Clipboard History ({})", state.history_count);
+        let keys = self.1.borrow();
+        for (id, tag, title) in [
+            (1, 1, "Capture Region"),
+            (2, 2, "Capture Full Display"),
+            (3, HISTORY, history.as_str()),
+            (4, 12, "Scroll Capture"),
+            (5, 13, "Record Region"),
+            (6, 4, "Translate Screen Region"),
+        ] {
+            let mut label = title.to_owned();
+            if let Some(key) = keys.iter().find(|spec| spec.id == id) {
+                label.push('\t');
+                label.push_str(&crate::format_hotkey(key.modifiers, key.key));
+            }
+            let wide: Vec<_> = label.encode_utf16().chain([0]).collect();
+            // SAFETY: ModifyMenuW copies the terminated string into this live menu.
+            if unsafe {
+                ModifyMenuW(
+                    self.0,
+                    tag,
+                    MF_BYCOMMAND | MF_STRING,
+                    tag as usize,
+                    wide.as_ptr(),
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
         let checked = if state.history_paused {
             MF_CHECKED
         } else {
             MF_UNCHECKED
         };
-        // SAFETY: Both command IDs belong to this live menu. ModifyMenuW
-        // copies the NUL-terminated string before the buffer is dropped.
-        unsafe {
-            if ModifyMenuW(
-                self.0,
-                HISTORY,
-                MF_BYCOMMAND | MF_STRING,
-                HISTORY as usize,
-                label.as_ptr(),
-            ) == 0
-                || CheckMenuItem(self.0, PAUSE, MF_BYCOMMAND | checked) == u32::MAX
-            {
-                return Err(io::Error::last_os_error());
-            }
+        // SAFETY: PAUSE is a valid command in this owned menu.
+        if unsafe { CheckMenuItem(self.0, PAUSE, MF_BYCOMMAND | checked) } == u32::MAX {
+            return Err(io::Error::last_os_error());
         }
         Ok(())
     }
@@ -293,9 +323,9 @@ impl Window {
     }
 
     fn commands(&self) {
-        let (update, stop) = {
+        let (update, keys, stop) = {
             let mut mail = MAILBOX.lock().unwrap_or_else(|e| e.into_inner());
-            (mail.update.take(), mail.stop)
+            (mail.update.take(), mail.keys.take(), mail.stop)
         };
         if stop {
             self.stopped.set(true);
@@ -303,7 +333,11 @@ impl Window {
                 // SAFETY: Our popup is tracking on this same thread.
                 unsafe { EndMenu() };
             }
-        } else if let Some(state) = update {
+        } else if update.is_some() || keys.is_some() {
+            if let Some(keys) = keys {
+                self.menu.1.replace(keys);
+            }
+            let state = update.unwrap_or(self.state.get());
             self.state.set(state);
             let _ = self.menu.update(state);
         }
@@ -398,6 +432,7 @@ impl Drop for Window {
             let mut mail = MAILBOX.lock().unwrap_or_else(|e| e.into_inner());
             mail.hwnd = 0;
             mail.update = None;
+            mail.keys = None;
             mail.stop = false;
         }
         // SAFETY: The last Rc drops on the owner thread. In-flight callbacks

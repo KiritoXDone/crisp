@@ -1,3 +1,4 @@
+pub(super) mod hotkeys;
 pub(super) mod window;
 use super::*;
 use crisp_core::{PointI32, SizeU32};

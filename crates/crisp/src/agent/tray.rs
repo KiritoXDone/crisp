@@ -1,15 +1,14 @@
 use super::{Event, Sender};
 use crisp_ipc::{CaptureMode, HistoryActionDto, Message};
-use crisp_platform::{
-    HotkeyAction, HotkeyKey, Modifiers, TrayAction, TrayController, TrayEvent, TrayHandle,
-    register_hotkeys,
-};
+use crisp_platform::{TrayAction, TrayController, TrayEvent, TrayHandle};
 use std::{io, sync::mpsc, thread};
 
 fn action(event: TrayEvent) -> Message {
     match event.action {
         TrayAction::CaptureRegion => Message::CaptureWithMode(CaptureMode::Region),
         TrayAction::CaptureFullDisplay => Message::CaptureWithMode(CaptureMode::FullMonitor),
+        TrayAction::ScrollCapture => Message::CaptureSelectScroll,
+        TrayAction::RecordRegion => Message::CaptureSelectRecord,
         TrayAction::RecallLastCapture => Message::CaptureRecall { offset: 0 },
         TrayAction::QuickTranslate => Message::QuickTranslateCapture,
         TrayAction::OpenDraw => Message::FullScreenDrawOpen,
@@ -35,30 +34,6 @@ fn dispatch(events: &Sender, controls: &mpsc::Sender<Message>, event: TrayEvent)
     }
 }
 
-pub(super) fn register_default_hotkeys(events: Sender) -> Option<crisp_platform::HotkeyHandle> {
-    let modifiers = Modifiers {
-        cmd_or_ctrl: true,
-        alt: true,
-        ..Default::default()
-    };
-    let specs = [
-        HotkeyAction::CaptureRegion.spec(modifiers, HotkeyKey::Letter('A')),
-        HotkeyAction::CaptureFullDisplay.spec(modifiers, HotkeyKey::Letter('S')),
-        HotkeyAction::ClipboardHistory.spec(modifiers, HotkeyKey::Letter('V')),
-    ];
-    register_hotkeys(&specs, move |key| {
-        let message = match key.id {
-            1 => Message::CaptureWithMode(CaptureMode::Region),
-            2 => Message::CaptureWithMode(CaptureMode::FullMonitor),
-            3 => Message::HistoryOpen,
-            _ => return,
-        };
-        let _ = events.try_send(Event::Tray(message));
-    })
-    .map_err(|e| eprintln!("global hotkeys unavailable, use the menu: {e}"))
-    .ok()
-}
-
 pub(super) fn run(
     events: Sender,
     controls: mpsc::Sender<Message>,
@@ -75,7 +50,6 @@ pub(super) fn run(
             dispatch(&menu, &controls, event);
         },
     )?;
-    let _keys = register_default_hotkeys(events);
     let handle = tray.handle();
     let worker = thread::Builder::new()
         .name("coordinator".into())
@@ -130,6 +104,8 @@ mod tests {
                 CaptureFullDisplay,
                 Message::CaptureWithMode(CaptureMode::FullMonitor),
             ),
+            (ScrollCapture, Message::CaptureSelectScroll),
+            (RecordRegion, Message::CaptureSelectRecord),
             (RecallLastCapture, Message::CaptureRecall { offset: 0 }),
             (QuickTranslate, Message::QuickTranslateCapture),
             (OpenDraw, Message::FullScreenDrawOpen),

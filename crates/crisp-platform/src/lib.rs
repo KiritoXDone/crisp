@@ -16,7 +16,8 @@ mod foreground;
 pub use foreground::{ForegroundWatcher, watch_foreground};
 mod hotkey;
 pub use hotkey::{
-    HotkeyAction, HotkeyEvent, HotkeyHandle, HotkeyKey, HotkeySpec, Modifiers, register_hotkeys,
+    HotkeyAction, HotkeyEvent, HotkeyHandle, HotkeyKey, HotkeySpec, Modifiers, format_hotkey,
+    parse_hotkey, register_hotkeys,
 };
 mod pressure;
 pub use pressure::watch_pressure;
@@ -33,7 +34,11 @@ pub use linux_session::LinuxSession;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::{HostStatus, host_status, quartz_point};
+pub use macos::{
+    HostStatus, host_status,
+    hotkeys::{on_hotkey_thread, run_hotkey_loop},
+    quartz_point,
+};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]

@@ -65,6 +65,8 @@ pub fn live(args: &[&str]) -> io::Result<Message> {
         })
     };
     Ok(match args {
+        ["scroll"] | ["scroll", "select"] => Message::CaptureSelectScroll,
+        ["record"] | ["record", "select"] => Message::CaptureSelectRecord,
         ["scroll", "start", x, y, w, h] | ["scroll", "start", x, y, w, h, "--auto"] => {
             Message::ScrollCaptureStart {
                 region: region(x, y, w, h)?,

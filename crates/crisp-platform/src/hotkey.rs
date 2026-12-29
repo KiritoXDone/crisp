@@ -23,6 +23,73 @@ pub enum HotkeyKey {
     Escape,
 }
 
+/// Command and Control spell the platform's primary accelerator. Strings
+/// can thus travel between hosts without changing the modifier semantics.
+pub fn parse_hotkey(spec: &str) -> Option<(Modifiers, HotkeyKey)> {
+    use HotkeyKey::*;
+    let mut modifiers = Modifiers::default();
+    let mut tokens = spec.split('+').map(str::trim);
+    let key = tokens.next_back()?.to_ascii_uppercase();
+    for token in tokens {
+        let flag = match token.to_ascii_lowercase().as_str() {
+            "cmd" | "command" | "ctrl" | "control" => &mut modifiers.cmd_or_ctrl,
+            "alt" | "option" | "opt" => &mut modifiers.alt,
+            "shift" => &mut modifiers.shift,
+            "super" | "win" | "meta" if cfg!(target_os = "macos") => &mut modifiers.cmd_or_ctrl,
+            "super" | "win" | "meta" => &mut modifiers.super_key,
+            _ => return None,
+        };
+        if std::mem::replace(flag, true) {
+            return None;
+        }
+    }
+    let key = match key.as_bytes() {
+        [c @ b'A'..=b'Z'] => Letter(char::from(*c)),
+        [c @ b'0'..=b'9'] => Digit(c - b'0'),
+        [b'F', b'1'..=b'9', ..] => Function(key[1..].parse::<u8>().ok().filter(|n| *n <= 20)?),
+        b"SPACE" => Space,
+        b"ENTER" | b"RETURN" => Enter,
+        b"TAB" => Tab,
+        b"ESC" | b"ESCAPE" => Escape,
+        _ => return None,
+    };
+    Some((modifiers, key))
+}
+
+pub fn format_hotkey(m: Modifiers, key: HotkeyKey) -> String {
+    use HotkeyKey::*;
+    let mut result = String::new();
+    if m.cmd_or_ctrl || (cfg!(target_os = "macos") && m.super_key) {
+        result.push_str(if cfg!(target_os = "macos") {
+            "Cmd+"
+        } else {
+            "Ctrl+"
+        });
+    }
+    if m.super_key && !cfg!(target_os = "macos") {
+        result.push_str("Super+");
+    }
+    if m.alt {
+        result.push_str("Alt+");
+    }
+    if m.shift {
+        result.push_str("Shift+");
+    }
+    match key {
+        Letter(c) => result.push(c.to_ascii_uppercase()),
+        Digit(n) => result.push_str(&n.to_string()),
+        Function(n) => {
+            result.push('F');
+            result.push_str(&n.to_string());
+        }
+        Space => result.push_str("Space"),
+        Tab => result.push_str("Tab"),
+        Enter => result.push_str("Enter"),
+        Escape => result.push_str("Escape"),
+    }
+    result
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HotkeySpec {
     pub id: u32,
@@ -37,6 +104,9 @@ pub enum HotkeyAction {
     CaptureRegion = 1,
     CaptureFullDisplay = 2,
     ClipboardHistory = 3,
+    ScrollCapture = 4,
+    RecordRegion = 5,
+    QuickTranslate = 6,
 }
 
 impl HotkeyAction {
@@ -268,6 +338,34 @@ pub fn register_hotkeys(
 mod tests {
     use super::*;
     use HotkeyKey::*;
+
+    #[test]
+    fn shortcut_aliases_normalize_and_round_trip() {
+        for name in [
+            "A", "9", "F1", "f12", "F20", "Space", "Tab", "Return", "Esc",
+        ] {
+            let (mods, key) = parse_hotkey(&format!(" shift + OPTion + cMd + {name}")).unwrap();
+            assert_eq!(
+                parse_hotkey(&format!("ctrl+alt+shift+{name}")),
+                Some((mods, key))
+            );
+            assert_eq!(parse_hotkey(&format_hotkey(mods, key)), Some((mods, key)));
+        }
+        for invalid in [
+            "",
+            "Ctrl+",
+            "A+B",
+            "F0",
+            "F21",
+            "Alt+Option+X",
+            "Shift++Z",
+            "Ctrl+é",
+            "Ctrl+F01",
+            "Shift",
+        ] {
+            assert!(parse_hotkey(invalid).is_none());
+        }
+    }
 
     #[test]
     fn native_keycodes_and_modifiers() {

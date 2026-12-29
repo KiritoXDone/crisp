@@ -33,6 +33,7 @@ const USAGE: &str = "Usage: crisp [COMMAND]
   sync route add|remove DEVICE_ID ADDR
   sync probe DEVICE_ID
   settings | shelf [add ID|remove ID|clear] | draw [close]
+  hotkeys [list|set ACTION SHORTCUT|-|reset]
   prefs [--theme system|light|dark|rice-paper|distant-hills] [--lang system|zh|en]
         [--cards|--list] [--hide-tool NAME]
   collage [h|v|horizontal|vertical|grid|bento OUTPUT.png INPUT.png ...]
@@ -134,6 +135,7 @@ fn dispatch(args: &[&str]) -> io::Result<()> {
             result => result,
         },
         ["worker", name, options @ ..] => workers::run(name, options),
+        ["hotkeys", args @ ..] => cli::run(cli::hotkeys(args)?),
         ["media", args @ ..] => cli::run(cli::media::export(args)?),
         ["record" | "scroll", ..] => cli::run(cli::media::live(args)?),
         ["translate", args @ ..] => cli::run(cli::translation(args)?),

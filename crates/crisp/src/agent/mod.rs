@@ -2,6 +2,7 @@
 //! accept loop keeps status and eviction available while a lease is in flight.
 mod clipboard;
 mod history;
+mod hotkeys;
 mod interactive;
 mod live;
 mod mcp;
@@ -143,6 +144,7 @@ struct Agent {
     grants: mcp::Grants,
     desktop: interactive::Desktop,
     tray: Option<crisp_platform::TrayHandle>,
+    hotkeys: hotkeys::Hotkeys,
     delayed: Option<(Instant, Client)>,
 }
 
@@ -160,6 +162,7 @@ impl Agent {
             grants: Default::default(),
             desktop: Default::default(),
             tray: None,
+            hotkeys: Default::default(),
             delayed: None,
             clipboard: None,
             ui: None,
@@ -277,7 +280,11 @@ impl Agent {
             Message::HistoryAction(_) => self.history_request(message).unwrap_or_else(failure),
             Message::HistoryOpen => self.open_history().unwrap_or_else(failure),
             Message::CaptureRecall { offset } => self.recall(*offset).unwrap_or_else(failure),
-            Message::QuickTranslateCapture => self.quick_translate().unwrap_or_else(Message::Error),
+            Message::QuickTranslateCapture
+            | Message::CaptureSelectScroll
+            | Message::CaptureSelectRecord => {
+                self.select_region(message).unwrap_or_else(Message::Error)
+            }
             Message::CaptureWithMode(mode) => {
                 self.capture_live(*mode).unwrap_or_else(Message::Error)
             }
@@ -296,6 +303,15 @@ impl Agent {
         let response = match message {
             Message::StatusRequest => self.status(),
             Message::Ping => Message::Pong,
+            Message::HotkeysRequest | Message::HotkeysUpdate(_) => {
+                let reply = self.hotkey_request(message).unwrap_or_else(failure);
+                if matches!(message, Message::HotkeysUpdate(_))
+                    && matches!(reply, Message::HotkeysState(_))
+                {
+                    let _ = self.desktop.send(0, reply.clone());
+                }
+                reply
+            }
             Message::UiPreferencesRequest => self.preferences().unwrap_or_else(failure),
             Message::UpdateUiPreferences(prefs) => match self.save_preferences(prefs) {
                 Ok(reply) => {
@@ -812,6 +828,9 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
             clipboard,
             ..Agent::new(config, events, data)
         };
+        if with_tray || with_hotkeys {
+            agent.enable_hotkeys();
+        }
         let result = agent.serve(receiver, pending);
         agent.stop_all(Message::Shutdown);
         agent.finish_maintenance()?;
@@ -820,7 +839,10 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
     if with_tray {
         tray::run(menu, controls, move |handle| serve(Some(handle)))
     } else {
-        let _keys = with_hotkeys.then(|| tray::register_default_hotkeys(menu));
+        #[cfg(target_os = "macos")]
+        if with_hotkeys {
+            return crisp_platform::run_hotkey_loop(move || serve(None));
+        }
         serve(None)
     }
 }

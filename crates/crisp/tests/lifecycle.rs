@@ -346,3 +346,52 @@ fn tighten_default_data_dir_only_repairs_a_real_default_directory() {
         assert_eq!(data.is_symlink(), link);
     }
 }
+
+#[test]
+fn hotkeys_round_trip_change_validate_and_reset_on_a_running_agent() {
+    use crisp_ipc::{HotkeyActionDto::*, HotkeysStateDto};
+    let mut agent = Agent::start(500);
+    let request = |agent: &Agent, args: &[&str]| -> HotkeysStateDto {
+        let out = agent.command("hotkeys").args(args).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let initial = request(&agent, &[]);
+    assert_eq!(initial.bindings.len(), 6);
+    assert_eq!(initial.bindings[5].action, QuickTranslate);
+    assert!(initial.bindings[5].shortcut.is_none());
+    let saved = request(&agent, &["set", "translate", "shift+option+F12"]);
+    assert_eq!(saved.bindings[5].shortcut.as_deref(), Some("Alt+Shift+F12"));
+    assert!(saved.errors.is_empty());
+    for conflict in ["Alt+Shift+f12", "Alt+XX", "A", "Ctrl++A"] {
+        let rejected = request(&agent, &["set", "ScrollCapture", conflict]);
+        assert_eq!(rejected.bindings, saved.bindings);
+        assert!(rejected.errors.iter().any(|e| e.contains("ScrollCapture")));
+    }
+    let path = agent.dir.path().join("data/hotkeys.json");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    assert_eq!(
+        serde_json::from_slice::<Vec<crisp_ipc::HotkeyBindingDto>>(&std::fs::read(path).unwrap())
+            .unwrap(),
+        saved.bindings
+    );
+    agent.run("shutdown");
+    assert!(agent.child.wait().unwrap().success());
+    agent.child = agent
+        .command("agent")
+        .env_remove("CRISP_DATA_DIR")
+        .spawn()
+        .unwrap();
+    until(|| agent.command("ping").output().unwrap().stdout == b"pong\n");
+    assert_eq!(request(&agent, &["list"]), saved);
+    assert!(
+        request(&agent, &["set", "region", "-"]).bindings[0]
+            .shortcut
+            .is_none()
+    );
+    assert_eq!(request(&agent, &["reset"]), initial);
+}

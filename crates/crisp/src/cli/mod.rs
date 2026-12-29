@@ -79,6 +79,30 @@ pub fn absolute(path: &str) -> io::Result<String> {
     Ok(std::path::absolute(path)?.to_string_lossy().into_owned())
 }
 
+pub fn hotkeys(args: &[&str]) -> io::Result<Message> {
+    use ipc::HotkeyActionDto::*;
+    Ok(match args {
+        [] | ["list"] => Message::HotkeysRequest,
+        ["reset"] => Message::HotkeysUpdate(Vec::new()),
+        ["set", action, spec] => {
+            let action = match action.to_ascii_lowercase().as_str() {
+                "captureregion" | "region" => CaptureRegion,
+                "capturefulldisplay" | "display" => CaptureFullDisplay,
+                "clipboardhistory" | "history" => ClipboardHistory,
+                "scrollcapture" | "scroll" => ScrollCapture,
+                "recordregion" | "record" => RecordRegion,
+                "quicktranslate" | "translate" => QuickTranslate,
+                _ => return Err(io::Error::other("unknown hotkey action")),
+            };
+            Message::HotkeysUpdate(vec![ipc::HotkeyBindingDto {
+                action,
+                shortcut: (*spec != "-").then(|| spec.to_string()),
+            }])
+        }
+        _ => return Err(io::Error::other(crate::USAGE)),
+    })
+}
+
 pub fn preferences(args: &[&str]) -> io::Result<Message> {
     if args.is_empty() {
         return Ok(Message::UiPreferencesRequest);
@@ -318,6 +342,7 @@ pub fn run(message: Message) -> io::Result<()> {
     );
     let response = call_frame(message)?;
     match response.message {
+        Message::HotkeysState(state) => println!("{}", serde_json::to_string(&state)?),
         Message::TranslationInfo(info) => println!("{info}"),
         Message::TranslationError(error) => return Err(io::Error::other(error)),
         Message::TranslateResponse { blocks, markdown } => println!(
