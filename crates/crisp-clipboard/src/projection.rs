@@ -93,7 +93,19 @@ impl Screenshot {
             rep(native, self.native_image.clone()),
         ];
         if let Some(path) = path {
+            // Publish the exclusion before the text so a partial Win32 write
+            // can never leave an unmarked temporary path behind.
+            if platform == Platform::Windows {
+                formats.push(rep(
+                    crate::privacy::EXCLUDE_MONITORING,
+                    Bytes::from_static(&[0; 4]),
+                ));
+            }
             formats.push(NativeRepresentation::plain_text(platform, path));
+            if platform == Platform::MacOs {
+                // AppKit stages the entire item. Preserve PNG/TIFF/text order.
+                formats.push(rep(crate::privacy::TRANSIENT, Bytes::new()));
+            }
         }
         ClipboardSnapshot { native: formats }
     }

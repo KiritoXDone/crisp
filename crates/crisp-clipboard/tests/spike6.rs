@@ -38,13 +38,30 @@ fn shot(id: u64) -> Screenshot {
 
 fn assert_projection(board: &impl ClipboardBackend, terminal: bool) -> Option<PathBuf> {
     let snapshot = board.read().unwrap();
-    let expected = match board.platform() {
-        Platform::MacOs => ["public.png", "public.tiff", "public.utf8-plain-text"],
-        Platform::Windows => ["PNG", "CF_DIBV5", "CF_UNICODETEXT"],
-        _ => ["image/png", "image/bmp", "text/plain;charset=utf-8"],
+    let expected: &[&str] = match board.platform() {
+        Platform::MacOs => &[
+            "public.png",
+            "public.tiff",
+            "public.utf8-plain-text",
+            "org.nspasteboard.TransientType",
+        ],
+        Platform::Windows => &[
+            "PNG",
+            "CF_DIBV5",
+            "ExcludeClipboardContentFromMonitorProcessing",
+            "CF_UNICODETEXT",
+        ],
+        _ => &["image/png", "image/bmp", "text/plain;charset=utf-8"],
     };
     let names: Vec<_> = snapshot.native.iter().map(|r| r.format.as_str()).collect();
-    assert_eq!(names, &expected[..if terminal { 3 } else { 2 }]);
+    assert_eq!(names, if terminal { expected } else { &expected[..2] });
+    if board.platform() == Platform::Windows {
+        let flags = snapshot.exclusion_flags();
+        assert_eq!(
+            (flags.exclude_history, flags.exclude_sync),
+            (terminal, terminal)
+        );
+    }
     assert_eq!(snapshot.native[0].bytes, shot(0).png);
     assert_eq!(snapshot.native[1].bytes, shot(0).native_image);
     let derived = snapshot.derive();
