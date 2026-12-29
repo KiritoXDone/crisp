@@ -50,7 +50,7 @@ impl TrayAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TrayEvent {
     pub action: TrayAction,
-    /// Includes the new value when the pause item has just been toggled.
+    /// TogglePause carries the requested value until TrayHandle::update confirms it.
     pub state: TrayMenuState,
 }
 

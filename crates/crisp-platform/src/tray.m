@@ -79,11 +79,9 @@ static void stopTray(void) {
 }
 
 - (void)selected:(NSMenuItem *)sender {
-    if (sender.tag == Pause) {
-        self.paused = !self.paused;
-        sender.state = self.paused ? NSControlStateValueOn : NSControlStateValueOff;
-    }
-    self.notify((int32_t)sender.tag, self.paused, self.count);
+    // Only the coordinator can confirm that the monitor actually paused.
+    bool requested = sender.tag == Pause ? !self.paused : self.paused;
+    self.notify((int32_t)sender.tag, requested, self.count);
     if (sender.tag == Quit) stopTray();
 }
 @end
