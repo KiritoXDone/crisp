@@ -1,0 +1,45 @@
+name: Release
+
+'on':
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # Reuse the CI matrix so release assets come from the very builds that passed
+  # the native 8 MiB gates. Manual runs on branches produce test artifacts only.
+  build:
+    uses: ./.github/workflows/ci.yml
+    with:
+      upload-packages: true
+
+  publish:
+    needs: build
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: dist
+      - name: Generate checksums and publish all three packages
+        working-directory: dist
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          assets=(Crisp-macos-arm64.tar.gz crisp-linux-x86_64.tar.gz crisp-windows-x86_64.zip)
+          sha256sum "${assets[@]}" > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+            --title "Crisp $GITHUB_REF_NAME" "${assets[@]}" SHA256SUMS.txt

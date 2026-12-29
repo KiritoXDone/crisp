@@ -1,0 +1,172 @@
+name: CI
+
+'on':
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+    inputs:
+      upload-packages:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTUP_TOOLCHAIN: stable
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  fmt:
+    strategy: &platforms
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          # Keep Bash scripts and release documents byte-identical on Windows.
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
+        with:
+          persist-credentials: false
+      - &rust
+        name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy --no-self-update
+      - run: cargo fmt --all -- --check
+      - run: node --test extensions/vscode/extension.test.js
+      - name: Check packaging scripts
+        run: |
+          for script in packaging/*/*.sh; do
+            bash -n "$script"
+          done
+      - name: Validate workflows and package metadata
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends appstream desktop-file-utils python3-yaml
+          /usr/bin/python3 - <<'PY'
+          import json
+          from pathlib import Path
+          from xml.etree import ElementTree
+          import yaml
+
+          for path in [*Path('.github/workflows').glob('*.yml'), *Path('packaging/windows/winget').glob('*.yaml')]:
+              yaml.safe_load(path.read_text())
+          for path in ('packaging/windows/crisp.exe.manifest', 'packaging/macos/Info.plist',
+                       'packaging/linux/io.github.kiritoxdone.Crisp.metainfo.xml', 'packaging/linux/crisp.svg'):
+              ElementTree.parse(path)
+          json.loads(Path('packaging/windows/scoop/crisp.json').read_text())
+          PY
+          desktop-file-validate packaging/linux/crisp.desktop
+          appstreamcli validate --no-net packaging/linux/io.github.kiritoxdone.Crisp.metainfo.xml
+
+  check-and-test:
+    strategy: *platforms
+    runs-on: ${{ matrix.os }}
+    steps:
+      - *checkout
+      - *rust
+      - &xcode
+        name: Select the macOS 26 SDK for the Swift translation bridge
+        if: runner.os == 'macOS'
+        run: echo 'DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer' >> "$GITHUB_ENV"
+      - &linux
+        name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libx11-dev libxcb1-dev \
+            libxkbcommon-dev libwayland-dev libfontconfig1-dev libsqlite3-dev
+          # Exercise the same distribution SQLite as the Linux release package.
+          echo 'LIBSQLITE3_SYS_USE_PKG_CONFIG=1' >> "$GITHUB_ENV"
+      - name: Install a virtual X11 display and fonts
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y --no-install-recommends xvfb xauth libxkbcommon-x11-0 fonts-dejavu-core
+      - name: Check all targets and feature combinations
+        run: |
+          cargo check --workspace --all-targets --locked
+          cargo check --workspace --all-targets --no-default-features --locked
+          cargo check --workspace --all-targets --all-features --locked
+      - name: Deny Clippy warnings
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo clippy --workspace --all-targets --no-default-features --locked -- -D warnings
+          cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      # The graphical end-to-end suites are macOS-only and use private pasteboards.
+      # The portable lifecycle tests use synthetic frames. Xvfb also exercises XRandR.
+      - name: Run workspace tests
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run -a cargo test --workspace --locked
+          else
+            cargo test --workspace --locked
+          fi
+
+  size-budget:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            package: Crisp-macos-arm64.tar.gz
+          - os: ubuntu-24.04
+            package: crisp-linux-x86_64.tar.gz
+          - os: windows-latest
+            package: crisp-windows-x86_64.zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - *checkout
+      - *rust
+      - *xcode
+      - *linux
+      # The release profile strips symbols. Check the executable, never the archive.
+      - name: Build, sign and check macOS arm64
+        if: runner.os == 'macOS'
+        run: |
+          test "$(uname -m)" = arm64
+          cargo build --release --locked
+          packaging/macos/build_app.sh
+          codesign --verify --deep --strict target/release/Crisp.app
+          for binary in target/release/crisp target/release/Crisp.app/Contents/MacOS/crisp; do
+            bytes=$(stat -f %z "$binary")
+            echo "$binary is $bytes bytes (limit 8388608)"
+            (( bytes > 0 && bytes <= 8388608 ))
+          done
+          COPYFILE_DISABLE=1 tar -czf "target/release/${{ matrix.package }}" LICENSE README.md -C target/release Crisp.app
+          tar -xzf "target/release/${{ matrix.package }}" -C "$RUNNER_TEMP"
+          codesign --verify --deep --strict "$RUNNER_TEMP/Crisp.app"
+          "$RUNNER_TEMP/Crisp.app/Contents/MacOS/crisp" --help
+      - name: Build and check Linux x86_64 (8 MiB maximum)
+        if: runner.os == 'Linux'
+        run: |
+          packaging/linux/build_tarball.sh
+          tar -xzf "target/release/${{ matrix.package }}" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/bin/crisp" --help
+      - name: Build and check Windows x86_64 (8 MiB maximum)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./packaging/windows/build_zip.ps1
+          Expand-Archive -LiteralPath "target/release/${{ matrix.package }}" -DestinationPath "$env:RUNNER_TEMP/package"
+          & "$env:RUNNER_TEMP/package/crisp.exe" --help
+      - name: Upload the gated package for release
+        if: inputs.upload-packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.os }}
+          path: target/release/${{ matrix.package }}
+          compression-level: 0
+          if-no-files-found: error

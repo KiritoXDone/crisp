@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export PATH="$HOME/.cargo/bin:$PATH"
+cd "$(dirname "$0")/../.."
+umask 022
+
+# Use the compiler target for both the binary path and the package name.
+target=${CARGO_BUILD_TARGET:-$(rustc -vV | sed -n 's/^host: //p')}
+case "$target" in
+    *-linux-*) arch=${target%%-*} ;;
+    *) echo "Expected a Linux Rust target, got $target" >&2; exit 1 ;;
+esac
+
+# Use the distribution's SQLite with FTS5. Pack relative relocations on
+# x86_64 glibc to keep the full default feature set within the release budget.
+export LIBSQLITE3_SYS_USE_PKG_CONFIG=1
+if [[ "$target" == x86_64-unknown-linux-gnu ]]; then
+    export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-Clink-arg=-Wl,-z,pack-relative-relocs"
+fi
+cargo build --release --locked --bin crisp --target "$target" --target-dir "$PWD/target"
+binary="target/$target/release/crisp"
+bytes=$(wc -c < "$binary")
+echo "$binary is $bytes bytes (limit 8388608)" >&2
+if (( bytes == 0 || bytes > 8388608 )); then
+    exit 1
+fi
+
+out="$PWD/target/release"
+mkdir -p "$out"
+stage=$(mktemp -d "$out/.tarball.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+root="$stage/root"
+mkdir -p "$root/bin" "$root/share/applications" "$root/share/metainfo" \
+    "$root/share/icons/hicolor/scalable/apps"
+install -m 0755 "$binary" "$root/bin/crisp"
+install -m 0644 packaging/linux/crisp.desktop "$root/share/applications/"
+install -m 0644 packaging/linux/crisp.svg "$root/share/icons/hicolor/scalable/apps/"
+install -m 0644 packaging/linux/io.github.kiritoxdone.Crisp.metainfo.xml "$root/share/metainfo/"
+install -m 0644 LICENSE README.md "$root/"
+
+archive="$out/crisp-linux-$arch.tar.gz"
+tar --sort=name --mtime="@${SOURCE_DATE_EPOCH:-0}" --owner=0 --group=0 --numeric-owner \
+    -C "$root" -cf - bin share LICENSE README.md | gzip -n > "$stage/package.tar.gz"
+mv -f "$stage/package.tar.gz" "$archive"
+printf '%s\n' "$archive"
