@@ -78,6 +78,8 @@ pub struct SettingsView {
     pub warm_idle: Duration,
     pub rules: Vec<ActionRuleDto>,
     pub status: Option<SyncReply>,
+    /// Latest non-secret status or configuration returned by the vision worker.
+    pub translation_info: Option<String>,
     pub peers: Vec<SyncPeerDto>,
     pub notice: String,
 }
@@ -92,6 +94,7 @@ impl SettingsView {
             warm_idle,
             rules: vec![],
             status: None,
+            translation_info: None,
             peers: vec![],
             notice: String::new(),
         }
@@ -119,6 +122,8 @@ impl SettingsView {
     pub fn handle(&mut self, message: Message) {
         match message {
             Message::UiPreferencesState(prefs) => self.preferences = prefs,
+            Message::TranslationInfo(info) => self.translation_info = Some(info),
+            Message::TranslationError(error) => self.notice = error,
             Message::SettingsResponse(SettingsResponse::ActionRules(rules)) => self.rules = rules,
             Message::SyncControlResponse(response @ SyncReply::Status { .. }) => {
                 self.status = Some(response)

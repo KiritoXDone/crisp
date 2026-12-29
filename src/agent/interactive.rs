@@ -745,7 +745,9 @@ impl Agent {
                 self.desktop.pins.remove(&pin);
                 self.desktop.file_pins.remove(&pin);
             }
-            Message::TranslateRequest { .. }
+            Message::TranslationStatus
+            | Message::TranslationConfig(_)
+            | Message::TranslateRequest { .. }
             | Message::MathRequest { .. }
             | Message::MathSvgRequest(_) => {
                 self.vision_text(

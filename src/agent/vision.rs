@@ -180,3 +180,7 @@ impl Agent {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/agent/settings.rs"]
+mod settings;

@@ -237,7 +237,7 @@ impl Host {
         if frame.session_id != self.session {
             return Err(io::Error::other("wrong UI session"));
         }
-        if self.view_reply(&frame) {
+        if self.views.view_reply(&frame) {
             return Ok(());
         }
         let request = frame.request_id;
