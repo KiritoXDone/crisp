@@ -12,6 +12,10 @@ use std::{
 };
 
 pub fn call(message: Message) -> io::Result<Message> {
+    Ok(call_frame(message)?.message)
+}
+
+fn call_frame(message: Message) -> io::Result<Frame> {
     // A concurrent default launch can hold the singleton lock a moment
     // before its socket becomes connectable.
     let deadline = Instant::now() + Duration::from_secs(1);
@@ -55,10 +59,19 @@ pub fn call(message: Message) -> io::Result<Message> {
     };
     request.write(&mut stream)?;
     let response = ipc::read_until(&stream, Instant::now() + timeout)?;
-    if response.request_id != request.request_id || response.session_id != request.session_id {
+    let prompt = matches!(
+        request.message,
+        Message::SyncControlRequest(ipc::SyncControlRequest::Pair { .. })
+    ) && matches!(
+        response.message,
+        Message::SyncControlResponse(ipc::SyncControlResponse::SasPrompt { .. })
+    );
+    if response.request_id != request.request_id
+        || (response.session_id != request.session_id) != prompt
+    {
         return Err(io::Error::other("mismatched control response"));
     }
-    Ok(response.message)
+    Ok(response)
 }
 
 pub fn absolute(path: &str) -> io::Result<String> {
@@ -223,7 +236,8 @@ pub fn run(message: Message) -> io::Result<()> {
             ..
         }
     );
-    match call(message)? {
+    let response = call_frame(message)?;
+    match response.message {
         Message::TranslationInfo(info) => println!("{info}"),
         Message::TranslationError(error) => return Err(io::Error::other(error)),
         Message::TranslateResponse { blocks, markdown } => println!(
@@ -267,6 +281,13 @@ pub fn run(message: Message) -> io::Result<()> {
         ),
         Message::ShelfState(s) => println!("{}", serde_json::to_string(&s)?),
         Message::PinWorkspaceResponse(s) => println!("{}", serde_json::to_string(&s)?),
+        Message::SyncControlResponse(ipc::SyncControlResponse::SasPrompt { peer_id_hex, sas }) => {
+            println!(
+                "{}",
+                serde_json::json!({"SasPrompt":{"peer_id_hex":peer_id_hex,"sas":sas,
+                "challenge_id":format!("{:016x}",response.session_id.0)}})
+            );
+        }
         Message::SyncControlResponse(s) => println!("{}", serde_json::to_string(&s)?),
         Message::SettingsResponse(s) => println!("{}", serde_json::to_string(&s)?),
         Message::UiPreferencesState(s) => println!("{}", serde_json::to_string(&s)?),

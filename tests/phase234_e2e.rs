@@ -949,13 +949,32 @@ fn paired_loopback_sync_requires_two_confirmations_and_suppresses_echoes() {
     assert_eq!(other["SasPrompt"]["sas"], sas);
     let peer = &other["SasPrompt"]["peer_id_hex"];
     assert_eq!(*peer, b_status["Status"]["device_id_hex"]);
+    let local_token = other["SasPrompt"]["challenge_id"].as_str().unwrap();
+    let remote_token = prompt["SasPrompt"]["challenge_id"].as_str().unwrap();
+    assert_ne!(local_token, remote_token);
+    for invalid in ["listen", remote_token] {
+        assert!(
+            !a.command(&["sync", "confirm", invalid, "yes"])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
     let confirm = a
-        .command(&["sync", "confirm", "listen", "yes"])
+        .command(&["sync", "confirm", local_token, "yes"])
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    b.run(&["sync", "confirm", addr, "yes"]);
+    b.run(&["sync", "confirm", remote_token, "yes"]);
     assert!(confirm.wait_with_output().unwrap().status.success());
+    assert!(
+        !a.command(&["sync", "confirm", local_token, "yes"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
     assert_eq!(a.json(&["sync", "peers"])["Peers"][0]["paired"], true);
     assert_eq!(b.json(&["sync", "status"])["Status"]["paired_count"], 1);
     a.copy("private", true);

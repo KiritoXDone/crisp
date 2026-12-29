@@ -14,6 +14,14 @@ use std::{
     io::{self, Read, Write},
 };
 
+/// Both ends of the private channel bind the confirmation to this exact
+/// handshake. Session IDs are random and request IDs never repeat in a session.
+pub fn challenge_id(frame: &Frame, peer: &str, sas: &str) -> u64 {
+    let binding = format!("{}:{}:{peer}:{sas}", frame.session_id.0, frame.request_id);
+    let digest = BlobRef::for_bytes(binding.as_bytes()).hash;
+    u64::from_le_bytes(digest[..8].try_into().unwrap()).max(1)
+}
+
 pub struct Transfer {
     pub peer: Option<sync::DeviceId>,
     pub item: ClipboardSyncItem,

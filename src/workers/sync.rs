@@ -130,8 +130,10 @@ fn pair(
     loop {
         let verify = |id, sas: &str| {
             prompted = true;
+            let peer_id_hex = hex(id);
+            let challenge = crate::sync_data::challenge_id(frame, &peer_id_hex, sas);
             let prompt = Reply::SasPrompt {
-                peer_id_hex: hex(id),
+                peer_id_hex,
                 sas: sas.into(),
             };
             if frame
@@ -141,11 +143,17 @@ fn pair(
             {
                 return false;
             }
-            let Ok(Input::Command(next)) = rx.recv_timeout(Duration::from_secs(25)) else {
+            let due = Instant::now() + Duration::from_secs(25);
+            let Ok(Input::Command(next)) =
+                rx.recv_timeout(due.saturating_duration_since(Instant::now()))
+            else {
                 return false;
             };
             *frame = next;
-            confirmed = matches!(&frame.message,Message::SyncControlRequest(Request::ConfirmSas{address:target,accepted:true}) if target==address);
+            confirmed = Instant::now() < due
+                && matches!(&frame.message,
+                Message::SyncControlRequest(Request::ConfirmSas{address:token,accepted:true})
+                if token == &format!("{challenge:016x}"));
             confirmed
         };
         let result = if address == "listen" {
