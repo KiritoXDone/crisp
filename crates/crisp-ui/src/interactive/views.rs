@@ -213,7 +213,9 @@ impl Host {
                         Some(self.open(app, request, view, SettingsView::options()));
                 }
             }
-            Message::SettingsResponse(_) | Message::SyncControlResponse(_) => {
+            Message::HotkeysState(_)
+            | Message::SettingsResponse(_)
+            | Message::SyncControlResponse(_) => {
                 if let Some(p) = &mut self.views.settings
                     && p.request == request
                 {

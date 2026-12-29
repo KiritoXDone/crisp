@@ -150,11 +150,15 @@ fn settings(h: f32) -> Screen<Panel<SettingsView>> {
 
 #[test]
 fn settings_navigate_six_sections_and_only_send_requested_changes() {
-    let mut s = settings(900.);
+    let mut s = settings(1100.);
     s.click("Rice Paper");
     assert!(
         matches!(s.app.messages.pop(),Some(Message::UpdateUiPreferences(p)) if p.theme==Preset::RicePaper)
     );
+    s.click("Shortcuts");
+    assert_eq!(s.app.messages.pop(), Some(Message::HotkeysRequest));
+    s.app.view.handle(Message::HotkeysState(Default::default()));
+    s.frame();
     s.click("Curved arrow");
     assert!(
         matches!(s.app.messages.pop(),Some(Message::UpdateUiPreferences(p)) if p.hidden_tools==["show:curve"])
@@ -172,10 +176,11 @@ fn settings_navigate_six_sections_and_only_send_requested_changes() {
     assert!(
         matches!(s.app.messages.pop(), Some(Message::UpdateUiPreferences(p)) if p.hidden_tools==["show:curve","action:save"])
     );
-    s.click("Reset defaults");
+    s.click("Reset toolbar");
     assert!(
         matches!(s.app.messages.pop(), Some(Message::UpdateUiPreferences(p)) if p.hidden_tools.is_empty())
     );
+    s.click("Appearance");
     s.click("简体中文");
     assert!(
         matches!(s.app.messages.pop(),Some(Message::UpdateUiPreferences(p)) if p.language==Language::ZhCn)
@@ -202,6 +207,7 @@ fn settings_navigate_six_sections_and_only_send_requested_changes() {
     assert_eq!(
         s.app.messages,
         [
+            Message::HotkeysRequest,
             Message::TranslationStatus,
             Message::SettingsRequest(SettingsRequest::ListActionRules),
             Message::SyncControlRequest(SyncControlRequest::Status),
@@ -1621,4 +1627,67 @@ fn integrated_headers_reserve_native_controls_and_keep_a_draggable_strip() {
     s.frame();
     s.ctx.input.pointer = Some((412., 8.));
     assert!(s.ctx.frame(&mut s.target, &mut s.app).drag_window);
+}
+
+#[test]
+fn global_shortcuts_capture_only_valid_chords_and_report_registration_errors() {
+    use cpui::{Key, Shortcut};
+    use crisp_ipc::{HotkeyActionDto as Action, HotkeysStateDto};
+    let mut s = settings(720.);
+    s.click("Shortcuts");
+    assert_eq!(s.app.messages.pop(), Some(Message::HotkeysRequest));
+    s.app.view.handle(Message::HotkeysState(HotkeysStateDto {
+        bindings: vec![],
+        errors: vec!["Scroll Capture already registered".into()],
+    }));
+    s.frame();
+    assert!(s.point("Scroll Capture already registered").0 > 184.);
+    s.click("Record shortcut for Scroll Capture");
+    s.ctx.input.push_shortcut(Shortcut::new('x'));
+    s.frame();
+    s.ctx.input.push_key(Key::Escape);
+    s.frame();
+    s.ctx.input.push_shortcut(Shortcut::new(Key::F4));
+    s.frame();
+    assert!(s.app.messages.is_empty());
+    s.click("Record shortcut for Scroll Capture");
+    s.ctx.input.push_shortcut(Shortcut::command('a').shift());
+    s.frame();
+    let Some(Message::HotkeysUpdate(bindings)) = s.app.messages.pop() else {
+        panic!()
+    };
+    assert_eq!(bindings.len(), 6);
+    assert_eq!(bindings[3].action, Action::ScrollCapture);
+    assert_eq!(
+        bindings[3].shortcut.as_deref(),
+        Some(if cfg!(target_os = "macos") {
+            "Cmd+Shift+A"
+        } else {
+            "Ctrl+Shift+A"
+        })
+    );
+    s.frame();
+    s.click("Clear Scroll Capture");
+    assert!(
+        matches!(s.app.messages.pop(),Some(Message::HotkeysUpdate(b)) if b[3].shortcut.is_none())
+    );
+    s.click("Record shortcut for Record Region");
+    s.ctx.input.push_shortcut(Shortcut::new(Key::F12));
+    s.frame();
+    assert!(
+        matches!(s.app.messages.pop(), Some(Message::HotkeysUpdate(b)) if b[4].shortcut.as_deref()==Some("F12"))
+    );
+    s.click("Reset defaults");
+    let Some(Message::HotkeysUpdate(bindings)) = s.app.messages.pop() else {
+        panic!()
+    };
+    for (b, key) in bindings.iter().zip(['A', 'S', 'V']) {
+        assert!(
+            b.shortcut
+                .as_ref()
+                .unwrap()
+                .ends_with(&format!("+Alt+{key}"))
+        );
+    }
+    assert!(bindings[3..].iter().all(|b| b.shortcut.is_none()));
 }

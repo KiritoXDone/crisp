@@ -448,6 +448,7 @@ impl Host {
             | Message::FullScreenDrawOpen
             | Message::ShelfOpen
             | Message::ShelfState(_)
+            | Message::HotkeysState(_)
             | Message::SettingsResponse(_)
             | Message::SyncControlResponse(_) => {
                 self.view_message(app, request, frame.message)?;

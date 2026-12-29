@@ -97,10 +97,12 @@ fn title(l: Locale, section: SettingsSection) -> &'static str {
     }
 }
 
+mod hotkeys;
 mod sync;
 
 pub struct SettingsView {
     section: SettingsSection,
+    hotkeys: hotkeys::Shortcuts,
     translation: TranslationDraft,
     translation_error: Option<String>,
     pub(crate) translation_request: Option<u64>,
@@ -123,6 +125,7 @@ impl SettingsView {
     pub fn new(capabilities: PlatformCapabilities, warm_idle: Duration) -> Self {
         Self {
             section: SettingsSection::Appearance,
+            hotkeys: Default::default(),
             translation: TranslationDraft::default(),
             translation_error: None,
             translation_request: None,
@@ -182,6 +185,7 @@ impl SettingsView {
 
     pub fn handle(&mut self, message: Message) {
         match message {
+            Message::HotkeysState(state) => self.hotkeys.apply(state),
             Message::UiPreferencesState(prefs) => self.preferences = prefs,
             Message::TranslationInfo(info) => {
                 let info = self.safe_status(info);
@@ -317,8 +321,13 @@ impl SettingsView {
                     .h_fill()
                     .bg(palette.hairline)
                     .children(|_| {});
-                if before != self.section && self.section == SettingsSection::Translation {
-                    message = Some(Message::TranslationStatus);
+                if before != self.section {
+                    self.hotkeys.cancel();
+                    message = match self.section {
+                        SettingsSection::Translation => Some(Message::TranslationStatus),
+                        SettingsSection::Shortcuts => Some(Message::HotkeysRequest),
+                        _ => None,
+                    };
                 }
                 let section = self.section;
                 ui.column().fill().gap(0).children(|ui| {
@@ -340,7 +349,11 @@ impl SettingsView {
                             .gap(12)
                             .children(|ui| match section {
                                 SettingsSection::Appearance => self.appearance(ui, l, &mut message),
-                                SettingsSection::Shortcuts => shortcuts(ui, l),
+                                SettingsSection::Shortcuts => {
+                                    self.hotkeys.show(ui, l, &mut message);
+                                    self.toolbar(ui, l, &mut message);
+                                    shortcuts(ui, l);
+                                }
                                 SettingsSection::Translation => {
                                     self.translation(ui, l, &mut message)
                                 }
@@ -440,6 +453,9 @@ impl SettingsView {
                 }
             });
         });
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui<'_>, l: Locale, message: &mut Option<Message>) {
         card(ui, |ui| {
             let actions = quick_actions(l);
             ui.row().w_fill().items_center().children(|ui| {
@@ -447,7 +463,7 @@ impl SettingsView {
                     .w_fill()
                     .font_semibold();
                 if ui
-                    .button(t(l, "恢复默认", "Reset defaults"))
+                    .button(t(l, "重置工具栏", "Reset toolbar"))
                     .small()
                     .icon(IconName::Refresh)
                     .clicked()
@@ -673,14 +689,6 @@ fn enabled_badge(ui: &mut Ui<'_>, l: Locale, on: bool) {
 fn shortcuts(ui: &mut Ui<'_>, l: Locale) {
     let global = |key| Shortcut::command(key).alt().to_string();
     for (title, rows) in [
-        (
-            t(l, "全局快捷键", "Global shortcuts"),
-            &[
-                (t(l, "区域截屏", "Capture region"), global('a')),
-                (t(l, "整屏截取", "Capture display"), global('s')),
-                (t(l, "剪贴板历史", "Clipboard history"), global('v')),
-            ][..],
-        ),
         (
             t(l, "启动器与历史记录", "Launcher & history"),
             &[
