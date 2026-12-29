@@ -18,8 +18,11 @@ if (!$mt) { throw 'Install the Windows SDK with the x64 manifest tool (mt.exe).'
 
 Push-Location -LiteralPath "$PSScriptRoot/../.."
 $previousLink = $env:_LINK_
+$previousRustFlags = $env:RUSTFLAGS
 try {
     $env:_LINK_ = "$previousLink /Brepro"
+    $x64CryptoFlags = '--cfg curve25519_dalek_backend="serial" --cfg chacha20_force_sse2 --cfg poly1305_force_soft'
+    $env:RUSTFLAGS = if ($previousRustFlags) { "$previousRustFlags $x64CryptoFlags" } else { $x64CryptoFlags }
     $features = if ($null -ne $env:CRISP_RELEASE_FEATURES) { $env:CRISP_RELEASE_FEATURES } else { 'sync' }
     $cargoArgs = @('build', '--release', '--locked')
     if ($features) { $cargoArgs += @('--features', $features) }
@@ -64,5 +67,6 @@ try {
     }
 } finally {
     $env:_LINK_ = $previousLink
+    $env:RUSTFLAGS = $previousRustFlags
     Pop-Location
 }

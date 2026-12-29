@@ -202,15 +202,41 @@ macro_rules! messages {
     }};
 }
 
-fn encode_payload<T: Serialize>(value: &T) -> io::Result<Vec<u8>> {
-    // A result can contain many strings. Bound the complete payload before
-    // allocating a second copy or writing any part of the frame.
-    let len =
-        postcard::experimental::serialized_size(value).map_err(|_| invalid("encoding failed"))?;
-    if len > MAX_FRAME - HEADER_LEN {
-        return Err(invalid("oversized frame"));
+struct BoundedVec {
+    buf: Vec<u8>,
+    overflowed: bool,
+}
+
+impl Write for BoundedVec {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if data.len() > (MAX_FRAME - HEADER_LEN).saturating_sub(self.buf.len()) {
+            self.overflowed = true;
+            return Err(invalid("oversized frame"));
+        }
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
     }
-    postcard::to_io(value, Vec::with_capacity(len)).map_err(|_| invalid("encoding failed"))
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn encode_payload<T: Serialize>(value: &T) -> io::Result<Vec<u8>> {
+    // Bound the payload in a single pass so oversized frames fail before
+    // allocating past MAX_FRAME - HEADER_LEN or writing any wire bytes.
+    let mut out = BoundedVec {
+        buf: Vec::new(),
+        overflowed: false,
+    };
+    let ok = postcard::to_io(value, &mut out).is_ok();
+    if ok {
+        Ok(out.buf)
+    } else if out.overflowed {
+        Err(invalid("oversized frame"))
+    } else {
+        Err(invalid("encoding failed"))
+    }
 }
 
 fn decode_payload<'a, T: Deserialize<'a>>(payload: &'a [u8]) -> io::Result<T> {
