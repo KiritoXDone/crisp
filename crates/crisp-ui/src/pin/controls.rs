@@ -23,6 +23,34 @@ pub(super) fn button(ui: &mut Ui<'_>, icon: IconName, label: &str) -> Response {
 }
 
 impl PinWindowState {
+    pub(super) fn keyboard(&mut self, ui: &Ui<'_>, image: bool) -> bool {
+        if !ui.window_focused() || self.panel_open || !ui.input().preedit.is_empty() {
+            return false;
+        }
+        if ui.key_pressed(Key::Escape) {
+            return true;
+        }
+        if image && ui.shortcut_pressed(Shortcut::command('s')) {
+            self.command = Some(PinCommand::SavePng);
+        }
+        if !ui.input().alt && !ui.input().command {
+            let pressed =
+                |c: char| ui.shortcut_pressed(Shortcut::new(c)) || ui.input().text.chars().eq([c]);
+            if pressed('+') || pressed('=') || ui.shortcut_pressed(Shortcut::new('=').shift()) {
+                self.set_zoom(self.zoom * 1.25);
+            } else if pressed('-') {
+                self.set_zoom(self.zoom / 1.25);
+            } else if pressed('0') {
+                self.set_zoom(1.);
+            } else if pressed('[') {
+                self.set_opacity(self.opacity - 0.05);
+            } else if pressed(']') {
+                self.set_opacity(self.opacity + 0.05);
+            }
+        }
+        false
+    }
+
     pub(super) fn poll_scan(&mut self, lang: Locale) {
         let Some(rx) = &self.scan else { return };
         let reply = match rx.try_recv() {

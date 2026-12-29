@@ -234,6 +234,9 @@ struct Host {
     open_view: Option<(u64, Message)>,
     encoding: Option<Encoding>,
     import: Option<Receiver<io::Result<()>>>,
+    // A direct pin save has no editor to detach or close. Keep the window
+    // tag through both encoding and import so only that pin receives feedback.
+    saving_pin: Option<u32>,
     commit: Option<(u64, PreparedCommit)>,
     vision: Option<(u64, u64)>,
     ttl: Duration,
@@ -772,6 +775,60 @@ impl Host {
         self.send(request, Message::OverlayClosed)
     }
 
+    fn pin_commands(&mut self, app: &mut AppControl<'_>, l: Locale) {
+        for i in 0..self.pins.len() {
+            let request = self.pins[i].request;
+            let Some(command) = self.pins[i].view.take_command() else {
+                continue;
+            };
+            if let PinCommand::Send(message) = command {
+                if let Err(e) = self.send(request, message) {
+                    self.pins[i].view.notice = e.to_string();
+                }
+                continue;
+            }
+            if !self.editors.is_empty()
+                || self.batch.is_some()
+                || self.encoding.is_some()
+                || self.import.is_some()
+                || self.commit.is_some()
+            {
+                self.pins[i].view.notice =
+                    t(l, "请先完成当前编辑", "Finish the current edit first").into();
+                continue;
+            }
+            let mut editor = match self.pins[i].view.editor() {
+                Ok(editor) => editor,
+                Err(error) => {
+                    self.pins[i].view.notice = error.to_string();
+                    continue;
+                }
+            };
+            if command == PinCommand::SavePng {
+                match Encoding::start(
+                    request,
+                    &editor,
+                    ipc::CaptureCommitAction::SavePng(None),
+                    Destination::Import,
+                    app.waker(),
+                ) {
+                    Ok(job) => {
+                        self.encoding = Some(job);
+                        self.saving_pin = Some(self.pins[i].tag);
+                        self.pins[i].view.notice = t(l, "正在保存 PNG…", "Saving PNG…").into();
+                    }
+                    Err(error) => self.pins[i].view.notice = error.to_string(),
+                }
+                continue;
+            }
+            editor.apply_preferences(&self.preferences);
+            let options = editor.options().centered();
+            let panel = self.open(app, request, editor, options);
+            self.detached = true;
+            self.editors.push(panel);
+        }
+    }
+
     fn outcomes(&mut self, app: &mut AppControl<'_>) -> io::Result<()> {
         let l = resolve_locale(self.preferences.language);
         if self
@@ -804,31 +861,7 @@ impl Host {
                 self.send(self.pins[i].request, Message::PinLayout(layout))?;
             }
         }
-        for i in 0..self.pins.len() {
-            let request = self.pins[i].request;
-            match self.pins[i].view.take_command() {
-                Some(PinCommand::Send(message)) => {
-                    if let Err(e) = self.send(request, message) {
-                        self.pins[i].view.notice = e.to_string();
-                    }
-                }
-                Some(PinCommand::Reannotate) => {
-                    if !self.editors.is_empty() || self.batch.is_some() || self.encoding.is_some() {
-                        self.pins[i].view.notice =
-                            t(l, "请先完成当前编辑", "Finish the current edit first").into();
-                        continue;
-                    }
-                    let mut editor = self.pins[i].view.editor()?;
-                    editor.apply_preferences(&self.preferences);
-                    let mut options = editor.options();
-                    options = options.centered();
-                    let panel = self.open(app, request, editor, options);
-                    self.detached = true;
-                    self.editors.push(panel);
-                }
-                None => {}
-            }
-        }
+        self.pin_commands(app, l);
         if self.import.is_some() || self.commit.is_some() {
             return Ok(());
         }
@@ -943,7 +976,22 @@ impl Host {
         Ok(())
     }
 
+    fn finish_pin_save(&mut self, ok: bool) {
+        if let Some(tag) = self.saving_pin.take()
+            && let Some(pin) = self.pins.iter_mut().find(|p| p.tag == tag)
+        {
+            let l = resolve_locale(self.preferences.language);
+            pin.view.notice = if ok {
+                t(l, "PNG 已保存", "PNG saved")
+            } else {
+                t(l, "PNG 保存失败", "Could not save PNG")
+            }
+            .into();
+        }
+    }
+
     fn export_failed(&mut self) {
+        self.finish_pin_save(false);
         for editor in &mut self.editors {
             editor.view.export_failed();
         }
@@ -963,7 +1011,10 @@ impl Host {
             return Ok(());
         }
         self.import = None;
-        if matches!(result, Ok(Ok(()))) {
+        let ok = matches!(result, Ok(Ok(())));
+        if self.saving_pin.is_some() {
+            self.finish_pin_save(ok);
+        } else if ok {
             self.close_overlay(app, false)?;
         } else {
             self.export_failed();
@@ -1010,7 +1061,7 @@ impl Host {
         // dimensions against crop. Give a resized canvas its own lease through
         // the existing PNG import flow. Never widen or forge the source crop.
         if matches!(job.destination, Destination::Import) {
-            if !self.detached {
+            if !self.detached && self.saving_pin.is_none() {
                 for editor in &mut self.editors {
                     if editor.view.make_private().is_err() {
                         self.export_failed();
@@ -1252,6 +1303,7 @@ impl Host {
             open_view: None,
             encoding: None,
             import: None,
+            saving_pin: None,
             commit: None,
             vision: None,
             ttl,
@@ -1322,6 +1374,56 @@ mod tests {
             Control::read(peer).unwrap(),
             frame(request, Message::SnapshotMapped(desc.key()))
         );
+    }
+
+    #[test]
+    fn pin_save_encodes_without_opening_an_editor_or_retiring_a_pin_request() {
+        let (mut host, _peer) = host();
+        cpui::doctest::update(|app| {
+            let source = Overlay::fixture_for(desc(3)).unwrap();
+            let mut pin = PinWindowState::from_overlay(
+                PinOpenDto {
+                    pin_id: 11,
+                    title: String::new(),
+                    snapshot_desc: Some(desc(3)),
+                    text_snippet: None,
+                    qr_payloads: vec![],
+                },
+                Some(source),
+            )
+            .unwrap();
+            let mut ctx = cpui::Context::new(cpui::Theme::dark());
+            let mut screen = cpui::Offscreen::new_transparent(320., 160., 1.).unwrap();
+            ctx.input.push_shortcut(cpui::Shortcut::command('s'));
+            ctx.frame(&mut screen, &mut pin);
+            host.pins.push(Panel {
+                tag: 9,
+                request: 7,
+                view: pin,
+            });
+            host.pin_commands(app, Locale::En);
+            assert_eq!(host.saving_pin, Some(9));
+            assert!(host.editors.is_empty() && !host.detached);
+            let job = host.encoding.take().unwrap();
+            assert!(matches!(job.destination, Destination::Import));
+            assert_eq!(
+                job.prepared.dto.action,
+                ipc::CaptureCommitAction::SavePng(None)
+            );
+            job.result
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .unwrap();
+            let path = job.prepared.dto.sanitized_png_path.as_ref().unwrap();
+            assert!(std::fs::read(path).unwrap().starts_with(b"\x89PNG"));
+            // Substitute the authenticated client's acknowledgement.
+            let (tx, result) = mpsc::channel();
+            host.import = Some(result);
+            tx.send(Ok(())).unwrap();
+            host.poll_import(app).unwrap();
+            assert!(host.saving_pin.is_none() && host.pins[0].view.is_open());
+            assert!(host.pins[0].view.notice.contains("PNG"));
+        });
     }
 
     #[test]

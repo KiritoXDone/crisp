@@ -59,6 +59,7 @@ pub enum Preview {
 #[derive(Debug, PartialEq)]
 pub enum PinCommand {
     Reannotate,
+    SavePng,
     Send(Message),
 }
 
@@ -232,6 +233,7 @@ impl PinWindowState {
 
     pub fn close(&mut self) -> Option<Message> {
         self.content.take()?;
+        self.set_click_through(false);
         self.qrs.clear();
         self.set_highlights(vec![]);
         self.png = None;
@@ -429,13 +431,11 @@ impl PinWindowState {
                         .iter()
                         .any(|span| highlight(rect, span).contains(x, y))
                 {
-                    ui.focus_window();
                     self.anchor = Some(p);
                 } else if area.pressed() {
                     ui.drag_window();
                 } else if !self.selected.is_empty() {
                     self.selected.clear();
-                    ui.release_keyboard();
                     self.revision += 1;
                 }
             }
@@ -511,13 +511,33 @@ impl PinWindowState {
                 ui.request_repaint_after(left);
             }
         }
-        if let Some(PinContent::File(file)) = &self.content {
-            file::card(ui, file, &mut self.notice);
-            return;
-        }
         let lang = controls::locale(ui);
         self.poll_scan(lang);
-        let mut close = !self.panel_open && ui.key_pressed(Key::Escape);
+        let image = self.content.as_ref().and_then(PinContent::pixels).is_some();
+        // Non-activating windows acquire keyboard focus only on a real press.
+        if ui.input().pressed && !self.panel_open && !self.click_through && !ui.input().cancel {
+            ui.focus_window();
+        }
+        let prior_zoom = self.zoom;
+        if self.keyboard(ui, image) {
+            self.set_click_through(false);
+            ui.set_click_through(false);
+            ui.close_window();
+            return;
+        }
+        if let Some(PinContent::File(file)) = &self.content {
+            if self.zoom != prior_zoom {
+                ui.set_window_size(382. * self.zoom, 146. * self.zoom);
+            }
+            ui.column()
+                .fill()
+                .scale(self.zoom)
+                .opacity(self.opacity)
+                .children(|ui| {
+                    file::card(ui, file, &mut self.notice);
+                });
+            return;
+        }
         if !self.panel_open
             && !self.selected.is_empty()
             && (ui.shortcut_pressed(Shortcut::command('c')) || ui.key_pressed(Key::Copy))
@@ -530,7 +550,6 @@ impl PinWindowState {
                 .pointer()
                 .is_some_and(|(x, y)| Rect::new(0., 0., width, height).contains(x, y));
         let wheel = self.wheel(ui);
-        let image = self.content.as_ref().and_then(PinContent::pixels).is_some();
         let active = !self.click_through && (hovered || self.panel_open);
         self.show_badges = active;
         let px = 1. / ui.scale_factor();
@@ -628,9 +647,7 @@ impl PinWindowState {
                 }
             });
         // Keep the image node at the same index as the capsule appears.
-        if active {
-            close |= self.controls(ui, lang, image);
-        }
+        let close = active && self.controls(ui, lang, image);
         if tag != 0 && !close {
             let (x, y) = ui.window_position().unwrap_or_default();
             let (w, h) = ui.window_size();
@@ -660,10 +677,11 @@ impl PinWindowState {
         if self.command.is_some() || self.layout_changed {
             ui.waker().wake();
         }
-        ui.set_click_through(self.click_through);
         if close {
+            self.set_click_through(false);
             ui.close_window();
         }
+        ui.set_click_through(self.click_through);
     }
 
     pub(crate) fn draw(&mut self, frame: &mut Frame<'_>, rect: Rect) {

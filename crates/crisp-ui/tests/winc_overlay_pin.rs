@@ -312,6 +312,59 @@ fn pin() -> PinWindowState {
 }
 
 #[test]
+fn focused_pin_shortcuts_zoom_clamp_save_and_restore_click_through_on_escape() {
+    use cpui::Shortcut;
+    let mut pin = pin();
+    let mut ctx = Context::new(daylight());
+    let mut screen = Offscreen::new_transparent(502., 302., 1.).unwrap();
+    ctx.set_window_focused(false);
+    ctx.input.pointer = Some((140., 150.));
+    ctx.frame(&mut screen, &mut pin);
+    for composing in [false, true] {
+        ctx.set_window_focused(composing);
+        if composing {
+            ctx.input.preedit = "图".into();
+        }
+        ctx.input.push_key(Key::Escape);
+        ctx.input.push_shortcut(Shortcut::command('s'));
+        ctx.input.push_shortcut(Shortcut::new('+'));
+        assert!(!ctx.frame(&mut screen, &mut pin).close_window);
+        assert_eq!(pin.zoom(), 1.);
+        assert_eq!(pin.take_command(), None);
+    }
+    ctx.input.preedit.clear();
+    for (key, zoom) in [
+        (Shortcut::new('='), 1.25),
+        (Shortcut::new('=').shift(), 1.5625),
+        (Shortcut::new('-'), 1.25),
+        (Shortcut::new('+'), 1.5625),
+        (Shortcut::new('0'), 1.),
+    ] {
+        ctx.input.push_shortcut(key);
+        ctx.frame(&mut screen, &mut pin);
+        assert_eq!(pin.zoom(), zoom);
+    }
+    for (key, opacity) in [('[', 0.25), (']', 1.)] {
+        for _ in 0..20 {
+            ctx.input.push_shortcut(Shortcut::new(key));
+            ctx.frame(&mut screen, &mut pin);
+        }
+        assert_eq!(pin.opacity(), opacity);
+    }
+    ctx.input.push_shortcut(Shortcut::command('s'));
+    ctx.frame(&mut screen, &mut pin);
+    assert_eq!(pin.take_command(), Some(PinCommand::SavePng));
+    pin.set_click_through(true);
+    assert_eq!(ctx.frame(&mut screen, &mut pin).click_through, Some(true));
+    ctx.input.push_key(Key::Escape);
+    let out = ctx.frame(&mut screen, &mut pin);
+    assert!(out.close_window && !pin.click_through());
+    assert_eq!(out.click_through, Some(false));
+    assert_eq!(pin.close(), Some(crisp_ipc::Message::PinClose(77)));
+    assert_eq!(pin.close(), None);
+}
+
+#[test]
 fn pin_reveals_controls_without_moving_the_image_and_keeps_menus_open() {
     let mut pin = pin();
     let mut ctx = Context::new(night_flight());
@@ -348,6 +401,11 @@ fn pin_reveals_controls_without_moving_the_image_and_keeps_menus_open() {
     ctx.input.pointer = None;
     ctx.frame(&mut screen, &mut pin);
     assert_ne!(screen.snapshot().pixels[10 * 502 + 251], 0xffee7733);
+    ctx.input.push_shortcut(cpui::Shortcut::new('-'));
+    ctx.input.push_shortcut(cpui::Shortcut::command('s'));
+    ctx.frame(&mut screen, &mut pin);
+    assert_eq!(pin.zoom(), 1.);
+    assert_eq!(pin.take_command(), None);
     ctx.input.push_key(Key::Escape);
     assert!(!ctx.frame(&mut screen, &mut pin).close_window);
     ctx.frame(&mut screen, &mut pin);
