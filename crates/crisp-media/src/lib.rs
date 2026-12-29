@@ -1,7 +1,8 @@
 //! Recording primitives for the disposable media worker. Pixels are straight-alpha
 //! BGRA8 in physical coordinates. Timestamps are milliseconds on one recording clock.
 //!
-//! Enable `hardware-mp4` on macOS for streaming H.264/HEVC and optional AAC. Call
+//! Enable `hardware-mp4` for streaming H.264/HEVC on macOS and Windows.
+//! macOS can also encode an optional AAC audio track. Call
 //! [`HardwareVideoEncoder::availability`] before offering a codec. Without
 //! hardware support, GIF, APNG and lossless animated WebP remain available.
 //!
@@ -17,13 +18,19 @@
 //! ```
 #![deny(unsafe_code)]
 #![cfg_attr(
-    not(all(target_os = "macos", feature = "hardware-mp4")),
+    not(all(
+        any(target_os = "macos", target_os = "windows"),
+        feature = "hardware-mp4"
+    )),
     forbid(unsafe_code)
 )]
 
 #[cfg(all(target_os = "macos", feature = "hardware-mp4"))]
 #[allow(unsafe_code)]
 mod macos;
+#[cfg(all(target_os = "windows", feature = "hardware-mp4"))]
+#[allow(unsafe_code)]
+mod windows;
 
 mod export;
 mod ink;

@@ -5,6 +5,8 @@ use crisp_core::{Availability, SizeU32};
 
 #[cfg(all(target_os = "macos", feature = "hardware-mp4"))]
 use crate::macos as backend;
+#[cfg(all(target_os = "windows", feature = "hardware-mp4"))]
+use crate::windows as backend;
 use crate::{Error, ExportOptions, Result, Timeline, validate_frame};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,7 +180,10 @@ pub fn export_mp4(
     stream.finish(clip.duration_ms())
 }
 
-#[cfg(not(all(target_os = "macos", feature = "hardware-mp4")))]
+#[cfg(not(all(
+    any(target_os = "macos", target_os = "windows"),
+    feature = "hardware-mp4"
+)))]
 mod backend {
     use super::*;
 

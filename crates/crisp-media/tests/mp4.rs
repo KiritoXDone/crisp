@@ -30,7 +30,10 @@ fn hardware_video_capability_and_container() {
         let path = dir.path().join(format!("{codec:?}.mp4"));
         let capability = codec.availability(size);
         eprintln!("{codec:?} {capability:?}");
-        #[cfg(not(all(target_os = "macos", feature = "hardware-mp4")))]
+        #[cfg(not(all(
+            any(target_os = "macos", target_os = "windows"),
+            feature = "hardware-mp4"
+        )))]
         assert_eq!(capability, Availability::Unsupported);
         if capability == Availability::Unsupported {
             assert!(matches!(
@@ -60,11 +63,11 @@ fn hardware_video_capability_and_container() {
         .unwrap();
         let data = std::fs::read(&path).unwrap();
         assert_eq!(&data[4..8], b"ftyp");
-        let format = match codec {
-            HardwareVideoEncoder::H264 => b"avc1",
-            HardwareVideoEncoder::Hevc => b"hvc1",
-        };
-        for tag in [b"moov", b"mdat", format] {
+        assert!(data.windows(4).any(|tag| match codec {
+            HardwareVideoEncoder::H264 => tag == b"avc1",
+            HardwareVideoEncoder::Hevc => tag == b"hvc1" || tag == b"hev1",
+        }));
+        for tag in [b"moov", b"mdat"] {
             assert!(data.windows(4).any(|w| w == tag));
         }
         let sample_table = data.windows(4).position(|w| w == b"stsz").unwrap();
@@ -229,5 +232,65 @@ fn stream_padded_bgra_with_stereo_aac() {
             assert!(data.windows(4).any(|w| w == tag));
         }
         inspect(&path, codec, 12, true);
+    }
+}
+
+#[test]
+fn stream_video_preserves_top_down_rows_and_destination_created_during_recording() {
+    let codec = HardwareVideoEncoder::H264;
+    if codec.availability(SIZE) != Availability::Available {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("top-down.mp4");
+    let stride = 320 * 4 + 32;
+    let mut frame = memmap2::MmapMut::map_anon(stride * 240 - 32).unwrap();
+    for (y, line) in frame.chunks_mut(stride).enumerate() {
+        line[..320 * 4].as_chunks_mut::<4>().0.fill(if y < 120 {
+            [0, 0, 255, 255]
+        } else {
+            [255, 0, 0, 255]
+        });
+    }
+    let record = || {
+        let mut stream = HardwareMp4Stream::new(&path, SIZE, codec, None).unwrap();
+        for t in [0, 31, 90] {
+            stream.push_video(t, &frame, stride as u32).unwrap();
+        }
+        stream
+    };
+    let race = record();
+    std::fs::write(&path, b"keep").unwrap();
+    assert!(race.finish(120).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"keep");
+    std::fs::remove_file(&path).unwrap();
+    record().finish(120).unwrap();
+    inspect(&path, codec, 3, false);
+    if let Some(ffmpeg) = std::env::var_os("CRISP_TEST_FFMPEG") {
+        let decoded = std::process::Command::new(ffmpeg)
+            .args(["-v", "error", "-i"])
+            .arg(&path)
+            .args([
+                "-frames:v",
+                "1",
+                "-vf",
+                "scale=2:2:flags=area",
+                "-pix_fmt",
+                "rgb24",
+                "-f",
+                "rawvideo",
+                "-",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            decoded.status.success(),
+            "{}",
+            String::from_utf8_lossy(&decoded.stderr)
+        );
+        assert_eq!(decoded.stdout.len(), 12);
+        let rgb = decoded.stdout;
+        assert!(rgb[0] > 200 && rgb[2] < 50, "top row {rgb:?}");
+        assert!(rgb[6] < 50 && rgb[8] > 200, "bottom row {rgb:?}");
     }
 }
