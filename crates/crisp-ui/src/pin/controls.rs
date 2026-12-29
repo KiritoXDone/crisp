@@ -1,7 +1,11 @@
 //! Floating controls live outside the scroll viewport. Opening a menu must
 //! never change the coordinates used for OCR, comparison or dragging.
 use super::*;
-use crate::i18n::{Action, Locale, action_label, t};
+use crate::{
+    editor::Tool,
+    i18n::{Action, Locale, action_label, t, tool_label},
+    icon_button,
+};
 use cpui::{Align, IconName, Place, Response};
 
 pub(super) fn locale(ui: &Ui<'_>) -> Locale {
@@ -91,7 +95,17 @@ impl PinWindowState {
         if !ui.window_focused() || self.panel_open || !ui.input().preedit.is_empty() {
             return false;
         }
-        if ui.key_pressed(Key::Escape) {
+        if self.is_annotating() {
+            if ui.key_pressed(Key::Escape) {
+                self.toggle_annotation();
+            } else if ui.key_pressed(Key::Undo) || ui.shortcut_pressed(Shortcut::command('z')) {
+                self.edit_history(Action::Undo);
+            } else if ui.key_pressed(Key::Redo)
+                || ui.shortcut_pressed(Shortcut::command('z').shift())
+            {
+                self.edit_history(Action::Redo);
+            }
+        } else if ui.key_pressed(Key::Escape) {
             return true;
         }
         if image && ui.shortcut_pressed(Shortcut::command('s')) {
@@ -298,6 +312,16 @@ impl PinWindowState {
             ui.close_popover();
         }
         if image {
+            if ui
+                .button(t(lang, "在完整编辑器中打开", "Edit in full editor"))
+                .small()
+                .w_fill()
+                .icon(IconName::Edit)
+                .clicked()
+            {
+                self.request_reannotation();
+                ui.close_popover();
+            }
             ui.row()
                 .w_fill()
                 .gap(4)
@@ -348,18 +372,130 @@ impl PinWindowState {
         }
     }
 
+    fn edit_history(&mut self, action: Action) {
+        self.change_annotations(|doc| {
+            if action == Action::Undo {
+                doc.undo();
+            } else {
+                doc.redo();
+            }
+            Ok(())
+        });
+    }
+
+    fn annotation_bar(&mut self, ui: &mut Ui<'_>, lang: Locale) {
+        let colors = ui.theme();
+        let cell = colors.control_height_sm;
+        let (w, _) = ui.window_size();
+        let width = (w - 16.).min(17. * (cell + 2.) + 8.);
+        let px = 1. / ui.scale_factor();
+        ui.overlay(Place::At((w - width) * 0.5, cell + 22.))
+            .w(width)
+            .p(4)
+            .bg(colors.surface)
+            .border(px, colors.border_strong)
+            .rounded(crate::theme::CAPSULE_RADIUS)
+            .children(|ui| {
+                ui.flow()
+                    .w_fill()
+                    .gap(2)
+                    .items_center()
+                    .justify_center()
+                    .children(|ui| {
+                        let edit = self.edit.as_mut().unwrap();
+                        for tool in [
+                            Tool::Arrow,
+                            Tool::FreehandPen,
+                            Tool::Highlighter,
+                            Tool::Mosaic,
+                        ] {
+                            if icon_button(
+                                ui,
+                                tool.icon(),
+                                tool_label(lang, tool),
+                                edit.tool == tool,
+                                false,
+                            ) {
+                                edit.tool = tool;
+                            }
+                        }
+                        let names = [
+                            t(lang, "红色", "Red"),
+                            t(lang, "黄色", "Yellow"),
+                            t(lang, "绿色", "Green"),
+                            t(lang, "蓝色", "Blue"),
+                            t(lang, "白色", "White"),
+                            t(lang, "黑色", "Black"),
+                        ];
+                        for (rgb, name) in annotate::SWATCHES.into_iter().zip(names) {
+                            let theme = cpui::Theme {
+                                radius: cell * 0.5,
+                                ..colors.with_accent(Color::hex(rgb))
+                            };
+                            let icon = if edit.color == rgb {
+                                IconName::Check
+                            } else {
+                                IconName::Circle
+                            };
+                            if ui.with_theme(theme, |ui| icon_button(ui, icon, name, true, false)) {
+                                edit.color = rgb;
+                            }
+                        }
+                        for (width, name) in [(1, "S"), (3, "M"), (6, "L")] {
+                            if ui
+                                .button(name)
+                                .small()
+                                .ghost()
+                                .w(cell)
+                                .when(edit.width == width, |b| b.primary())
+                                .clicked()
+                            {
+                                edit.width = width;
+                            }
+                        }
+                        for (action, icon, disabled) in [
+                            (Action::Undo, IconName::Undo, edit.doc.undo_len() == 0),
+                            (Action::Redo, IconName::Redo, edit.doc.redo_len() == 0),
+                        ] {
+                            if icon_button(ui, icon, action_label(lang, action), false, disabled) {
+                                self.edit_history(action);
+                            }
+                        }
+                        let empty = self.annotations().unwrap().layers().is_empty();
+                        if icon_button(
+                            ui,
+                            IconName::Trash,
+                            t(lang, "清空标注", "Clear annotations"),
+                            false,
+                            empty,
+                        ) {
+                            self.change_annotations(|doc| {
+                                while let Some(layer) = doc.layers().last() {
+                                    doc.apply(crisp_document::Command::Remove(layer.id))?;
+                                }
+                                Ok(())
+                            });
+                        }
+                        if icon_button(ui, IconName::Check, t(lang, "完成", "Done"), true, false)
+                        {
+                            self.toggle_annotation();
+                        }
+                    });
+            });
+    }
+
     pub(super) fn controls(&mut self, ui: &mut Ui<'_>, lang: Locale, image: bool) -> bool {
         let colors = ui.theme();
         let (w, h) = ui.window_size();
         let px = 1. / ui.scale_factor();
-        let buttons = if image { 6. } else { 4. };
-        let width = buttons * (colors.control_height_sm + 4.) + 52. + 8.;
+        let (buttons, gap, zoom_width) = if image { (7., 2., 46.) } else { (4., 4., 52.) };
+        let width = buttons * (colors.control_height_sm + gap) + zoom_width + 8.;
         let mut close = false;
         ui.overlay(Place::At(((w - width) * 0.5).max(0.), 8.))
             .children(|ui| {
                 ui.row()
                     .items_center()
-                    .gap(4)
+                    .gap(gap)
                     .p(4)
                     .bg(colors.surface)
                     .border(px, colors.border_strong)
@@ -370,7 +506,7 @@ impl PinWindowState {
                         }
                         if ui
                             .button(format_args!("{:.0}%", self.zoom * 100.))
-                            .w(52)
+                            .w(zoom_width)
                             .small()
                             .ghost()
                             .tooltip(t(lang, "恢复原始大小", "Reset to 100%"))
@@ -381,6 +517,17 @@ impl PinWindowState {
                         if button(ui, IconName::Plus, t(lang, "放大", "Zoom in")).clicked() {
                             self.set_zoom(self.zoom * 1.25);
                         }
+                        if image
+                            && icon_button(
+                                ui,
+                                IconName::PenTool,
+                                t(lang, "快速标注", "Quick annotate"),
+                                self.is_annotating(),
+                                false,
+                            )
+                        {
+                            self.toggle_annotation();
+                        }
                         let text = image.then(|| {
                             button(
                                 ui,
@@ -389,7 +536,7 @@ impl PinWindowState {
                             )
                         });
                         if image
-                            && button(ui, IconName::Edit, t(lang, "重新标注", "Edit annotations"))
+                            && button(ui, IconName::Edit, t(lang, "完整编辑器", "Full editor"))
                                 .clicked()
                         {
                             self.request_reannotation();
@@ -426,6 +573,9 @@ impl PinWindowState {
                         self.panel_open = open && !self.click_through;
                     });
             });
+        if self.is_annotating() && !self.panel_open {
+            self.annotation_bar(ui, lang);
+        }
         if !self.notice.is_empty() && !self.panel_open {
             ui.overlay(Place::At(8., (h - 44.).max(0.)))
                 .w((w - 16.).min(340.))

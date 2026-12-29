@@ -1,5 +1,6 @@
 //! Frameless, non-activating pins. The native surface and the source mapping
 //! have the same lifetime. Zoom never expands a pin into a full-size bitmap.
+mod annotate;
 mod controls;
 mod file;
 use crate::{
@@ -70,6 +71,7 @@ pub struct PinWindowState {
     preview: Preview,
     command: Option<PinCommand>,
     png: Option<PreparedCommit>,
+    edit: Option<Box<annotate::QuickEdit>>,
     panel_open: bool,
     live_text: bool,
     show_badges: bool,
@@ -158,6 +160,7 @@ impl PinWindowState {
             preview: Preview::Original,
             command: None,
             png: None,
+            edit: None,
             panel_open: false,
             live_text: true,
             show_badges: false,
@@ -239,6 +242,7 @@ impl PinWindowState {
         self.qrs.clear();
         self.set_highlights(vec![]);
         self.png = None;
+        self.edit = None;
         self.scan = None;
         self.command = None;
         Some(Message::PinClose(self.id))
@@ -324,31 +328,44 @@ impl PinWindowState {
                 }
                 .descriptor(crisp_core::Generation(1))?;
                 let mut pixels = memmap2::MmapMut::map_anon(desc.validate()?)?;
-                pixels.copy_from_slice(&image.bytes()[..desc.byte_len as usize]);
+                for (dst, src) in pixels
+                    .chunks_exact_mut(desc.stride as usize)
+                    .zip(image.bytes().chunks_exact(image.stride()))
+                {
+                    dst.copy_from_slice(&src[..dst.len()]);
+                }
                 Overlay::from_mapping(desc, pixels.make_read_only()?)?
             }
             _ => return Err(io::Error::other("no pinned image")),
         };
         let mut editor = EditorOverlay::from_overlay(source, vec![])?;
         editor.edit_image();
+        if let Some(edit) = &self.edit {
+            edit.transfer(&mut editor).map_err(io::Error::other)?;
+        }
         Ok(editor)
     }
 
-    /// Keep the private PNG alive across the native drag and remove it on close.
-    pub fn drag_request(&mut self) -> io::Result<DragOutRequest> {
-        if let Some(PinContent::File(file)) = self.content() {
-            return file::drag_request(file);
-        }
+    /// Reuse the private, securely flattened PNG until the next edit or close.
+    pub fn prepare_png(&mut self) -> io::Result<&PreparedCommit> {
         if self.png.is_none() {
             self.png = Some(
                 self.editor()?
                     .export(crisp_ipc::CaptureCommitAction::SavePng(None))?,
             );
         }
+        Ok(self.png.as_ref().unwrap())
+    }
+
+    pub fn drag_request(&mut self) -> io::Result<DragOutRequest> {
+        if let Some(PinContent::File(file)) = self.content() {
+            return file::drag_request(file);
+        }
         let path = self
-            .png
+            .prepare_png()?
+            .dto
+            .sanitized_png_path
             .as_ref()
-            .and_then(|p| p.dto.sanitized_png_path.as_ref())
             .ok_or_else(|| io::Error::other("missing pin PNG"))?;
         Ok(DragOutRequest {
             file_path: path.into(),
@@ -402,6 +419,17 @@ impl PinWindowState {
     }
 
     fn image_input(&mut self, ui: &mut Ui<'_>, area: &cpui::Response) {
+        if self.is_annotating() {
+            if area.hovered() {
+                ui.set_cursor(cpui::CursorIcon::Crosshair);
+            }
+            if area.press_started() {
+                self.annotation_input(ui, Some(area.rect()));
+            }
+            if !ui.input().command {
+                return;
+            }
+        }
         if ui.input().command {
             self.anchor = None;
             if let Err(err) = crate::drag::file(ui, area, || self.drag_request()) {
@@ -451,32 +479,35 @@ impl PinWindowState {
         }
     }
 
+    fn display_preview(&self) -> Preview {
+        if self.is_annotating() {
+            Preview::Original
+        } else {
+            self.preview
+        }
+    }
+
     fn original_rect(&self, mut rect: Rect) -> Rect {
-        if self.preview == Preview::SideBySide {
+        if self.display_preview() == Preview::SideBySide {
             rect.w *= 0.5;
         }
         rect
     }
 
+    fn display_pixels(&self) -> Option<(SizeU32, usize, &[u8])> {
+        match self.annotated_image() {
+            Some(image) => Some((image.bounds().size, image.stride(), image.bytes())),
+            None => self.content()?.pixels(),
+        }
+    }
+
     fn sample(&self, area: Rect, (x, y): (f32, f32), scale: f32) -> Option<[u8; 3]> {
-        let (size, stride, bytes) = self.content()?.pixels()?;
+        let (size, stride, bytes) = self.display_pixels()?;
         let mut rect = self.original_rect(area);
-        if self.preview == Preview::SideBySide && x >= rect.right() {
+        if self.display_preview() == Preview::SideBySide && x >= rect.right() {
             rect.x = rect.right();
         }
-        // Match blit origins, pixel centers and rounded destination sizes.
-        // The area is in window coordinates, including the scroll offset.
-        let axis = |p: f32, origin: f32, span: f32, source: u32| {
-            let dst = if self.zoom == 1. {
-                source
-            } else {
-                (span * scale).round().max(1.) as u32
-            };
-            let i = (p * scale).floor() - (origin * scale).round();
-            (0. <= i && i < dst as f32).then(|| nearest(i as u32, source, dst))
-        };
-        let col = axis(x, rect.x, rect.w, size.width)?;
-        let row = axis(y, rect.y, rect.h, size.height)?;
+        let (col, row) = source_pixel(rect, (x, y), size, scale, self.zoom, false)?;
         let i = row * stride + col * 4;
         let [b, g, r, a] = *bytes[i..].first_chunk::<4>()?;
         // Recover straight RGB before color-space conversion. Window opacity,
@@ -588,9 +619,10 @@ impl PinWindowState {
             && ui
                 .pointer()
                 .is_some_and(|(x, y)| Rect::new(0., 0., width, height).contains(x, y));
+        self.annotation_input(ui, None);
         let wheel = self.wheel(ui);
         let active = !self.click_through && (hovered || self.panel_open);
-        self.show_badges = active;
+        self.show_badges = active && !self.is_annotating();
         let picking = active && !self.panel_open && ui.input().alt && !ui.input().command;
         let mut sample = None;
         let px = 1. / ui.scale_factor();
@@ -638,7 +670,7 @@ impl PinWindowState {
                     PinContent::Snapshot(_) | PinContent::Rendered(_) => {
                         let (size, _, _) = content.pixels().unwrap();
                         let factor = self.zoom / ui.scale_factor();
-                        let columns = if self.preview == Preview::SideBySide {
+                        let columns = if self.display_preview() == Preview::SideBySide {
                             2.
                         } else {
                             1.
@@ -646,7 +678,10 @@ impl PinWindowState {
                         // Hover changes the badges, not the bitmap. Keep
                         // these bounds pending through settling layout passes.
                         let mut dirty = Vec::new();
-                        if active != self.painted_badges {
+                        if let Some(damage) = self.edit.as_ref().and_then(|edit| edit.damage) {
+                            dirty.push(damage);
+                        }
+                        if self.show_badges != self.painted_badges {
                             let rect = Rect::new(
                                 0.,
                                 0.,
@@ -671,7 +706,12 @@ impl PinWindowState {
                                 )
                                 .revision(self.revision)
                                 .damage(&dirty);
-                            let area = if picking { area.track_pointer() } else { area }.response();
+                            let area = if picking || self.is_annotating() {
+                                area.track_pointer()
+                            } else {
+                                area
+                            }
+                            .response();
                             // The cursor can cross the previous pill between
                             // frames. Hit-test the image bounds underneath it.
                             if picking
@@ -698,7 +738,11 @@ impl PinWindowState {
                 }
             });
         // Keep the image node at the same index as the capsule appears.
+        let declared_revision = self.revision;
         let close = active && self.controls(ui, lang, image);
+        if self.revision != declared_revision {
+            ui.request_repaint();
+        }
         if let Some((at, rgb)) = sample {
             self.eyedropper(ui, lang, at, rgb);
         } else {
@@ -742,11 +786,25 @@ impl PinWindowState {
 
     pub(crate) fn draw(&mut self, frame: &mut Frame<'_>, rect: Rect) {
         self.painted_badges = self.show_badges;
-        let Some((size, stride, bytes)) = self.content.as_ref().and_then(PinContent::pixels) else {
+        let Some(content) = &self.content else { return };
+        if let Some(edit) = &mut self.edit {
+            edit.damage = None;
+            if let Err(err) = edit.refresh(content) {
+                self.notice = err.to_string();
+                return;
+            }
+        }
+        let Some((size, stride, bytes)) = self.display_pixels() else {
             return;
         };
         let rect = self.original_rect(rect);
         self.blit(frame, rect, size, stride, bytes);
+        if let Some(edit) = &self.edit
+            && edit.active
+        {
+            edit.preview(frame, rect);
+            return;
+        }
         let mut translated = rect;
         if self.preview == Preview::SideBySide {
             translated.x = rect.right();
@@ -824,6 +882,32 @@ impl PinWindowState {
             }
         }
     }
+}
+
+// Match blit origins, pixel centers and rounded destination sizes. The
+// image rect includes scroll offsets. Only captured strokes clamp at edges.
+fn source_pixel(
+    rect: Rect,
+    (x, y): (f32, f32),
+    size: SizeU32,
+    scale: f32,
+    zoom: f32,
+    clamp: bool,
+) -> Option<(usize, usize)> {
+    let axis = |p: f32, origin: f32, span: f32, source: u32| {
+        let dst = if zoom == 1. {
+            source
+        } else {
+            (span * scale).round().max(1.) as u32
+        };
+        let i = (p * scale).floor() - (origin * scale).round();
+        (clamp || (0. <= i && i < dst as f32))
+            .then(|| nearest((i as u32).min(dst - 1), source, dst))
+    };
+    Some((
+        axis(x, rect.x, rect.w, size.width)?,
+        axis(y, rect.y, rect.h, size.height)?,
+    ))
 }
 
 fn nearest(i: u32, n: u32, dst: u32) -> usize {
