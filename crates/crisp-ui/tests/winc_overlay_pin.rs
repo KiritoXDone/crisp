@@ -425,6 +425,32 @@ fn focus_loss_cancels_preview_samples_and_selection_drag() {
 }
 
 #[test]
+fn captured_pointer_leaves_pin_hover_without_repainting_the_bitmap() {
+    let mut pin = pin();
+    pin.set_highlights(vec![crisp_ipc::OcrHighlightDto {
+        x: 0.2,
+        y: 0.4,
+        w: 0.2,
+        h: 0.2,
+        text: "Hello".into(),
+        confidence: 1.,
+    }]);
+    let mut ctx = Context::new(daylight());
+    let mut screen = Offscreen::new_transparent(502., 302., 1.).unwrap();
+    ctx.frame(&mut screen, &mut pin);
+    let idle = screen.snapshot().pixels[10 * 502 + 251];
+    ctx.input.pointer = Some((360., 190.));
+    ctx.frame(&mut screen, &mut pin);
+    assert_ne!(screen.snapshot().pixels[10 * 502 + 251], idle);
+    ctx.input.down = true;
+    ctx.pointer_left();
+    assert!(ctx.input.pointer.is_some());
+    let out = ctx.frame(&mut screen, &mut pin);
+    assert!(out.damaged < 502. * 302.);
+    assert_eq!(screen.snapshot().pixels[10 * 502 + 251], idle);
+}
+
+#[test]
 fn pin_wheel_keeps_modifiers_from_each_event() {
     let mut pin = pin();
     let mut screen = Offscreen::new_transparent(502., 302., 1.).unwrap();

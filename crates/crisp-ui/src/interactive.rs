@@ -1147,7 +1147,7 @@ impl App for Host {
     fn paint(&mut self, tag: u32, frame: &mut Frame<'_>, rect: Rect) {
         if let Some(editor) = self.editors.iter_mut().find(|p| p.tag == tag) {
             editor.view.draw(frame, rect);
-        } else if let Some(pin) = self.pins.iter().find(|p| p.tag == tag) {
+        } else if let Some(pin) = self.pins.iter_mut().find(|p| p.tag == tag) {
             pin.view.draw(frame, rect);
         } else if let Some(h) = &self.history
             && h.tag == tag

@@ -435,6 +435,13 @@ impl EditorOverlay {
         if !matches!(self.outcome, Some(EditorOutcome::Cancel)) {
             self.poll_translation(ui);
         }
+        // Floating controls must not change the stable canvas node index.
+        let damage = self.damage(s);
+        ui.custom_area(tag, Sizing::FILL, Sizing::FILL)
+            .opaque()
+            .revision(self.descriptor().generation.0)
+            .damage(&damage)
+            .track_pointer();
         if self.style_options {
             self.beautify.show(ui, self.viewport.w, self.locale);
             self.style_options = self.beautify.open;
@@ -475,12 +482,6 @@ impl EditorOverlay {
                 ui.request_repaint();
             }
         }
-        let damage = self.damage(s);
-        ui.custom_area(tag, Sizing::FILL, Sizing::FILL)
-            .opaque()
-            .revision(self.descriptor().generation.0)
-            .damage(&damage)
-            .track_pointer();
         if !self.notice.is_empty() {
             ui.overlay(Place::At(12., 12.))
                 .p(10)

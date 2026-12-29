@@ -72,6 +72,7 @@ pub struct PinWindowState {
     panel_open: bool,
     live_text: bool,
     show_badges: bool,
+    painted_badges: bool,
     workspace: String,
     workspaces: Vec<String>,
     target: String,
@@ -158,6 +159,7 @@ impl PinWindowState {
             panel_open: false,
             live_text: true,
             show_badges: false,
+            painted_badges: false,
             workspace: String::new(),
             workspaces: vec![],
             target: "en".into(),
@@ -377,6 +379,7 @@ impl PinWindowState {
         let (zoom, opacity) = input.wheel_y();
         if self.panel_open
             || input.touch_scroll
+            || !ui.pointer_inside()
             || (zoom == 0. && opacity == 0.)
             || !zoom.is_finite()
             || !opacity.is_finite()
@@ -525,21 +528,14 @@ impl PinWindowState {
             ui.copy_text(self.selected_text());
         }
         let (width, height) = ui.window_size();
-        let hovered = ui
-            .pointer()
-            .is_some_and(|(x, y)| Rect::new(0., 0., width, height).contains(x, y));
+        let hovered = ui.pointer_inside()
+            && ui
+                .pointer()
+                .is_some_and(|(x, y)| Rect::new(0., 0., width, height).contains(x, y));
         let wheel = self.wheel(ui);
         let image = self.content.as_ref().and_then(PinContent::pixels).is_some();
         let active = !self.click_through && (hovered || self.panel_open);
-        if active {
-            close |= self.controls(ui, lang, image);
-        }
-        if self.show_badges != active {
-            self.show_badges = active;
-            if !self.qrs.is_empty() || !self.highlights.is_empty() {
-                self.revision += 1;
-            }
-        }
+        self.show_badges = active;
         let px = 1. / ui.scale_factor();
         let border = ui.theme().border_strong;
         ui.column()
@@ -590,6 +586,25 @@ impl PinWindowState {
                         } else {
                             1.
                         };
+                        // Hover changes the badges, not the bitmap. Keep
+                        // these bounds pending through settling layout passes.
+                        let mut dirty = Vec::new();
+                        if active != self.painted_badges {
+                            let rect = Rect::new(
+                                0.,
+                                0.,
+                                size.width as f32 * factor,
+                                size.height as f32 * factor,
+                            );
+                            if self.live_text {
+                                for span in &self.highlights {
+                                    dirty.push(highlight(rect, span).inset(-1., -1.));
+                                }
+                            }
+                            for qr in &self.qrs {
+                                dirty.push(pill(rect, qr).inset(-1., -1.));
+                            }
+                        }
                         ui.scroll().fill().both_axes().children_with_response(|ui| {
                             let area = ui
                                 .custom_area(
@@ -598,6 +613,7 @@ impl PinWindowState {
                                     size.height as f32 * factor,
                                 )
                                 .revision(self.revision)
+                                .damage(&dirty)
                                 .response();
                             self.image_input(ui, &area);
                             area
@@ -614,6 +630,10 @@ impl PinWindowState {
                     }
                 }
             });
+        // Keep the image node at the same index as the capsule appears.
+        if active {
+            close |= self.controls(ui, lang, image);
+        }
         if tag != 0 && !close {
             let (x, y) = ui.window_position().unwrap_or_default();
             let (w, h) = ui.window_size();
@@ -649,7 +669,8 @@ impl PinWindowState {
         }
     }
 
-    pub(crate) fn draw(&self, frame: &mut Frame<'_>, rect: Rect) {
+    pub(crate) fn draw(&mut self, frame: &mut Frame<'_>, rect: Rect) {
+        self.painted_badges = self.show_badges;
         let Some((size, stride, bytes)) = self.content.as_ref().and_then(PinContent::pixels) else {
             return;
         };
