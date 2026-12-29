@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+Name=Crisp
+GenericName=Screenshot and Clipboard Manager
+Comment=Capture and annotate screenshots or browse clipboard history
+Exec=crisp
+Icon=crisp
+Terminal=false
+StartupNotify=false
+Categories=Utility;Graphics;
+Actions=CaptureRegion;ClipboardHistory;
+
+[Desktop Action CaptureRegion]
+Name=Capture Region
+Exec=crisp capture --live
+
+[Desktop Action ClipboardHistory]
+Name=Clipboard History
+Exec=crisp history
