@@ -12,7 +12,7 @@ use std::{
 };
 
 enum Target {
-    Cli(Client),
+    Cli(Box<Client>),
     Ui(SessionId, u64),
 }
 impl Target {
@@ -67,7 +67,7 @@ impl Agent {
         let Message::SyncControlRequest(r) = client.request.message.clone() else {
             unreachable!()
         };
-        self.sync_request(r, Target::Cli(client));
+        self.sync_request(r, Target::Cli(Box::new(client)));
     }
     pub fn sync_ui(&mut self, session: SessionId, id: u64, r: Request) {
         self.sync_request(r, Target::Ui(session, id));
