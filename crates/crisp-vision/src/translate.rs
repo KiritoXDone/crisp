@@ -373,6 +373,42 @@ fn restore(
     Ok(output)
 }
 
+impl TextBlock {
+    /// Translate a single block so callers can enforce limits before the next request.
+    pub fn translate(
+        &self,
+        provider: &dyn TranslationProvider,
+        source_lang: Option<&str>,
+        target_lang: &str,
+    ) -> io::Result<TranslatedBlock> {
+        let preserved_code = self.kind == BlockKind::Code;
+        let translated = if preserved_code {
+            self.text.clone()
+        } else {
+            let markers = if provider.ascii_placeholders() {
+                ("[[CRISP_", "]]")
+            } else {
+                ("\u{e000}", "\u{e001}")
+            };
+            let (masked, tokens) = mask(&self.text, markers);
+            restore(
+                &provider.translate(&masked, source_lang, target_lang)?,
+                tokens,
+                markers,
+            )?
+        };
+        Ok(TranslatedBlock {
+            original: self.text.clone(),
+            translated,
+            preserved_code,
+            x: self.x,
+            y: self.y,
+            w: self.w,
+            h: self.h,
+        })
+    }
+}
+
 /// Produce overlay replacements with the exact input boxes. Code never goes
 /// to the provider. Provider I/O and placeholder failures abort the operation.
 pub fn translate_blocks(
@@ -383,33 +419,7 @@ pub fn translate_blocks(
 ) -> io::Result<Vec<TranslatedBlock>> {
     blocks
         .iter()
-        .map(|block| {
-            let preserved_code = block.kind == BlockKind::Code;
-            let translated = if preserved_code {
-                block.text.clone()
-            } else {
-                let markers = if provider.ascii_placeholders() {
-                    ("[[CRISP_", "]]")
-                } else {
-                    ("\u{e000}", "\u{e001}")
-                };
-                let (masked, tokens) = mask(&block.text, markers);
-                restore(
-                    &provider.translate(&masked, source_lang, target_lang)?,
-                    tokens,
-                    markers,
-                )?
-            };
-            Ok(TranslatedBlock {
-                original: block.text.clone(),
-                translated,
-                preserved_code,
-                x: block.x,
-                y: block.y,
-                w: block.w,
-                h: block.h,
-            })
-        })
+        .map(|block| block.translate(provider, source_lang, target_lang))
         .collect()
 }
 

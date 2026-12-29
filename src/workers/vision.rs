@@ -106,6 +106,32 @@ fn configure(dir: &Path, options: &ipc::TranslationSettingsDto) -> io::Result<Me
     Ok(Message::TranslationInfo(serde_json::to_string(&config)?))
 }
 
+fn translate_document(
+    spans: &[vision::OcrSpan],
+    provider: &dyn vision::TranslationProvider,
+    target: &str,
+) -> io::Result<vision::SideBySideTranslation> {
+    // A provider can expand each tiny paragraph up to the HTTP/pack limit.
+    // Stop before accumulating a document that cannot fit the IPC reply.
+    let mut remaining = ipc::MAX_TEXT_BYTES;
+    let mut blocks = Vec::new();
+    let oversized = || io::Error::other("translation exceeds the IPC text limit");
+    for block in vision::segment_paragraphs(spans) {
+        if block.text.len() > ipc::MAX_PREVIEW_BYTES {
+            return Err(oversized());
+        }
+        let result = block.translate(provider, None, target)?;
+        if result.translated.len() > ipc::MAX_PREVIEW_BYTES {
+            return Err(oversized());
+        }
+        remaining = remaining
+            .checked_sub(result.translated.len())
+            .ok_or_else(oversized)?;
+        blocks.push(result);
+    }
+    Ok(vision::SideBySideTranslation { blocks })
+}
+
 fn text_job(message: &Message) -> io::Result<Message> {
     let spans = match message {
         Message::TranslationStatus => {
@@ -148,7 +174,7 @@ fn text_job(message: &Message) -> io::Result<Message> {
             config.select(provider.parse()?);
         }
         let provider = config.resolve(&dir)?;
-        let document = vision::translate_paragraphs(&spans, provider.as_ref(), None, target_lang)?;
+        let document = translate_document(&spans, provider.as_ref(), target_lang)?;
         let markdown = if *side_by_side {
             document.to_markdown()
         } else {
@@ -323,4 +349,26 @@ pub fn run(args: &[&str]) -> io::Result<()> {
             .reply(Message::SnapshotReleased(desc.key()))
             .write(&mut channel)?;
     }
+}
+
+#[test]
+fn oversized_translation_stops_before_the_next_provider_call() {
+    let calls = std::cell::Cell::new(0usize);
+    let provider = vision::FnProvider::new("expanding", |_, _, _| {
+        calls.set(calls.get() + 1);
+        Ok("X".repeat(ipc::MAX_PREVIEW_BYTES))
+    });
+    let count = ipc::MAX_TEXT_BYTES / ipc::MAX_PREVIEW_BYTES;
+    let spans = (0..count + 2)
+        .map(|i| vision::OcrSpan {
+            text: "# Heading".into(),
+            x: 0.,
+            y: i as f64 * 0.04,
+            w: 1.,
+            h: 0.02,
+            confidence: 1.,
+        })
+        .collect::<Vec<_>>();
+    assert!(translate_document(&spans, &provider, "en").is_err());
+    assert_eq!(calls.get(), count + 1);
 }
