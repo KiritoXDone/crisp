@@ -559,13 +559,17 @@ impl Agent {
 
 #[cfg(test)]
 fn private_tempdir() -> io::Result<tempfile::TempDir> {
-    let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        builder.permissions(std::fs::Permissions::from_mode(0o700));
+        tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
     }
-    builder.tempdir()
+    #[cfg(not(unix))]
+    {
+        tempfile::tempdir()
+    }
 }
 
 #[test]
