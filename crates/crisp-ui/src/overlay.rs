@@ -35,6 +35,7 @@ struct State {
 pub(crate) struct Drag {
     start: Point,
     pub(crate) fixed: Point,
+    pub(crate) handle: bool,
     moving: Point,
     axes: (bool, bool),
 }
@@ -58,6 +59,7 @@ impl Drag {
                     {
                         return Self {
                             start,
+                            handle: true,
                             fixed: (fixed_x, fixed_y),
                             moving: (
                                 if x == r.x { r.x } else { r.right() - 1. },
@@ -71,6 +73,7 @@ impl Drag {
         }
         Self {
             start,
+            handle: false,
             fixed: start,
             moving: start,
             axes: (true, true),
@@ -81,6 +84,10 @@ impl Drag {
         let dx = if self.axes.0 { p.0 - self.start.0 } else { 0. };
         let dy = if self.axes.1 { p.1 - self.start.1 } else { 0. };
         (self.moving.0 + dx, self.moving.1 + dy)
+    }
+
+    pub(crate) fn moves_both_axes(self) -> bool {
+        self.axes == (true, true)
     }
 }
 

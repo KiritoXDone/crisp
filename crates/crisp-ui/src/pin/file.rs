@@ -1,7 +1,7 @@
 //! A file card borrows an existing file. Closing or dragging never removes it.
 use super::controls::{button, locale};
 use crate::i18n::{Action, action_label, t};
-use cpui::{IconName, Key, Ui};
+use cpui::{IconName, Ui};
 use crisp_ipc::PinFileDto;
 use crisp_platform::DragOutRequest;
 use std::{io, path::Path, process::Command};
@@ -65,7 +65,7 @@ pub(super) fn card(ui: &mut Ui<'_>, file: &PinFileDto, notice: &mut String) {
         .take(7)
         .collect::<String>()
         .to_uppercase();
-    let mut close = ui.key_pressed(Key::Escape);
+    let mut close = false;
     ui.column()
         .fill()
         .rounded(crate::theme::CAPSULE_RADIUS)

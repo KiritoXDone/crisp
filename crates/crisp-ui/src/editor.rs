@@ -10,6 +10,7 @@ mod export;
 pub use export::PreparedCommit;
 mod translate;
 mod view;
+pub(crate) use color::srgb as p3_to_srgb;
 pub use color::{ColorFormat, hsl, oklch};
 pub use view::TOOLS;
 
@@ -108,6 +109,8 @@ pub struct EditorOverlay {
     tiles: VisibleTileCache,
     filter_preview: Option<AnnotationDocument>,
     pointer: PointI32,
+    last_click: Option<(Instant, PointI32)>,
+    shift: bool,
     gesture: Option<Gesture>,
     tool: Tool,
     visible_tools: Vec<(Tool, &'static str)>,
@@ -120,6 +123,7 @@ pub struct EditorOverlay {
     text: TextEntry,
     style: Style,
     format: ColorFormat,
+    copied_until: Option<Duration>,
     started: Instant,
     dirty: Vec<Rect>,
     painted: Option<view::Hud>,
@@ -192,6 +196,8 @@ impl EditorOverlay {
             filter_preview: None,
             tiles: VisibleTileCache::new(8 * 1024 * 1024).map_err(io::Error::other)?,
             pointer: bounds.origin,
+            last_click: None,
+            shift: false,
             gesture: None,
             tool: Tool::Select,
             visible_tools: TOOLS.to_vec(),
@@ -204,6 +210,7 @@ impl EditorOverlay {
             text: TextEntry::default(),
             style: Style::default(),
             format: ColorFormat::Hex,
+            copied_until: None,
             started: Instant::now(),
             dirty: vec![],
             painted: None,
@@ -329,6 +336,48 @@ impl EditorOverlay {
         ((p.x - o.x) as f32, (p.y - o.y) as f32)
     }
 
+    // Both endpoints are inclusive. Limit the common extent before applying
+    // signs so neither clipping nor a negative monitor origin moves the anchor.
+    fn square(&self, start: PointI32, end: PointI32) -> PointI32 {
+        let canvas = self.document.canvas();
+        let hi = last(canvas);
+        let lo = canvas.origin;
+        let extent = start.x.abs_diff(end.x).max(start.y.abs_diff(end.y));
+        let left = end.x < start.x || start.x == hi.x;
+        let up = end.y < start.y || start.y == hi.y;
+        let side = extent
+            .min(start.x.abs_diff(if left { lo.x } else { hi.x }))
+            .min(start.y.abs_diff(if up { lo.y } else { hi.y })) as i32;
+        PointI32 {
+            x: start.x + if left { -side } else { side },
+            y: start.y + if up { -side } else { side },
+        }
+    }
+
+    fn snap_angle(&self, start: PointI32, end: PointI32) -> PointI32 {
+        let (dx, dy) = (f64::from(end.x - start.x), f64::from(end.y - start.y));
+        let step = std::f64::consts::PI / 12.;
+        let (sin, cos) = ((dy.atan2(dx) / step).round() * step).sin_cos();
+        let canvas = self.document.canvas();
+        let hi = last(canvas);
+        // Shorten along the snapped ray. Clamping x and y independently
+        // would bend the line at the display edge.
+        let mut length = dx.hypot(dy);
+        for (v, at, lo, hi) in [
+            (cos, start.x, canvas.origin.x, hi.x),
+            (sin, start.y, canvas.origin.y, hi.y),
+        ] {
+            if v.abs() > 1e-10 {
+                let limit = if v < 0. { lo } else { hi };
+                length = length.min(f64::from(at.abs_diff(limit)) / v.abs());
+            }
+        }
+        PointI32 {
+            x: start.x + (length * cos).round() as i32,
+            y: start.y + (length * sin).round() as i32,
+        }
+    }
+
     fn physical(&self, (x, y): (f32, f32)) -> PointI32 {
         let o = self.document.canvas().origin;
         self.clamp(PointI32 {
@@ -383,6 +432,7 @@ impl EditorOverlay {
 
     pub fn nudge(&mut self, direction: Direction, shift: bool) -> Option<RectI32> {
         if self.gesture.is_none() {
+            self.last_click = None;
             self.session.nudge(direction, shift)
         } else {
             self.selection()
@@ -417,6 +467,7 @@ impl EditorOverlay {
             self.lock(self.selection().unwrap_or(self.document.canvas()));
         }
         self.tool = tool;
+        self.last_click = None;
         self.more = false;
         self.beautify.open = false;
         self.style_options = false;
@@ -452,9 +503,14 @@ impl EditorOverlay {
 
     pub fn cycle_color(&mut self) {
         self.format = self.format.next();
+        self.copied_until = None;
     }
 
     pub fn pointer_down(&mut self, p: PointI32) {
+        self.pointer_down_at(p, Instant::now());
+    }
+
+    fn pointer_down_at(&mut self, p: PointI32, now: Instant) {
         if self.gesture.is_some() || self.text.at.is_some() || self.translation.pending() {
             return;
         }
@@ -462,6 +518,7 @@ impl EditorOverlay {
         let p = self.clamp(p);
         self.pointer = p;
         self.notice.clear();
+        let last_click = self.last_click.take();
         if self.tool == Tool::Select {
             let click = self
                 .hover(p)
@@ -475,9 +532,25 @@ impl EditorOverlay {
                 .map(|r| self.rect(r))
                 .unwrap_or(Rect::new(0., 0., 0., 0.));
             let drag = Drag::begin(r, self.local(p));
-            self.session.begin_drag(self.physical(drag.fixed), None);
-            self.session
-                .drag_to(self.physical(drag.endpoint(self.local(p))));
+            if self.intent != CaptureIntent::QuickTranslate
+                && !drag.handle
+                && previous.is_some_and(|crop| crop.contains(p))
+            {
+                if let Some((at, point)) = last_click
+                    && now.saturating_duration_since(at) <= Duration::from_millis(350)
+                    && f64::from(point.x.abs_diff(p.x)).hypot(f64::from(point.y.abs_diff(p.y)))
+                        <= 5.
+                {
+                    self.outcome = Some(EditorOutcome::Commit(CaptureCommitAction::CopyImage));
+                    return;
+                }
+                // Leave the locked crop intact until this press becomes a drag.
+                self.last_click = Some((now, p));
+            } else {
+                self.session.begin_drag(self.physical(drag.fixed), None);
+                self.session
+                    .drag_to(self.physical(drag.endpoint(self.local(p))));
+            }
             self.gesture = Some(Gesture::Select {
                 drag,
                 previous,
@@ -511,11 +584,28 @@ impl EditorOverlay {
             } => {
                 if p != *start {
                     *click = None;
+                    if self.last_click.take().is_some() {
+                        self.session.begin_drag(*start, None);
+                    }
                 }
+                let end = self.physical(drag.endpoint(self.local(p)));
                 self.session
-                    .drag_to(self.physical(drag.endpoint(self.local(p))));
+                    .drag_to(if self.shift && drag.moves_both_axes() {
+                        self.square(self.physical(drag.fixed), end)
+                    } else {
+                        end
+                    });
             }
             Gesture::Draw(stroke) => {
+                let p = match self.tool {
+                    Tool::Rect | Tool::Ellipse | Tool::Spotlight if self.shift => {
+                        self.square(stroke.start, p)
+                    }
+                    Tool::Line | Tool::Arrow | Tool::CurvedArrow if self.shift => {
+                        self.snap_angle(stroke.start, p)
+                    }
+                    _ => p,
+                };
                 if matches!(self.tool, Tool::FreehandPen | Tool::Highlighter) {
                     let pad = f32::from(self.style.stroke_width) * 1.5 + 2.;
                     self.segment_damage(stroke.end, p, pad);
@@ -552,6 +642,7 @@ impl EditorOverlay {
     }
 
     fn cancel_gesture(&mut self) {
+        self.last_click = None;
         self.filter_preview = None;
         match self.gesture.take() {
             Some(Gesture::Select { previous, .. }) => {

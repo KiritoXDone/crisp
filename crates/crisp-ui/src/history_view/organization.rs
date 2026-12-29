@@ -30,7 +30,7 @@ pub struct Organization {
     pub(super) folder: Option<i64>,
     pub(super) tag: Option<String>,
     pub(super) initialized: bool,
-    snippet_query: String,
+    pub(super) snippet_query: String,
     group_name: String,
     name: String,
 
@@ -380,12 +380,15 @@ impl HistoryView {
             |_| {},
         );
         ui.column().w_fill().px(14).children(|ui| {
-            ui.text_input(&mut self.org.snippet_query)
+            let search = ui
+                .text_input(&mut self.org.snippet_query)
                 .icon(IconName::Search)
                 .autofocus()
                 .clearable()
                 .w_fill()
-                .placeholder(t(l, "搜索片段", "Search snippets"));
+                .placeholder(t(l, "搜索片段", "Search snippets"))
+                .response();
+            focus_search(ui, &search);
         });
         let query = self.org.snippet_query.to_lowercase();
         ui.scroll().fill().p(14).gap(8).children(|ui| {

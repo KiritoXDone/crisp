@@ -59,6 +59,10 @@ pub const fn t(locale: Locale, zh: &'static str, en: &'static str) -> &'static s
     }
 }
 
+pub fn color_copied(locale: Locale) -> &'static str {
+    t(locale, "颜色已复制", "Color copied")
+}
+
 pub fn theme_name(locale: Locale, theme: UiThemeDto) -> &'static str {
     match theme {
         UiThemeDto::System => t(locale, "跟随系统", "System"),

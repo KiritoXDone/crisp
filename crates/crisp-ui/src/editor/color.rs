@@ -25,11 +25,17 @@ impl ColorFormat {
             Self::Rgb => format!("rgb({r}, {g}, {b})"),
             Self::Hsl => {
                 let [h, s, l] = hsl(rgb);
-                format!("hsl({h:.0} {s:.1}% {l:.1}%)")
+                let tenth = |v: f64| (v * 10.).round() / 10.;
+                format!("hsl({}, {}%, {}%)", h.round() % 360., tenth(s), tenth(l))
             }
             Self::Oklch => {
                 let [l, c, h] = oklch(rgb);
-                format!("oklch({:.2}% {c:.4} {h:.1})", l * 100.)
+                let percent = (l * 10000.).round() / 100.;
+                if c == 0. {
+                    format!("oklch({percent}% 0 0)")
+                } else {
+                    format!("oklch({percent}% {c:.4} {h:.1})")
+                }
             }
         }
     }
@@ -86,7 +92,7 @@ pub fn oklch(rgb: [u8; 3]) -> [f64; 3] {
 
 // The transfer curve is common to both spaces. A lookup avoids powf in
 // the inner loop when converting the full-resolution export.
-pub(super) fn srgb(rgb: [u8; 3]) -> [u8; 3] {
+pub(crate) fn srgb(rgb: [u8; 3]) -> [u8; 3] {
     static LINEAR: std::sync::LazyLock<[f64; 256]> =
         std::sync::LazyLock::new(|| std::array::from_fn(|i| linear(i as u8)));
     static ENCODE: std::sync::LazyLock<[u8; 4097]> = std::sync::LazyLock::new(|| {

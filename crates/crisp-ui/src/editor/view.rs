@@ -44,6 +44,7 @@ pub(super) struct Hud {
     pointer: PointI32,
     format: ColorFormat,
     loupe: Option<Rect>,
+    copied: Option<Rect>,
     badge: Option<Rect>,
     capsules: Option<Capsules>,
     hot: Option<Rect>,
@@ -131,6 +132,12 @@ impl EditorOverlay {
             pointer: self.pointer,
             format: self.format,
             loupe,
+            copied: self.copied_until.map(|_| {
+                let (x, y) = loupe.map_or(((screen.w - 132.).max(0.), 12.), |r| {
+                    (r.x + 44., r.y + 121.)
+                });
+                Rect::new(x, y, 120., 22.)
+            }),
             badge,
             capsules,
             hot,
@@ -202,6 +209,7 @@ impl EditorOverlay {
                 now.badge,
                 old.selection.size != now.selection.size,
             );
+            update(old.copied, now.copied, old.locale != now.locale);
             let primary = |h: Hud| h.capsules.map(|c| c.primary.rect);
             let secondary = |h: Hud| h.capsules.and_then(|c| c.secondary).map(|r| r.rect);
             let menu = |h: Hud| h.capsules.and_then(|c| c.menu);
@@ -364,13 +372,10 @@ impl EditorOverlay {
                     _ => {}
                 }
             }
-            if ui.shortcut_pressed(Shortcut::new('c')) || input.text.eq_ignore_ascii_case("c") {
-                ui.copy_text(self.picked_color());
-                self.cycle_color();
-                return Ok(());
-            }
         }
         let physical = |(x, y): (f32, f32)| (x * scale, y * scale);
+        let shift_changed = self.shift != input.shift;
+        self.shift = input.shift;
         let cursor = input.pointer.map(physical);
         let mut samples = input.drag_samples.iter().copied().map(physical);
         if input.pressed
@@ -378,6 +383,7 @@ impl EditorOverlay {
         {
             if let Some(caps) = self.hud(scale).capsules {
                 if self.press_capsule(caps, (start.0 / scale, start.1 / scale)) {
+                    self.last_click = None;
                     self.pointer = self.physical(start);
                     return Ok(());
                 }
@@ -389,7 +395,10 @@ impl EditorOverlay {
             if self.image_editor && !self.source.bounds().contains(start.0, start.1) {
                 return Ok(());
             }
-            self.pointer_down(self.physical(start));
+            self.pointer_down_at(
+                self.physical(start),
+                input.time.unwrap_or_else(Instant::now),
+            );
             if self.text.at.is_some() {
                 return Ok(());
             }
@@ -399,14 +408,25 @@ impl EditorOverlay {
                 self.pointer_move(self.physical(sample));
             }
         }
-        if let Some(cursor) = cursor {
-            let p = self.physical(cursor);
-            if self.pointer != p || self.selection().is_none() {
-                self.pointer_move(p);
-            }
+        let p = cursor.map_or(self.pointer, |cursor| self.physical(cursor));
+        if (cursor.is_some() && (self.pointer != p || self.selection().is_none()))
+            || (shift_changed
+                && self.gesture.is_some()
+                && !matches!(self.tool, Tool::FreehandPen | Tool::Highlighter))
+        {
+            self.pointer_move(p);
         }
         if input.released {
             self.pointer_up(self.pointer)?;
+        }
+        if input.preedit.is_empty() && !input.alt && !input.command {
+            if input.keys.contains(&Key::Tab) {
+                self.cycle_color();
+            }
+            if ui.shortcut_pressed(Shortcut::new('c')) || input.text.eq_ignore_ascii_case("c") {
+                ui.copy_text(self.picked_color());
+                self.copied_until = Some(ui.elapsed() + Duration::from_millis(1100));
+            }
         }
         Ok(())
     }
@@ -431,6 +451,14 @@ impl EditorOverlay {
         }
         if let Err(error) = self.interact(ui) {
             self.notice = error.to_string();
+        }
+        if let Some(until) = self.copied_until {
+            let left = until.saturating_sub(ui.elapsed());
+            if left.is_zero() {
+                self.copied_until = None;
+            } else {
+                ui.request_repaint_after(left);
+            }
         }
         if !matches!(self.outcome, Some(EditorOutcome::Cancel)) {
             self.poll_translation(ui);
@@ -629,6 +657,15 @@ impl EditorOverlay {
         }
         if let Some(caps) = hud.capsules {
             self.draw_capsules(frame, caps, hud.hot);
+        }
+        if let Some(r) = hud.copied {
+            frame.within_damage(r, |f| {
+                self.chrome.surface(f, r);
+                let text = i18n::color_copied(self.locale);
+                let font = Font::ui(12.);
+                let x = r.x + (r.w - f.measure(font, text)) * 0.5;
+                f.text(font, (x, r.y + 15.), text, self.chrome.ink, r);
+            });
         }
         self.dirty.clear();
         self.painted = Some(hud);

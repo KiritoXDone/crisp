@@ -23,6 +23,98 @@ pub(super) fn button(ui: &mut Ui<'_>, icon: IconName, label: &str) -> Response {
 }
 
 impl PinWindowState {
+    pub(super) fn eyedropper(
+        &mut self,
+        ui: &mut Ui<'_>,
+        lang: Locale,
+        (x, y): (f32, f32),
+        rgb: [u8; 3],
+    ) {
+        use crate::editor::ColorFormat;
+        let hex = ColorFormat::Hex.format(rgb);
+        if self.copied_color != Some(rgb) {
+            self.copied_color = None;
+        }
+        if ui.window_focused()
+            && ui.input().preedit.is_empty()
+            && (ui.shortcut_pressed(Shortcut::new('c').alt())
+                || ui.shortcut_pressed(Shortcut::new('c'))
+                || ui.input().text.eq_ignore_ascii_case("c"))
+        {
+            ui.copy_text(&hex);
+            self.copied_color = Some(rgb);
+        }
+        let (w, h) = ui.window_size();
+        let left = (x + 14.).min((w - 236.).max(0.));
+        let top = if y + 70. <= h {
+            y + 14.
+        } else {
+            (y - 70.).max(0.)
+        };
+        let colors = ui.theme();
+        let px = 1. / ui.scale_factor();
+        // Keep the pill outside the image and scroll nodes. CPUI repairs
+        // only the old and new overlay bounds as it moves or disappears.
+        ui.overlay(Place::At(left, top))
+            .w(230)
+            .h(54)
+            .p(7)
+            .gap(2)
+            .bg(colors.surface)
+            .border(px, colors.border_strong)
+            .rounded(crate::theme::CAPSULE_RADIUS)
+            .children(|ui| {
+                ui.row().w_fill().items_center().gap(6).children(|ui| {
+                    let [r, g, b] = rgb;
+                    ui.column()
+                        .w(16)
+                        .h(16)
+                        .rounded_sm()
+                        .border(px, colors.border_strong)
+                        .bg(Color::hex(u32::from_be_bytes([0, r, g, b])))
+                        .children(|_| {});
+                    ui.text(hex).mono().text_sm().w_fill();
+                    if self.copied_color.is_some() {
+                        ui.text(crate::i18n::color_copied(lang)).text_sm().muted();
+                    } else {
+                        ui.text(t(lang, "C 复制", "C Copy")).text_sm().muted();
+                    }
+                });
+                ui.text(ColorFormat::Oklch.format(rgb))
+                    .mono()
+                    .text_size(12.)
+                    .muted();
+            });
+    }
+
+    pub(super) fn keyboard(&mut self, ui: &Ui<'_>, image: bool) -> bool {
+        if !ui.window_focused() || self.panel_open || !ui.input().preedit.is_empty() {
+            return false;
+        }
+        if ui.key_pressed(Key::Escape) {
+            return true;
+        }
+        if image && ui.shortcut_pressed(Shortcut::command('s')) {
+            self.command = Some(PinCommand::SavePng);
+        }
+        if !ui.input().alt && !ui.input().command {
+            let pressed =
+                |c: char| ui.shortcut_pressed(Shortcut::new(c)) || ui.input().text.chars().eq([c]);
+            if pressed('+') || pressed('=') || ui.shortcut_pressed(Shortcut::new('=').shift()) {
+                self.set_zoom(self.zoom * 1.25);
+            } else if pressed('-') {
+                self.set_zoom(self.zoom / 1.25);
+            } else if pressed('0') {
+                self.set_zoom(1.);
+            } else if pressed('[') {
+                self.set_opacity(self.opacity - 0.05);
+            } else if pressed(']') {
+                self.set_opacity(self.opacity + 0.05);
+            }
+        }
+        false
+    }
+
     pub(super) fn poll_scan(&mut self, lang: Locale) {
         let Some(rx) = &self.scan else { return };
         let reply = match rx.try_recv() {

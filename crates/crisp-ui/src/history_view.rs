@@ -7,7 +7,7 @@ use crate::{
     i18n::{Locale, t},
     icon_button, locale, theme,
 };
-use cpui::{IconName, Key, Options, Ui};
+use cpui::{IconName, Key, Options, Shortcut, Ui};
 use crisp_core::{ClipboardProjectionMode, EventId, SessionId};
 use crisp_ipc::{
     Channel, Frame, HistoryActionDto as Action, HistoryCursorDto, HistoryHitDto, HistorySearchDto,
@@ -386,8 +386,18 @@ impl HistoryView {
     fn workbench(&mut self, ui: &mut Ui<'_>, tag: u32) -> io::Result<()> {
         let l = locale(ui);
         self.language = l;
-        if ui.input().keys.contains(&Key::Escape) {
-            return self.close();
+        if ui.input().preedit.is_empty() && ui.key_pressed(Key::Escape) {
+            if self.collection == Collection::Snippets {
+                if self.org.snippet_query.is_empty() {
+                    return self.close();
+                }
+                self.org.snippet_query.clear();
+            } else if self.query.is_empty() {
+                return self.close();
+            } else {
+                self.start_search(String::new(), self.filter)?;
+            }
+            ui.take_key(Key::Escape);
         }
         if let Some(pending) = &self.recall {
             match pending.try_recv() {
@@ -431,7 +441,7 @@ impl HistoryView {
                     self.toolbar(ui, l)?;
                     ui.row().w_fill().h(1).bg(palette.hairline).children(|_| {});
                     let mut width = self.list_width;
-                    let mut more = false;
+                    let mut more = Ok(false);
                     let result = ui
                         .resizable(&mut width)
                         .min(260)
@@ -441,7 +451,7 @@ impl HistoryView {
                         .second(|ui| self.inspector(ui, tag, l));
                     self.list_width = width;
                     result?;
-                    if more {
+                    if more? {
                         self.load_more()?;
                     }
                     Ok(())
@@ -547,6 +557,7 @@ impl HistoryView {
     }
 
     fn toolbar(&mut self, ui: &mut Ui<'_>, l: Locale) -> io::Result<()> {
+        let was_empty = self.query.is_empty();
         let mut query = self.query.clone();
         let mut mode = self.filter;
         let mut pause = false;
@@ -568,6 +579,7 @@ impl HistoryView {
                     .placeholder(hint)
                     .aria_label(hint)
                     .response();
+                focus_search(ui, &search);
                 submit = search.submitted();
                 focused = search.focused();
                 ui.segmented(&mut mode)
@@ -657,18 +669,40 @@ impl HistoryView {
                 }
             }
             if submit || ui.key_pressed(Key::Enter) {
-                self.paste(ui.input().shift)?;
+                self.paste(
+                    ui.input().shift
+                        || ui
+                            .input()
+                            .shortcuts
+                            .contains(&Shortcut::new(Key::Enter).shift()),
+                )?;
+            } else if let Some(event_id) = self.selected().map(|hit| hit.event_id) {
+                if ui.shortcut_pressed(Shortcut::command('p')) {
+                    self.act(Action::TogglePin { event_id })?;
+                } else if ui.shortcut_pressed(Shortcut::command('d')) {
+                    self.act(Action::ToggleFavorite { event_id })?;
+                } else if [Key::Backspace, Key::Delete].into_iter().any(|key| {
+                    // Editing the last character must never delete a history item.
+                    if focused {
+                        was_empty && self.query.is_empty() && ui.input().keys.contains(&key)
+                    } else {
+                        ui.key_pressed(key)
+                    }
+                }) {
+                    self.act(Action::Delete { event_id })?;
+                }
             }
         }
         Ok(())
     }
 
-    fn results(&mut self, ui: &mut Ui<'_>, l: Locale) -> bool {
+    fn results(&mut self, ui: &mut Ui<'_>, l: Locale) -> io::Result<bool> {
         let cards = self.history_card_layout;
         let columns = if cards { 2 } else { 1 };
         let rows = self.hits.len().div_ceil(columns);
         let height = if cards { 110 } else { 66 };
         let mut select = None;
+        let mut first = None;
         let mut near_end = rows == 0;
         ui.column().fill().p(10).gap(6).children(|ui| {
             if rows == 0 {
@@ -685,10 +719,12 @@ impl HistoryView {
                 .row_height(height)
                 .scrollbar_gutter()
                 .show(|ui, row| {
+                    // Fixed-height virtual lists start with the top visible row.
+                    let base = *first.get_or_insert(row * columns);
                     ui.row().w_fill().gap(7).children(|ui| {
                         for i in row * columns..(row + 1) * columns {
                             if let Some(hit) = self.hits.get(i) {
-                                if entry(ui, hit, i == self.selected, cards, l) {
+                                if entry(ui, hit, i == self.selected, cards, l, i - base) {
                                     select = Some(i);
                                 }
                             } else {
@@ -707,7 +743,24 @@ impl HistoryView {
         if let Some(i) = select {
             self.select(i);
         }
-        near_end && self.cursor.is_some() && self.search.is_none()
+        if let Some(base) = first
+            && ui.input().preedit.is_empty()
+        {
+            for (offset, digit) in ('1'..='9').enumerate() {
+                let key = Shortcut::command(digit);
+                let plain_text = ui.shortcut_pressed(key.shift());
+                if (plain_text || ui.shortcut_pressed(key))
+                    && let Some(hit) = self.hits.get(base + offset)
+                {
+                    self.act(Action::Paste {
+                        event_id: hit.event_id,
+                        plain_text,
+                    })?;
+                    break;
+                }
+            }
+        }
+        Ok(near_end && self.cursor.is_some() && self.search.is_none())
     }
 
     fn telemetry(&self, ui: &mut Ui<'_>, l: Locale) {
@@ -732,6 +785,20 @@ impl HistoryView {
         let queue = format!("{} · {}", t(l, "队列", "Queue"), self.org.queue_count());
         let status = if self.search.is_some() {
             t(l, "搜索中…", "Searching…")
+        } else if self.notice.is_empty() && self.collection != Collection::Snippets {
+            if cfg!(target_os = "macos") {
+                t(
+                    l,
+                    "⌘F 搜索 · ↑↓ 选择 · ⌘1–9 / Enter 粘贴 · ⇧ 纯文本",
+                    "⌘F Search · ↑↓ Select · ⌘1–9 / Enter Paste · ⇧ Plain text",
+                )
+            } else {
+                t(
+                    l,
+                    "Ctrl+F 搜索 · ↑↓ 选择 · Ctrl+1–9 / Enter 粘贴 · Shift 纯文本",
+                    "Ctrl+F Search · ↑↓ Select · Ctrl+1–9 / Enter Paste · Shift Plain text",
+                )
+            }
         } else {
             &self.notice
         };
@@ -744,8 +811,21 @@ impl HistoryView {
     }
 }
 
+fn focus_search(ui: &mut Ui<'_>, search: &cpui::Response) {
+    if ui.input().preedit.is_empty() && ui.shortcut_pressed(Shortcut::command('f')) {
+        ui.focus(search);
+    }
+}
+
 /// Only materialize visible rows. A chip and its label share the same click target.
-fn entry(ui: &mut Ui<'_>, hit: &HistoryHitDto, selected: bool, card: bool, l: Locale) -> bool {
+fn entry(
+    ui: &mut Ui<'_>,
+    hit: &HistoryHitDto,
+    selected: bool,
+    card: bool,
+    l: Locale,
+    offset: usize,
+) -> bool {
     let theme = ui.theme();
     let swatch = parse_color_swatch(&hit.preview_text);
     let mut lines = hit.preview_text.lines();
@@ -797,6 +877,9 @@ fn entry(ui: &mut Ui<'_>, hit: &HistoryHitDto, selected: bool, card: bool, l: Lo
                 }
                 if hit.pinned {
                     ui.icon(IconName::Pin).size(14).text_color(theme.accent);
+                }
+                if offset < 9 {
+                    ui.kbd(offset + 1);
                 }
             });
             if card {
