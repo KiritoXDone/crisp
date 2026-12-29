@@ -253,6 +253,11 @@ impl Agent {
     }
 
     fn stop_all(&mut self, reason: Message) {
+        if reason == Message::Shutdown
+            && let Some(board) = &mut self.clipboard
+        {
+            board.revoke();
+        }
         if let Some((_, client)) = self.delayed.take() {
             client.reply(Message::Error(ErrorCode::Cancelled));
         }

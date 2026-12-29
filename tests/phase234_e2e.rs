@@ -1021,3 +1021,30 @@ fn idle_fifo_never_blocks_import_or_pin() {
         agent.run(&["ping"]);
     }
 }
+
+#[test]
+fn clean_shutdown_revokes_owned_image_path() {
+    let mut agent = Agent::start();
+    let path = agent.dir.path().join("source.png");
+    png(&path);
+    agent.run(&[
+        "capture",
+        "--file",
+        path.to_str().unwrap(),
+        "--action",
+        "path",
+    ]);
+    assert!(
+        agent
+            .board
+            .read()
+            .unwrap()
+            .plain_text(&[])
+            .unwrap()
+            .is_some()
+    );
+    agent.restart(&[]);
+    let clip = agent.board.read().unwrap();
+    assert!(clip.plain_text(&[]).unwrap().is_none());
+    assert!(clip.native.iter().any(|rep| rep.format == "public.png"));
+}
