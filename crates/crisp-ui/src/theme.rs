@@ -1,5 +1,5 @@
 //! Winc themes and shared chrome for CPUI windows and custom paint areas.
-use cpui::{Appearance, Color, IconName, Theme, Ui};
+use cpui::{Appearance, Color, Frame, ICON_GRID, IconName, IconShape, Rect, Stroke, Theme, Ui};
 use crisp_ipc::UiThemeDto;
 
 pub const CAPSULE_RADIUS: f32 = 9.0;
@@ -229,4 +229,69 @@ pub fn capsule_surface<R>(
         .border(1, palette.capsule_border)
         .rounded(palette.capsule_radius)
         .children(contents)
+}
+
+/// Draw in the square starting at `rect` with side `rect.w`, like
+/// [`cpui::Painter::icon`]. Width is in logical pixels (2 for a 24 px icon).
+/// The caller's frame clip, including any custom damage, remains in force.
+pub fn draw_icon(
+    frame: &mut Frame<'_>,
+    icon: IconName,
+    rect: Rect,
+    color: Color,
+    stroke_width: f32,
+) {
+    if !(rect.w > 0. && rect.w.is_finite() && stroke_width > 0. && stroke_width.is_finite()) {
+        return;
+    }
+    let scale = frame.scale();
+    // Skip placement and mask lookup when another toolbar item changed.
+    // Allow for CPUI's pixel snapping, placement adjustment and round caps.
+    let pad = 2. / scale + stroke_width * 0.5;
+    if !frame.damaged(Rect::new(rect.x, rect.y, rect.w, rect.w).inset(-pad, -pad)) {
+        return;
+    }
+    let place = icon.placement(rect.w * scale, stroke_width * scale);
+    let unit = place.side / scale / ICON_GRID;
+    // CPUI snaps half up, including at negative coordinates.
+    let snap = |x: f32| {
+        let px = x * scale;
+        let floor = px.floor();
+        (if px - floor >= 0.5 { floor + 1. } else { floor }) / scale
+    };
+    let x = snap(rect.x) + place.offset.0 / scale;
+    let y = snap(rect.y) + place.offset.1 / scale;
+    let at = |(u, v): (f32, f32)| (x + u * unit, y + v * unit);
+
+    // cpui-icons 0.4.3 has at most 40 strokes. Submit one stack-backed
+    // batch so overlapping strokes share coverage even at partial opacity.
+    let shapes = icon.shapes();
+    let mut strokes = [Stroke::Line(0., 0., 0., 0.); 40];
+    for (stroke, shape) in strokes.iter_mut().zip(&shapes) {
+        *stroke = match *shape {
+            IconShape::Line { from, to } => {
+                let ((x0, y0), (x1, y1)) = (at(from), at(to));
+                Stroke::Line(x0, y0, x1, y1)
+            }
+            IconShape::Circle { center, radius } => {
+                let (x, y) = at(center);
+                Stroke::Circle(x, y, radius * unit)
+            }
+            IconShape::Arc {
+                center,
+                radius,
+                start,
+                end,
+            } => {
+                let (x, y) = at(center);
+                Stroke::Arc(x, y, radius * unit, start.to_radians(), end.to_radians())
+            }
+        }
+    }
+    frame.stroke(
+        &strokes[..shapes.len()],
+        stroke_width,
+        color,
+        frame.bounds(),
+    );
 }

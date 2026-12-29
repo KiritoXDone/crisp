@@ -1,12 +1,15 @@
 #![forbid(unsafe_code)]
-use cpui::{App, Appearance, Color, Context, IconName, Offscreen, Theme, Ui};
+use cpui::{App, Appearance, Color, Context, Frame, IconName, Offscreen, Rect, Theme, Ui};
 use crisp_core::Availability;
 use crisp_ipc::{Message, UiLanguageDto as Language, UiThemeDto as Preset};
 use crisp_ui::{
     editor::{TOOLS, Tool},
     i18n::{self, Action, Locale, SettingsSection},
     settings::SettingsView,
-    theme::{self, apply_theme, daylight, distant_hills, night_flight, palette_for, rice_paper},
+    theme::{
+        self, apply_theme, daylight, distant_hills, draw_icon, night_flight, palette_for,
+        rice_paper,
+    },
 };
 
 #[test]
@@ -185,6 +188,70 @@ fn appearance_uses_the_system_hint_only_in_system_mode() {
     }
 }
 
+struct Icons {
+    custom: bool,
+    side: f32,
+}
+
+impl Icons {
+    fn each(&self, mut render: impl FnMut(IconName, Rect, Color)) {
+        for (n, icon) in [
+            IconName::Check,
+            IconName::Circle,
+            IconName::Settings,
+            IconName::Copy,
+            IconName::Search,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            render(
+                icon,
+                Rect::new(3.5 + n as f32 * 32., 3.2, self.side, self.side),
+                Color::hex(0x145782).alpha(0.7),
+            );
+        }
+    }
+}
+
+impl App for Icons {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        if self.custom {
+            ui.custom_area(0, 160, 32);
+        } else {
+            ui.canvas(160, 32)
+                .paint(|p| self.each(|name, rect, color| p.icon(name, rect, color)));
+        }
+    }
+
+    fn paint(&mut self, _: u32, frame: &mut Frame<'_>, _: Rect) {
+        self.each(|name, rect, color| {
+            let width = cpui::ICON_STROKE_WIDTH * rect.w / cpui::ICON_GRID;
+            draw_icon(frame, name, rect, color, width);
+        });
+    }
+}
+
+#[test]
+fn frame_icons_match_painter_at_fractional_origins_and_scales() {
+    assert!(IconName::ALL.iter().all(|name| name.shapes().len() <= 40));
+    for (scale, side) in [(1., 24.), (1.25, 18.), (2., 16.)] {
+        let render = |custom| {
+            let mut screen = Offscreen::new(160., 32., scale).unwrap();
+            Context::new(Theme::light()).frame(&mut screen, &mut Icons { custom, side });
+            screen
+        };
+        let actual = render(true);
+        let pixels = &actual.snapshot().pixels;
+        assert!(pixels.iter().any(|&p| p != 0xffffffff));
+        assert_eq!(
+            pixels,
+            &render(false).snapshot().pixels,
+            "scale {scale}, side {side}"
+        );
+    }
+}
+
 #[test]
 fn locale_resolution_and_shared_labels() {
     use Locale::*;
@@ -249,4 +316,41 @@ fn settings_apply_language_without_changing_tool_ids_or_other_preferences() {
     ctx.frame(&mut screen, &mut settings);
     assert_eq!(ctx.locale(), cpui::Locale::en());
     assert!(!Tool::CurvedArrow.visible(&settings.0.preferences));
+}
+
+#[test]
+fn icon_strokes_respect_custom_damage() {
+    struct Repaint(Color);
+    impl App for Repaint {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            ui.custom_area(0, 80, 40)
+                .opaque()
+                .damage(&[Rect::new(16., 0., 12., 40.)]);
+        }
+
+        fn paint(&mut self, _: u32, frame: &mut Frame<'_>, rect: Rect) {
+            frame.rect(rect, Color::hex(0xffffff));
+            draw_icon(
+                frame,
+                IconName::Close,
+                Rect::new(10., 8., 24., 24.),
+                self.0,
+                3.,
+            );
+        }
+    }
+    let mut ctx = Context::new(Theme::light());
+    let mut screen = Offscreen::new(80., 40., 1.).unwrap();
+    let mut app = Repaint(Color::hex(0));
+    ctx.frame(&mut screen, &mut app);
+    let before = screen.snapshot().pixels.clone();
+    app.0 = Color::hex(0xff0000);
+    ctx.frame(&mut screen, &mut app);
+    let after = &screen.snapshot().pixels;
+    assert_ne!(&before, after);
+    for (index, pixel) in before.iter().enumerate() {
+        if !(16..28).contains(&(index % 80)) {
+            assert_eq!(*pixel, after[index]);
+        }
+    }
 }
