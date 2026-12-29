@@ -303,7 +303,7 @@ mod history {
         assert_eq!(receive(&agent), search.reply(Message::HistorySearchCancel));
         let cleared = receive(&agent);
         assert!(
-            matches!(&cleared.message, Message::HistorySearch(q) if q.query.is_empty() && q.substring)
+            matches!(&cleared.message, Message::HistorySearch(q) if q.query.is_empty() && !q.substring)
         );
         ctx.input.push_key(Key::Escape);
         ctx.frame(&mut target, &mut win);
@@ -315,7 +315,18 @@ mod history {
     fn enter_and_shift_enter_send_distinct_paste_actions_over_the_channel() {
         for plain_text in [false, true] {
             let (agent, client, mut view, initial) = open();
-            reply(&agent, &client, &mut view, &initial, page(41, None));
+            let Message::HistorySearchResults(mut text) = page(41, None) else {
+                unreachable!()
+            };
+            text.hits[0].has_image = false;
+            text.hits[0].ocr_highlights.clear();
+            reply(
+                &agent,
+                &client,
+                &mut view,
+                &initial,
+                Message::HistorySearchResults(text),
+            );
             let mut win = Window(view);
             let mut ctx = Context::new(Theme::dark());
             let mut target = Offscreen::new(920., 590., 1.).unwrap();

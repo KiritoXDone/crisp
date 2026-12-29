@@ -79,9 +79,6 @@ fn closed<T>(panel: &mut Option<Panel<T>>, app: &AppControl<'_>) -> Option<u64> 
 
 impl Host {
     pub(super) fn apply_preferences(&mut self, prefs: ipc::UiPreferencesDto) {
-        if let Some(history) = &mut self.history {
-            history.view.set_card_layout(prefs.history_card_layout);
-        }
         if let Some(settings) = &mut self.views.settings {
             settings.view.session_only = !self.preferences_supported;
             settings

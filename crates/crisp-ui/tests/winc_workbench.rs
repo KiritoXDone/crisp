@@ -72,13 +72,28 @@ impl<A: App> Screen<A> {
     fn frame(&mut self) {
         assert!(self.ctx.frame(&mut self.target, &mut self.app).drawn);
     }
+    #[cfg(unix)]
+    fn has(&self, text: &str) -> bool {
+        self.ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some(text) || n.value() == Some(text))
+    }
+    #[cfg(unix)]
+    fn copied(&mut self, name: &str) -> Option<String> {
+        self.ctx.input.pointer = Some(self.point(name));
+        self.ctx.input.pressed = true;
+        self.ctx.input.released = true;
+        self.ctx.frame(&mut self.target, &mut self.app).clipboard
+    }
     fn point(&self, name: &str) -> (f32, f32) {
         let tree = self.ctx.accessibility();
         let bounds = tree
             .nodes
             .iter()
             .rev()
-            .find(|(_, n)| n.label() == Some(name))
+            .find(|(_, n)| n.label() == Some(name) || n.value() == Some(name))
             .unwrap_or_else(|| {
                 panic!(
                     "missing {name}: {:?}",
@@ -135,20 +150,31 @@ fn settings(h: f32) -> Screen<Panel<SettingsView>> {
 
 #[test]
 fn settings_navigate_six_sections_and_only_send_requested_changes() {
-    let mut s = settings(580.);
+    let mut s = settings(900.);
     s.click("Rice Paper");
     assert!(
         matches!(s.app.messages.pop(),Some(Message::UpdateUiPreferences(p)) if p.theme==Preset::RicePaper)
     );
     s.click("Curved arrow");
     assert!(
-        matches!(s.app.messages.pop(),Some(Message::UpdateUiPreferences(p)) if p.hidden_tools==["curve"])
+        matches!(s.app.messages.pop(),Some(Message::UpdateUiPreferences(p)) if p.hidden_tools==["show:curve"])
     );
     s.click("Select");
     assert!(s.app.messages.is_empty());
-    s.click("Show history as a card grid");
     assert!(
-        matches!(s.app.messages.pop(),Some(Message::UpdateUiPreferences(p)) if p.history_card_layout)
+        !s.ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Show history as a card grid"))
+    );
+    s.click("Save PNG");
+    assert!(
+        matches!(s.app.messages.pop(), Some(Message::UpdateUiPreferences(p)) if p.hidden_tools==["show:curve","action:save"])
+    );
+    s.click("Reset defaults");
+    assert!(
+        matches!(s.app.messages.pop(), Some(Message::UpdateUiPreferences(p)) if p.hidden_tools.is_empty())
     );
     s.click("简体中文");
     assert!(
@@ -366,7 +392,7 @@ fn collage_sliders_accept_single_pixel_changes_and_switch_layout() {
 fn shelf_capsule_uses_confirmed_items_and_only_collages_images() {
     let mut shelf = Shelf::default();
     shelf.set_state(vec![hit(1, "#f0a", false), hit(2, "Photo", true)]);
-    let mut s = Screen::new(780., 94., panel(shelf, Shelf::show));
+    let mut s = Screen::new(780., 112., panel(shelf, Shelf::show));
     s.click("Copy");
     s.click("Pin");
     s.click("Collage");
@@ -540,7 +566,7 @@ mod workbench {
     }
 
     #[test]
-    fn numbered_paste_follows_the_visible_list_and_card_page() {
+    fn numbered_paste_skips_headers_and_uses_the_first_visible_item() {
         for cards in [false, true] {
             let (agent, mut app) = history();
             app.view.set_card_layout(cards);
@@ -572,7 +598,7 @@ mod workbench {
                 }
             }
             s.ctx.input.pointer = Some((350., 330.));
-            s.ctx.input.scroll = if cards { 110. } else { 66. };
+            s.ctx.input.scroll = if cards { 130. } else { 76. };
             s.frame();
             s.ctx.input.push_shortcut(Shortcut::command('1'));
             s.frame();
@@ -612,7 +638,7 @@ mod workbench {
         ] {
             let (agent, app) = history();
             let mut s = Screen::new(1100., 690., app);
-            s.click("Organize");
+            s.click("Tag & Folder");
             s.ctx.input.push_shortcut(Shortcut::command('f'));
             s.frame();
             s.ctx.input.text.push('图');
@@ -678,37 +704,61 @@ mod workbench {
     }
 
     #[test]
-    fn three_panes_keep_their_theme_and_locale_in_list_and_grid() {
-        for (preset, rail) in [
-            (Preset::Light, 0xfff2f4f8),
-            (Preset::Dark, 0xff161920),
-            (Preset::RicePaper, 0xfff1ede3),
-            (Preset::DistantHills, 0xff182020),
+    fn floating_cards_and_scopes_follow_all_four_themes_in_both_languages() {
+        for (preset, frame, card, elev) in [
+            (Preset::Light, 0xffe9ebef, 0xfffbfbfc, 0xffffffff),
+            (Preset::Dark, 0xff111318, 0xff181c23, 0xff1e232c),
+            (Preset::RicePaper, 0xffeae4d6, 0xfffaf7f0, 0xfffcfaf5),
+            (Preset::DistantHills, 0xff121818, 0xff192121, 0xff202a2a),
         ] {
             for lang in [Language::ZhCn, Language::En] {
                 let (agent, mut app) = history();
                 app.theme = preset;
                 app.language = lang;
-                let mut s = Screen::new(1100., 690., app);
-                let [all, grid, organize, enqueue] = if lang == Language::En {
-                    ["All", "Card grid", "Organize", "Enqueue"]
-                } else {
-                    ["全部", "卡片网格", "整理", "加入队列"]
-                };
-                assert!(s.point(all).0 < 192.);
-                assert!(s.point(organize).0 > 590.);
+                app.view.set_card_layout(true);
+                let mut s = Screen::new(920., 600., app);
+                assert!(!s.app.view.history_card_layout());
+                let [all, images, text, favorites, groups, organize, enqueue] =
+                    if lang == Language::En {
+                        [
+                            "All",
+                            "Images",
+                            "Text",
+                            "Favorites",
+                            "Groups",
+                            "Tag & Folder",
+                            "Enqueue",
+                        ]
+                    } else {
+                        [
+                            "全部",
+                            "图片",
+                            "文本",
+                            "收藏",
+                            "分组",
+                            "归档与标签",
+                            "加入队列",
+                        ]
+                    };
+                let pills = [all, images, text, favorites, groups].map(|name| s.point(name));
+                assert!(
+                    pills
+                        .windows(2)
+                        .all(|p| p[0].0 < p[1].0 && p[0].1 == p[1].1)
+                );
+                assert!(pills[4].0 < 424. && s.point(organize).0 > 750.);
                 let pixels = &s.target.snapshot().pixels;
-                assert_eq!(pixels[380 * 1100 + 3], rail);
-                assert_eq!(pixels[680 * 1100 + 3], rail);
+                for (x, color) in [
+                    (3, frame),
+                    (10, card),
+                    (427, frame),
+                    (435, card),
+                    (917, frame),
+                ] {
+                    assert_eq!(pixels[480 * 920 + x], color, "{x} {lang:?}");
+                }
+                assert!(pixels.contains(&elev));
                 assert!(pixels.contains(&0xff1ec02a));
-                s.click(grid);
-                assert!(s.app.view.history_card_layout());
-                s.ctx.input.push_key(cpui::Key::Right);
-                s.frame();
-                assert_eq!(s.app.view.selected().unwrap().event_id, EventId(2));
-                s.ctx.input.push_key(cpui::Key::Left);
-                s.frame();
-                assert_eq!(s.app.view.selected().unwrap().event_id, EventId(1));
                 s.click(organize);
                 s.click(enqueue);
                 assert_eq!(
@@ -719,11 +769,479 @@ mod workbench {
         }
     }
 
+    fn with_hits(items: Vec<HistoryHitDto>) -> (Channel, Screen<Panel<HistoryView>>) {
+        let (agent, mut app) = history();
+        app.view.refresh().unwrap();
+        let search = Frame::read(&agent).unwrap();
+        app.view.handle(search.reply(page(items, None))).unwrap();
+        (agent, Screen::new(920., 600., app))
+    }
+
+    #[test]
+    fn feed_has_grouped_days_no_ids_and_only_the_active_count() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let mut today = hit(1, "current", false);
+        today.timestamp_ms = now;
+        let mut yesterday = hit(2, "yesterday", true);
+        yesterday.timestamp_ms = now - 86_400_000;
+        let earlier = hit(3, "first line\nsecond line", false);
+        let items = vec![earlier, today, yesterday];
+        let (agent, mut s) = with_hits(items.clone());
+        assert!(s.has("270"));
+        for name in ["Today", "Yesterday", "Earlier", "{ }"] {
+            assert!(s.has(name), "{name}");
+        }
+        for name in [
+            "#1",
+            "#2",
+            "#3",
+            "Preview",
+            "Formats & Info",
+            "Organize",
+            "Card grid",
+            "Recall latest",
+            "Pin file…",
+            "Images & media",
+            "Settings",
+            "Words",
+            "Semantic",
+            "Substring",
+            "Terminal path",
+            "Image only",
+        ] {
+            assert!(!s.has(name), "{name}");
+        }
+        assert!(
+            s.point("Today").1 < s.point("Yesterday").1
+                && s.point("Yesterday").1 < s.point("Earlier").1
+        );
+        assert_eq!(s.app.view.selected().unwrap().event_id, EventId(1));
+        s.click("Text");
+        let request = Frame::read(&agent).unwrap();
+        assert!(
+            matches!(&request.message,Message::HistorySearch(query) if !query.substring && !query.favorites_only)
+        );
+        s.app.view.handle(request.reply(page(items, None))).unwrap();
+        s.frame();
+        assert!(!s.has("270") && s.has("2"));
+        assert!(!s.has("Yesterday"));
+        assert!(s.app.view.hits().iter().all(|h| !h.has_image));
+        s.click("first line");
+        assert_eq!(s.app.view.selected().unwrap().event_id, EventId(3));
+    }
+
+    #[test]
+    fn transform_preview_is_explicit_and_rejects_stale_results() {
+        use crisp_ipc::TextTransformKind as Tx;
+        let (agent, mut s) = with_hits(vec![
+            hit(7, "  hello\n world   ", false),
+            hit(8, "next", false),
+        ]);
+        let event_id = EventId(7);
+        assert!(s.has("Transform") && !s.has("Original"));
+        s.click("Transform");
+        for chip in [
+            "Original",
+            "Format JSON",
+            "Trim",
+            "Single line",
+            "URL encode",
+            "URL decode",
+            "Base64",
+            "Decode B64",
+            "UPPER",
+            "lower",
+        ] {
+            assert!(s.has(chip), "{chip}");
+        }
+        assert!(s.app.view.organization().transformed.is_none());
+        s.click("Single line");
+        assert!(s.has("hello world") && s.has("Paste result ↵"));
+        s.click("Original");
+        assert!(s.app.view.organization().transformed.is_none());
+        s.click("UPPER");
+        let read = Frame::read(&agent).unwrap();
+        assert_eq!(
+            read.message,
+            Message::HistoryOrgRequest(Request::ApplyTransform {
+                event_id,
+                transform: Tx::Uppercase
+            })
+        );
+        s.click("Original");
+        s.app
+            .view
+            .handle(read.reply(Message::HistoryOrgResponse(Reply::Transformed {
+                event_id,
+                preview: "late".into(),
+            })))
+            .unwrap();
+        assert!(s.app.view.organization().transformed.is_none());
+        s.click("Trim");
+        let read = Frame::read(&agent).unwrap();
+        s.ctx.input.push_key(Key::Down);
+        s.frame();
+        s.app
+            .view
+            .handle(read.reply(Message::HistoryOrgResponse(Reply::Transformed {
+                event_id,
+                preview: "late".into(),
+            })))
+            .unwrap();
+        assert!(s.app.view.organization().transformed.is_none());
+        assert!(s.has("Paste ↵") && !s.has("Original"));
+        s.ctx.input.push_key(Key::Up);
+        s.frame();
+        s.click("Transform");
+        s.click("Trim");
+        let read = Frame::read(&agent).unwrap();
+        assert_eq!(
+            read.message,
+            Message::HistoryOrgRequest(Request::ApplyTransform {
+                event_id,
+                transform: Tx::Trim
+            })
+        );
+        s.ctx.input.push_key(Key::Enter);
+        s.frame();
+        assert!(!s.app.view.closed());
+        s.app
+            .view
+            .handle(read.reply(Message::HistoryOrgResponse(Reply::Transformed {
+                event_id,
+                preview: "hello\n world".into(),
+            })))
+            .unwrap();
+        s.frame();
+        assert_eq!(
+            s.app.view.selected().unwrap().preview_text,
+            "  hello\n world   "
+        );
+        assert!(s.has("Paste result ↵"));
+        s.ctx.input.push_key(Key::Enter);
+        assert_eq!(
+            s.ctx.frame(&mut s.target, &mut s.app).clipboard.as_deref(),
+            Some("hello\n world")
+        );
+        assert!(s.app.view.closed());
+    }
+
+    #[test]
+    fn json_is_verbatim_until_requested_and_can_be_copied_in_chinese() {
+        let (agent, mut app) = history();
+        app.language = Language::ZhCn;
+        app.view.refresh().unwrap();
+        let request = Frame::read(&agent).unwrap();
+        let raw = r#"{"name":"截图"}"#;
+        app.view
+            .handle(request.reply(page(vec![hit(42, raw, false)], None)))
+            .unwrap();
+        let mut s = Screen::new(760., 480., app);
+        assert!(s.has(raw));
+        s.click("文本处理");
+        assert!(s.has(raw));
+        s.click("格式化 JSON");
+        let request = Frame::read(&agent).unwrap();
+        assert!(matches!(
+            request.message,
+            Message::HistoryOrgRequest(Request::ApplyTransform {
+                event_id: EventId(42),
+                transform: crisp_ipc::TextTransformKind::JsonPretty
+            })
+        ));
+        let formatted = "{\n  \"name\": \"截图\"\n}";
+        s.app
+            .view
+            .handle(
+                request.reply(Message::HistoryOrgResponse(Reply::Transformed {
+                    event_id: EventId(42),
+                    preview: formatted.into(),
+                })),
+            )
+            .unwrap();
+        s.frame();
+        assert_eq!(s.copied("粘贴处理结果 ↵").as_deref(), Some(formatted));
+        assert!(s.app.view.closed());
+        assert_eq!(s.app.view.hits()[0].preview_text, raw);
+    }
+
+    #[test]
+    fn adaptive_actions_copy_rgb_ocr_and_native_text_without_crossing_item_types() {
+        let (agent, app) = history();
+        let mut s = Screen::new(760., 480., app);
+        assert!(!s.has("Stage") && !s.has("Transform") && !s.has("Copy path"));
+        for (label, fmt) in [
+            ("HEX", crisp_ui::editor::ColorFormat::Hex),
+            ("RGB", crisp_ui::editor::ColorFormat::Rgb),
+            ("HSL", crisp_ui::editor::ColorFormat::Hsl),
+            ("OKLCH", crisp_ui::editor::ColorFormat::Oklch),
+        ] {
+            assert_eq!(s.copied(label), Some(fmt.format([255, 0, 170])));
+            s.frame();
+        }
+        s.ctx.input.push_shortcut(Shortcut::new(Key::Enter).shift());
+        assert_eq!(
+            s.ctx.frame(&mut s.target, &mut s.app).clipboard.as_deref(),
+            Some("rgb(255, 0, 170)")
+        );
+        assert!(!s.app.view.closed());
+        s.click("Paste HEX ↵");
+        assert_eq!(
+            Frame::read(&agent).unwrap().message,
+            Message::HistoryAction(Action::Paste {
+                event_id: EventId(1),
+                plain_text: false
+            })
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ocr.png");
+        thumbnail_file(&path, [19, 39, 232], 120);
+        let mut photo = hit(8, "Shot", true);
+        photo.thumbnail_path = Some(path.to_str().unwrap().to_string());
+        for text in ["first", "第二行"] {
+            photo.ocr_highlights.push(crisp_ipc::OcrHighlightDto {
+                text: text.into(),
+                x: 0.1,
+                y: 0.2,
+                w: 0.2,
+                h: 0.1,
+                confidence: 0.9,
+            });
+        }
+        let (agent, mut s) = with_hits(vec![
+            photo,
+            hit(9, "no matches", true),
+            hit(10, "text", false),
+        ]);
+        assert!(s.has("Image thumbnail") && s.target.snapshot().pixels.contains(&0xff1327e8));
+        assert!(s.has("Pin") && s.has("Stage") && s.has("Copy path") && !s.has("Transform"));
+        s.click("第二行");
+        assert!(s.has("Show all matches"));
+        s.click("Show all matches");
+        assert_eq!(s.copied("Copy OCR").as_deref(), Some("first\n第二行"));
+        s.frame();
+        assert!(s.has("OCR text copied"));
+        assert_eq!(s.copied("Copy text ⇧↵").as_deref(), Some("first\n第二行"));
+        s.frame();
+        s.ctx.input.push_shortcut(Shortcut::new(Key::Enter).shift());
+        assert_eq!(
+            s.ctx.frame(&mut s.target, &mut s.app).clipboard.as_deref(),
+            Some("first\n第二行")
+        );
+        s.app.view.move_selection(1);
+        s.frame();
+        assert!(s.has("Paste ↵") && !s.has("Copy text ⇧↵") && !s.has("Plain text ⇧↵"));
+        s.app.view.move_selection(1);
+        s.frame();
+        assert!(!s.has("Pin") && !s.has("Copy path") && s.has("Transform") && s.has("Stage"));
+        s.click("Plain text ⇧↵");
+        assert_eq!(
+            Frame::read(&agent).unwrap().message,
+            Message::HistoryAction(Action::Paste {
+                event_id: EventId(10),
+                plain_text: true
+            })
+        );
+    }
+
+    #[test]
+    fn folder_and_tag_filters_reset_in_one_click_and_escape_dismisses_popover_first() {
+        let (agent, mut app) = history();
+        app.view.organize(Request::ListFolders).unwrap();
+        let request = Frame::read(&agent).unwrap();
+        app.view
+            .handle(
+                request.reply(Message::HistoryOrgResponse(Reply::Folders(vec![
+                    crisp_ipc::FolderDto {
+                        id: 5,
+                        parent_id: None,
+                        name: "Design".into(),
+                    },
+                ]))),
+            )
+            .unwrap();
+        let mut s = Screen::new(760., 480., app);
+        s.click("Groups");
+        s.ctx.input.push_key(Key::Escape);
+        s.frame();
+        assert!(!s.app.view.closed());
+        s.click("Groups");
+        s.click("Design");
+        let request = Frame::read(&agent).unwrap();
+        assert!(matches!(&request.message,Message::HistorySearch(q) if q.folder_id==Some(5)));
+        s.app
+            .view
+            .handle(request.reply(page(vec![], None)))
+            .unwrap();
+        s.click("Design ×");
+        let request = Frame::read(&agent).unwrap();
+        assert!(
+            matches!(&request.message,Message::HistorySearch(q) if q.folder_id.is_none() && q.tag.is_none())
+        );
+        s.app
+            .view
+            .handle(request.reply(page(vec![], None)))
+            .unwrap();
+        s.click("Groups");
+        s.click("Folder or tag name");
+        s.ctx.input.text.push_str("OCR");
+        s.frame();
+        s.click("Filter by name");
+        let request = Frame::read(&agent).unwrap();
+        assert!(
+            matches!(&request.message,Message::HistorySearch(q) if q.tag.as_deref()==Some("OCR"))
+        );
+        s.app
+            .view
+            .handle(request.reply(page(vec![], None)))
+            .unwrap();
+        s.click("OCR ×");
+        assert!(
+            matches!(Frame::read(&agent).unwrap().message,Message::HistorySearch(q) if q.tag.is_none())
+        );
+    }
+
+    #[test]
+    fn queue_pill_filters_members_and_snippet_group_supports_removal() {
+        let (agent, app) = history();
+        let mut s = Screen::new(920., 600., app);
+        s.click("Groups");
+        s.click("Paste queue · 1");
+        let request = Frame::read(&agent).unwrap();
+        s.app
+            .view
+            .handle(request.reply(page(vec![hit(1, "no", false), hit(2, "yes", true)], None)))
+            .unwrap();
+        s.frame();
+        assert_eq!(s.app.view.hits().len(), 1);
+        assert!(s.has("yes") && s.has("Paste next") && s.has("Clear queue"));
+        s.click("Paste queue ×");
+        let request = Frame::read(&agent).unwrap();
+        s.app
+            .view
+            .handle(request.reply(page(vec![], None)))
+            .unwrap();
+        s.click("Groups");
+        s.click("Snippets");
+        let request = Frame::read(&agent).unwrap();
+        assert_eq!(
+            request.message,
+            Message::HistoryOrgRequest(Request::ListSnippets)
+        );
+        s.app
+            .view
+            .handle(
+                request.reply(Message::HistoryOrgResponse(Reply::Snippets(vec![
+                    crisp_ipc::SnippetDto {
+                        event_id: EventId(16),
+                        shortcut: "sig".into(),
+                        preview: "regards".into(),
+                    },
+                ]))),
+            )
+            .unwrap();
+        s.frame();
+        assert!(s.has("Snippets ×") && s.has("sig") && s.has("Paste ↵"));
+        s.click("Remove snippet");
+        assert_eq!(
+            Frame::read(&agent).unwrap().message,
+            Message::HistoryOrgRequest(Request::RemoveSnippet(EventId(16)))
+        );
+    }
+
+    #[test]
+    fn empty_fts_offers_one_shot_fallback_then_restores_word_search() {
+        for semantic in [true, false] {
+            let (agent, app) = history();
+            let mut s = Screen::new(920., 600., app);
+            s.ctx.input.text.push_str("剪贴板");
+            s.frame();
+            let request = Frame::read(&agent).unwrap();
+            assert!(matches!(&request.message,Message::HistorySearch(q) if !q.substring));
+            s.app
+                .view
+                .handle(request.reply(page(vec![], None)))
+                .unwrap();
+            s.frame();
+            s.click(if semantic {
+                "Try semantic"
+            } else {
+                "Try substring"
+            });
+            let req = Frame::read(&agent).unwrap();
+            if semantic {
+                assert!(
+                    matches!(&req.message,Message::HistoryOrgRequest(Request::SemanticSearch{query,..}) if query=="剪贴板")
+                );
+            } else {
+                assert!(matches!(&req.message,Message::HistorySearch(q) if q.substring));
+            }
+            s.ctx.input.push_key(Key::Escape);
+            s.frame();
+            assert_eq!(
+                Frame::read(&agent).unwrap().message,
+                Message::HistorySearchCancel
+            );
+            assert!(
+                matches!(Frame::read(&agent).unwrap().message,Message::HistorySearch(q) if !q.substring && q.query.is_empty())
+            );
+        }
+    }
+
+    #[test]
+    fn status_and_header_toggle_monitor_and_escape_collapses_details() {
+        let (agent, app) = history();
+        let mut s = Screen::new(920., 600., app);
+        s.click("Active · 270 entries");
+        let request = Frame::read(&agent).unwrap();
+        assert_eq!(
+            request.message,
+            Message::HistoryAction(Action::SetPaused(true))
+        );
+        s.app
+            .view
+            .handle(request.reply(Message::HistoryActionResult(
+                crisp_ipc::HistoryActionResultDto {
+                    ok: true,
+                    paused: true,
+                    message: "stopped".into(),
+                },
+            )))
+            .unwrap();
+        s.frame();
+        assert!(s.has("stopped"));
+        s.click("Resume history");
+        assert_eq!(
+            Frame::read(&agent).unwrap().message,
+            Message::HistoryAction(Action::SetPaused(false))
+        );
+        s.click("Info");
+        for detail in [
+            Request::GetFormats(EventId(1)),
+            Request::GetTimeline(EventId(1)),
+        ] {
+            assert_eq!(
+                Frame::read(&agent).unwrap().message,
+                Message::HistoryOrgRequest(detail)
+            );
+        }
+        assert!(s.has("Provenance timeline") && s.has("HEX"));
+        s.ctx.input.push_key(Key::Escape);
+        s.frame();
+        assert!(!s.app.view.closed() && !s.has("Provenance timeline"));
+        s.ctx.input.push_key(Key::Escape);
+        s.frame();
+        assert!(s.app.view.closed());
+    }
+
     #[test]
     fn failed_image_page_does_not_trigger_a_retry_on_each_frame() {
         let (agent, app) = history();
         let mut s = Screen::new(1100., 690., app);
-        s.click("Images & media");
+        s.click("Images");
         let request = Frame::read(&agent).unwrap();
         let cursor = HistoryCursorDto {
             quality: 1,
@@ -753,7 +1271,7 @@ mod workbench {
     fn image_pages_keep_exact_cursors_and_inspector_requests_follow_selection() {
         let (agent, app) = history();
         let mut s = Screen::new(900., 500., app);
-        s.click("Images & media");
+        s.click("Images");
         let request = Frame::read(&agent).unwrap();
         assert!(
             matches!(&request.message,Message::HistorySearch(q) if q.cursor.is_none() && !q.favorites_only)
@@ -781,7 +1299,7 @@ mod workbench {
         s.frame();
         assert_eq!(s.app.view.hits().len(), 1);
         assert_eq!(s.app.view.selected().unwrap().event_id, EventId(2));
-        s.click("Formats & Info");
+        s.click("Info");
         for detail in [
             Request::GetFormats(EventId(2)),
             Request::GetTimeline(EventId(2)),
@@ -795,15 +1313,8 @@ mod workbench {
         assert!(
             matches!(Frame::read(&agent).unwrap().message,Message::HistorySearch(q) if q.favorites_only)
         );
-        s.click("Substring");
-        assert_eq!(
-            Frame::read(&agent).unwrap().message,
-            Message::HistorySearchCancel
-        );
-        assert!(
-            matches!(Frame::read(&agent).unwrap().message,Message::HistorySearch(q) if q.substring && q.favorites_only)
-        );
-        s.click("Code & snippets");
+        s.click("Groups");
+        s.click("Snippets");
         assert_eq!(
             Frame::read(&agent).unwrap().message,
             Message::HistorySearchCancel
@@ -951,5 +1462,110 @@ fn sync_route_controls_are_bilingual_and_confirmation_is_bound_to_the_prompt() {
             .handle(Message::SyncControlResponse(Reply::Ack("disabled".into())));
         s.frame();
         assert!(s.point(label("启用同步", "Enable sync")).0 > 184.);
+    }
+}
+
+fn thumbnail_file(file: &std::path::Path, pixel: [u8; 3], width: u32) {
+    let mut encoder = png::Encoder::new(std::fs::File::create(file).unwrap(), width, 1);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&pixel.repeat(width as usize))
+        .unwrap();
+}
+
+#[test]
+fn shelf_thumbnail_is_a_file_drag_and_pin_target_and_drops_stale_bitmaps() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("preview.png");
+    thumbnail_file(&file, [19, 39, 232], 1024);
+    let mut item = hit(17, "Staged photo", true);
+    item.thumbnail_path = Some(file.to_str().unwrap().into());
+    let mut shelf = Shelf::default();
+    shelf.set_state(vec![
+        item.clone(),
+        hit(18, "hello", false),
+        hit(19, "#fa32c7", false),
+    ]);
+    let mut s = Screen::new(780., 112., panel(shelf, Shelf::show));
+    assert!(s.target.snapshot().pixels.contains(&0xff1327e8));
+    assert!(s.target.snapshot().pixels.contains(&0xfffa32c7));
+    s.click("Image thumbnail");
+    assert_eq!(
+        s.app.messages.pop(),
+        Some(Message::HistoryAction(Action::TogglePin {
+            event_id: item.event_id
+        }))
+    );
+    #[cfg(not(target_os = "linux"))]
+    {
+        let (x, y) = s.point("Image thumbnail");
+        s.ctx.input.pointer = Some((x, y));
+        s.ctx.input.down = true;
+        s.ctx.input.pressed = true;
+        s.frame();
+        s.ctx.input.pointer = Some((x + 26., y));
+        let out = s.ctx.frame(&mut s.target, &mut s.app);
+        assert_eq!(
+            out.drag_out.unwrap().as_files(),
+            std::slice::from_ref(&file)
+        );
+        s.ctx.input.down = false;
+        s.ctx.input.released = true;
+        s.frame();
+        assert!(s.app.messages.is_empty());
+    }
+    std::fs::remove_file(&file).unwrap();
+    s.app.view.set_state(vec![item.clone()]);
+    s.frame();
+    assert!(s.target.snapshot().pixels.contains(&0xff1327e8));
+    s.app.view.set_state(vec![]);
+    s.app.view.set_state(vec![item.clone()]);
+    s.frame();
+    assert!(!s.target.snapshot().pixels.contains(&0xff1327e8));
+    let second = dir.path().join("new.png");
+    thumbnail_file(&second, [19, 39, 232], 1);
+    item.thumbnail_path = Some(second.to_str().unwrap().into());
+    s.app.view.set_state(vec![item]);
+    s.frame();
+    assert!(s.target.snapshot().pixels.contains(&0xff1327e8));
+    std::fs::remove_file(&second).unwrap();
+    s.ctx.input.push_key(cpui::Key::Escape);
+    assert!(s.ctx.frame(&mut s.target, &mut s.app).close_window);
+    s.frame();
+    assert!(!s.target.snapshot().pixels.contains(&0xff1327e8));
+}
+
+#[test]
+fn thumbnail_loader_rejects_non_files_oversized_edges_and_long_valid_png_prefixes() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("preview.png");
+    for kind in 0..4 {
+        thumbnail_file(&file, [19, 39, 232], if kind == 1 { 1025 } else { 2 });
+        if kind == 2 {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_len((4 << 20) + 1)
+                .unwrap();
+        } else if kind == 3 {
+            std::fs::write(&file, b"bad PNG").unwrap();
+        }
+        let path = if kind == 0 { dir.path() } else { &file };
+        let mut item = hit(1, "invalid", true);
+        item.thumbnail_path = Some(path.to_str().unwrap().into());
+        let mut shelf = Shelf::default();
+        shelf.set_state(vec![item]);
+        let s = Screen::new(780., 112., panel(shelf, Shelf::show));
+        assert!(!s.target.snapshot().pixels.contains(&0xff1327e8));
+        assert!(
+            s.ctx
+                .accessibility()
+                .nodes
+                .iter()
+                .all(|(_, node)| node.label() != Some("Image thumbnail"))
+        );
     }
 }

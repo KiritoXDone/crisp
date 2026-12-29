@@ -456,8 +456,7 @@ impl Host {
                 if let Some(history) = &self.history {
                     app.focus_window(history.window());
                 } else {
-                    let mut view = HistoryView::new(&self.channel, self.session)?;
-                    view.set_card_layout(self.preferences.history_card_layout);
+                    let view = HistoryView::new(&self.channel, self.session)?;
                     self.history = Some(self.open(app, request, view, HistoryView::options()));
                 }
             }
@@ -1198,11 +1197,6 @@ impl App for Host {
             if let Some(open) = h.view.open_view.take() {
                 self.open_view = Some(open);
                 ui.waker().wake();
-            }
-            if h.view.history_card_layout() != self.preferences.history_card_layout {
-                let mut prefs = self.preferences.clone();
-                prefs.history_card_layout = h.view.history_card_layout();
-                outgoing = Some((h.request, Message::UpdateUiPreferences(prefs)));
             }
             if h.view.closed() {
                 ui.close_window();

@@ -91,8 +91,40 @@ enum Button {
 }
 use Button::*;
 
-const ACTIONS: [Button; 8] = [Undo, Redo, Style, Pii, More, Pin, Cancel, Copy];
-const MENU: [Button; 6] = [Save, Path, Ocr, Translate, Options, Pii];
+// The menu remains complete when a user explicitly pins an action.
+const MENU: [(Button, &str); 6] = [
+    (Save, "action:save"),
+    (Path, "action:path"),
+    (Ocr, "action:ocr"),
+    (Translate, "action:translate"),
+    (Style, "action:style"),
+    (Pii, "action:pii"),
+];
+
+pub(crate) fn quick_actions(l: Locale) -> [(&'static str, &'static str); 6] {
+    MENU.map(|(button, id)| (id, button.label(l)))
+}
+
+pub(super) fn pinned_actions(prefs: &UiPreferencesDto) -> u8 {
+    let mut mask = 0;
+    for (i, (_, id)) in MENU.iter().enumerate() {
+        if prefs.hidden_tools.iter().any(|entry| entry == id) {
+            mask |= 1 << i;
+        }
+    }
+    mask
+}
+
+fn actions(pinned: u8) -> impl Iterator<Item = Button> {
+    [Undo, Redo]
+        .into_iter()
+        .chain(
+            MENU.into_iter()
+                .enumerate()
+                .filter_map(move |(i, (button, _))| (pinned & (1 << i) != 0).then_some(button)),
+        )
+        .chain([More, Pin, Cancel, Copy])
+}
 
 impl Button {
     fn icon(self, watermark: Watermark) -> IconName {
@@ -127,7 +159,7 @@ impl Button {
             Path => action_label(locale, Action::CopyPath),
             Ocr => t(locale, "识别文字 (OCR)", "Recognize text (OCR)"),
             Translate => action_label(locale, Action::Translate),
-            Options => t(locale, "美化与水印", "Beautify / watermark"),
+            Style => t(locale, "美化与水印", "Beautify / watermark"),
             Pii => t(locale, "检测并遮盖隐私信息", "Detect and hide PII"),
             _ => unreachable!("only menu entries have labels"),
         }
@@ -140,12 +172,12 @@ impl Button {
 pub(super) struct Row {
     pub rect: Rect,
     count: usize,
-    breaks: [usize; 2],
+    breaks: [usize; 3],
     unit: f32,
 }
 
 impl Row {
-    fn new(screen: Rect, right: f32, y: f32, count: usize, breaks: [usize; 2]) -> Self {
+    fn new(screen: Rect, right: f32, y: f32, count: usize, breaks: [usize; 3]) -> Self {
         let gaps = breaks.iter().filter(|&&b| b < count).count();
         let units = count as f32 + (gaps + 1) as f32 * 0.25;
         let unit = (screen.w / units).min(32.);
@@ -209,25 +241,22 @@ impl EditorOverlay {
             (screen.h - 12. - HEIGHT).max(0.)
         };
         let tools = self.visible_tools.len();
-        let primary = Row::new(
-            screen,
-            crop.right(),
-            y,
-            tools + ACTIONS.len(),
-            [tools, tools + 5],
-        );
-        let style = tools + 2;
+        let more = tools + 2 + self.pinned.count_ones() as usize;
+        let primary = Row::new(screen, crop.right(), y, more + 4, [tools, more, more + 1]);
         let secondary = if self.more {
             None
         } else if self.beautify.open || self.tool != Tool::Select {
             let (count, split, anchor) = if self.beautify.open {
-                (9, 7, style)
+                let anchor = actions(self.pinned)
+                    .position(|button| button == Style)
+                    .map_or(more, |i| tools + i);
+                (9, 7, anchor)
             } else {
                 let i = self
                     .visible_tools
                     .iter()
                     .position(|&(t, _)| t == self.tool)
-                    .unwrap_or(0);
+                    .unwrap_or(more);
                 match self.tool {
                     Tool::Mosaic | Tool::GaussianBlur => (4, 4, i),
                     Tool::RedactBox => (1, 1, i),
@@ -236,7 +265,7 @@ impl EditorOverlay {
                 }
             };
             let y = adjacent(screen, primary.rect, HEIGHT, below);
-            let mut row = Row::new(screen, screen.w, y, count, [split, count]);
+            let mut row = Row::new(screen, screen.w, y, count, [split, count, count]);
             let cell = primary.cell(anchor);
             row.rect.x = (cell.x + (cell.w - row.rect.w) / 2.)
                 .clamp(
@@ -252,7 +281,7 @@ impl EditorOverlay {
             let w = 212_f32.min(screen.w);
             let room = primary.rect.y.max(screen.h - primary.rect.bottom()) - GAP;
             let h = (MENU.len() as f32 * 30. + 8.).min(room.max(0.));
-            let x = (primary.cell(tools + 4).right() - w).clamp(0., screen.w - w);
+            let x = (primary.cell(more).right() - w).clamp(0., screen.w - w);
             Rect::new(x, adjacent(screen, primary.rect, h, below), w, h)
         });
         Capsules {
@@ -265,7 +294,11 @@ impl EditorOverlay {
     fn button(&self, primary: bool, i: usize) -> Button {
         if primary {
             return self.visible_tools.get(i).map_or_else(
-                || ACTIONS[i - self.visible_tools.len()],
+                || {
+                    actions(self.pinned)
+                        .nth(i - self.visible_tools.len())
+                        .unwrap()
+                },
                 |&(tool, _)| SelectTool(tool),
             );
         }
@@ -292,7 +325,7 @@ impl EditorOverlay {
             return MENU
                 .into_iter()
                 .enumerate()
-                .map(|(i, button)| (button, Capsules::menu_row(menu, i)))
+                .map(|(i, (button, _))| (button, Capsules::menu_row(menu, i)))
                 .find(|(_, r)| r.contains(x, y));
         }
         // Stop at the first painted surface, including its padding.
@@ -327,7 +360,7 @@ impl EditorOverlay {
             Undo => self.undo(),
             Redo => self.redo(),
             Style => self.beautify.open = !self.beautify.open,
-            More => self.more = true,
+            More => self.more = caps.menu.is_none(),
             Pii => self.outcome = Some(Outcome::AutoRedactPii),
             Cancel => self.outcome = Some(Outcome::Cancel),
             Pin => self.outcome = Some(Outcome::Commit(Commit::Pin)),
@@ -470,7 +503,7 @@ impl EditorOverlay {
         if let Some(menu) = caps.menu {
             f.within_damage(menu, |f| {
                 c.surface(f, menu);
-                for (i, button) in MENU.into_iter().enumerate() {
+                for (i, (button, _)) in MENU.into_iter().enumerate() {
                     let r = Capsules::menu_row(menu, i);
                     if !f.damaged(r) {
                         continue;
@@ -496,6 +529,60 @@ impl EditorOverlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn default_capsule_has_fourteen_distinct_buttons_and_a_complete_menu() {
+        let mut editor = EditorOverlay::from_overlay(Overlay::fixture().unwrap(), vec![]).unwrap();
+        let screen = Rect::new(0., 0., 1200., 800.);
+        let crop = Rect::new(20., 20., 1100., 400.);
+        let core = [
+            Tool::Select,
+            Tool::Rect,
+            Tool::Ellipse,
+            Tool::Arrow,
+            Tool::FreehandPen,
+            Tool::Text,
+            Tool::Mosaic,
+            Tool::RedactBox,
+        ];
+        let caps = editor.capsules(screen, crop);
+        assert_eq!(caps.primary.count, 14);
+        let expected = core
+            .map(SelectTool)
+            .into_iter()
+            .chain([Undo, Redo, More, Pin, Cancel, Copy]);
+        for (i, button) in expected.enumerate() {
+            assert!(editor.button(true, i) == button);
+            assert!(!MENU.iter().any(|(item, _)| *item == button));
+        }
+        let center = |r: Rect| (r.x + r.w * 0.5, r.y + r.h * 0.5);
+        editor.press_capsule(caps, center(caps.primary.cell(10)));
+        let caps = editor.capsules(screen, crop);
+        for (i, (button, _)) in MENU.into_iter().enumerate() {
+            let at = center(Capsules::menu_row(caps.menu.unwrap(), i));
+            assert!(editor.hit(caps, at).unwrap().0 == button);
+        }
+        editor.press_capsule(caps, center(Capsules::menu_row(caps.menu.unwrap(), 4)));
+        let caps = editor.capsules(screen, crop);
+        assert!(editor.beautify.open && !editor.style_options);
+        assert!(caps.secondary.unwrap().rect.contains(
+            center(caps.primary.cell(10)).0,
+            center(caps.secondary.unwrap().rect).1
+        ));
+        let prefs = UiPreferencesDto {
+            hidden_tools: MENU.map(|(_, id)| id.to_owned()).to_vec(),
+            ..Default::default()
+        };
+        prefs.validate().unwrap();
+        editor.apply_preferences(&prefs);
+        assert_eq!(editor.capsules(screen, crop).primary.count, 20);
+        for (i, (button, _)) in MENU.into_iter().enumerate() {
+            assert!(editor.button(true, i + 10) == button);
+        }
+        assert!(editor.button(true, 16) == More);
+        editor.set_tool(Tool::RedactBox);
+        assert!(editor.button(false, 0) == Pii);
+    }
+
     #[test]
     fn tiny_image_hits_the_visible_row_and_gets_room_for_the_menu() {
         let mut d = crisp_ipc::probe::descriptor(crisp_core::Generation(1));

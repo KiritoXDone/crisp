@@ -5,6 +5,7 @@ mod beautify;
 pub(crate) use beautify::PRESETS;
 pub use beautify::{BeautifyBar, Watermark};
 mod capsule;
+pub(crate) use capsule::quick_actions;
 mod color;
 mod export;
 pub use export::PreparedCommit;
@@ -114,6 +115,7 @@ pub struct EditorOverlay {
     gesture: Option<Gesture>,
     tool: Tool,
     visible_tools: Vec<(Tool, &'static str)>,
+    pinned: u8,
     theme: UiThemeDto,
     language: Option<crisp_ipc::UiLanguageDto>,
     locale: Locale,
@@ -200,7 +202,11 @@ impl EditorOverlay {
             shift: false,
             gesture: None,
             tool: Tool::Select,
-            visible_tools: TOOLS.to_vec(),
+            visible_tools: TOOLS
+                .into_iter()
+                .filter(|(tool, _)| tool.extended_id().is_none())
+                .collect(),
+            pinned: 0,
             theme: UiThemeDto::System,
             language: None,
             locale: Locale::En,
@@ -446,9 +452,9 @@ impl EditorOverlay {
         self.visible_tools.clear();
         self.visible_tools
             .extend(TOOLS.into_iter().filter(|&(tool, _)| tool.visible(prefs)));
-        if !self.tool.visible(prefs) && self.text.at.is_none() {
-            self.set_tool(Tool::Select);
-        }
+        // Visibility is only a toolbar preference. Keep keyboard/programmatic
+        // tool selection and any pending stroke intact across preference pushes.
+        self.pinned = capsule::pinned_actions(prefs);
     }
 
     pub fn visible_tools(&self) -> &[(Tool, &'static str)] {

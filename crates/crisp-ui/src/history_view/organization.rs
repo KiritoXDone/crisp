@@ -17,6 +17,12 @@ pub const TRANSFORMS: [(Transform, &str); 11] = [
     (Transform::TitleCase, "Title case"),
 ];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Special {
+    Snippets,
+    Queue,
+}
+
 #[derive(Default)]
 pub struct Organization {
     pending: Vec<(u64, Request)>,
@@ -31,6 +37,8 @@ pub struct Organization {
     pub(super) tag: Option<String>,
     pub(super) initialized: bool,
     pub(super) snippet_query: String,
+    pub(super) special: Option<Special>,
+    pub(super) selected_snippet: Option<EventId>,
     group_name: String,
     name: String,
 
@@ -38,6 +46,23 @@ pub struct Organization {
 }
 
 impl Organization {
+    pub(super) fn grouped(&self) -> bool {
+        self.folder.is_some() || self.tag.is_some() || self.special.is_some()
+    }
+
+    pub(super) fn snippets_open(&self) -> bool {
+        self.special == Some(Special::Snippets)
+    }
+    pub(super) fn queue_open(&self) -> bool {
+        self.special == Some(Special::Queue)
+    }
+
+    pub(super) fn clear_transform(&mut self) {
+        self.transformed = None;
+        self.pending
+            .retain(|(_, r)| !matches!(r, Request::ApplyTransform { .. }));
+    }
+
     pub(super) fn queue_count(&self) -> String {
         if self.queue_known {
             self.queue.len().to_string()
@@ -115,9 +140,9 @@ impl HistoryView {
             self.filter = Filter::Semantic;
             self.org.tag = None;
             self.org.folder = None;
-            self.hits.clear();
-            self.cursor = None;
-            self.select(0);
+            self.org.special = None;
+            self.clear_results();
+            self.selected = 0;
             let id = self.send(Message::HistoryOrgRequest(Request::SemanticSearch {
                 query,
                 limit,
@@ -126,12 +151,14 @@ impl HistoryView {
             return Ok(());
         }
         if self.org.pending.len() >= 64 {
-            self.notice = t(
-                self.language,
-                "正在等待历史请求…",
-                "Waiting for history requests…",
-            )
-            .into();
+            self.notify(
+                t(
+                    self.language,
+                    "正在等待历史请求…",
+                    "Waiting for history requests…",
+                )
+                .into(),
+            );
             return Ok(());
         }
         if matches!(request, Request::QueuePopNext) && (self.action.is_some() || self.org.popping())
@@ -186,12 +213,21 @@ impl HistoryView {
             (GetFormats(event), Reply::Formats(items)) if Some(event) == selected => {
                 self.org.formats = items
             }
-            (ApplyTransform { .. }, Reply::Transformed { event_id, preview }) => {
+            (
+                ApplyTransform {
+                    event_id: expected, ..
+                },
+                Reply::Transformed { event_id, preview },
+            ) if event_id == expected && Some(event_id) == selected => {
                 self.org.transformed = Some((event_id, preview))
             }
             (QueueStatus | QueueClear | QueueEnqueue(_), Reply::Queue(items)) => {
+                let changed = !self.org.queue_known || self.org.queue != items;
                 self.org.queue_known = true;
                 self.org.queue = items;
+                if changed && self.org.queue_open() {
+                    self.refresh()?;
+                }
             }
             (QueuePopNext, Reply::QueueNext(next)) => {
                 if let Some(event_id) = next {
@@ -200,12 +236,12 @@ impl HistoryView {
                         plain_text: false,
                     })?;
                 } else {
-                    self.notice = t(self.language, "队列为空", "Queue empty").into();
+                    self.notify(t(self.language, "队列为空", "Queue empty").into());
                 }
                 self.organize(QueueStatus)?;
             }
             (request, Reply::Ack(text)) => {
-                self.notice = text;
+                self.notify(text);
                 match request {
                     DeleteFolder(folder) => {
                         if self.org.folder == Some(folder) {
@@ -232,6 +268,7 @@ impl HistoryView {
     }
 
     pub fn set_group(&mut self, folder: Option<i64>, tag: Option<String>) -> io::Result<()> {
+        self.org.special = None;
         self.org.folder = folder;
         self.org.tag = tag;
         if self.filter == Filter::Semantic {
@@ -242,192 +279,252 @@ impl HistoryView {
     }
 
     pub(super) fn groups(&mut self, ui: &mut Ui<'_>, l: Locale) -> io::Result<()> {
-        use Request::*;
-        let mut folder = self.org.folder;
-        let mut tag = self.org.tag.clone();
+        let snippets = t(l, "快捷片段", "Snippets");
+        let queue = t(l, "粘贴队列", "Paste queue");
+        let folders = t(l, "文件夹", "Folders");
+        if self.org.grouped() {
+            let label = match self.org.special {
+                Some(Special::Snippets) => snippets,
+                Some(Special::Queue) => queue,
+                None => self
+                    .org
+                    .tag
+                    .as_deref()
+                    .or_else(|| {
+                        self.org
+                            .folders
+                            .iter()
+                            .find(|f| Some(f.id) == self.org.folder)
+                            .map(|f| f.name.as_str())
+                    })
+                    .unwrap_or(folders),
+            };
+            let short = label
+                .chars()
+                .take(if label.is_ascii() { 12 } else { 7 })
+                .collect::<String>();
+            let text = format!("{short} ×");
+            let selection = ui.theme().selection;
+            let (clicked, area) = ui
+                .row()
+                .bg(selection)
+                .rounded(6)
+                .px(4)
+                .children_with_response(|ui| {
+                    ui.button(text).link().small().tooltip(label).clicked()
+                });
+            if clicked || area.clicked() {
+                self.set_group(None, None)?;
+            }
+            return Ok(());
+        }
+        let trigger = ui
+            .button(t(l, "分组", "Groups"))
+            .icon_end(IconName::ChevronDown)
+            .small()
+            .ghost()
+            .response();
         let mut request = None;
-        ui.row()
-            .w_fill()
-            .items_center()
-            .gap(4)
-            .pt(10)
+        let mut folder = None;
+        let mut tag = None;
+        let mut special = None;
+        ui.popover(&trigger)
+            .align(cpui::Align::End)
+            .w(252)
             .children(|ui| {
-                ui.icon(IconName::Folder).size(15);
-                ui.text(t(l, "文件夹", "Folders"))
-                    .w_fill()
-                    .font_semibold()
-                    .text_sm();
-                if icon_button(
-                    ui,
-                    IconName::Refresh,
-                    t(l, "刷新文件夹", "Refresh folders"),
-                    false,
-                    false,
-                ) {
-                    request = Some(ListFolders);
+                ui.column().w_fill().gap(4).children(|ui| {
+                    ui.text(folders).font_semibold().text_sm().muted();
+                    for (depth, f) in self.org.tree() {
+                        ui.row()
+                            .w_fill()
+                            .items_center()
+                            .gap(4)
+                            .pl(depth.min(4) * 8)
+                            .children(|ui| {
+                                if ui
+                                    .button(f.name.chars().take(14).collect::<String>())
+                                    .small()
+                                    .ghost()
+                                    .icon(IconName::Folder)
+                                    .w_fill()
+                                    .tooltip(&f.name)
+                                    .clicked()
+                                {
+                                    folder = Some(f.id);
+                                }
+                                if icon_button(
+                                    ui,
+                                    IconName::Trash,
+                                    t(l, "删除文件夹", "Delete folder"),
+                                    false,
+                                    false,
+                                ) {
+                                    request = Some(Request::DeleteFolder(f.id));
+                                }
+                            });
+                    }
+                    ui.row().w_fill().items_center().gap(3).children(|ui| {
+                        let hint = t(l, "文件夹或标签名", "Folder or tag name");
+                        ui.text_input(&mut self.org.group_name)
+                            .small()
+                            .max_length(64)
+                            .w_fill()
+                            .placeholder(hint)
+                            .aria_label(hint);
+                        let name = self.org.group_name.trim();
+                        if icon_button(
+                            ui,
+                            IconName::FolderPlus,
+                            t(l, "新建文件夹", "New folder"),
+                            false,
+                            !valid_name(name),
+                        ) {
+                            request = Some(Request::CreateFolder {
+                                parent_id: None,
+                                name: name.into(),
+                            });
+                        }
+                    });
+                    ui.text(t(l, "标签", "Tags"))
+                        .font_semibold()
+                        .text_sm()
+                        .muted();
+                    let name = self.org.group_name.trim();
+                    if ui
+                        .button(t(l, "按名称筛选", "Filter by name"))
+                        .icon(IconName::Tag)
+                        .small()
+                        .w_fill()
+                        .disabled(!valid_name(name))
+                        .clicked()
+                    {
+                        tag = Some(name.to_owned());
+                    }
+                    ui.flow().w_fill().gap(3).children(|ui| {
+                        for name in &self.org.tags {
+                            if ui.button(format_args!("#{name}")).small().ghost().clicked() {
+                                tag = Some(name.clone());
+                            }
+                        }
+                    });
+                    ui.separator();
+                    if ui
+                        .button(snippets)
+                        .small()
+                        .ghost()
+                        .icon(IconName::Zap)
+                        .w_fill()
+                        .clicked()
+                    {
+                        special = Some(Special::Snippets);
+                    }
+                    if ui
+                        .button(format_args!("{} · {}", queue, self.org.queue_count()))
+                        .small()
+                        .ghost()
+                        .icon(IconName::ListOrdered)
+                        .w_fill()
+                        .clicked()
+                    {
+                        special = Some(Special::Queue);
+                    }
+                });
+                if folder.is_some() || tag.is_some() || special.is_some() {
+                    ui.close_popover();
                 }
             });
-        if folder.is_some()
-            && ui
-                .button(t(l, "全部文件夹", "All folders"))
-                .small()
-                .ghost()
-                .w_fill()
-                .clicked()
-        {
-            folder = None;
-        }
-        for (level, f) in self.org.tree() {
-            ui.sidebar_item(
-                &mut folder,
-                Some(f.id),
-                format_args!("{}{}", "  ".repeat(level.min(5)), f.name),
-            )
-            .icon(IconName::Folder)
-            .tooltip(&f.name);
-        }
-        let hint = t(l, "文件夹或标签名", "Folder or tag name");
-        ui.text_input(&mut self.org.group_name)
-            .small()
-            .max_length(64)
-            .w_fill()
-            .placeholder(hint)
-            .aria_label(hint);
-        let name = self.org.group_name.trim();
-        let valid = !name.is_empty() && !name.chars().any(char::is_control);
-        ui.row().w_fill().gap(4).children(|ui| {
-            if ui
-                .button(t(l, "新建文件夹", "New folder"))
-                .icon(IconName::FolderPlus)
-                .w_fill()
-                .small()
-                .disabled(!valid)
-                .clicked()
-            {
-                request = Some(CreateFolder {
-                    parent_id: folder,
-                    name: name.into(),
-                });
-            }
-            if let Some(id) = folder
-                && icon_button(
-                    ui,
-                    IconName::Trash,
-                    t(l, "删除文件夹", "Delete folder"),
-                    false,
-                    false,
-                )
-            {
-                request = Some(DeleteFolder(id));
-            }
-        });
-        ui.row()
-            .w_fill()
-            .items_center()
-            .gap(4)
-            .pt(10)
-            .children(|ui| {
-                ui.icon(IconName::Tag).size(15);
-                ui.text(t(l, "标签", "Tags")).font_semibold().text_sm();
-            });
-        if ui
-            .button(t(l, "按名称筛选", "Filter by name"))
-            .small()
-            .w_fill()
-            .disabled(!valid)
-            .clicked()
-        {
-            if !self.org.tags.iter().any(|s| s == name) {
-                self.org.tags.push(name.into());
-            }
-            tag = Some(name.into());
-        }
-        if tag.is_some()
-            && ui
-                .button(t(l, "全部标签", "All tags"))
-                .small()
-                .ghost()
-                .w_fill()
-                .clicked()
-        {
-            tag = None;
-        }
-        for name in &self.org.tags {
-            ui.sidebar_item(&mut tag, Some(name.clone()), name)
-                .icon(IconName::Tag)
-                .tooltip(name);
-        }
-        if folder != self.org.folder || tag != self.org.tag {
-            if self.collection == Collection::Snippets {
-                self.collection = Collection::All;
-            }
-            self.set_group(folder, tag)?;
-        }
         if let Some(request) = request {
             self.organize(request)?;
+            self.org.group_name.clear();
+        } else if let Some(group) = special {
+            self.org.special = Some(group);
+            self.filter = Filter::All;
+            self.selected = 0;
+            self.org.snippet_query.clear();
+            if group == Special::Snippets {
+                self.collection = Collection::All;
+            }
+            self.refresh()?;
+        } else if folder.is_some() || tag.is_some() {
+            if let Some(label) = &tag
+                && !self.org.tags.contains(label)
+            {
+                self.org.tags.push(label.clone());
+            }
+            self.org.group_name.clear();
+            self.set_group(folder, tag)?;
         }
         Ok(())
     }
 
     pub(super) fn snippets(&mut self, ui: &mut Ui<'_>, l: Locale) -> io::Result<()> {
+        let query = self.org.snippet_query.to_lowercase();
+        let items = self
+            .org
+            .snippets
+            .iter()
+            .filter(|s| {
+                query.is_empty()
+                    || s.shortcut.to_lowercase().contains(&query)
+                    || s.preview.to_lowercase().contains(&query)
+            })
+            .collect::<Vec<_>>();
+        let mut selected = items
+            .iter()
+            .position(|s| Some(s.event_id) == self.org.selected_snippet)
+            .unwrap_or(0);
         let mut remove = None;
         let mut paste = None;
-        theme::panel_header(
-            ui,
-            IconName::FileCode,
-            t(l, "代码与片段", "Code & snippets"),
-            t(l, "在整理中设置快捷短语", "Set shortcuts in Organize"),
-            |_| {},
-        );
-        ui.column().w_fill().px(14).children(|ui| {
-            let search = ui
-                .text_input(&mut self.org.snippet_query)
-                .icon(IconName::Search)
-                .autofocus()
-                .clearable()
+        if ui.input().preedit.is_empty() {
+            if ui.input().keys.contains(&Key::Down) {
+                selected = (selected + 1).min(items.len().saturating_sub(1));
+            }
+            if ui.input().keys.contains(&Key::Up) {
+                selected = selected.saturating_sub(1);
+            }
+            if ui.input().keys.contains(&Key::Enter) {
+                paste = items.get(selected).map(|s| s.event_id);
+            }
+        }
+        let list = ui.list(items.len()).fill().row_height(40).show(|ui, i| {
+            let s = items[i];
+            let color = ui.theme().selection;
+            let (_, row) = ui
+                .row()
                 .w_fill()
-                .placeholder(t(l, "搜索片段", "Search snippets"))
-                .response();
-            focus_search(ui, &search);
-        });
-        let query = self.org.snippet_query.to_lowercase();
-        ui.scroll().fill().p(14).gap(8).children(|ui| {
-            for s in &self.org.snippets {
-                if !query.is_empty()
-                    && !s.shortcut.to_lowercase().contains(&query)
-                    && !s.preview.to_lowercase().contains(&query)
-                {
-                    continue;
-                }
-                ui.row()
-                    .w_fill()
-                    .gap(8)
-                    .p(8)
-                    .bg_surface()
-                    .bordered()
-                    .rounded_lg()
-                    .items_center()
-                    .children(|ui| {
-                        if ui.button(&s.shortcut).small().clicked() {
-                            paste = Some(s.event_id);
-                        }
-                        ui.text(&s.preview).w_fill().truncate();
-                        if icon_button(
-                            ui,
-                            IconName::Trash,
-                            t(l, "移除片段", "Remove snippet"),
-                            false,
-                            false,
-                        ) {
-                            remove = Some(s.event_id);
-                        }
-                    });
+                .px(8)
+                .h(38)
+                .items_center()
+                .rounded(6)
+                .gap(6)
+                .when(i == selected, |r| r.bg(color))
+                .children_with_response(|ui| {
+                    if ui.button(&s.shortcut).small().clicked() {
+                        paste = Some(s.event_id);
+                    }
+                    ui.text(&s.preview).w_fill().truncate().text_sm();
+                    if icon_button(
+                        ui,
+                        IconName::Trash,
+                        t(l, "移除片段", "Remove snippet"),
+                        false,
+                        false,
+                    ) {
+                        remove = Some(s.event_id);
+                    }
+                });
+            if row.clicked() {
+                selected = i;
             }
         });
+        let event = items.get(selected).map(|s| s.event_id);
+        if self.org.selected_snippet != event {
+            self.org.selected_snippet = event;
+            ui.scroll_to_row(&list, selected);
+        }
         if let Some(id) = remove {
             self.organize(Request::RemoveSnippet(id))?;
-        }
-        if let Some(event_id) = paste {
+        } else if let Some(event_id) = paste {
             self.act(Action::Paste {
                 event_id,
                 plain_text: false,
@@ -439,47 +536,7 @@ impl HistoryView {
     pub(super) fn organize_item(&mut self, ui: &mut Ui<'_>, l: Locale) -> io::Result<()> {
         use Request::*;
         let mut request = None;
-        if let Some((event_id, favorite, pinned)) =
-            self.selected().map(|h| (h.event_id, h.favorite, h.pinned))
-        {
-            ui.flow().w_fill().gap(6).children(|ui| -> io::Result<()> {
-                if ui
-                    .button(if favorite {
-                        t(l, "取消收藏", "Unfavorite")
-                    } else {
-                        t(l, "收藏", "Favorite")
-                    })
-                    .icon(IconName::Star)
-                    .small()
-                    .when(favorite, |b| b.primary())
-                    .clicked()
-                {
-                    self.act(Action::ToggleFavorite { event_id })?;
-                }
-                if ui
-                    .button(if pinned {
-                        t(l, "取消置顶", "Unpin")
-                    } else {
-                        t(l, "置顶", "Pin")
-                    })
-                    .icon(IconName::Pin)
-                    .small()
-                    .when(pinned, |b| b.primary())
-                    .clicked()
-                {
-                    self.act(Action::TogglePin { event_id })?;
-                }
-                if ui
-                    .button(t(l, "暂存", "Stage"))
-                    .icon(IconName::Layers)
-                    .small()
-                    .clicked()
-                {
-                    self.open_view = Some((Self::next_id(), crate::shelf::Shelf::add(event_id)));
-                }
-                Ok(())
-            })?;
-            ui.separator();
+        if let Some(event_id) = self.selected().map(|hit| hit.event_id) {
             ui.text(t(l, "移至文件夹", "Move to folder"))
                 .font_semibold();
             ui.flow().w_fill().gap(4).children(|ui| {
@@ -512,7 +569,7 @@ impl HistoryView {
                 .placeholder(label)
                 .aria_label(label);
             let name = self.org.name.trim();
-            let valid = !name.is_empty() && !name.chars().any(char::is_control);
+            let valid = valid_name(name);
             ui.flow().w_fill().gap(4).disabled(!valid).children(|ui| {
                 if ui.button(t(l, "添加标签", "Add tag")).small().clicked() {
                     request = Some(AddTag {
@@ -537,8 +594,25 @@ impl HistoryView {
                     });
                 }
             });
+            if ui
+                .button(t(l, "移除片段", "Remove snippet"))
+                .small()
+                .ghost()
+                .clicked()
+            {
+                request = Some(RemoveSnippet(event_id));
+            }
             ui.separator();
         }
+        if let Some(request) = request {
+            self.organize(request)?;
+        }
+        self.queue_actions(ui, l)
+    }
+
+    pub(super) fn queue_actions(&mut self, ui: &mut Ui<'_>, l: Locale) -> io::Result<()> {
+        use Request::*;
+        let mut request = None;
         ui.row().w_fill().gap(6).items_center().children(|ui| {
             ui.text(format_args!(
                 "{} · {}",
@@ -547,11 +621,6 @@ impl HistoryView {
             ))
             .font_semibold()
             .w_fill();
-            if let Some(first) = self.org.queue.first() {
-                ui.text(format_args!("{} #{}", t(l, "下一个", "Next"), first.0))
-                    .text_sm()
-                    .muted();
-            }
             if icon_button(
                 ui,
                 IconName::Refresh,
@@ -563,7 +632,8 @@ impl HistoryView {
             }
         });
         ui.flow().w_fill().gap(4).children(|ui| {
-            if let Some(hit) = self.selected()
+            if !self.org.queue_open()
+                && let Some(hit) = self.selected()
                 && ui.button(t(l, "加入队列", "Enqueue")).small().clicked()
             {
                 request = Some(QueueEnqueue(hit.event_id));
@@ -585,4 +655,10 @@ impl HistoryView {
         }
         Ok(())
     }
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= crisp_ipc::MAX_NAME_BYTES
+        && !name.chars().any(char::is_control)
 }

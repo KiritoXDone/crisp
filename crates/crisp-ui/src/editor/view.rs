@@ -28,12 +28,45 @@ impl Tool {
         TOOLS.iter().find(|(tool, _)| *tool == self).unwrap().1
     }
 
+    pub(crate) fn shortcut(self) -> char {
+        match self {
+            Self::Select => 'v',
+            Self::Rect => 'r',
+            Self::Ellipse => 'e',
+            Self::Line => 'l',
+            Self::Arrow => 'a',
+            Self::CurvedArrow => 'q',
+            Self::FreehandPen => 'p',
+            Self::Highlighter => 'h',
+            Self::Text => 't',
+            Self::NumberedStep => 'n',
+            Self::Mosaic => 'm',
+            Self::GaussianBlur => 'b',
+            Self::Spotlight => 's',
+            Self::RedactBox => 'x',
+        }
+    }
+
+    pub(crate) fn extended_id(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Line => "show:line",
+            Self::CurvedArrow => "show:curve",
+            Self::Highlighter => "show:highlight",
+            Self::NumberedStep => "show:step",
+            Self::GaussianBlur => "show:blur",
+            Self::Spotlight => "show:spotlight",
+            _ => return None,
+        })
+    }
+
     pub fn visible(self, prefs: &UiPreferencesDto) -> bool {
-        self == Tool::Select
-            || !prefs
+        let has = |name: &str| {
+            prefs
                 .hidden_tools
                 .iter()
-                .any(|id| id.eq_ignore_ascii_case(self.label()))
+                .any(|id| id.eq_ignore_ascii_case(name))
+        };
+        self == Tool::Select || (!has(self.label()) && self.extended_id().is_none_or(has))
     }
 }
 
@@ -49,6 +82,7 @@ pub(super) struct Hud {
     capsules: Option<Capsules>,
     hot: Option<Rect>,
     tools: u16,
+    pinned: u8,
     locale: Locale,
     chrome: Chrome,
     style: Style,
@@ -141,6 +175,7 @@ impl EditorOverlay {
             badge,
             capsules,
             hot,
+            pinned: self.pinned,
             tools: self
                 .visible_tools
                 .iter()
@@ -213,7 +248,8 @@ impl EditorOverlay {
             let primary = |h: Hud| h.capsules.map(|c| c.primary.rect);
             let secondary = |h: Hud| h.capsules.and_then(|c| c.secondary).map(|r| r.rect);
             let menu = |h: Hud| h.capsules.and_then(|c| c.menu);
-            let tools_changed = old.tool != now.tool || old.tools != now.tools;
+            let tools_changed =
+                old.tool != now.tool || old.tools != now.tools || old.pinned != now.pinned;
             update(
                 primary(old),
                 primary(now),
@@ -352,6 +388,18 @@ impl EditorOverlay {
             && !self.more
             && !self.beautify.open
         {
+            if input.preedit.is_empty()
+                && !input.alt
+                && !input.command
+                && !input.shortcuts.is_empty()
+            {
+                for (tool, _) in TOOLS {
+                    if ui.shortcut_pressed(Shortcut::new(tool.shortcut())) {
+                        self.set_tool(tool);
+                        break;
+                    }
+                }
+            }
             for key in &input.keys {
                 match key {
                     Key::Undo => self.undo(),

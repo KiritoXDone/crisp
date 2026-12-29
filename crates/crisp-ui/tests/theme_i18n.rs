@@ -304,7 +304,7 @@ fn settings_apply_language_without_changing_tool_ids_or_other_preferences() {
     let Message::UpdateUiPreferences(saved) = settings.0.set_language(Language::ZhCn) else {
         panic!()
     };
-    assert_eq!(saved.hidden_tools, ["curve"]);
+    assert_eq!(saved.hidden_tools, ["show:curve"]);
     assert_eq!(saved.language, Language::ZhCn);
     assert_eq!(saved.theme, Preset::RicePaper);
     let mut ctx = Context::new(Theme::light());
@@ -315,7 +315,7 @@ fn settings_apply_language_without_changing_tool_ids_or_other_preferences() {
     settings.0.set_language(Language::En);
     ctx.frame(&mut screen, &mut settings);
     assert_eq!(ctx.locale(), cpui::Locale::en());
-    assert!(!Tool::CurvedArrow.visible(&settings.0.preferences));
+    assert!(Tool::CurvedArrow.visible(&settings.0.preferences));
 }
 
 #[test]

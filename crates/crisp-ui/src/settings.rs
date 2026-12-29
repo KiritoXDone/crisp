@@ -2,7 +2,7 @@
 use crate::theme;
 pub(crate) use crate::theme::appearance;
 use crate::{
-    editor::{TOOLS, Tool},
+    editor::{TOOLS, Tool, quick_actions},
     i18n::{self, Locale, SettingsSection, t},
 };
 use cpui::{IconName, Options, Shortcut, Ui};
@@ -227,21 +227,35 @@ impl SettingsView {
             return None;
         }
         let visible = tool.visible(&self.preferences);
-        let hidden = &mut self.preferences.hidden_tools;
-        if visible {
-            if hidden.len() >= MAX_HIDDEN_TOOLS {
-                self.notice = t(
-                    i18n::resolve_locale(self.preferences.language),
-                    "已达隐藏工具数量上限",
-                    "Hidden tool limit reached",
-                )
-                .into();
-                return None;
-            }
-            hidden.push(tool.label().to_ascii_lowercase());
-        } else {
-            hidden.retain(|id| !id.eq_ignore_ascii_case(tool.label()));
+        let mut entries = self.preferences.hidden_tools.clone();
+        entries.retain(|entry| {
+            !entry.eq_ignore_ascii_case(tool.label())
+                && !tool
+                    .extended_id()
+                    .is_some_and(|id| entry.eq_ignore_ascii_case(id))
+        });
+        match tool.extended_id() {
+            Some(id) if !visible => entries.push(id.into()),
+            None if visible => entries.push(tool.label().to_ascii_lowercase()),
+            _ => {}
         }
+        self.toolbar_preferences(entries)
+    }
+
+    fn toolbar_preferences(&mut self, entries: Vec<String>) -> Option<Message> {
+        if entries.len() > MAX_HIDDEN_TOOLS {
+            self.notice = t(
+                i18n::resolve_locale(self.preferences.language),
+                "已达工具栏设置上限",
+                "Toolbar preference limit reached",
+            )
+            .into();
+            return None;
+        }
+        if self.preferences.hidden_tools == entries {
+            return None;
+        }
+        self.preferences.hidden_tools = entries;
         Some(Message::UpdateUiPreferences(self.preferences.clone()))
     }
 
@@ -401,35 +415,82 @@ impl SettingsView {
                     *message = Some(self.set_language(language));
                 }
             });
-            if ui
-                .switch(
-                    &mut self.preferences.history_card_layout,
-                    t(l, "以卡片网格显示历史记录", "Show history as a card grid"),
-                )
-                .changed()
-            {
-                *message = Some(Message::UpdateUiPreferences(self.preferences.clone()));
-            }
         });
         card(ui, |ui| {
-            ui.text(t(l, "编辑器工具栏", "Editor toolbar"))
-                .font_semibold();
-            for row in TOOLS.chunks(2) {
-                ui.row().w_fill().gap(8).children(|ui| {
-                    for &(tool, _) in row {
-                        ui.column().w_fill().children(|ui| {
-                            let mut visible = tool.visible(&self.preferences);
-                            if ui
-                                .switch(&mut visible, i18n::tool_label(l, tool))
-                                .disabled(tool == Tool::Select)
-                                .changed()
-                            {
-                                *message = self.toggle_tool(tool);
-                            }
-                        });
+            let actions = quick_actions(l);
+            ui.row().w_fill().items_center().children(|ui| {
+                ui.text(t(l, "编辑器工具栏", "Editor toolbar"))
+                    .w_fill()
+                    .font_semibold();
+                if ui
+                    .button(t(l, "恢复默认", "Reset defaults"))
+                    .small()
+                    .icon(IconName::Refresh)
+                    .clicked()
+                {
+                    let mut entries = self.preferences.hidden_tools.clone();
+                    entries.retain(|entry| {
+                        !actions.iter().any(|(id, _)| entry == id)
+                            && !TOOLS.iter().any(|(tool, label)| {
+                                entry.eq_ignore_ascii_case(label)
+                                    || tool
+                                        .extended_id()
+                                        .is_some_and(|id| entry.eq_ignore_ascii_case(id))
+                            })
+                    });
+                    *message = self.toolbar_preferences(entries);
+                }
+            });
+            for (extended, title) in [
+                (false, t(l, "核心标注工具", "Core annotation tools")),
+                (true, t(l, "扩展标注工具", "Extended annotation tools")),
+            ] {
+                ui.text(title).text_sm().muted();
+                ui.grid_cols(2).w_fill().gap(6).children(|ui| {
+                    for (tool, _) in TOOLS {
+                        if tool.extended_id().is_some() != extended {
+                            continue;
+                        }
+                        let mut visible = tool.visible(&self.preferences);
+                        if ui
+                            .switch(&mut visible, i18n::tool_label(l, tool))
+                            .tooltip(tool.shortcut().to_ascii_uppercase())
+                            .disabled(tool == Tool::Select)
+                            .changed()
+                        {
+                            *message = self.toggle_tool(tool);
+                        }
                     }
                 });
             }
+            ui.text(t(l, "快捷动作按钮", "Extended quick actions"))
+                .text_sm()
+                .muted();
+            ui.grid_cols(2).w_fill().gap(6).children(|ui| {
+                for (id, label) in actions {
+                    let mut pinned = self
+                        .preferences
+                        .hidden_tools
+                        .iter()
+                        .any(|entry| entry == id);
+                    if ui.switch(&mut pinned, label).changed() {
+                        let mut entries = self.preferences.hidden_tools.clone();
+                        entries.retain(|entry| entry != id);
+                        if pinned {
+                            entries.push(id.into());
+                        }
+                        *message = self.toolbar_preferences(entries);
+                    }
+                }
+            });
+            ui.text(t(
+                l,
+                "这些动作始终可从 ⋯ 菜单使用。",
+                "These actions are always available in the ⋯ menu.",
+            ))
+            .text_sm()
+            .muted()
+            .w_fill();
         });
     }
 

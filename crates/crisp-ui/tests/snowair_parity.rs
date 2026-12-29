@@ -150,7 +150,7 @@ fn swatches_require_a_complete_color_and_preserve_explicit_alpha() {
 
 #[cfg(unix)]
 #[test]
-fn card_grid_and_list_render_swatches_and_keep_selected_item() {
+fn legacy_card_grid_preferences_leave_the_visual_feed_and_selection_intact() {
     use crisp_core::{EventId, SessionId};
     use crisp_ipc::{
         Channel, Frame, HistoryHitDto, HistoryOriginDto, HistorySearchResultsDto, Message,
@@ -197,14 +197,15 @@ fn card_grid_and_list_render_swatches_and_keep_selected_item() {
     let mut ctx = Context::new(Theme::light());
     let mut screen = Offscreen::new(1100., 690., 1.).unwrap();
     for cards in [false, true, false] {
-        assert_eq!(app.0.history_card_layout(), cards);
+        app.0.set_card_layout(cards);
+        assert!(!app.0.history_card_layout());
         ctx.frame(&mut screen, &mut app);
         assert!(screen.snapshot().pixels.contains(&0xffff00aa));
         assert!(screen.snapshot().pixels.contains(&0xff1ec02a));
         if cards {
             ctx.input.push_key(cpui::Key::Down);
             ctx.frame(&mut screen, &mut app);
-            assert_eq!(app.0.selected().unwrap().event_id, EventId(3));
+            assert_eq!(app.0.selected().unwrap().event_id, EventId(2));
         }
         let selected = app.0.selected().unwrap().event_id;
         app.0.toggle_card_layout();
@@ -272,7 +273,7 @@ fn preferences_roundtrip_and_hit_testing_follows_the_visible_toolbar() {
         let mut screen = Offscreen::new(800., 600., 1.).unwrap();
         ctx.frame(&mut screen, &mut editor);
         assert_eq!(ctx.theme().is_dark(), theme == UiThemeDto::Dark);
-        ctx.input.pointer = Some((156., 568.));
+        ctx.input.pointer = Some((404., 568.));
         ctx.input.pressed = true;
         ctx.input.released = true;
         ctx.frame(&mut screen, &mut editor);
@@ -380,4 +381,48 @@ fn quick_translate_ignores_an_unselected_display_and_can_return_to_editing() {
     view.pointer_down(at);
     view.pointer_up(PointI32 { x: 450, y: 455 }).unwrap();
     assert!(!view.has_outcome());
+}
+
+#[test]
+fn toolbar_flags_respect_legacy_hides_and_keep_hidden_tools_keyboard_accessible() {
+    use crisp_ui::{editor::Tool, settings::SettingsView};
+    let mut settings = SettingsView::new(Default::default(), std::time::Duration::ZERO);
+    let mut editor = editor();
+    editor.select_monitor();
+    let mut ctx = Context::new(Theme::light());
+    let mut screen = Offscreen::new(800., 600., 1.).unwrap();
+    ctx.frame(&mut screen, &mut editor);
+    for (tool, key, id) in [
+        (Tool::Line, 'l', "show:line"),
+        (Tool::CurvedArrow, 'q', "show:curve"),
+        (Tool::Highlighter, 'h', "show:highlight"),
+        (Tool::NumberedStep, 'n', "show:step"),
+        (Tool::GaussianBlur, 'b', "show:blur"),
+        (Tool::Spotlight, 's', "show:spotlight"),
+    ] {
+        assert!(!tool.visible(&settings.preferences));
+        ctx.input.push_shortcut(cpui::Shortcut::new(key));
+        ctx.frame(&mut screen, &mut editor);
+        assert_eq!(editor.tool(), tool);
+        settings.toggle_tool(tool).unwrap();
+        assert_eq!(settings.preferences.hidden_tools, [id]);
+        settings.preferences.validate().unwrap();
+        assert!(tool.visible(&settings.preferences));
+        settings
+            .preferences
+            .hidden_tools
+            .push(tool.label().to_ascii_lowercase());
+        assert!(!tool.visible(&settings.preferences));
+        settings.toggle_tool(tool).unwrap();
+        assert_eq!(settings.preferences.hidden_tools, [id]);
+        settings.toggle_tool(tool).unwrap();
+        assert!(settings.preferences.hidden_tools.is_empty());
+    }
+    settings.preferences.hidden_tools = (0..crisp_ipc::MAX_HIDDEN_TOOLS)
+        .map(|n| format!("other{n}"))
+        .collect();
+    for tool in [Tool::Select, Tool::Rect, Tool::Line] {
+        assert!(settings.toggle_tool(tool).is_none());
+        settings.preferences.validate().unwrap();
+    }
 }
