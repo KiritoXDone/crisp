@@ -62,14 +62,24 @@ pub struct NativeRepresentation {
 }
 
 impl NativeRepresentation {
-    /// One native plain-text item, shared by restores and path projections.
+    /// Compatibility constructor. Windows text containing NUL has no valid
+    /// format and will fail staging. Use `try_plain_text` for untrusted input.
     pub fn plain_text(platform: Platform, text: &str) -> Self {
+        Self::try_plain_text(platform, text)
+            .unwrap_or_else(|_| Self::new(platform, 0, "", Bytes::new()))
+    }
+
+    /// Validate before encoding so Win32 cannot truncate a transformed value.
+    pub fn try_plain_text(platform: Platform, text: &str) -> io::Result<Self> {
         let format = match platform {
             Platform::MacOs => "public.utf8-plain-text",
             Platform::Windows => "CF_UNICODETEXT",
             Platform::X11 | Platform::Wayland => "text/plain;charset=utf-8",
         };
         let bytes = if platform == Platform::Windows {
+            if text.contains('\0') {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
             text.encode_utf16()
                 .chain([0])
                 .flat_map(u16::to_le_bytes)
@@ -77,7 +87,7 @@ impl NativeRepresentation {
         } else {
             Bytes::copy_from_slice(text.as_bytes())
         };
-        Self::new(platform, 0, format, bytes)
+        Ok(Self::new(platform, 0, format, bytes))
     }
 
     pub fn new(

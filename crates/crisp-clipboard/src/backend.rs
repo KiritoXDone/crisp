@@ -52,6 +52,9 @@ impl ClipboardBackend for MemoryClipboard {
         snapshot: &ClipboardSnapshot,
         expected: Option<u64>,
     ) -> io::Result<Option<u64>> {
+        if snapshot.native.iter().any(|rep| rep.format.is_empty()) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         let mut state = self.state.borrow_mut();
         if expected.is_some_and(|n| n != state.0) {
             return Ok(None);

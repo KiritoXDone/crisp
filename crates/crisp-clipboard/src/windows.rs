@@ -251,6 +251,7 @@ impl ClipboardBackend for WinClipboard {
             if rep.platform != self.platform()
                 || rep.transfer != Transfer::Immediate
                 || rep.item_index != 0
+                || rep.format.is_empty()
             {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
