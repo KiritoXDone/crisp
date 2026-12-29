@@ -95,7 +95,99 @@ fn tightest_then_geometric_tie_breaks_are_independent_of_arrival_order() {
             s.offer(id, candidate(Detection::Window, bounds), now);
         }
         assert_eq!(s.selection(), Some(options[3]));
+        assert_eq!(
+            &s.candidates()[..4],
+            &[3, 2, 1, 0].map(|i| candidate(Detection::Window, options[i]))
+        );
     }
+}
+
+#[test]
+fn stack_orders_by_area_but_auto_selects_by_source_and_deduplicates_after_clipping() {
+    let now = Instant::now();
+    let mut s = session();
+    let id = s.begin_detection(point(-1915, -295), now).unwrap();
+    let display = s.candidate().unwrap();
+    let window = candidate(Detection::Window, rect(-1930, -301, 40, 21));
+    let clipped = candidate(Detection::Accessibility, rect(-1920, -300, 30, 20));
+    let peer = candidate(Detection::Window, rect(-1920, -299, 20, 30));
+    let edge = candidate(Detection::ImageEdge, rect(-1920, -300, 40, 40));
+    assert!(s.offer(id, window, now));
+    assert!(s.offer(id, clipped, now + TIMEOUT));
+    assert!(!s.offer(id, window, now));
+    assert!(s.offer(id, edge, now));
+    assert!(!s.offer(id, peer, now));
+    assert!(!s.offer(id, edge, now));
+    assert_eq!(s.candidates(), &[clipped, peer, edge, display]);
+    assert_eq!(s.active_candidate_index(), Some(2));
+    assert_eq!(s.candidate(), Some(edge));
+    assert_eq!(s.cycle_candidate(false), Some(peer));
+    let upgraded = candidate(Detection::ImageEdge, peer.bounds);
+    assert!(s.offer(id, upgraded, now));
+    assert_eq!(s.candidates(), &[upgraded, clipped, edge, display]);
+    assert_eq!(s.active_candidate_index(), Some(0));
+    assert_eq!(s.candidate(), Some(upgraded));
+}
+
+#[test]
+fn tab_both_ways_wraps_and_locks_parent_despite_late_child() {
+    let now = Instant::now();
+    let mut s = session();
+    assert_eq!(s.cycle_candidate(true), None);
+    assert_eq!(s.lock_hover(), None);
+    let id = s.begin_detection(point(100, 100), now).unwrap();
+    let display = s.candidate().unwrap();
+    let window = candidate(Detection::Window, rect(20, 10, 500, 350));
+    let card = candidate(Detection::Accessibility, rect(50, 60, 200, 150));
+    let button = candidate(Detection::ImageEdge, rect(70, 80, 80, 40));
+    let child = candidate(Detection::ImageEdge, rect(90, 90, 25, 25));
+    assert!(s.offer(id, button, now));
+    assert!(!s.offer(id, card, now));
+    assert!(!s.offer(id, window, now));
+    assert_eq!(s.candidates(), &[button, card, window, display]);
+    assert_eq!(s.cycle_candidate(false), Some(display));
+    assert_eq!(s.cycle_candidate(true), Some(button));
+    assert_eq!(s.cycle_candidate(true), Some(card));
+    assert!(!s.offer(id, child, now + TIMEOUT * 2));
+    assert_eq!(s.candidates(), &[child, button, card, window, display]);
+    assert_eq!(s.active_candidate_index(), Some(2));
+    assert_eq!(s.selection(), Some(card.bounds));
+    assert_eq!(s.lock_hover(), Some(card.bounds));
+    assert!(s.candidates().is_empty());
+    assert_eq!(s.active_candidate_index(), None);
+    assert_eq!(s.cycle_candidate(false), None);
+    assert_eq!(s.lock_hover(), None);
+    assert!(!s.offer(id, button, now));
+    assert_eq!(s.begin_detection(point(0, 0), now), None);
+    assert_eq!(s.selection(), Some(card.bounds));
+}
+
+#[test]
+fn fresh_hover_resets_manual_choice_and_only_retains_valid_results() {
+    let now = Instant::now();
+    let mut s = session();
+    let cursor = point(25, 20);
+    let old = s.begin_detection(cursor, now).unwrap();
+    let display = s.candidate().unwrap();
+    let window = candidate(Detection::Window, rect(0, 0, 80, 90));
+    assert_eq!(s.cycle_candidate(true), Some(display));
+    assert!(!s.offer(old, window, now));
+    assert_eq!(s.candidate(), Some(display));
+    let id = s.begin_detection(cursor, now).unwrap();
+    let ax = candidate(Detection::Accessibility, rect(10, 10, 40, 20));
+    assert!(!s.offer(old, ax, now));
+    assert!(!s.offer(id, ax, now + TIMEOUT * 2));
+    assert!(!s.offer(id, ax, now - TIMEOUT));
+    assert!(!s.offer(id, candidate(Detection::ImageEdge, rect(0, 0, 25, 20)), now));
+    assert!(!s.offer(id, candidate(Detection::Display, ax.bounds), now));
+    assert_eq!(s.candidates(), &[display]);
+    assert!(s.offer(id, window, now));
+    assert_eq!(s.candidate(), Some(window));
+    s.begin_drag(cursor, None).unwrap();
+    assert!(s.candidates().is_empty());
+    assert_eq!(s.active_candidate_index(), None);
+    assert_eq!(s.cycle_candidate(true), None);
+    assert_eq!(s.lock_hover(), None);
 }
 
 #[test]

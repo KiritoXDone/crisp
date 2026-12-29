@@ -29,10 +29,22 @@ pub struct Candidate {
 }
 
 impl Candidate {
-    fn rank(self) -> impl Ord {
+    fn area(self) -> u64 {
+        let size = self.bounds.size;
+        u64::from(size.width) * u64::from(size.height)
+    }
+
+    fn geometry(self) -> impl Ord {
         let RectI32 { origin, size } = self.bounds;
-        let area = u64::from(size.width) * u64::from(size.height);
-        (Reverse(self.source), area, origin.y, origin.x, size.width)
+        (origin.y, origin.x, size.width)
+    }
+
+    fn rank(self) -> impl Ord {
+        (Reverse(self.source), self.area(), self.geometry())
+    }
+
+    fn layer(self) -> impl Ord {
+        (self.area(), Reverse(self.source), self.geometry())
     }
 }
 
@@ -48,13 +60,14 @@ pub enum Direction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DetectionId(u64);
 
-#[derive(Clone, Copy)]
 enum State {
     Idle,
     Hover {
         cursor: PointI32,
         started: Instant,
-        best: Candidate,
+        candidates: Vec<Candidate>,
+        active: usize,
+        cycled: bool,
     },
     Drag {
         anchor: PointI32,
@@ -114,24 +127,69 @@ impl CaptureSession {
     pub fn selection(&self) -> Option<RectI32> {
         match self.state {
             State::Idle => None,
-            State::Hover { best, .. } => Some(best.bounds),
+            State::Hover { .. } => self.candidate().map(|c| c.bounds),
             State::Drag { bounds, .. } | State::Locked(bounds) => Some(bounds),
         }
     }
 
     pub fn candidate(&self) -> Option<Candidate> {
+        Some(self.candidates()[self.active_candidate_index()?])
+    }
+
+    /// Distinct hover bounds, smallest first. Equal areas use detector rank.
+    pub fn candidates(&self) -> &[Candidate] {
+        match &self.state {
+            State::Hover { candidates, .. } => candidates,
+            _ => &[],
+        }
+    }
+
+    /// Index into `candidates()`, initially chosen by detector rank.
+    pub fn active_candidate_index(&self) -> Option<usize> {
         match self.state {
-            State::Hover { best, .. } => Some(best),
+            State::Hover { active, .. } => Some(active),
             _ => None,
         }
+    }
+
+    /// Tab steps outward, Shift+Tab inward. Wrap at either end and keep the
+    /// chosen bounds until the next detection, even if more results arrive.
+    pub fn cycle_candidate(&mut self, outward: bool) -> Option<Candidate> {
+        let State::Hover {
+            candidates,
+            active,
+            cycled,
+            ..
+        } = &mut self.state
+        else {
+            return None;
+        };
+        *cycled = true;
+        *active = if outward {
+            (*active + 1) % candidates.len()
+        } else if *active == 0 {
+            candidates.len() - 1
+        } else {
+            *active - 1
+        };
+        Some(candidates[*active])
+    }
+
+    /// Commit the current hover without starting a drag.
+    pub fn lock_hover(&mut self) -> Option<RectI32> {
+        let bounds = self.candidate()?.bounds;
+        self.state = State::Locked(bounds);
+        Some(bounds)
     }
 
     /// Start a fresh hover with the containing monitor as the fallback.
     /// A cursor in a gap between monitors clears the old hover.
     pub fn begin_detection(&mut self, cursor: PointI32, now: Instant) -> Option<DetectionId> {
-        if matches!(self.state, State::Drag { .. } | State::Locked(_)) {
-            return None;
-        }
+        let mut candidates = match &mut self.state {
+            State::Drag { .. } | State::Locked(_) => return None,
+            State::Hover { candidates, .. } => std::mem::take(candidates),
+            State::Idle => Vec::new(),
+        };
         self.state = State::Idle;
         let best = self
             .monitors
@@ -143,21 +201,28 @@ impl CaptureSession {
             })
             .min_by_key(|c| c.rank())?;
         self.request.0 = self.request.0.checked_add(1)?;
+        candidates.clear();
+        candidates.push(best);
         self.state = State::Hover {
             cursor,
             started: now,
-            best,
+            candidates,
+            active: 0,
+            cycled: false,
         };
         Some(self.request)
     }
 
     /// Clip off-desktop window edges. No asynchronous response can replace a
     /// drag or a nudged selection, even after the pointer button is released.
+    /// Returns true only when the active candidate changes.
     pub fn offer(&mut self, id: DetectionId, mut candidate: Candidate, now: Instant) -> bool {
         let State::Hover {
             cursor,
             started,
-            best,
+            candidates,
+            active,
+            cycled,
         } = &mut self.state
         else {
             return false;
@@ -175,11 +240,25 @@ impl CaptureSession {
             return false;
         };
         candidate.bounds = bounds;
-        if candidate.rank() >= best.rank() {
-            return false;
+        let previous = candidates[*active];
+        if let Some(index) = candidates.iter().position(|c| c.bounds == bounds) {
+            if candidates[index].source >= candidate.source {
+                return false;
+            }
+            // A source upgrade can reorder layers with equal areas.
+            candidates.remove(index);
+            if index < *active {
+                *active -= 1;
+            }
         }
-        *best = candidate;
-        true
+        let index = candidates.partition_point(|c| c.layer() < candidate.layer());
+        candidates.insert(index, candidate);
+        if bounds == previous.bounds || (!*cycled && candidate.rank() < previous.rank()) {
+            *active = index;
+        } else if index <= *active {
+            *active += 1;
+        }
+        candidates[*active] != previous
     }
 
     /// Both endpoints are inclusive pixels. Use the reduced integer ratio to
