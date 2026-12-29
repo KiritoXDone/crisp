@@ -1,0 +1,312 @@
+//! Persistent preferences contain references only. Environment overrides and
+//! key material are resolved inside the vision worker for each request.
+#![forbid(unsafe_code)]
+
+use crate::{
+    AppleTranslationProvider, Availability, BergamotPackProvider, DeepLProvider, HttpTransport,
+    OfflineGlossaryProvider, OllamaProvider, OpenAiCompatProvider, TranslationProvider,
+    apple_translation_availability,
+    http_translate::{DEEPL, OLLAMA, OPENAI, valid_key},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::{
+    env,
+    fs::{self, File},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    str::FromStr,
+};
+
+#[derive(Clone, Copy, Default, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ProviderKind {
+    #[default]
+    Auto,
+    Apple,
+    Bergamot,
+    Ollama,
+    OpenAi,
+    DeepL,
+    Glossary,
+}
+
+impl FromStr for ProviderKind {
+    type Err = io::Error;
+    fn from_str(input: &str) -> io::Result<Self> {
+        match input {
+            "auto" => Ok(Self::Auto),
+            "apple" => Ok(Self::Apple),
+            "bergamot" => Ok(Self::Bergamot),
+            "ollama" => Ok(Self::Ollama),
+            "openai" => Ok(Self::OpenAi),
+            "deepl" => Ok(Self::DeepL),
+            "glossary" => Ok(Self::Glossary),
+            _ => Err(io::Error::other("unknown translation provider")),
+        }
+    }
+}
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TranslationConfig {
+    pub provider: ProviderKind,
+    pub endpoint: Option<String>,
+    pub model: Option<String>,
+    pub api_key_file: Option<PathBuf>,
+    pub api_key_env: Option<String>,
+    pub pack_dir: Option<PathBuf>,
+    pub allow_insecure_http: bool,
+}
+
+fn setting(name: &str) -> io::Result<Option<String>> {
+    env::var_os(name)
+        .map(|s| {
+            s.into_string()
+                .map_err(|_| io::Error::other("invalid translation environment"))
+        })
+        .transpose()
+}
+
+fn invalid() -> io::Error {
+    io::Error::other("invalid translate.json or translation setting")
+}
+fn key_error() -> io::Error {
+    io::Error::other("set an API key environment variable or private key file (0600)")
+}
+
+impl TranslationConfig {
+    /// Only read persisted settings when editing them. Never save the environment.
+    pub fn read(dir: &Path) -> io::Result<Self> {
+        let path = dir.join("translate.json");
+        match fs::metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Ok(meta) if meta.is_file() && meta.len() <= 65536 => {}
+            _ => return Err(invalid()),
+        }
+        serde_json::from_slice(&fs::read(path)?).map_err(|_| invalid())
+    }
+
+    pub fn load(dir: &Path) -> io::Result<Self> {
+        let mut config = Self::read(dir)?;
+        if let Some(kind) = setting("CRISP_TRANSLATE_PROVIDER")? {
+            config.select(kind.parse()?);
+        }
+        if let Some(value) = setting("CRISP_TRANSLATE_ENDPOINT")? {
+            config.endpoint = Some(value);
+        }
+        if let Some(value) = setting("CRISP_TRANSLATE_MODEL")? {
+            config.model = Some(value);
+        }
+        if let Some(value) = env::var_os("CRISP_TRANSLATE_PACK_DIR") {
+            config.pack_dir = Some(value.into());
+        }
+        if env::var_os("CRISP_TRANSLATE_API_KEY").is_some() {
+            config.api_key_env = Some("CRISP_TRANSLATE_API_KEY".into());
+            config.api_key_file = None;
+        } else if let Some(path) = env::var_os("CRISP_TRANSLATE_API_KEY_FILE") {
+            config.api_key_env = None;
+            config.api_key_file = Some(path.into());
+        }
+        config.validate()?;
+        Ok(config)
+    }
+
+    pub fn select(&mut self, provider: ProviderKind) {
+        // A different service must not inherit the last service's endpoint or credentials.
+        if self.provider != provider
+            && matches!(
+                self.provider,
+                ProviderKind::OpenAi | ProviderKind::DeepL | ProviderKind::Ollama
+            )
+        {
+            self.endpoint = None;
+            self.model = None;
+            self.api_key_env = None;
+            self.api_key_file = None;
+            self.allow_insecure_http = false;
+        }
+        self.provider = provider;
+    }
+
+    fn validate(&self) -> io::Result<()> {
+        if self.api_key_env.is_some() && self.api_key_file.is_some()
+            || self.api_key_env.as_deref().is_some_and(|s| {
+                s.is_empty()
+                    || s.len() > 256
+                    || s.as_bytes()[0].is_ascii_digit()
+                    || !s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            })
+            || self.model.as_ref().is_some_and(|s| {
+                s.trim().is_empty() || s.len() > 256 || s.chars().any(char::is_control)
+            })
+            || [&self.api_key_file, &self.pack_dir]
+                .into_iter()
+                .flatten()
+                .any(|p| p.as_os_str().is_empty() || p.as_os_str().len() > 4096)
+        {
+            return Err(invalid());
+        }
+        if self.endpoint.is_some() {
+            self.http("").parse()?;
+        }
+        Ok(())
+    }
+
+    pub fn save(&self, dir: &Path) -> io::Result<()> {
+        self.validate()?;
+        if self.api_key_file.is_some() {
+            self.key()?;
+        }
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.recursive(true).create(dir)?;
+        let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            temp.as_file()
+                .set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        temp.write_all(&serde_json::to_vec_pretty(self)?)?;
+        temp.as_file().sync_all()?;
+        temp.persist(dir.join("translate.json"))
+            .map_err(|e| e.error)?;
+        Ok(())
+    }
+
+    fn key(&self) -> io::Result<Option<String>> {
+        let key = if let Some(name) = &self.api_key_env {
+            env::var(name).map_err(|_| key_error())?
+        } else if let Some(path) = &self.api_key_file {
+            if !path.is_file() {
+                return Err(key_error());
+            }
+            let file = File::open(path).map_err(|_| key_error())?;
+            let meta = file.metadata()?;
+            if !meta.is_file() || meta.len() > 8194 {
+                return Err(key_error());
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if meta.mode() & 0o077 != 0 || meta.uid() != rustix::process::geteuid().as_raw() {
+                    return Err(key_error());
+                }
+            }
+            let mut s = String::new();
+            file.take(8195)
+                .read_to_string(&mut s)
+                .map_err(|_| key_error())?;
+            s.truncate(s.trim_end_matches(['\r', '\n']).len());
+            s
+        } else {
+            return Ok(None);
+        };
+        if !valid_key(&key) {
+            return Err(key_error());
+        }
+        Ok(Some(key))
+    }
+
+    fn http(&self, default: &str) -> HttpTransport {
+        let mut http = HttpTransport::new(self.endpoint.as_deref().unwrap_or(default));
+        http.allow_insecure_http = self.allow_insecure_http;
+        http
+    }
+
+    fn pack(&self, dir: &Path) -> BergamotPackProvider {
+        BergamotPackProvider::new(
+            self.pack_dir
+                .clone()
+                .unwrap_or_else(|| dir.join("packs/translate")),
+        )
+    }
+
+    pub fn resolve(&self, dir: &Path) -> io::Result<Box<dyn TranslationProvider>> {
+        self.validate()?;
+        Ok(match self.provider {
+            ProviderKind::Auto => Box::new(Automatic(self.pack(dir))),
+            ProviderKind::Apple => Box::new(AppleTranslationProvider),
+            ProviderKind::Bergamot => Box::new(self.pack(dir)),
+            ProviderKind::Glossary => Box::new(OfflineGlossaryProvider),
+            ProviderKind::Ollama => Box::new(OllamaProvider {
+                http: self.http(OLLAMA),
+                model: self.model.clone().unwrap_or_else(|| "llama3.2".into()),
+            }),
+            ProviderKind::OpenAi => {
+                let http = self.http(OPENAI);
+                let api_key = self.key()?;
+                if api_key.is_none() && !http.parse()?.local() {
+                    return Err(key_error());
+                }
+                Box::new(OpenAiCompatProvider {
+                    http,
+                    model: self.model.clone().unwrap_or_else(|| "gpt-4o-mini".into()),
+                    api_key,
+                })
+            }
+            ProviderKind::DeepL => Box::new(DeepLProvider {
+                http: self.http(DEEPL),
+                api_key: self.key()?.ok_or_else(key_error)?,
+            }),
+        })
+    }
+
+    /// Report client configuration readiness without contacting an HTTP server.
+    pub fn status(&self, dir: &Path) -> serde_json::Value {
+        let ready = |kind| {
+            if self.provider != kind {
+                return Availability::NeedsUserGesture;
+            }
+            if self.resolve(dir).is_err() {
+                return Availability::NeedsPermission;
+            }
+            Availability::Available
+        };
+        json!({
+            "config":self,
+            "http_probe":false,
+            "pair":["en","zh"],
+            "providers":{
+                "apple":apple_translation_availability(Some("en"),"zh-Hans"),
+                "bergamot":self.pack(dir).availability("en","zh"),
+                "ollama":ready(ProviderKind::Ollama),
+                "openai":ready(ProviderKind::OpenAi),
+                "deepl":ready(ProviderKind::DeepL),
+                "glossary":Availability::Available,
+            }
+        })
+    }
+}
+
+struct Automatic(BergamotPackProvider);
+
+impl TranslationProvider for Automatic {
+    fn name(&self) -> &str {
+        "auto"
+    }
+    fn ascii_placeholders(&self) -> bool {
+        true
+    }
+    fn translate(&self, text: &str, source: Option<&str>, target: &str) -> io::Result<String> {
+        match AppleTranslationProvider.translate(text, source, target) {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::Unsupported
+                ) => {}
+            result => return result,
+        }
+        match self.0.translate(text, source, target) {
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+                OfflineGlossaryProvider.translate(text, source, target)
+            }
+            result => result,
+        }
+    }
+}

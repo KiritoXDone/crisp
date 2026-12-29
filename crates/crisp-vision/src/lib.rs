@@ -7,6 +7,7 @@
 mod apple;
 mod bergamot;
 mod child;
+mod config;
 pub mod http_translate;
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -24,6 +25,7 @@ pub mod translate;
 
 pub use apple::{AppleTranslationProvider, apple_translation_availability};
 pub use bergamot::BergamotPackProvider;
+pub use config::{ProviderKind, TranslationConfig};
 pub use crisp_core::Availability;
 pub use http_translate::{DeepLProvider, HttpTransport, OllamaProvider, OpenAiCompatProvider};
 pub use math::{MathExpression, extract_math, render_latex_svg};
