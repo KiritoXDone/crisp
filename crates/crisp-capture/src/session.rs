@@ -1,4 +1,3 @@
-use crate::BgraFrame;
 use crisp_core::{ColorSpaceRef, PointI32, Rational, RectI32, SizeU32};
 use std::{
     cmp::Reverse,
@@ -374,52 +373,4 @@ impl CaptureSession {
         );
         rect
     }
-}
-
-/// Locate a high-contrast, axis-aligned box around the cursor. Four rays give
-/// the nearest boundaries, then require support along a majority of each side.
-/// Returns the interior, excluding a contrasting outline. All edges must be
-/// visible inside the supplied local window.
-pub fn detect_edge_box(
-    frame: BgraFrame<'_>,
-    origin: PointI32,
-    cursor: PointI32,
-) -> Option<Candidate> {
-    let size = frame.size();
-    if !(RectI32 { origin, size }).contains(cursor) {
-        return None;
-    }
-    let x = cursor.x.abs_diff(origin.x);
-    let y = cursor.y.abs_diff(origin.y);
-    let pixel = |x: u32, y: u32| frame.row(y).as_chunks::<4>().0[x as usize];
-    let edge = |a: [u8; 4], b: [u8; 4]| (0..3).any(|i| a[i].abs_diff(b[i]) >= 32);
-    let vertical = |x: u32, y: u32| edge(pixel(x - 1, y), pixel(x, y));
-    let horizontal = |x: u32, y: u32| edge(pixel(x, y - 1), pixel(x, y));
-    let left = (1..=x).rev().find(|&u| vertical(u, y))?;
-    let right = (x + 1..size.width).find(|&u| vertical(u, y))?;
-    let top = (1..=y).rev().find(|&v| horizontal(x, v))?;
-    let bottom = (y + 1..size.height).find(|&v| horizontal(x, v))?;
-    let size = SizeU32 {
-        width: right - left,
-        height: bottom - top,
-    };
-    if size.width < 3
-        || size.height < 3
-        || [left, right]
-            .iter()
-            .any(|&u| (top..bottom).filter(|&v| vertical(u, v)).count() <= size.height as usize / 2)
-        || [top, bottom].iter().any(|&v| {
-            (left..right).filter(|&u| horizontal(u, v)).count() <= size.width as usize / 2
-        })
-    {
-        return None;
-    }
-    let origin = PointI32 {
-        x: origin.x.checked_add_unsigned(left)?,
-        y: origin.y.checked_add_unsigned(top)?,
-    };
-    Some(Candidate {
-        source: Detection::ImageEdge,
-        bounds: RectI32 { origin, size },
-    })
 }
