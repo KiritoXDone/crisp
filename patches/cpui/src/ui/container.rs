@@ -1257,6 +1257,18 @@ impl<'u, 'a> Container<'u, 'a> {
 
     /// The container takes the pointer if `respond` or it has an interaction look.
     fn place<R>(&mut self, f: impl FnOnce(&mut Ui<'a>) -> R, respond: bool) -> (R, Response) {
+        let mut f = Some(f);
+        let mut out = None;
+        let response = self.place_dyn(
+            &mut |ui| {
+                out = Some((f.take().unwrap())(ui));
+            },
+            respond,
+        );
+        (out.unwrap(), response)
+    }
+
+    fn place_dyn(&mut self, f: &mut dyn FnMut(&mut Ui<'a>), respond: bool) -> Response {
         self.placed = true;
         let ui = &mut *self.ui;
         let disabled = ui.disabled;
@@ -1274,7 +1286,7 @@ impl<'u, 'a> Container<'u, 'a> {
         ui.line_height = self.line_height.or(ui.line_height);
         ui.font = self.font.over(ui.font);
         let states = !(self.hover.is_empty() && self.active.is_empty() && self.focus.is_empty());
-        let (result, response) = match self.mode {
+        let response = match self.mode {
             Mode::Plain => {
                 let id = ui.next_id(Kind::Container);
                 let disabled = ui.disabled;
@@ -1300,7 +1312,7 @@ impl<'u, 'a> Container<'u, 'a> {
                 if interactive && !disabled {
                     ui.ctx.widgets.push((id, node));
                 }
-                let result = ui.nested(id, f);
+                ui.nested(id, |ui| f(ui));
                 ui.subtree_scale = outer_scale;
                 ui.ctx.tree.close();
                 if self.drag_window && !disabled {
@@ -1335,7 +1347,7 @@ impl<'u, 'a> Container<'u, 'a> {
                     let style = self.focus.blend(style, focus);
                     ctx.tree.nodes[node as usize].style = style;
                 }
-                (result, response)
+                response
             }
             Mode::Scroll => {
                 let id = ui.peek_id(Kind::Scroll);
@@ -1343,14 +1355,12 @@ impl<'u, 'a> Container<'u, 'a> {
                     ui.ctx.sticky.push(id);
                 }
                 let response = ui.respond(id);
-                (
-                    ui.scroll_area(self.style, self.both_axes, self.setup, f),
-                    response,
-                )
+                ui.scroll_area(self.style, self.both_axes, self.setup, |ui| f(ui));
+                response
             }
             Mode::Overlay(place) => {
-                let (result, id, _) = ui.float_layer(place, self.style, true, f);
-                (result, ui.respond(id))
+                let ((), id, _) = ui.float_layer(place, self.style, true, |ui| f(ui));
+                ui.respond(id)
             }
         };
         ui.disabled = disabled;
@@ -1361,14 +1371,14 @@ impl<'u, 'a> Container<'u, 'a> {
             ui.tabular_nums,
             ui.font,
         ) = outer;
-        (result, response)
+        response
     }
 }
 
 impl Drop for Container<'_, '_> {
     fn drop(&mut self) {
         if !self.placed && !std::thread::panicking() {
-            self.place(|_| {}, false);
+            self.place_dyn(&mut |_| {}, false);
         }
     }
 }

@@ -109,7 +109,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libx11-dev libxcb1-dev \
+          sudo apt-get install -y --no-install-recommends pkg-config lld libx11-dev libxcb1-dev \
             libxkbcommon-dev libwayland-dev libfontconfig1-dev libsqlite3-dev
           # Exercise the same distribution SQLite as the Linux release package.
           echo 'LIBSQLITE3_SYS_USE_PKG_CONFIG=1' >> "$GITHUB_ENV"

@@ -76,3 +76,9 @@ primary drag samples in arrival order, cleared when input is consumed.
 
 See the [reproduction commands and host measurements](../benchmarks/spike345.md)
 for the 5K rendering oracle, signed native teardown checks and release gates.
+
+## Additional upstreamable CPUI refinements
+
+- `patches/cpui/src/lib.rs`: re-exports `cpui_icons::{GRID as ICON_GRID, Shape as IconShape}` so `crisp-ui` can stroke icons directly onto `Frame` without adding duplicate icon crates.
+- `patches/cpui/src/input.rs`, `app/view.rs`: propagates held `Alt/Option` modifier state onto `Input` for native pin opacity wheel gestures.
+- `patches/cpui/src/ui/container.rs`: routes `Container::place<R>` through a zero-allocation non-generic `place_dyn` trampoline, eliminating repeated container/scroll/overlay monomorphization across hundreds of `.children(...)` call sites (−308 KiB on macOS ARM64 release).
