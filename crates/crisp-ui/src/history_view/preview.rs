@@ -1,22 +1,6 @@
 use super::*;
+use crate::png_input::load_thumbnail;
 use cpui::{Bitmap, Color, Frame as Paint, Rect, Sizing};
-use std::io::Read;
-
-// Only small agent-provided thumbnails enter CPUI's heap-backed Bitmap.
-fn thumbnail(path: &str) -> Option<Bitmap> {
-    let file = std::fs::File::open(path).ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    file.take(4 << 20).read_to_end(&mut bytes).ok()?;
-    let w = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
-    let h = u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?);
-    if w.max(h) > 1024 || w.min(h) == 0 {
-        return None;
-    }
-    Bitmap::from_png(&bytes).ok()
-}
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -43,7 +27,7 @@ impl HistoryView {
         self.preview.image = self
             .selected()
             .and_then(|h| h.thumbnail_path.as_deref())
-            .and_then(thumbnail);
+            .and_then(load_thumbnail);
         self.preview.focus = None;
         self.preview.revision += 1;
     }

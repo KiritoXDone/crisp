@@ -366,7 +366,7 @@ fn collage_sliders_accept_single_pixel_changes_and_switch_layout() {
 fn shelf_capsule_uses_confirmed_items_and_only_collages_images() {
     let mut shelf = Shelf::default();
     shelf.set_state(vec![hit(1, "#f0a", false), hit(2, "Photo", true)]);
-    let mut s = Screen::new(780., 94., panel(shelf, Shelf::show));
+    let mut s = Screen::new(780., 112., panel(shelf, Shelf::show));
     s.click("Copy");
     s.click("Pin");
     s.click("Collage");
@@ -951,5 +951,110 @@ fn sync_route_controls_are_bilingual_and_confirmation_is_bound_to_the_prompt() {
             .handle(Message::SyncControlResponse(Reply::Ack("disabled".into())));
         s.frame();
         assert!(s.point(label("启用同步", "Enable sync")).0 > 184.);
+    }
+}
+
+fn thumbnail_file(file: &std::path::Path, pixel: [u8; 3], width: u32) {
+    let mut encoder = png::Encoder::new(std::fs::File::create(file).unwrap(), width, 1);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&pixel.repeat(width as usize))
+        .unwrap();
+}
+
+#[test]
+fn shelf_thumbnail_is_a_file_drag_and_pin_target_and_drops_stale_bitmaps() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("preview.png");
+    thumbnail_file(&file, [19, 39, 232], 1024);
+    let mut item = hit(17, "Staged photo", true);
+    item.thumbnail_path = Some(file.to_str().unwrap().into());
+    let mut shelf = Shelf::default();
+    shelf.set_state(vec![
+        item.clone(),
+        hit(18, "hello", false),
+        hit(19, "#fa32c7", false),
+    ]);
+    let mut s = Screen::new(780., 112., panel(shelf, Shelf::show));
+    assert!(s.target.snapshot().pixels.contains(&0xff1327e8));
+    assert!(s.target.snapshot().pixels.contains(&0xfffa32c7));
+    s.click("Image thumbnail");
+    assert_eq!(
+        s.app.messages.pop(),
+        Some(Message::HistoryAction(Action::TogglePin {
+            event_id: item.event_id
+        }))
+    );
+    #[cfg(not(target_os = "linux"))]
+    {
+        let (x, y) = s.point("Image thumbnail");
+        s.ctx.input.pointer = Some((x, y));
+        s.ctx.input.down = true;
+        s.ctx.input.pressed = true;
+        s.frame();
+        s.ctx.input.pointer = Some((x + 26., y));
+        let out = s.ctx.frame(&mut s.target, &mut s.app);
+        assert_eq!(
+            out.drag_out.unwrap().as_files(),
+            std::slice::from_ref(&file)
+        );
+        s.ctx.input.down = false;
+        s.ctx.input.released = true;
+        s.frame();
+        assert!(s.app.messages.is_empty());
+    }
+    std::fs::remove_file(&file).unwrap();
+    s.app.view.set_state(vec![item.clone()]);
+    s.frame();
+    assert!(s.target.snapshot().pixels.contains(&0xff1327e8));
+    s.app.view.set_state(vec![]);
+    s.app.view.set_state(vec![item.clone()]);
+    s.frame();
+    assert!(!s.target.snapshot().pixels.contains(&0xff1327e8));
+    let second = dir.path().join("new.png");
+    thumbnail_file(&second, [19, 39, 232], 1);
+    item.thumbnail_path = Some(second.to_str().unwrap().into());
+    s.app.view.set_state(vec![item]);
+    s.frame();
+    assert!(s.target.snapshot().pixels.contains(&0xff1327e8));
+    std::fs::remove_file(&second).unwrap();
+    s.ctx.input.push_key(cpui::Key::Escape);
+    assert!(s.ctx.frame(&mut s.target, &mut s.app).close_window);
+    s.frame();
+    assert!(!s.target.snapshot().pixels.contains(&0xff1327e8));
+}
+
+#[test]
+fn thumbnail_loader_rejects_non_files_oversized_edges_and_long_valid_png_prefixes() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("preview.png");
+    for kind in 0..4 {
+        thumbnail_file(&file, [19, 39, 232], if kind == 1 { 1025 } else { 2 });
+        if kind == 2 {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_len((4 << 20) + 1)
+                .unwrap();
+        } else if kind == 3 {
+            std::fs::write(&file, b"bad PNG").unwrap();
+        }
+        let path = if kind == 0 { dir.path() } else { &file };
+        let mut item = hit(1, "invalid", true);
+        item.thumbnail_path = Some(path.to_str().unwrap().into());
+        let mut shelf = Shelf::default();
+        shelf.set_state(vec![item]);
+        let s = Screen::new(780., 112., panel(shelf, Shelf::show));
+        assert!(!s.target.snapshot().pixels.contains(&0xff1327e8));
+        assert!(
+            s.ctx
+                .accessibility()
+                .nodes
+                .iter()
+                .all(|(_, node)| node.label() != Some("Image thumbnail"))
+        );
     }
 }

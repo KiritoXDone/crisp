@@ -18,6 +18,7 @@ mod probe;
 pub mod settings;
 pub mod shelf;
 pub mod theme;
+mod thumbnail;
 pub use interactive::run_interactive_host;
 pub use managed::run as run_managed;
 
