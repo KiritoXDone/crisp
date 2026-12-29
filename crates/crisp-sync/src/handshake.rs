@@ -5,8 +5,9 @@ use serde::{Deserialize, Serialize};
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroizing;
 
-use crate::wire::{Channel, Message, decode, exchange};
+use crate::wire::{Channel, Message, Stream, decode, exchange};
 use crate::{Result, SyncError, SyncSession};
+use std::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct DeviceId(pub [u8; 32]);
@@ -160,7 +161,7 @@ impl SyncSession {
         identity: &DeviceIdentity,
         verify: impl FnOnce(DeviceId, &str) -> bool,
     ) -> Result<Self> {
-        let pending = handshake(stream, role, identity, Mode::Pair)?;
+        let pending = handshake(stream, role, identity, Mode::Pair, None)?;
         if !verify(pending.peer, &pending.sas) {
             return Err(SyncError::PairingRejected);
         }
@@ -175,7 +176,14 @@ impl SyncSession {
         trust: &TrustStore,
         expected: DeviceId,
     ) -> Result<Self> {
-        handshake(stream, role, identity, Mode::Pinned(trust, Some(expected)))?.confirm()
+        handshake(
+            stream,
+            role,
+            identity,
+            Mode::Pinned(trust, Some(expected)),
+            None,
+        )?
+        .confirm()
     }
 
     /// Inbound connections may be from any pinned device. The authenticated
@@ -184,8 +192,16 @@ impl SyncSession {
         stream: TcpStream,
         identity: &DeviceIdentity,
         trust: &TrustStore,
+        deadline: Instant,
     ) -> Result<Self> {
-        handshake(stream, Role::Responder, identity, Mode::Pinned(trust, None))?.confirm()
+        handshake(
+            stream,
+            Role::Responder,
+            identity,
+            Mode::Pinned(trust, None),
+            Some(deadline),
+        )?
+        .confirm()
     }
 }
 
@@ -219,12 +235,17 @@ impl Pending {
 }
 
 fn handshake(
-    mut stream: TcpStream,
+    stream: TcpStream,
     role: Role,
     identity: &DeviceIdentity,
     mode: Mode<'_>,
+    deadline: Option<Instant>,
 ) -> Result<Pending> {
     stream.set_nodelay(true)?;
+    let mut stream = Stream {
+        socket: stream,
+        deadline,
+    };
     let ephemeral = DeviceIdentity::generate()?;
     let hello = HandshakeHello {
         version: 1,

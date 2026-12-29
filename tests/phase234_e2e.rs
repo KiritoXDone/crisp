@@ -1003,7 +1003,13 @@ fn paired_loopback_sync_requires_two_confirmations_and_suppresses_echoes() {
     assert!(image.plain_text(&[]).unwrap().is_none());
     assert!(image.native.iter().any(|n| n.format == "public.png"));
     assert_eq!(b.json(&["clip", "list"])["hits"][0]["origin"], "Remote");
+    // Leave a TCP handshake stalled across both a status and a trust change.
+    let _stalled = std::net::TcpStream::connect(addr).unwrap();
+    thread::sleep(Duration::from_millis(150));
+    let start = std::time::Instant::now();
+    assert_eq!(a.json(&["sync", "status"])["Status"]["paired_count"], 1);
     a.run(&["sync", "unpair", peer.as_str().unwrap()]);
+    assert!(start.elapsed() < Duration::from_secs(4));
     assert_eq!(a.json(&["sync", "status"])["Status"]["paired_count"], 0);
     a.run(&["sync", "disable"]);
     b.run(&["sync", "disable"]);

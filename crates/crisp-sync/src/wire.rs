@@ -1,5 +1,8 @@
-use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::{
+    io::{self, Read, Write},
+    time::{Duration, Instant},
+};
 
 use chacha20poly1305::{ChaCha20Poly1305, KeyInit, Nonce, aead::AeadInPlace};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -40,9 +43,45 @@ pub(crate) fn decode<T: DeserializeOwned>(data: &[u8]) -> Result<T> {
     Ok(value)
 }
 
+// A slow peer cannot extend a phase by returning one byte per read.
+pub(crate) struct Stream {
+    pub socket: TcpStream,
+    pub deadline: Option<Instant>,
+}
+
+impl Stream {
+    fn remaining(deadline: Instant) -> io::Result<Duration> {
+        deadline
+            .checked_duration_since(Instant::now())
+            .filter(|t| !t.is_zero())
+            .ok_or(io::ErrorKind::TimedOut.into())
+    }
+}
+impl Read for Stream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(deadline) = self.deadline {
+            self.socket
+                .set_read_timeout(Some(Self::remaining(deadline)?))?;
+        }
+        self.socket.read(buf)
+    }
+}
+impl Write for Stream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if let Some(deadline) = self.deadline {
+            self.socket
+                .set_write_timeout(Some(Self::remaining(deadline)?))?;
+        }
+        self.socket.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.socket.flush()
+    }
+}
+
 /// The only pre-key records are a fixed-size commitment and a fixed-size
 /// hello. Require exactly the local record size before reading either.
-pub(crate) fn exchange(stream: &mut TcpStream, local: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn exchange(stream: &mut Stream, local: &[u8]) -> Result<Vec<u8>> {
     let len = (local.len() as u32).to_le_bytes();
     stream.write_all(&len)?;
     stream.write_all(local)?;
@@ -78,13 +117,17 @@ impl Direction {
 }
 
 pub(crate) struct Channel {
-    stream: TcpStream,
+    stream: Stream,
     tx: Direction,
     rx: Direction,
 }
 
 impl Channel {
-    pub(crate) fn new(stream: TcpStream, tx: &[u8; 32], rx: &[u8; 32]) -> Self {
+    pub(crate) fn set_deadline(&mut self, deadline: Instant) {
+        self.stream.deadline = Some(deadline);
+    }
+
+    pub(crate) fn new(stream: Stream, tx: &[u8; 32], rx: &[u8; 32]) -> Self {
         Self {
             stream,
             tx: Direction::new(tx),
@@ -158,7 +201,14 @@ mod tests {
         let (stream, _) = listener.accept()?;
         stream.set_read_timeout(Some(Duration::from_secs(5)))?;
         let key = [2; 32];
-        let mut channel = Channel::new(stream, &[1; 32], &key);
+        let mut channel = Channel::new(
+            Stream {
+                socket: stream,
+                deadline: None,
+            },
+            &[1; 32],
+            &key,
+        );
         let oversized = Message::BlobChunk {
             hash: [0; 32],
             offset: 0,

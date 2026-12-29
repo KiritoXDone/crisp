@@ -7,6 +7,7 @@ use std::net::SocketAddr;
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
@@ -69,7 +70,7 @@ impl SavedTrust {
 /// (on Windows its private ACL is inherited by the state files).
 pub struct SyncStateDir {
     dir: PathBuf,
-    identity: DeviceIdentity,
+    pub(crate) identity: Arc<DeviceIdentity>,
     peers: Vec<PairedPeer>,
     _lock: File,
 }
@@ -131,7 +132,7 @@ impl SyncStateDir {
         };
         Ok(Self {
             dir,
-            identity,
+            identity: Arc::new(identity),
             peers,
             _lock: lock,
         })
