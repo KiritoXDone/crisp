@@ -569,6 +569,7 @@ impl Agent {
         let (mut result, png, ocr, pin) = match result {
             Ok(data) => data,
             Err(e) => {
+                eprintln!("capture commit failed: {e}");
                 self.finish_commit(session, id, client, failure(e), export);
                 return Ok(());
             }
@@ -620,7 +621,10 @@ impl Agent {
                                     }
                                     Message::OverlayResult(result)
                                 }
-                                Err(e) => failure(e),
+                                Err(e) => {
+                                    eprintln!("capture history record failed: {e}");
+                                    failure(e)
+                                }
                             }
                         }
                         other => other,
@@ -645,7 +649,10 @@ impl Agent {
                     }
                     Message::OverlayResult(result)
                 }
-                Err(e) => failure(e),
+                Err(e) => {
+                    eprintln!("capture history record failed: {e}");
+                    failure(e)
+                }
             };
             self.finish_commit(session, id, client, message, export);
         }

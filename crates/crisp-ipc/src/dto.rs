@@ -659,3 +659,30 @@ pub struct TranslationSettingsDto {
     pub api_key_env: Option<String>,
     pub pack_dir: Option<String>,
 }
+
+pub const MAX_HOTKEYS: usize = 32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HotkeyActionDto {
+    CaptureRegion,
+    CaptureFullDisplay,
+    ClipboardHistory,
+    ScrollCapture,
+    RecordRegion,
+    QuickTranslate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HotkeyBindingDto {
+    pub action: HotkeyActionDto,
+    /// Canonical shortcut string (e.g. "Cmd+Alt+A", "Ctrl+Shift+R"), or None when unbound.
+    pub shortcut: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HotkeysStateDto {
+    #[serde(deserialize_with = "bounded_vec::<_, _, MAX_HOTKEYS>")]
+    pub bindings: Vec<HotkeyBindingDto>,
+    #[serde(deserialize_with = "bounded_vec::<_, _, MAX_HOTKEYS>")]
+    pub errors: Vec<String>,
+}

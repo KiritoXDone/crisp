@@ -771,10 +771,35 @@ impl Message {
             Self::SyncControlResponse(response) => {
                 require(valid_sync_response(response), "invalid sync response")?;
             }
+            Self::HotkeysUpdate(bindings) => require(
+                bindings.len() <= MAX_HOTKEYS
+                    && bindings.iter().all(|b| {
+                        b.shortcut.as_deref().is_none_or(|s| {
+                            !s.is_empty()
+                                && s.len() <= 64
+                                && s.bytes().all(|c| (0x20..0x7f).contains(&c))
+                        })
+                    }),
+                "invalid hotkey bindings",
+            )?,
+            Self::HotkeysState(state) => require(
+                state.bindings.len() <= MAX_HOTKEYS
+                    && state.errors.len() <= MAX_HOTKEYS
+                    && state.bindings.iter().all(|b| {
+                        b.shortcut.as_deref().is_none_or(|s| {
+                            !s.is_empty()
+                                && s.len() <= 64
+                                && s.bytes().all(|c| (0x20..0x7f).contains(&c))
+                        })
+                    })
+                    && state.errors.iter().all(|e| e.len() <= MAX_PREVIEW_BYTES),
+                "invalid hotkeys state",
+            )?,
             // Unit messages admit only the empty payload checked by decode_payload.
             Self::TranslationStatus
             | Self::QuickTranslateCapture
             | Self::UiPreferencesRequest
+            | Self::HotkeysRequest
             | Self::ShelfOpen
             | Self::ShelfClear
             | Self::FullScreenDrawOpen

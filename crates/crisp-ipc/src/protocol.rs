@@ -498,6 +498,11 @@ messages! {
     /// Open the region selector for recording.
     111 => CaptureSelectRecord,
     112 => LiveRegionFrame(LiveRegionFrameDto),
+    113 => HotkeysRequest,
+    114 => HotkeysUpdate(
+        #[serde(deserialize_with = "bounded_vec::<_, _, MAX_HOTKEYS>")] Vec<HotkeyBindingDto>
+    ),
+    115 => HotkeysState(HotkeysStateDto),
 }
 
 #[derive(Debug, Clone, PartialEq)]

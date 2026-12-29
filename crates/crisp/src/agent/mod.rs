@@ -645,6 +645,28 @@ impl Agent {
     }
 }
 
+#[cfg(unix)]
+fn tighten_default_data_dir(path: &PathBuf) {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if !meta.is_dir() || meta.is_symlink() || meta.mode() & 0o7777 == 0o700 {
+        return;
+    }
+    let Ok(uid) = tempfile::tempfile().and_then(|f| Ok(f.metadata()?.uid())) else {
+        return;
+    };
+    if meta.uid() == uid
+        && let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+    {
+        eprintln!("could not tighten default data directory permissions: {e}");
+    }
+}
+
+#[cfg(not(unix))]
+fn tighten_default_data_dir(_path: &PathBuf) {}
+
 fn data_dir() -> io::Result<PathBuf> {
     if let Some(dir) = env::var_os("CRISP_DATA_DIR") {
         return std::path::absolute(dir);
@@ -704,7 +726,11 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
             _ => return Err(io::Error::other(crate::USAGE)),
         }
     }
+    let custom_data = directory.is_some() || env::var_os("CRISP_DATA_DIR").is_some();
     let data = directory.map_or_else(data_dir, Ok)?;
+    if !custom_data {
+        tighten_default_data_dir(&data);
+    }
     let db = if vault {
         let password = match (
             env::var("CRISP_VAULT_PASSPHRASE"),
