@@ -276,21 +276,23 @@ Build with `cargo build --release --features hardware-mp4` for optional `h264` a
 
 ## Optional Tailscale and LAN sync
 
-Build with `cargo build --release --features sync` on both devices and run that binary as the agent and CLI. A default build responds with `Unsupported`. Each session starts disabled. `status` and `peers` can read local trust state and run `tailscale status --json` for discovery without opening a listener. A discovered host has no authenticated Crisp ID until paired. Its placeholder ID is all zeros. Tailscale is optional for a private LAN.
+Build and run the agent and CLI with `cargo build --release --features sync` on both devices. The default build returns `Unsupported`. Each session starts disabled. Only `crisp sync enable` starts listeners and LAN discovery. `crisp sync disable`, memory pressure and agent shutdown stop the worker. Identity, pins and verified routes persist under `sync`.
 
-The default bind address is `127.0.0.1:0` for loopback testing. On each device, set `CRISP_SYNC_BIND` **when starting its agent** to that device's own private or Tailscale IP and stable port. Wildcard and public addresses are rejected. For example, on device A with local address `192.168.1.20`, use the following commands. Run the CLI commands in another shell.
+1. Run `crisp sync enable` on both devices. Check `crisp sync status` for all explicit private LAN and Tailscale listeners. Crisp prefers port 41738, uses an ephemeral port on busy interfaces, and falls back to loopback only when no private interface is available.
+2. Run `crisp sync accept` on A. Within 25 seconds, run `crisp sync pair 192.168.1.20:41738` on B using A's actual endpoint.
+3. Compare all six SAS digits independently. If they match, run `crisp sync confirm CHALLENGE_ID yes` on each device using its own returned challenge ID. Start both confirmations before waiting for either to finish. Use `no` to reject.
+4. Inspect ordered routes and the last authenticated path with `crisp sync peers`. Use the paired device's 64-digit hex ID for these commands.
 
 ```sh
-CRISP_SYNC_BIND=192.168.1.20:47621 crisp agent
-crisp sync status
-crisp sync peers
-crisp sync enable
+crisp sync probe DEVICE_ID
+crisp sync route add DEVICE_ID 192.168.1.25:41738
+crisp sync route remove DEVICE_ID 192.168.1.25:41738
+crisp sync unpair DEVICE_ID
 ```
 
-1. Enable both devices. Use A's reported `listen_addr` in place of the example address.
-2. On A run `crisp sync accept`. Within 25 seconds run `crisp sync pair 192.168.1.20:47621` on B.
-3. Compare both six-digit codes independently. If they match, run `crisp sync confirm listen yes` on A and `crisp sync confirm 192.168.1.20:47621 yes` on B within the prompt window. Start both confirmations before waiting for either to finish. Use `no` to reject.
-4. Inspect `crisp sync peers`. Remove trust locally with `crisp sync unpair ID` using the authenticated 64-digit hexadecimal device ID. `crisp sync disable` stops the worker. Pressure or agent shutdown also ends the active session. The identity and peer list persist under `sync`.
+Transfers try direct LAN first, fall back to Tailscale, then retry LAN after 20 seconds or a fresh hint. A probe checks every route against the pinned identity without sending clipboard content. LAN announcements and local Tailscale status provide hints only. Unpaired Tailscale hosts have an all-zero placeholder ID.
+
+Set `CRISP_SYNC_BIND_ADDRS` to a comma-separated list of explicit endpoints when starting the agent to override automatic binding. It takes precedence over the single `CRISP_SYNC_BIND`. Wildcard, public, link-local and mapped addresses are rejected. Set `CRISP_SYNC_DISCOVERY=0` to suppress LAN announcements (default destination `239.255.73.83:41739`, TTL 1), or `CRISP_SYNC_TAILSCALE=0` to skip CLI discovery. Networks that block multicast can still pair by address. `CRISP_SYNC_LAN_TIMEOUT_MS` and `CRISP_SYNC_LAN_RETRY_MS` tune the 600 ms LAN connection deadline and 20 s recovery interval.
 
 While enabled, eligible new copies can travel to paired peers in encrypted sessions. Supported formats include UTF-8 plain text, HTML, RTF and PNG with an 8 MiB automatic transfer limit. Saving a capture, running OCR or opening a pin alone keeps it local. A copied screenshot sends its image without its temporary path. Remote copies carry peer provenance and are filtered for echoes. History exclusions and sync exclusions are checked separately. Pausing the monitor also suspends clipboard exchange. This is live, best-effort clipboard exchange with no historical backfill.
 
@@ -317,7 +319,7 @@ codesign --verify --deep --strict target/release/Crisp.app
 
 Cross-checks require the corresponding Rust targets and target C toolchains for bundled SQLite and BLAKE3. The macOS end-to-end suite uses a private runtime and named pasteboard, a generated vision fixture and an interactive PNG export. Run it in a graphical session with the Xcode command line tools installed.
 
-Windows and Linux cross-checks cover compilation. Native clipboard support depends on the platform backend. The macOS integration tests also exercise the real extension provider when Node is installed. The sync test pairs two isolated loopback agents with separate pasteboards and no Tailscale executable.
+Windows and Linux cross-checks cover compilation. Native clipboard support depends on the platform backend. The macOS integration tests also exercise the real extension provider when Node is installed. Sync tests pair isolated agents with private pasteboards. The dual-interface test runs when local LAN and Tailscale IPv4 interfaces are available and contacts only this host.
 
 Release tags must match the full Cargo workspace version, including any prerelease suffix. For `vX.Y.Z` and `vX.Y.Z-rc.1`, both macOS bundle version fields use `X.Y.Z` and the Windows assembly version uses `X.Y.Z.0`. Tags with a suffix publish as GitHub prereleases.
 

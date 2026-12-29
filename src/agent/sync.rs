@@ -37,6 +37,7 @@ struct Challenge {
 pub(super) struct Supervisor {
     peer: Option<Peer>,
     pending: Option<(u64, Target, Request)>,
+    probe: Option<(u64, Target)>,
     challenge: Option<Challenge>,
     pub(super) enabled: bool,
     paired: bool,
@@ -79,6 +80,9 @@ impl Agent {
         if let Some((_, target, _)) = self.sync.pending.take() {
             target.send(self, Message::Error(ErrorCode::Cancelled));
         }
+        if let Some((_, target)) = self.sync.probe.take() {
+            target.send(self, Message::Error(ErrorCode::Cancelled));
+        }
         self.sync.enabled = false;
         self.sync.challenge = None;
         self.sync.paired = false;
@@ -92,7 +96,13 @@ impl Agent {
                 Message::SyncControlResponse(Reply::Ack("disabled".into())),
             );
         }
-        if self.sync.pending.is_some() {
+        if matches!(r, Request::ProbePeer(_)) && !self.sync.enabled {
+            return target.send(self, Message::Error(ErrorCode::PermissionDenied));
+        }
+        if self.sync.pending.is_some()
+            || (self.sync.probe.is_some()
+                && matches!(r, Request::ProbePeer(_) | Request::Pair { .. }))
+        {
             return target.send(self, Message::Error(ErrorCode::Busy));
         }
         if self
@@ -124,6 +134,7 @@ impl Agent {
             Ok(id)
         })();
         match result {
+            Ok(id) if matches!(r, Request::ProbePeer(_)) => self.sync.probe = Some((id, target)),
             Ok(id) => self.sync.pending = Some((id, target, r)),
             Err(e) => {
                 self.stop_sync();
@@ -132,7 +143,17 @@ impl Agent {
         }
     }
 
-    pub fn sync_reply(&mut self, frame: Frame) {
+    pub fn sync_reply(&mut self, mut frame: Frame) {
+        if self.sync.session() == Some(frame.session_id)
+            && self
+                .sync
+                .probe
+                .as_ref()
+                .is_some_and(|(id, _)| *id == frame.request_id)
+        {
+            let (_, target) = self.sync.probe.take().unwrap();
+            return target.send(self, frame.message);
+        }
         if self.sync.session() != Some(frame.session_id)
             || !self
                 .sync
@@ -157,11 +178,18 @@ impl Agent {
         match (&request, &frame.message) {
             (
                 _,
-                Message::SyncControlResponse(Reply::Status {
-                    enabled,
-                    paired_count,
-                    ..
-                }),
+                Message::SyncControlResponse(
+                    Reply::Status {
+                        enabled,
+                        paired_count,
+                        ..
+                    }
+                    | Reply::RouteStatus {
+                        enabled,
+                        paired_count,
+                        ..
+                    },
+                ),
             ) => {
                 self.sync.enabled = *enabled;
                 self.sync.paired = *paired_count > 0;
@@ -176,10 +204,15 @@ impl Agent {
                     request: frame.request_id,
                     deadline: Instant::now() + Duration::from_secs(25),
                 });
-                // A prompt establishes a one-shot CLI confirmation session.
-                // Keep the existing typed SasPrompt and UI session unchanged.
+                // CLI uses a one-shot session ID. Keep the desktop session intact.
                 if let Target::Cli(client) = &mut target {
                     client.request.session_id = SessionId(id);
+                } else {
+                    frame.message = Message::SyncControlResponse(Reply::PairingChallenge {
+                        peer_id_hex: peer_id_hex.clone(),
+                        sas: sas.clone(),
+                        challenge_id: format!("{id:016x}"),
+                    });
                 }
             }
             (

@@ -211,6 +211,10 @@ impl SyncNode {
     pub fn id(&self) -> DeviceId {
         self.identity.id()
     }
+    pub fn has_peers(&self) -> bool {
+        !self.registry().state.peers().is_empty()
+    }
+
     pub fn peers(&self) -> Vec<PairedPeer> {
         self.registry().state.peers().to_vec()
     }
