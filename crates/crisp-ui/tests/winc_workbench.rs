@@ -1682,18 +1682,7 @@ fn global_shortcuts_capture_only_valid_chords_and_report_registration_errors() {
         matches!(s.app.messages.pop(), Some(Message::HotkeysUpdate(b)) if b[4].shortcut.as_deref()==Some("F12"))
     );
     s.click("Reset defaults");
-    let Some(Message::HotkeysUpdate(bindings)) = s.app.messages.pop() else {
-        panic!()
-    };
-    for (b, key) in bindings.iter().zip(['A', 'S', 'V']) {
-        assert!(
-            b.shortcut
-                .as_ref()
-                .unwrap()
-                .ends_with(&format!("+Alt+{key}"))
-        );
-    }
-    assert!(bindings[3..].iter().all(|b| b.shortcut.is_none()));
+    assert_eq!(s.app.messages.pop(), Some(Message::HotkeysUpdate(vec![])));
 }
 
 #[test]

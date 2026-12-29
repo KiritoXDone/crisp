@@ -3,28 +3,17 @@ use super::{Locale, Message, card, t};
 use cpui::{IconName, Key, KeyCode, Shortcut, Ui};
 use crisp_ipc::{HotkeyActionDto as Action, HotkeyBindingDto as Binding, HotkeysStateDto};
 
-const ACTIONS: [(Action, &str, &str, Option<char>); 6] = [
-    (
-        Action::CaptureRegion,
-        "区域截屏",
-        "Capture Region",
-        Some('A'),
-    ),
+const ACTIONS: [(Action, &str, &str); 6] = [
+    (Action::CaptureRegion, "区域截屏", "Capture Region"),
     (
         Action::CaptureFullDisplay,
         "全屏截屏",
         "Capture Full Display",
-        Some('S'),
     ),
-    (
-        Action::ClipboardHistory,
-        "剪贴板历史",
-        "Clipboard History",
-        Some('V'),
-    ),
-    (Action::ScrollCapture, "滚动长截图", "Scroll Capture", None),
-    (Action::RecordRegion, "区域录屏", "Record Region", None),
-    (Action::QuickTranslate, "划屏翻译", "Quick Translate", None),
+    (Action::ClipboardHistory, "剪贴板历史", "Clipboard History"),
+    (Action::ScrollCapture, "滚动长截图", "Scroll Capture"),
+    (Action::RecordRegion, "区域录屏", "Record Region"),
+    (Action::QuickTranslate, "划屏翻译", "Quick Translate"),
 ];
 
 fn canonical(shortcut: Shortcut) -> Option<String> {
@@ -35,7 +24,14 @@ fn canonical(shortcut: Shortcut) -> Option<String> {
     }
     let mut result = String::new();
     for (held, name) in [
-        (m.cmd, "Cmd+"),
+        (
+            m.cmd,
+            if cfg!(target_os = "macos") {
+                "Cmd+"
+            } else {
+                "Super+"
+            },
+        ),
         (m.ctrl, "Ctrl+"),
         (m.alt, "Alt+"),
         (m.shift, "Shift+"),
@@ -149,7 +145,7 @@ impl Shortcuts {
                 .text_color(danger)
                 .w_fill();
             }
-            for ((action, zh, en, _), binding) in ACTIONS.into_iter().zip(&state.bindings) {
+            for ((action, zh, en), binding) in ACTIONS.into_iter().zip(&state.bindings) {
                 let label = t(l, zh, en);
                 let active = self.recording == Some(action);
                 let value = if active {
@@ -186,21 +182,16 @@ impl Shortcuts {
                 });
             }
         });
-        if let Some(state) = &mut self.state {
-            if reset {
-                state.bindings = ACTIONS
-                    .map(|(action, _, _, key)| Binding {
-                        action,
-                        shortcut: key.and_then(|k| canonical(Shortcut::command(k).alt())),
-                    })
-                    .into();
-            } else if let Some((action, shortcut)) = change {
-                if let Some(binding) = state.bindings.iter_mut().find(|b| b.action == action) {
-                    binding.shortcut = shortcut;
-                }
-            } else {
-                return;
-            }
+        if reset {
+            // The agent owns the platform defaults and replies with the
+            // effective bindings and any native registration failures.
+            *message = Some(Message::HotkeysUpdate(Vec::new()));
+            self.cancel();
+        } else if let Some((action, shortcut)) = change
+            && let Some(state) = &mut self.state
+            && let Some(binding) = state.bindings.iter_mut().find(|b| b.action == action)
+        {
+            binding.shortcut = shortcut;
             *message = Some(Message::HotkeysUpdate(state.bindings.clone()));
             self.cancel();
         }
