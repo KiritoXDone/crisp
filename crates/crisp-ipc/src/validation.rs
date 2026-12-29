@@ -527,6 +527,32 @@ impl Message {
                 trim_end_ms.is_none_or(|end| end > trim_start_ms.unwrap_or(0)),
                 "invalid recording trim interval",
             )?,
+            Self::TranslationConfig(options) => require(
+                options.provider.as_deref().is_none_or(|s| label(s, 32))
+                    && options.endpoint.as_deref().is_none_or(|s| label(s, 4096))
+                    && options.model.as_deref().is_none_or(|s| label(s, 256))
+                    && options.api_key_env.as_deref().is_none_or(|s| label(s, 256))
+                    && options.api_key_file.as_deref().is_none_or(path)
+                    && options.pack_dir.as_deref().is_none_or(path)
+                    && !(options.api_key_env.is_some() && options.api_key_file.is_some()),
+                "invalid translation settings",
+            )?,
+            Self::TranslationInfo(text) => require(label(text, 65536), "invalid translation info")?,
+            Self::TranslationError(text) => {
+                require(label(text, 1024), "invalid translation error")?
+            }
+            Self::TranslateWithProvider {
+                spans,
+                target_lang,
+                provider,
+                ..
+            } => {
+                require(
+                    label(provider, 32) && label(target_lang, 64),
+                    "invalid translation provider or language",
+                )?;
+                validate_highlights(spans)?;
+            }
             Self::TranslateRequest {
                 spans, target_lang, ..
             } => {
@@ -583,7 +609,8 @@ impl Message {
                 require(valid_sync_response(response), "invalid sync response")?;
             }
             // Unit messages admit only the empty payload checked by decode_payload.
-            Self::QuickTranslateCapture
+            Self::TranslationStatus
+            | Self::QuickTranslateCapture
             | Self::UiPreferencesRequest
             | Self::ShelfOpen
             | Self::ShelfClear

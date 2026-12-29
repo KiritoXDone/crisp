@@ -4,7 +4,7 @@ Crisp is a native screenshot and clipboard manager built in Rust with [CPUI](htt
 
 ## Start the agent
 
-Use Rust 1.89 or newer. Run these commands from the repository root. Keep the agent running and use a second shell with the same `PATH` and runtime settings for client commands.
+Use Rust 1.89 or newer. The default macOS build also needs Swift and a macOS 26 or newer SDK. Run these commands from the repository root. Keep the agent running and use a second shell with the same `PATH` and runtime settings for client commands.
 
 ```sh
 export PATH="$HOME/.cargo/bin:$PWD/target/release:$PATH"
@@ -207,18 +207,42 @@ crisp mcp revoke history
 
 ## Vision, scrolling capture and media
 
-The default features are `vision` and `media`. The offline vision worker exits after 25 idle seconds by default. Pressure and shutdown also stop it.
+The default features are `vision` and `media`. The vision worker exits after 25 idle seconds by default. Pressure and shutdown also stop it. Use `crisp math 'x² + y² = z²' --svg` for LaTeX and a locally rendered SVG.
+
+### Translation
 
 ```sh
-crisp translate zh 'Hello world' --side-by-side
-crisp translate en '截图'
+crisp translate status
+crisp translate zh 'Hello `cargo test` world' --side-by-side
+crisp translate --provider glossary en '截图'
 crisp translate --live
-crisp math 'x² + y² = z²' --svg
 ```
 
-Translation accepts text or pin OCR spans. It returns structured blocks and Markdown, preserves code fences and supports in-place and side-by-side previews. The bundled offline provider translates a 12-entry English–Chinese glossary. Other words pass through. Math extraction returns recognized expressions with LaTeX. `--svg` adds standalone SVG strings rendered locally without a browser.
+Text and pin OCR produce structured blocks and Markdown. Code blocks stay local. Inline code, identifiers, paths and URLs are masked and restored after translation. A missing or duplicated placeholder fails the request. With `--live`, drag over text to preview a translation. OCR runs locally and the crop stays out of history. Live translation requires native capture and OCR support, plus Screen Recording access on macOS.
 
-With `translate --live`, drag over text to run OCR and show a code-preserving translation in the overlay. The temporary crop goes to the offline vision worker and stays out of clipboard history. This requires the `vision` feature and native screen capture and OCR support. On macOS, `NeedsPermission` means Screen Recording access is missing.
+**Offline by default.** `auto` tries installed Apple Translation languages on macOS 15+, then an installed Bergamot pair, then the bundled 12-entry English–Chinese glossary. The glossary copies unknown words unchanged. An explicit provider runs alone. Use `--provider apple` to check a specific pair. For `NeedsUserGesture`, download languages under System Settings → General → Language & Region → Translation Languages.
+
+**Opt-in HTTP providers.** Choosing one sends masked text to that endpoint, including OCR text from live and pin translations. A one-off `--provider` leaves preferences unchanged. Each of these examples selects a persistent default.
+
+```sh
+crisp translate config --provider ollama --model llama3.2
+crisp translate config --provider openai --endpoint http://127.0.0.1:1234/v1/chat/completions --model local-model
+crisp translate config --reset --provider openai --api-key-env OPENAI_API_KEY --model gpt-4o-mini
+crisp translate config --provider deepl --api-key-file "$HOME/.config/crisp/deepl.key"
+crisp translate config --reset
+```
+
+Ollama defaults to `http://127.0.0.1:11434/api/chat`, OpenAI to `https://api.openai.com/v1/chat/completions`, and DeepL to `https://api-free.deepl.com/v2/translate`. Supply a full endpoint without credentials or query parameters. Only loopback OpenAI-compatible servers can omit the key. Remote endpoints require HTTPS unless you explicitly set `"allow_insecure_http": true` in `translate.json`. HTTPS uses NSURLSession, WinHTTP or the system `curl` on Linux.
+
+The worker reloads `<data_dir>/translate.json` for each request. Config writes are atomic (Unix mode `0600`). Use a private key file (`chmod 600`) or an environment variable name. Switching away from an HTTP provider clears its endpoint, model and key references. Set overrides in the **agent's** environment before launch using `CRISP_TRANSLATE_PROVIDER`, `CRISP_TRANSLATE_ENDPOINT`, `CRISP_TRANSLATE_MODEL`, `CRISP_TRANSLATE_API_KEY`, `CRISP_TRANSLATE_API_KEY_FILE` or `CRISP_TRANSLATE_PACK_DIR`. The raw key stays out of preferences and status. Status checks English → Simplified Chinese offline support and HTTP configuration readiness without contacting servers.
+
+**Optional Bergamot offline pack.** Install a trusted executable adapter and models in `<data_dir>/packs/translate/` or use `crisp translate config --pack-dir PATH`. Place this `manifest.json` at the pack root.
+
+```json
+{"schema":1,"name":"bergamot","binary":"bergamot-cli","models_dir":"models","pairs":[["en","zh"],["zh","en"]]}
+```
+
+Use an `.exe` on Windows. Paths must stay inside the pack. An optional `binary_blake3` field pins the executable to a 64-digit hex digest. The adapter reads one JSON line with `source`, `target`, `text` and `models_dir`, writes `{"translated":"…"}` and exits within 20 seconds. It must preserve tokens such as `[[CRISP_0]]`. Select `--provider bergamot` to require that pack.
 
 ### Live jobs
 

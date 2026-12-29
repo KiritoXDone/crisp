@@ -4,7 +4,11 @@ use crisp_ipc::{
     VisionResponseDto,
 };
 use crisp_vision::{self as vision, BgraImageRef};
-use std::{io, time::Duration};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 fn analyze(
     job_id: u64,
@@ -70,9 +74,48 @@ fn analyze(
     Ok(result)
 }
 
+fn translation_dir() -> io::Result<PathBuf> {
+    std::env::var_os("CRISP_DATA_DIR")
+        .map(PathBuf::from)
+        .ok_or_else(|| io::Error::other("missing worker data directory"))
+}
+
+fn configure(dir: &Path, options: &ipc::TranslationSettingsDto) -> io::Result<Message> {
+    let mut config = if options.reset {
+        vision::TranslationConfig::default()
+    } else {
+        vision::TranslationConfig::read(dir)?
+    };
+    if let Some(name) = &options.provider {
+        config.select(name.parse()?);
+    }
+    if let Some(endpoint) = &options.endpoint {
+        config.endpoint = Some(endpoint.clone());
+    }
+    if let Some(model) = &options.model {
+        config.model = Some(model.clone());
+    }
+    if let Some(pack) = &options.pack_dir {
+        config.pack_dir = Some(pack.into());
+    }
+    if options.api_key_env.is_some() || options.api_key_file.is_some() {
+        config.api_key_env.clone_from(&options.api_key_env);
+        config.api_key_file = options.api_key_file.as_ref().map(PathBuf::from);
+    }
+    config.save(dir)?;
+    Ok(Message::TranslationInfo(serde_json::to_string(&config)?))
+}
+
 fn text_job(message: &Message) -> io::Result<Message> {
     let spans = match message {
-        Message::TranslateRequest { spans, .. }
+        Message::TranslationStatus => {
+            let dir = translation_dir()?;
+            let config = vision::TranslationConfig::load(&dir)?;
+            return Ok(Message::TranslationInfo(config.status(&dir).to_string()));
+        }
+        Message::TranslationConfig(options) => return configure(&translation_dir()?, options),
+        Message::TranslateWithProvider { spans, .. }
+        | Message::TranslateRequest { spans, .. }
         | Message::MathRequest { spans }
         | Message::MathSvgRequest(spans) => spans,
         _ => return Err(io::ErrorKind::InvalidInput.into()),
@@ -92,14 +135,20 @@ fn text_job(message: &Message) -> io::Result<Message> {
         target_lang,
         side_by_side,
         ..
+    }
+    | Message::TranslateWithProvider {
+        target_lang,
+        side_by_side,
+        ..
     } = message
     {
-        let document = vision::translate_paragraphs(
-            &spans,
-            &vision::OfflineGlossaryProvider,
-            None,
-            target_lang,
-        )?;
+        let dir = translation_dir()?;
+        let mut config = vision::TranslationConfig::load(&dir)?;
+        if let Message::TranslateWithProvider { provider, .. } = message {
+            config.select(provider.parse()?);
+        }
+        let provider = config.resolve(&dir)?;
+        let document = vision::translate_paragraphs(&spans, provider.as_ref(), None, target_lang)?;
         let markdown = if *side_by_side {
             document.to_markdown()
         } else {
@@ -193,12 +242,21 @@ pub fn run(args: &[&str]) -> io::Result<()> {
                 kind,
                 languages,
             } if *job_id != 0 && request.request_id != 0 => (*job_id, *kind, languages),
-            Message::TranslateRequest { .. }
+            Message::TranslationStatus
+            | Message::TranslationConfig(_)
+            | Message::TranslateWithProvider { .. }
+            | Message::TranslateRequest { .. }
             | Message::MathRequest { .. }
             | Message::MathSvgRequest(_)
                 if request.request_id != 0 =>
             {
                 let result = text_job(&request.message).unwrap_or_else(|e| {
+                    if !matches!(
+                        request.message,
+                        Message::MathRequest { .. } | Message::MathSvgRequest(_)
+                    ) {
+                        return Message::TranslationError(e.to_string());
+                    }
                     Message::Error(if e.kind() == io::ErrorKind::Unsupported {
                         ErrorCode::Unsupported
                     } else {

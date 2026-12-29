@@ -38,7 +38,11 @@ const USAGE: &str = "Usage: crisp [COMMAND]
   split INPUT.png SLICES vertical|horizontal OUTPUT_DIR
   pin workspace list|save NAME|restore NAME
   pin INPUT.png | pin --file PATH | pin --text TEXT | pin --close ID
-  translate --live | translate en|zh TEXT [--side-by-side] | math TEXT [--svg]
+  translate --live | translate [--provider NAME] TARGET TEXT [--side-by-side]
+  translate status | translate config [--reset] [--provider NAME] [--endpoint URL]
+    [--model NAME] [--api-key-file PATH | --api-key-env VAR] [--pack-dir PATH]
+    Providers: auto, apple, bergamot, ollama, openai, deepl, glossary
+  math TEXT [--svg]
   ocr INPUT.png
   media gif|apng|webp|h264|hevc OUTPUT FRAME_MS INPUT.png ... [--trim START_MS END_MS]
   record start FORMAT OUTPUT FPS X Y W H | record status|stop [--trim START_MS END_MS]
@@ -90,14 +94,7 @@ fn dispatch(args: &[&str]) -> io::Result<()> {
         ["worker", name, options @ ..] => workers::run(name, options),
         ["media", args @ ..] => cli::run(cli::media::export(args)?),
         ["record" | "scroll", ..] => cli::run(cli::media::live(args)?),
-        ["translate", "--live"] => cli::run(Message::QuickTranslateCapture),
-        ["translate", target, text] | ["translate", target, text, "--side-by-side"] => {
-            cli::run(Message::TranslateRequest {
-                spans: cli::lines(text)?,
-                target_lang: (*target).into(),
-                side_by_side: args.len() == 4,
-            })
-        }
+        ["translate", args @ ..] => cli::run(cli::translation(args)?),
         ["math", text] => cli::run(Message::MathRequest {
             spans: cli::lines(text)?,
         }),

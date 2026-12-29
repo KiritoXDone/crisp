@@ -110,6 +110,56 @@ pub fn preferences(mut args: &[&str]) -> io::Result<Message> {
     Ok(Message::UpdateUiPreferences(prefs))
 }
 
+pub fn translation(args: &[&str]) -> io::Result<Message> {
+    match args {
+        ["--live"] => Ok(Message::QuickTranslateCapture),
+        ["status"] => Ok(Message::TranslationStatus),
+        ["config", rest @ ..] => {
+            let mut options = ipc::TranslationSettingsDto::default();
+            let mut args = rest;
+            while !args.is_empty() {
+                match args {
+                    ["--reset", tail @ ..] => {
+                        options.reset = true;
+                        args = tail;
+                    }
+                    [flag, value, tail @ ..] if !value.starts_with("--") => {
+                        match *flag {
+                            "--provider" => options.provider = Some((*value).into()),
+                            "--endpoint" => options.endpoint = Some((*value).into()),
+                            "--model" => options.model = Some((*value).into()),
+                            "--api-key-file" => options.api_key_file = Some(absolute(value)?),
+                            "--api-key-env" => options.api_key_env = Some((*value).into()),
+                            "--pack-dir" => options.pack_dir = Some(absolute(value)?),
+                            _ => return Err(io::Error::other(crate::USAGE)),
+                        }
+                        args = tail;
+                    }
+                    _ => return Err(io::Error::other(crate::USAGE)),
+                }
+            }
+            Ok(Message::TranslationConfig(options))
+        }
+        ["--provider", provider, target, text]
+        | ["--provider", provider, target, text, "--side-by-side"] => {
+            Ok(Message::TranslateWithProvider {
+                spans: lines(text)?,
+                target_lang: (*target).into(),
+                provider: (*provider).into(),
+                side_by_side: args.len() == 5,
+            })
+        }
+        [target, text] | [target, text, "--side-by-side"] if !target.starts_with("--") => {
+            Ok(Message::TranslateRequest {
+                spans: lines(text)?,
+                target_lang: (*target).into(),
+                side_by_side: args.len() == 3,
+            })
+        }
+        _ => Err(io::Error::other(crate::USAGE)),
+    }
+}
+
 pub fn lines(text: &str) -> io::Result<Vec<ipc::OcrHighlightDto>> {
     let count = text.lines().count();
     if !(1..=ipc::MAX_SPANS).contains(&count) {
@@ -145,6 +195,8 @@ pub fn run(message: Message) -> io::Result<()> {
         }
     );
     match call(message)? {
+        Message::TranslationInfo(info) => println!("{info}"),
+        Message::TranslationError(error) => return Err(io::Error::other(error)),
         Message::TranslateResponse { blocks, markdown } => println!(
             "{}",
             serde_json::json!({"blocks":blocks,"markdown":markdown})

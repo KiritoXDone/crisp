@@ -102,6 +102,7 @@ impl EditorOverlay {
             Ok(Message::TranslateResponse { blocks, .. }) if !reading => {
                 self.set_translation(blocks)
             }
+            Ok(Message::TranslationError(error)) => self.notice = error,
             Ok(Message::Error(code)) => {
                 self.notice = format!("Quick translation unavailable ({code:?})")
             }
@@ -119,9 +120,9 @@ impl EditorOverlay {
         };
         crate::pin::retain_translations(&mut blocks);
         self.notice = if blocks.is_empty() {
-            "No glossary matches · select another region".into()
+            "No translated text · select another region".into()
         } else {
-            "Offline translation · Alt+C to edit · Esc to close".into()
+            "Translation · Alt+C to edit · Esc to close".into()
         };
         self.translation.blocks = blocks;
         self.dirty.push(self.rect(selection));

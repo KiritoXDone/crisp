@@ -1466,3 +1466,42 @@ fn snowair_rejects_invalid_metadata_in_both_directions() {
         );
     }
 }
+
+#[test]
+fn translation_settings_are_bounded_and_additive() {
+    golden(97, Message::TranslationStatus, &[]);
+    golden(
+        98,
+        Message::TranslationConfig(TranslationSettingsDto::default()),
+        &[0; 7],
+    );
+    golden(
+        99,
+        Message::TranslateWithProvider {
+            spans: vec![],
+            target_lang: "en".into(),
+            side_by_side: false,
+            provider: "auto".into(),
+        },
+        b"\0\x02en\0\x04auto",
+    );
+    golden(100, Message::TranslationInfo("{}".into()), b"\x02{}");
+    golden(101, Message::TranslationError("no".into()), b"\x02no");
+    for options in [
+        TranslationSettingsDto {
+            api_key_file: Some("/key".into()),
+            api_key_env: Some("VAR".into()),
+            ..Default::default()
+        },
+        TranslationSettingsDto {
+            endpoint: Some("http://localhost/\r\n".into()),
+            ..Default::default()
+        },
+        TranslationSettingsDto {
+            model: Some("m".repeat(257)),
+            ..Default::default()
+        },
+    ] {
+        reject(98, options, Message::TranslationConfig);
+    }
+}
