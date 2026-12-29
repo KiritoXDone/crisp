@@ -233,6 +233,21 @@ def report(data):
     return "\n".join(lines) + "\n", failures
 
 
+MACOS_START = "<!-- MACOS_BENCHMARK_START -->"
+MACOS_END = "<!-- MACOS_BENCHMARK_END -->"
+
+
+def update_report(path, markdown):
+    # Preserve everything outside the generated macOS section byte for byte.
+    original = path.read_bytes()
+    start, end = MACOS_START.encode(), MACOS_END.encode()
+    if original.count(start) != 1 or original.count(end) != 1 or original.index(start) > original.index(end):
+        raise ValueError(f"missing, duplicate or reversed macOS markers in {path}")
+    prefix, _, rest = original.partition(start)
+    _, _, suffix = rest.partition(end)
+    path.write_bytes(prefix + start + b"\n\n" + markdown.rstrip().encode() + b"\n\n" + end + suffix)
+
+
 if __name__ == "__main__":
     results = collect()
     markdown, failed = report(results)
@@ -240,6 +255,6 @@ if __name__ == "__main__":
     summary = json.dumps(results, ensure_ascii=False, indent=2)
     print(summary, markdown, sep="\n\n")
     (RELEASE / "benchmarks.json").write_text(summary + "\n", encoding="utf-8")
-    (ROOT / "benchmarks/REPORT.md").write_text(markdown, encoding="utf-8")
+    update_report(ROOT / "benchmarks/REPORT.md", markdown)
     if failed:
         raise SystemExit(f"Budget failures: {failed}")

@@ -31,3 +31,19 @@ class DescriptorTests(unittest.TestCase):
                 handoff.descriptor_count(12)
         with self.assertRaises(ValueError):
             suite.descriptor_counts("agent/UI open FDs after 1 and 100 captures: unknown")
+
+
+class ReportTests(unittest.TestCase):
+    def test_update_only_marked_section_and_reject_broken_markers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "REPORT.md"
+            prefix = b"intro\r\n" + suite.MACOS_START.encode()
+            suffix = suite.MACOS_END.encode() + b"\r\n## Linux ARM64 VM measurements\r\n"
+            path.write_bytes(prefix + b"\nold\n" + suffix)
+            suite.update_report(path, "new\n")
+            self.assertEqual(path.read_bytes(), prefix + b"\n\nnew\n\n" + suffix)
+            for broken in [prefix, suffix, suffix + prefix, prefix + suffix * 2]:
+                path.write_bytes(broken)
+                with self.assertRaises(ValueError):
+                    suite.update_report(path, "oops")
+                self.assertEqual(path.read_bytes(), broken)
