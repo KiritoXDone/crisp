@@ -255,3 +255,28 @@ fn gif_transparency_never_hides_opaque_black_or_quantized_pixels() {
         }
     }
 }
+
+#[test]
+fn gif_coalesces_sub_centisecond_frames_on_the_original_clock() {
+    for (count, interval, expected_cs) in [(100, 8, 80), (1, 1, 1), (25, 1, 3)] {
+        let mut spool = FrameSpool::new(1, 1).unwrap();
+        for i in 0..count {
+            spool.push(i * interval, &[i as u8, 0, 0, 255], 4).unwrap();
+        }
+        spool.set_end_ms(count * interval).unwrap();
+        let mut bytes = Vec::new();
+        export_gif(
+            &mut spool.timeline().unwrap(),
+            &mut bytes,
+            ExportOptions::default(),
+        )
+        .unwrap();
+        let mut decoder = gif::Decoder::new(bytes.as_slice()).unwrap();
+        let mut duration = 0;
+        while let Some(frame) = decoder.read_next_frame().unwrap() {
+            assert_eq!(frame.delay, 1);
+            duration += frame.delay;
+        }
+        assert_eq!(duration, expected_cs);
+    }
+}

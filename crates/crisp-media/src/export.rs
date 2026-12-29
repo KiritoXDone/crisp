@@ -105,7 +105,8 @@ fn quantize(rgba: &mut [u8], indices: &mut [u8]) -> (Vec<u8>, Option<u8>) {
 
 /// GIF89a with local, exact palettes up to 256 colors and NeuQuant thereafter.
 /// GIF supports binary transparency and a minimum nonzero delay of 10 ms.
-/// Round cumulative boundaries to avoid accumulating error at e.g. 30 fps.
+/// Round cumulative boundaries, coalescing frames that share a centisecond.
+/// Even a clip shorter than 5 ms produces one visible frame.
 pub fn export_gif(
     clip: &mut Timeline<'_>,
     output: impl Write,
@@ -120,8 +121,11 @@ pub fn export_gif(
     let mut written_cs = 0;
     rgba_frames(clip, options, |frame| {
         let end = frame.timestamp_ms + frame.duration_ms;
-        let end_cs = end / 10 + u64::from(end % 10 >= 5);
-        let delay = end_cs.saturating_sub(written_cs).max(1);
+        let end_cs = (end / 10 + u64::from(end % 10 >= 5)).max(1);
+        if end_cs == written_cs {
+            return Ok(());
+        }
+        let delay = end_cs - written_cs;
         let (palette, transparent) = gif_palette(frame.bgra, &mut indices);
         encoder.write_frame(&gif::Frame {
             width,
@@ -133,7 +137,7 @@ pub fn export_gif(
             dispose: gif::DisposalMethod::Background,
             ..Default::default()
         })?;
-        written_cs += delay;
+        written_cs = end_cs;
         Ok(())
     })?;
     encoder.into_inner()?.flush()?;
