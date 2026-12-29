@@ -229,9 +229,6 @@ impl OcrPackProvider {
         }
         let bytes = pack.exchange(image, "ocr", &hints, self.timeout)?;
         let reply: TextReply = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-        if reply.spans.len() > MAX_DETECTIONS {
-            return Err(invalid());
-        }
         let mut spans = Vec::with_capacity(reply.spans.len());
         for span in reply.spans {
             let Bounds { x, y, w, h } =
@@ -260,9 +257,6 @@ impl OcrPackProvider {
         }
         let bytes = pack.exchange(image, "barcodes", &[], self.timeout)?;
         let reply: BarcodeReply = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-        if reply.barcodes.len() > MAX_DETECTIONS {
-            return Err(invalid());
-        }
         reply
             .barcodes
             .into_iter()
@@ -322,9 +316,45 @@ pub fn ocr_pack_availability() -> Availability {
     OcrPackProvider::discover().map_or(Availability::Unsupported, |pack| pack.availability())
 }
 
+// The byte limit alone still allows tens of thousands of small detections.
+// Stop before allocating either a 4097th result or its strings.
+fn detections<'de, D, T>(de: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    use serde::de::{Error, IgnoredAny, SeqAccess, Visitor};
+    use std::{fmt, marker::PhantomData};
+
+    struct List<T>(PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for List<T> {
+        type Value = Vec<T>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "at most {MAX_DETECTIONS} detections")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
+            let mut items = Vec::new();
+            while items.len() < MAX_DETECTIONS {
+                let Some(item) = seq.next_element()? else {
+                    return Ok(items);
+                };
+                items.push(item);
+            }
+            if seq.next_element::<IgnoredAny>()?.is_some() {
+                return Err(A::Error::invalid_length(MAX_DETECTIONS + 1, &self));
+            }
+            Ok(items)
+        }
+    }
+    de.deserialize_seq(List(PhantomData))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TextReply {
+    #[serde(deserialize_with = "detections")]
     spans: Vec<Span>,
 }
 
@@ -342,6 +372,7 @@ struct Span {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BarcodeReply {
+    #[serde(deserialize_with = "detections")]
     barcodes: Vec<Barcode>,
 }
 

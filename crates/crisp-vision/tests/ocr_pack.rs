@@ -274,6 +274,16 @@ impl Fixture {
             );
             self.cleaned();
         }
+        self.reply(&json!({"spans":vec![&span;4096]}).to_string());
+        assert_eq!(self.pack.recognize_text(image(), &[]).unwrap().len(), 4096);
+        self.cleaned();
+        let code = json!({"kind":"QR","payload":"item","x":0,"y":0,"w":1,"h":1});
+        self.reply(&json!({"barcodes":vec![&code;4097]}).to_string());
+        assert_eq!(
+            self.pack.detect_barcodes(image()).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+        self.cleaned();
         for response in [
             json!({"spans":vec![&span;4097]}).to_string(),
             json!({"spans":[span]}).to_string().replace("0.1", "NaN"),
