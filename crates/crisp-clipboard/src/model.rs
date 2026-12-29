@@ -239,16 +239,57 @@ fn utf16le(bytes: &[u8]) -> Option<String> {
 fn drop_files(bytes: &[u8]) -> Option<Vec<String>> {
     // DROPFILES.pFiles is a byte offset. Only fWide lists have a portable encoding.
     let offset = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
-    if offset < 20 || bytes.get(16..20)? == [0; 4] {
+    if offset < 20 || offset % 2 != 0 || bytes.get(16..20)? == [0; 4] {
         return None;
     }
-    let list = utf16le(bytes.get(offset..)?)?;
-    Some(
-        list.strip_suffix("\0\0")?
-            .split('\0')
-            .map(str::to_owned)
-            .collect(),
-    )
+    // GlobalSize includes allocator slack, even an odd byte or invalid UTF-16.
+    // Decode complete paths only, leaving the original native payload intact.
+    const MAX_PATHS: usize = 4096;
+    let list = bytes.get(offset..)?;
+    let mut paths = Vec::new();
+    let mut start = 0;
+    for (i, &unit) in list.as_chunks::<2>().0.iter().enumerate() {
+        if unit != [0, 0] {
+            continue;
+        }
+        let end = 2 * i;
+        if end == start {
+            return (!paths.is_empty()).then_some(paths);
+        }
+        if paths.len() == MAX_PATHS {
+            return None;
+        }
+        paths.push(utf16le(&list[start..end])?);
+        start = end + 2;
+    }
+    None
+}
+
+#[test]
+fn wide_drop_lists_stop_at_aligned_double_nul_and_bound_path_count() {
+    let mut data = vec![0u8; 20];
+    data[0] = 20;
+    data[16] = 1;
+    data.extend("a\0📷\0".encode_utf16().flat_map(u16::to_le_bytes));
+    assert_eq!(drop_files(&data), None);
+    data.extend([0, 0, 0, 216, 1]);
+    let snapshot = ClipboardSnapshot {
+        native: vec![NativeRepresentation::new(
+            Platform::Windows,
+            0,
+            "CF_HDROP",
+            Bytes::copy_from_slice(&data),
+        )],
+    };
+    assert_eq!(snapshot.derive()[0].file_paths, ["a", "📷"]);
+    assert_eq!(snapshot.native[0].bytes, data);
+    data[0] = 21;
+    assert_eq!(drop_files(&data), None);
+    data[0] = 20;
+    data.truncate(20);
+    data.extend([b'x', 0, 0, 0].repeat(4097));
+    data.extend([0, 0]);
+    assert_eq!(drop_files(&data), None);
 }
 
 fn file_url(url: &str) -> Option<String> {
