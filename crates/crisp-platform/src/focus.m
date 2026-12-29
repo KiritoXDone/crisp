@@ -68,6 +68,15 @@ bool crisp_ax_trusted(void) {
     return AXIsProcessTrusted();
 }
 
+bool crisp_open_permission_settings(bool accessibility) {
+    @autoreleasepool {
+        NSString *pane = accessibility
+            ? @"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+            : @"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
+        return [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:pane]];
+    }
+}
+
 static bool canPaste(pid_t pid) {
     if (pid <= 0 || !AXIsProcessTrusted()) return false;
     NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;

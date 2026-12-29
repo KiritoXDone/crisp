@@ -5,8 +5,8 @@ pub use drag::{DragOutHandler, set_drag_out_handler};
 pub use drag::{DragOutRequest, drag_out_availability, start_drag_out};
 mod focus;
 pub use focus::{
-    accessibility_availability, restore_focus, send_paste_keystroke,
-    send_paste_keystroke as paste_to_frontmost,
+    PermissionPane, accessibility_availability, open_permission_settings, restore_focus,
+    send_paste_keystroke, send_paste_keystroke as paste_to_frontmost,
 };
 mod frame;
 pub use frame::RegionFrameCapturer;
