@@ -72,20 +72,47 @@ jobs:
           pattern: package-*
           merge-multiple: true
           path: dist
-      - name: Generate checksums and publish all five packages
+      - name: Generate checksums and publish all native installers and archives
         working-directory: dist
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          set -euo pipefail
+          ver="${GITHUB_REF_NAME#v}"
+          deb_ver="${ver/-/\~}"
+          if [[ "$ver" == *-* ]]; then
+            rpm_ver="${ver%%-*}"
+            rpm_pre="${ver#*-}"
+            rpm_rel="0.1.$(printf '%s' "$rpm_pre" | sed 's/[^0-9A-Za-z._]/./g')"
+          else
+            rpm_ver="$ver"
+            rpm_rel="1"
+          fi
           assets=(
+            Crisp-macos-arm64.dmg
             Crisp-macos-arm64.tar.gz
-            crisp-linux-x86_64.tar.gz
-            crisp-linux-aarch64.tar.gz
+            Crisp-Setup-x86_64.exe
+            Crisp-Setup-arm64.exe
             crisp-windows-x86_64.zip
             crisp-windows-arm64.zip
+            "crisp_${deb_ver}_amd64.deb"
+            "crisp_${deb_ver}_arm64.deb"
+            "crisp-${rpm_ver}-${rpm_rel}.x86_64.rpm"
+            "crisp-${rpm_ver}-${rpm_rel}.aarch64.rpm"
+            Crisp-x86_64.AppImage
+            Crisp-aarch64.AppImage
+            crisp-linux-x86_64.tar.gz
+            crisp-linux-aarch64.tar.gz
           )
+          for asset in "${assets[@]}"; do
+            if [[ ! -f "$asset" ]]; then
+              echo "Missing expected release asset: $asset" >&2
+              ls -la >&2
+              exit 1
+            fi
+          done
           sha256sum "${assets[@]}" > SHA256SUMS.txt
           flags=()
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then

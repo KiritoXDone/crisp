@@ -26,15 +26,30 @@ omits dead unwind tables and enables LLD safe ICF with packed relative
 relocations on x86_64 glibc (targeting Ubuntu 24.04 or a compatible glibc
 system).
 
-Extract to a staging directory. Copy `bin/` and `share/` into a prefix such as
-`~/.local` and keep `LICENSE` and `README.md` with the installation. Make sure
-the desktop session can find `crisp` on `PATH`. Start Crisp once to run the
-agent before using the Capture Region or Clipboard History desktop actions.
+## Native packages (`.deb`, `.rpm`, `.AppImage`)
 
-With [appimagetool](https://github.com/AppImage/appimagetool) on `PATH`, run
-`release/linux/build_appimage.sh` to wrap the same payload in
-`target/release/Crisp-<arch>.AppImage`. It still uses the host's SQLite,
-fontconfig, fonts and display libraries.
+All three Linux desktop package formats wrap the exact same size-checked
+tarball payload (passing the tarball path skips rebuilding Rust):
+
+```sh
+tarball=$(release/linux/build_tarball.sh)
+
+# Debian / Ubuntu / Linux Mint (.deb — requires dpkg-deb)
+release/linux/build_deb.sh "$tarball"
+sudo apt install ./target/release/crisp_*_*.deb
+
+# Fedora / RHEL / Rocky / openSUSE (.rpm — requires rpmbuild)
+release/linux/build_rpm.sh "$tarball"
+sudo dnf install ./target/release/crisp-*.rpm
+
+# Universal single-file AppImage (requires appimagetool on PATH)
+release/linux/build_appimage.sh "$tarball"
+chmod +x target/release/Crisp-*.AppImage && ./target/release/Crisp-*.AppImage
+```
+
+Every format dynamically uses the host's `libsqlite3.so.0`, fontconfig, fonts
+and display libraries. Start Crisp once to run the resident agent before using
+the Capture Region or Clipboard History desktop actions.
 
 ## Desktop sessions
 

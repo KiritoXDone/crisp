@@ -87,13 +87,13 @@ The [benchmark report](docs/BENCHMARKS.md) also covers a Linux ARM64 VM. Windows
 
 ## Platforms
 
-| Platform | Requirements | Packaging |
+| Platform | Requirements | Installers & Packages |
 | --- | --- | --- |
-| macOS | macOS 14+ runtime (macOS 26+ SDK & Swift for default source builds), Apple silicon | Ad hoc signed `Crisp.app` (`release/macos/build_app.sh`), release tarball, Homebrew Cask template |
-| Linux | x86_64 or ARM64, glibc (Ubuntu 24.04+), X11 or Wayland | Tarball (`release/linux/build_tarball.sh`), AppImage (`release/linux/build_appimage.sh`) |
-| Windows | Windows 10/11 x86_64 or ARM64, MSVC toolchain & Windows SDK | Portable ZIP (`release/windows/build_zip.ps1`), Scoop & winget templates |
+| macOS | macOS 14+ runtime (macOS 26+ SDK & Swift for default source builds), Apple silicon | Drag-to-Applications DMG (`release/macos/build_dmg.sh`), ad hoc signed `Crisp.app` (`release/macos/build_app.sh`), portable `.tar.gz`, Homebrew Cask |
+| Linux | x86_64 or ARM64, glibc (Ubuntu 24.04+), X11 or Wayland | Debian/Ubuntu `.deb` (`release/linux/build_deb.sh`), Fedora/RHEL/openSUSE `.rpm` (`release/linux/build_rpm.sh`), portable `.AppImage` (`release/linux/build_appimage.sh`), `.tar.gz` |
+| Windows | Windows 10/11 x86_64 or ARM64, MSVC toolchain & Windows SDK | Per-user Inno Setup installer (`Crisp-Setup-{x86_64,arm64}.exe`, `release/windows/build_installer.ps1`), portable `.zip` (`release/windows/build_zip.ps1`), Scoop & winget manifests |
 
-See the [changelog](CHANGELOG.md) for release notes and [GitHub Releases](https://github.com/KiritoXDone/crisp/releases) for published archives and `SHA256SUMS.txt`. Replace the placeholder hashes in the Homebrew, Scoop and winget templates before installing from them.
+See the [changelog](CHANGELOG.md) for release notes and [GitHub Releases](https://github.com/KiritoXDone/crisp/releases) for published installers, portable archives, and `SHA256SUMS.txt`.
 
 ### macOS App & Menu Bar Tray
 

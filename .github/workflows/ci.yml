@@ -166,7 +166,7 @@ jobs:
       - *xcode
       - *linux
       # The release profile strips symbols. Check the executable, never the archive.
-      - name: Build, sign and check macOS arm64
+      - name: Build, sign and check macOS arm64 (DMG + tarball)
         if: runner.os == 'macOS'
         run: |
           test "$(uname -m)" = arm64
@@ -181,24 +181,97 @@ jobs:
           tar -xzf "target/release/${{ matrix.package }}" -C "$RUNNER_TEMP"
           codesign --verify --deep --strict "$RUNNER_TEMP/Crisp.app"
           "$RUNNER_TEMP/Crisp.app/Contents/MacOS/crisp" --help
-      - name: Build and check Linux (8 MiB maximum)
+          dmg=$(release/macos/build_dmg.sh --reuse-app)
+          mkdir -p target/release/dist
+          cp -f "target/release/${{ matrix.package }}" "$dmg" target/release/dist/
+      - name: Build and check Linux (tarball + DEB + RPM + AppImage, 8 MiB maximum)
         if: runner.os == 'Linux'
         run: |
-          release/linux/build_tarball.sh
-          tar -xzf "target/release/${{ matrix.package }}" -C "$RUNNER_TEMP"
-          "$RUNNER_TEMP/bin/crisp" --help
-      - name: Build and check Windows (8 MiB maximum)
+          sudo apt-get install -y --no-install-recommends rpm cpio file
+          arch=$(uname -m)
+          case "$arch" in
+            x86_64)  tool_sha="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0" ;;
+            aarch64) tool_sha="f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158" ;;
+            *) echo "Unsupported Linux runner arch: $arch" >&2; exit 1 ;;
+          esac
+          tool="$RUNNER_TEMP/appimagetool"
+          curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-${arch}.AppImage" -o "$tool"
+          echo "${tool_sha}  ${tool}" | sha256sum -c -
+          chmod +x "$tool"
+          export PATH="$RUNNER_TEMP:$PATH"
+
+          tarball=$(release/linux/build_tarball.sh)
+          tar_dir=$(mktemp -d "$RUNNER_TEMP/tar.XXXXXX")
+          tar -xzf "$tarball" -C "$tar_dir"
+          "$tar_dir/bin/crisp" --help
+
+          deb=$(release/linux/build_deb.sh "$tarball")
+          dpkg-deb --info "$deb"
+          deb_dir=$(mktemp -d "$RUNNER_TEMP/deb.XXXXXX")
+          dpkg-deb -x "$deb" "$deb_dir"
+          "$deb_dir/usr/bin/crisp" --help
+
+          rpm_pkg=$(release/linux/build_rpm.sh "$tarball")
+          rpm -qip "$rpm_pkg"
+          rpm_dir=$(mktemp -d "$RUNNER_TEMP/rpm.XXXXXX")
+          (cd "$rpm_dir" && rpm2cpio "$rpm_pkg" | cpio -id --quiet)
+          "$rpm_dir/usr/bin/crisp" --help
+
+          appimage=$(release/linux/build_appimage.sh "$tarball")
+          APPIMAGE_EXTRACT_AND_RUN=1 "$appimage" --help
+
+          mkdir -p target/release/dist
+          cp -f "$tarball" "$deb" "$rpm_pkg" "$appimage" target/release/dist/
+      - name: Build and check Windows (ZIP + Inno Setup installer, 8 MiB maximum)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          ./release/windows/build_zip.ps1
-          Expand-Archive -LiteralPath "target/release/${{ matrix.package }}" -DestinationPath "$env:RUNNER_TEMP/package"
+          $zip = (& ./release/windows/build_zip.ps1 | Select-Object -Last 1).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "build_zip.ps1 failed" }
+          Expand-Archive -LiteralPath $zip -DestinationPath "$env:RUNNER_TEMP/package"
           & "$env:RUNNER_TEMP/package/crisp.exe" --help
-      - name: Upload the gated package for release
+          if ($LASTEXITCODE -ne 0) { throw "crisp.exe --help failed" }
+
+          $hasIscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue) -or
+            (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") -or
+            (Test-Path "$env:ProgramFiles\Inno Setup 6\ISCC.exe") -or
+            (Test-Path "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe")
+          if (!$hasIscc) {
+            if (Get-Command choco -ErrorAction SilentlyContinue) {
+              choco install innosetup -y --no-progress
+            }
+            $hasIscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue) -or
+              (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") -or
+              (Test-Path "$env:ProgramFiles\Inno Setup 6\ISCC.exe") -or
+              (Test-Path "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe")
+            if (!$hasIscc -and (Get-Command winget -ErrorAction SilentlyContinue)) {
+              winget install --id JRSoftware.InnoSetup --exact --silent --accept-package-agreements --accept-source-agreements
+            }
+          }
+
+          $installer = (& ./release/windows/build_installer.ps1 -FromZip $zip | Select-Object -Last 1).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "build_installer.ps1 failed" }
+
+          # End-to-end silent per-user install, smoke check, and clean uninstall.
+          $installDir = Join-Path $env:RUNNER_TEMP 'crisp-installed'
+          $p = Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=""', "/DIR=`"$installDir`"") -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Silent install failed ($($p.ExitCode))" }
+          $installedExe = Join-Path $installDir 'crisp.exe'
+          if (!(Test-Path -LiteralPath $installedExe)) { throw "Missing installed binary: $installedExe" }
+          & $installedExe --help
+          if ($LASTEXITCODE -ne 0) { throw "Installed crisp.exe --help failed" }
+          $uninst = Join-Path $installDir 'unins000.exe'
+          $u = Start-Process -FilePath $uninst -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -Wait -PassThru
+          if ($u.ExitCode -ne 0) { throw "Silent uninstall failed ($($u.ExitCode))" }
+          if (Test-Path -LiteralPath $installedExe) { throw "Uninstaller left binary behind: $installedExe" }
+
+          $dist = [IO.Directory]::CreateDirectory("$PWD/target/release/dist").FullName
+          Copy-Item -LiteralPath @($zip, $installer) -Destination $dist -Force
+      - name: Upload the gated packages for release
         if: inputs.upload-packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-${{ matrix.os }}
-          path: target/release/${{ matrix.package }}
+          path: target/release/dist/*
           compression-level: 0
           if-no-files-found: error

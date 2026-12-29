@@ -23,6 +23,20 @@ at its root.
 Extract all four to a private directory and run `.\crisp.exe` to start the agent.
 Use the same Rust, SDK and PowerShell versions when comparing archive hashes.
 
+## Native Installer (`.exe`)
+
+With [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`ISCC.exe`) installed,
+build a per-user installer (`Crisp-Setup-x86_64.exe` or `Crisp-Setup-arm64.exe`)
+that installs into `%LocalAppData%\Programs\Crisp` without requiring UAC
+elevation, adds a Start Menu shortcut, optionally adds `crisp.exe` to your user
+`PATH` and sign-in startup, and registers standard Windows uninstall:
+
+```powershell
+pwsh -NoProfile -File release/windows/build_installer.ps1
+# Or wrap an already-built portable ZIP:
+pwsh -NoProfile -File release/windows/build_installer.ps1 -FromZip target/release/crisp-windows-x86_64.zip
+```
+
 ## Package manager templates
 
 [Scoop](scoop/crisp.json) and [winget](winget/KiritoXDone.Crisp.yaml) use

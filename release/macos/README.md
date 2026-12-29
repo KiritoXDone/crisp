@@ -27,20 +27,24 @@ For Developer ID distribution, re-sign the finished bundle with a Developer ID
 Application identity, the hardened runtime and a secure timestamp. Submit it
 for notarization and staple the ticket before making the final archive.
 
-On an arm64 Mac, use the same archive layout as CI and verify the extracted app.
+## Disk image (`.dmg`) and archive
+
+Build a drag-to-Applications `.dmg` directly on an arm64 Mac (zero extra tools;
+uses macOS `hdiutil`, verifies the disk image, mounts it read-only, and checks
+the signed `Crisp.app` inside):
+
+```sh
+release/macos/build_dmg.sh
+# Or reuse an already-built target/release/Crisp.app:
+release/macos/build_dmg.sh --reuse-app
+```
+
+For a `.tar.gz` archive using the same layout as CI:
 
 ```sh
 archive=target/release/Crisp-macos-arm64.tar.gz
 COPYFILE_DISABLE=1 tar -czf "$archive" LICENSE README.md -C target/release Crisp.app
 shasum -a 256 "$archive"
-(
-  set -eu
-  stage=$(mktemp -d)
-  trap 'rm -rf "$stage"' EXIT
-  tar -xzf "$archive" -C "$stage"
-  codesign --verify --deep --strict "$stage/Crisp.app"
-  "$stage/Crisp.app/Contents/MacOS/crisp" --help
-)
 ```
 
 ## Homebrew Cask

@@ -87,13 +87,13 @@ Crisp 是使用 Rust 与纯 CPU 即时渲染界面库 [CPUI](https://github.com/
 
 ## 平台支持
 
-| 平台 | 运行与构建环境 | 打包方式 |
+| 平台 | 运行与构建环境 | 安装包与打包方式 |
 | --- | --- | --- |
-| macOS | macOS 14+ 运行时（源码默认构建需 macOS 26+ SDK 与 Swift），Apple Silicon | 临时签名的 `Crisp.app`（`release/macos/build_app.sh`）、发布压缩包、Homebrew Cask 模板 |
-| Linux | x86_64 或 ARM64，glibc（Ubuntu 24.04+），X11 或 Wayland | 压缩包（`release/linux/build_tarball.sh`）、AppImage（`release/linux/build_appimage.sh`） |
-| Windows | Windows 10/11 x86_64 或 ARM64，MSVC 工具链与 Windows SDK | 便携 ZIP（`release/windows/build_zip.ps1`）、Scoop 与 winget 清单模板 |
+| macOS | macOS 14+ 运行时（源码默认构建需 macOS 26+ SDK 与 Swift），Apple Silicon | 拖入 Applications 的 `.dmg` 安装镜像（`release/macos/build_dmg.sh`）、临时签名的 `Crisp.app`（`release/macos/build_app.sh`）、便携 `.tar.gz`、Homebrew Cask |
+| Linux | x86_64 或 ARM64，glibc（Ubuntu 24.04+），X11 或 Wayland | Debian/Ubuntu `.deb`（`release/linux/build_deb.sh`）、Fedora/RHEL/openSUSE `.rpm`（`release/linux/build_rpm.sh`）、免安装 `.AppImage`（`release/linux/build_appimage.sh`）、便携 `.tar.gz` |
+| Windows | Windows 10/11 x86_64 或 ARM64，MSVC 工具链与 Windows SDK | 无 UAC 单用户 Inno Setup 安装器（`Crisp-Setup-{x86_64,arm64}.exe`，`release/windows/build_installer.ps1`）、便携 `.zip`（`release/windows/build_zip.ps1`）、Scoop 与 winget 清单 |
 
-各版变更见[更新日志](CHANGELOG.md)，发布归档和 `SHA256SUMS.txt` 见 [GitHub Releases](https://github.com/KiritoXDone/crisp/releases)。使用 Homebrew、Scoop 或 winget 模板安装前，请先替换其中的占位哈希值。
+各版变更见[更新日志](CHANGELOG.md)，已发布的原生安装包、便携压缩包与 `SHA256SUMS.txt` 见 [GitHub Releases](https://github.com/KiritoXDone/crisp/releases)。
 
 ### macOS 应用与菜单栏托盘
 
