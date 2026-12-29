@@ -312,3 +312,204 @@ fn command_drag_exports_the_same_annotated_png_without_adding_a_stroke() {
     pin.view.close();
     assert!(!path.exists());
 }
+
+fn span(x: f64, text: &str) -> crisp_ipc::OcrHighlightDto {
+    crisp_ipc::OcrHighlightDto {
+        x,
+        y: 0.4,
+        w: 0.19,
+        h: 0.12,
+        text: text.into(),
+        confidence: 0.98,
+    }
+}
+
+impl Pin {
+    fn has(&self, name: &str) -> bool {
+        self.ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some(name) || n.value() == Some(name))
+    }
+}
+
+#[test]
+fn double_click_chooses_one_overlapping_span_and_copy_notice_expires() {
+    use std::time::{Duration, Instant};
+    let mut pin = Pin::new(1., 1.);
+    pin.view
+        .set_highlights(vec![span(0.1, "第一行"), span(0.2, "Second")]);
+    let now = Instant::now();
+    pin.ctx.input.time = Some(now);
+    pin.hover((111., 146.));
+    pin.ctx.input.time = Some(now + Duration::from_millis(20));
+    pin.click_at((111., 146.));
+    assert_eq!(pin.view.selected_text(), "第一行\nSecond");
+    pin.ctx.input.time = Some(now + Duration::from_millis(120));
+    pin.click_at((111., 146.));
+    assert_eq!(pin.view.selected_text(), "第一行");
+    pin.ctx.input.time = Some(now + Duration::from_millis(140));
+    let copied = pin.shortcut(Shortcut::command('c'));
+    assert_eq!(copied.clipboard.as_deref(), Some("第一行"));
+    assert!(pin.has("Copied") && copied.wake.is_some());
+    pin.ctx.input.time = Some(now + Duration::from_secs(2));
+    pin.frame();
+    assert!(pin.has("Copy") && !pin.has("Copied"));
+    pin.click_at((410., 225.));
+    assert!(pin.view.selected_text().is_empty());
+    assert!(!pin.has("Copy"));
+    assert!(pin.shortcut(Shortcut::command('c')).clipboard.is_none());
+}
+
+#[test]
+fn drag_pill_copies_and_translates_only_selected_spans_in_reading_order() {
+    let mut pin = Pin::new(2., 2.);
+    let spans = vec![
+        span(0.1, "One"),
+        span(0.4, "第二行"),
+        span(0.7, "Unselected"),
+    ];
+    pin.view.set_highlights(spans.clone());
+    pin.hover((233., 148.));
+    let i = 294 * 962 + 175;
+    let unselected = pin.screen.snapshot().pixels[i];
+    pin.drag((233., 148.), (86., 149.));
+    assert_eq!(pin.view.selected_text(), "One\n第二行");
+    assert_ne!(pin.screen.snapshot().pixels[i], unselected);
+    assert_eq!(pin.click("Copy").clipboard.as_deref(), Some("One\n第二行"));
+    pin.click("Translate");
+    assert_eq!(
+        pin.view.take_command(),
+        Some(PinCommand::Send(Message::TranslateRequest {
+            spans: spans[..2].to_vec(),
+            target_lang: "en".into(),
+            side_by_side: false,
+        }))
+    );
+    pin.click("Clear");
+    pin.frame();
+    assert!(pin.view.selected_text().is_empty() && !pin.has("Translate"));
+    assert_eq!(pin.screen.snapshot().pixels[i], unselected);
+}
+
+#[test]
+fn drawing_owns_the_drag_until_done_and_live_text_resumes_over_ink() {
+    let mut pin = Pin::new(1., 1.);
+    pin.view
+        .set_highlights(vec![span(0.1, "One"), span(0.4, "Two")]);
+    pin.click_at((80., 145.));
+    assert!(pin.has("Copy"));
+    pin.click("Quick annotate");
+    assert!(pin.view.selected_text().is_empty() && !pin.has("Copy"));
+    pin.click("Highlighter");
+    pin.drag((80., 145.), (240., 145.));
+    assert!(pin.view.selected_text().is_empty());
+    assert!(pin.shortcut(Shortcut::command('c')).clipboard.is_none());
+    assert_eq!(pin.view.annotations().unwrap().layers().len(), 1);
+    pin.click("Done");
+    pin.drag((80., 145.), (240., 145.));
+    assert_eq!(pin.view.selected_text(), "One\nTwo");
+    assert_eq!(pin.view.annotations().unwrap().layers().len(), 1);
+    assert_eq!(pin.click("Copy").clipboard.as_deref(), Some("One\nTwo"));
+}
+
+#[test]
+fn clicking_blank_margins_dismisses_the_pill_and_restores_the_highlight() {
+    let mut pin = Pin::new(0.5, 1.);
+    pin.view.set_highlights(vec![span(0.1, "Short")]);
+    let hit = (50., 76.);
+    pin.hover(hit);
+    let i = 76 * 300 + 50;
+    let before = pin.screen.snapshot().pixels[i];
+    pin.click_at(hit);
+    pin.frame();
+    assert_ne!(pin.screen.snapshot().pixels[i], before);
+    pin.click_at((275., 125.));
+    pin.frame();
+    assert!(pin.view.selected_text().is_empty() && !pin.has("Copy"));
+    assert_eq!(pin.screen.snapshot().pixels[i], before);
+}
+
+#[cfg(unix)]
+#[test]
+fn first_live_text_click_sends_one_private_png_and_enables_immediate_selection() {
+    use crisp_ipc::{ControlListener, Frame, VisionResponseDto};
+    use std::{env, process::Command, sync::mpsc, thread, time::Duration};
+
+    // Give this test its own endpoint without changing any sibling's environment.
+    if env::var_os("CRISP_PIN_OCR_CHILD").is_none() {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let result = Command::new(env::current_exe().unwrap())
+            .args(["--exact", thread::current().name().unwrap()])
+            .env("CRISP_PIN_OCR_CHILD", "1")
+            .env("CRISP_RUNTIME_DIR", dir.path().join("agent"))
+            .env("CRISP_EXPORT_ROOT", dir.path())
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+        return;
+    }
+    let listener = ControlListener::bind().unwrap();
+    let agent = thread::spawn(move || {
+        let channel = listener.accept().unwrap();
+        let request = Frame::read(&channel).unwrap();
+        let Message::OcrFile(ref path) = request.message else {
+            panic!()
+        };
+        assert!(Path::new(path).is_file());
+        request
+            .reply(Message::VisionResponse(VisionResponseDto {
+                job_id: 1,
+                spans: vec![span(0.4, "Detected")],
+                qrs: vec![],
+                pii_boxes: vec![],
+                markdown_table: None,
+            }))
+            .write(&channel)
+            .unwrap();
+        path.clone()
+    });
+    let mut pin = Pin::new(1., 1.);
+    let (tx, rx) = mpsc::channel();
+    pin.ctx.set_waker(cpui::Waker::new(move || {
+        let _ = tx.send(());
+    }));
+    pin.click("Live text and translation");
+    rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    pin.frame();
+    assert_eq!(pin.view.highlights(), [span(0.4, "Detected")]);
+    assert!(!Path::new(&agent.join().unwrap()).exists());
+    pin.frame();
+    pin.click_at((220., 145.));
+    assert_eq!(pin.view.selected_text(), "Detected");
+    assert_eq!(pin.click("Copy").clipboard.as_deref(), Some("Detected"));
+}
+
+#[test]
+fn moving_selection_keeps_partial_repaints_in_sync_with_full_frames() {
+    let mut pin = Pin::new(1., 1.);
+    pin.view.set_highlights(vec![
+        span(0.1, "Left"),
+        span(0.4, "Center"),
+        span(0.7, "Right"),
+    ]);
+    pin.hover((425., 145.));
+    pin.ctx.input.down = true;
+    pin.ctx.input.pressed = true;
+    for x in [415., 215., 105., 240., 420.] {
+        pin.ctx.input.pointer = Some((x, 145.));
+        let out = pin.frame();
+        assert!(out.damaged < 482. * 322.);
+        pin.frame();
+        let row = (145 * 482)..(146 * 482);
+        let partial = pin.screen.snapshot().pixels[row.clone()].to_vec();
+        pin.screen.invalidate();
+        pin.frame();
+        assert!(
+            partial == pin.screen.snapshot().pixels[row],
+            "stale selection at {x}"
+        );
+    }
+}

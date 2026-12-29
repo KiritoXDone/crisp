@@ -129,10 +129,10 @@ impl PinWindowState {
         false
     }
 
-    pub(super) fn poll_scan(&mut self, lang: Locale) {
-        let Some(rx) = &self.scan else { return };
+    pub(super) fn poll_scan(&mut self, lang: Locale) -> bool {
+        let Some(rx) = &self.scan else { return false };
         let reply = match rx.try_recv() {
-            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
             result => result,
         };
         self.scan = None;
@@ -144,9 +144,106 @@ impl PinWindowState {
             };
             self.set_highlights(result.spans);
             self.set_qrs(result.qrs);
+            count > 0
         } else {
             self.notice = t(lang, "文字识别不可用", "Text recognition unavailable").into();
+            false
         }
+    }
+
+    pub(super) fn copy_selection(&mut self, ui: &mut Ui<'_>) {
+        ui.copy_text(self.selected_text());
+        self.copied_until = Some(ui.elapsed() + Duration::from_millis(1100));
+        ui.request_repaint();
+    }
+
+    fn valid_target(&self) -> bool {
+        !self.target.trim().is_empty() && !self.target.chars().any(char::is_control)
+    }
+
+    fn translate(&mut self, spans: Vec<OcrHighlightDto>) {
+        self.command = Some(PinCommand::Send(Message::TranslateRequest {
+            spans,
+            target_lang: self.target.clone(),
+            side_by_side: self.preview == Preview::SideBySide,
+        }));
+    }
+
+    pub(super) fn selection_pill(&mut self, ui: &mut Ui<'_>, lang: Locale, image: Rect) {
+        let (w, h) = ui.window_size();
+        let viewport = Rect::new(0., 0., w, h);
+        // Track the visible part of the selection, including zoom and pan.
+        let Some(bounds) = self
+            .selected
+            .iter()
+            .map(|&i| highlight(image, &self.highlights[i]).intersect(viewport))
+            .filter(|r| r.w > 0. && r.h > 0.)
+            .reduce(|a, b| {
+                let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+                Rect::new(
+                    x,
+                    y,
+                    a.right().max(b.right()) - x,
+                    a.bottom().max(b.bottom()) - y,
+                )
+            })
+        else {
+            return;
+        };
+        let theme = ui.theme();
+        let height = theme.control_height_sm + 8.;
+        let width = 206.;
+        let x = (bounds.right() - width).clamp(4., (w - width - 4.).max(4.));
+        let bottom = h - height - 4.;
+        let y = if bounds.bottom() + 6. <= bottom {
+            bounds.bottom() + 6.
+        } else {
+            bounds.y - height - 6.
+        }
+        .clamp(height + 12., bottom.max(height + 12.));
+        let px = 1. / ui.scale_factor();
+        ui.overlay(Place::At(x, y))
+            .w(width)
+            .bg(theme.surface)
+            .rounded(crate::theme::CAPSULE_RADIUS)
+            .border(px, theme.border_strong)
+            .p(4)
+            .children(|ui| {
+                ui.row().w_fill().items_center().gap(2).children(|ui| {
+                    let copy = if self.copied_until.is_some() {
+                        t(lang, "已复制", "Copied")
+                    } else {
+                        action_label(lang, Action::Copy)
+                    };
+                    if ui.button(copy).small().primary().w(60).clicked() {
+                        self.copy_selection(ui);
+                    }
+                    if ui
+                        .button(action_label(lang, Action::Translate))
+                        .small()
+                        .ghost()
+                        .w_fill()
+                        .disabled(!self.valid_target())
+                        .clicked()
+                    {
+                        self.translate(
+                            self.selected
+                                .iter()
+                                .map(|&i| self.highlights[i].clone())
+                                .collect(),
+                        );
+                    }
+                    if ui
+                        .button(t(lang, "清除", "Clear"))
+                        .small()
+                        .ghost()
+                        .w(54)
+                        .clicked()
+                    {
+                        self.clear_selection();
+                    }
+                });
+            });
     }
 
     fn live_text(&mut self, ui: &mut Ui<'_>, lang: Locale) {
@@ -166,7 +263,7 @@ impl PinWindowState {
                 .disabled(self.selected.is_empty())
                 .clicked()
             {
-                ui.copy_text(self.selected_text());
+                self.copy_selection(ui);
                 ui.close_popover();
             }
         });
@@ -178,8 +275,7 @@ impl PinWindowState {
                 )
                 .changed()
         {
-            self.anchor = None;
-            self.selected.clear();
+            self.clear_selection();
             self.revision += 1;
         }
         ui.row().items_center().w_fill().gap(6).children(|ui| {
@@ -197,18 +293,10 @@ impl PinWindowState {
                 .button(action_label(lang, Action::Translate))
                 .primary()
                 .small()
-                .disabled(
-                    self.highlights.is_empty()
-                        || self.target.trim().is_empty()
-                        || self.target.chars().any(char::is_control),
-                )
+                .disabled(self.highlights.is_empty() || !self.valid_target())
                 .clicked()
             {
-                self.command = Some(PinCommand::Send(Message::TranslateRequest {
-                    spans: self.highlights.clone(),
-                    target_lang: self.target.clone(),
-                    side_by_side: self.preview == Preview::SideBySide,
-                }));
+                self.translate(self.highlights.clone());
                 ui.close_popover();
             }
         });
@@ -484,7 +572,13 @@ impl PinWindowState {
             });
     }
 
-    pub(super) fn controls(&mut self, ui: &mut Ui<'_>, lang: Locale, image: bool) -> bool {
+    pub(super) fn controls(
+        &mut self,
+        ui: &mut Ui<'_>,
+        lang: Locale,
+        image: bool,
+        scan_ready: bool,
+    ) -> bool {
         let colors = ui.theme();
         let (w, h) = ui.window_size();
         let px = 1. / ui.scale_factor();
@@ -546,6 +640,9 @@ impl PinWindowState {
                             button(ui, IconName::Close, t(lang, "关闭贴图", "Close pin")).clicked();
                         let mut open = false;
                         if let Some(text) = text {
+                            if text.clicked() && self.is_annotating() {
+                                self.toggle_annotation();
+                            }
                             if text.clicked()
                                 && !self.panel_open
                                 && self.scan.is_none()
@@ -558,7 +655,15 @@ impl PinWindowState {
                                 .popover(&text)
                                 .align(Align::Center)
                                 .w(288)
-                                .children(|ui| self.live_text(ui, lang))
+                                .children(|ui| {
+                                    if scan_ready {
+                                        // Let the next press select text, even under this popover.
+                                        ui.close_popover();
+                                        ui.request_repaint();
+                                    } else {
+                                        self.live_text(ui, lang);
+                                    }
+                                })
                                 .is_some();
                         }
                         open |= ui

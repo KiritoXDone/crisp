@@ -66,6 +66,9 @@ pub enum PinCommand {
 
 pub struct PinWindowState {
     selected: Vec<usize>,
+    painted_selection: Vec<usize>,
+    accent: Color,
+    copied_until: Option<Duration>,
     anchor: Option<(f64, f64)>,
     translations: Vec<TranslatedBlockDto>,
     preview: Preview,
@@ -155,6 +158,9 @@ impl PinWindowState {
             qrs,
             highlights: Vec::new(),
             selected: vec![],
+            painted_selection: vec![],
+            accent: crate::theme::daylight().accent,
+            copied_until: None,
             anchor: None,
             translations: vec![],
             preview: Preview::Original,
@@ -223,9 +229,8 @@ impl PinWindowState {
         }
     }
     pub fn set_highlights(&mut self, spans: Vec<OcrHighlightDto>) {
-        self.anchor = None;
+        self.clear_selection();
         self.live_text = true;
-        self.selected.clear();
         self.translations.clear();
         self.preview = Preview::Original;
         self.highlights = spans;
@@ -241,6 +246,7 @@ impl PinWindowState {
         self.set_click_through(false);
         self.qrs.clear();
         self.set_highlights(vec![]);
+        self.painted_selection.clear();
         self.png = None;
         self.edit = None;
         self.scan = None;
@@ -248,17 +254,23 @@ impl PinWindowState {
         Some(Message::PinClose(self.id))
     }
 
+    fn clear_selection(&mut self) {
+        self.anchor = None;
+        self.copied_until = None;
+        self.selected.clear();
+    }
+
     /// Select intersecting normalized boxes in the OCR engine's reading order.
     pub fn select_text(&mut self, from: (f64, f64), to: (f64, f64)) {
         let (x, y) = (from.0.min(to.0), from.1.min(to.1));
         let (right, bottom) = (from.0.max(to.0), from.1.max(to.1));
+        self.copied_until = None;
         self.selected.clear();
         for (i, b) in self.highlights.iter().enumerate() {
             if x < b.x + b.w && right >= b.x && y < b.y + b.h && bottom >= b.y {
                 self.selected.push(i);
             }
         }
-        self.revision += 1;
     }
 
     pub fn selected_text(&self) -> String {
@@ -442,20 +454,29 @@ impl PinWindowState {
             if area.clicked()
                 && let Some(qr) = self.qrs.iter().find(|q| pill(rect, q).contains(x, y))
             {
-                self.anchor = None;
                 ui.copy_text(&qr.raw);
+                self.clear_selection();
                 return;
             }
             let p = (
                 f64::from((x - rect.x) / rect.w),
                 f64::from((y - rect.y) / rect.h),
             );
-            if self.anchor.is_none()
-                && (ui.input().pressed || area.clicked())
-                && (area.pressed() || area.clicked())
+            if self.live_text
+                && area.double_clicked()
+                && let Some(index) = self
+                    .highlights
+                    .iter()
+                    .position(|span| highlight(rect, span).contains(x, y))
             {
+                // A double click resolves overlapping OCR boxes to one span.
+                self.clear_selection();
+                self.selected.push(index);
+                return;
+            }
+            if self.anchor.is_none() && (area.press_started() || area.clicked()) {
+                self.clear_selection();
                 if self.live_text
-                    && rect.contains(x, y)
                     && self
                         .highlights
                         .iter()
@@ -464,14 +485,10 @@ impl PinWindowState {
                     self.anchor = Some(p);
                 } else if area.pressed() {
                     ui.drag_window();
-                } else if !self.selected.is_empty() {
-                    self.selected.clear();
-                    self.revision += 1;
                 }
             }
             if let Some(anchor) = self.anchor {
                 self.select_text(anchor, p);
-                ui.request_repaint();
             }
         }
         if ui.input().released || ui.input().cancel || !ui.input().down {
@@ -582,7 +599,7 @@ impl PinWindowState {
             }
         }
         let lang = controls::locale(ui);
-        self.poll_scan(lang);
+        let scan_ready = self.poll_scan(lang);
         let image = self.content.as_ref().and_then(PinContent::pixels).is_some();
         // Non-activating windows acquire keyboard focus only on a real press.
         if ui.input().pressed && !self.panel_open && !self.click_through && !ui.input().cancel {
@@ -609,10 +626,21 @@ impl PinWindowState {
             return;
         }
         if !self.panel_open
+            && !self.is_annotating()
+            && self.live_text
+            && ui.input().preedit.is_empty()
             && !self.selected.is_empty()
             && (ui.shortcut_pressed(Shortcut::command('c')) || ui.key_pressed(Key::Copy))
         {
-            ui.copy_text(self.selected_text());
+            self.copy_selection(ui);
+        }
+        if let Some(until) = self.copied_until {
+            let remaining = until.saturating_sub(ui.elapsed());
+            if remaining.is_zero() {
+                self.copied_until = None;
+            } else {
+                ui.request_repaint_after(remaining);
+            }
         }
         let (width, height) = ui.window_size();
         let hovered = ui.pointer_inside()
@@ -625,15 +653,18 @@ impl PinWindowState {
         self.show_badges = active && !self.is_annotating();
         let picking = active && !self.panel_open && ui.input().alt && !ui.input().command;
         let mut sample = None;
+        let mut image_rect = Rect::default();
+        self.accent = ui.theme().accent;
         let px = 1. / ui.scale_factor();
         let border = ui.theme().border_strong;
-        ui.column()
+        let (_, background) = ui
+            .column()
             .fill()
             .opacity(self.opacity)
             .border(px, border)
             .p(px)
             .drag_window()
-            .children(|ui| {
+            .children_with_response(|ui| {
                 let Some(content) = &self.content else { return };
                 let (area, viewport) = match content {
                     PinContent::Snippet(text) => ui
@@ -681,13 +712,13 @@ impl PinWindowState {
                         if let Some(damage) = self.edit.as_ref().and_then(|edit| edit.damage) {
                             dirty.push(damage);
                         }
+                        let rect = Rect::new(
+                            0.,
+                            0.,
+                            size.width as f32 * factor,
+                            size.height as f32 * factor,
+                        );
                         if self.show_badges != self.painted_badges {
-                            let rect = Rect::new(
-                                0.,
-                                0.,
-                                size.width as f32 * factor,
-                                size.height as f32 * factor,
-                            );
                             if self.live_text {
                                 for span in &self.highlights {
                                     dirty.push(highlight(rect, span).inset(-1., -1.));
@@ -695,6 +726,12 @@ impl PinWindowState {
                             }
                             for qr in &self.qrs {
                                 dirty.push(pill(rect, qr).inset(-1., -1.));
+                            }
+                        } else if self.show_badges && self.selected != self.painted_selection {
+                            for &index in self.painted_selection.iter().chain(&self.selected) {
+                                if let Some(span) = self.highlights.get(index) {
+                                    dirty.push(highlight(rect, span).inset(-1., -1.));
+                                }
                             }
                         }
                         ui.scroll().fill().both_axes().children_with_response(|ui| {
@@ -723,6 +760,7 @@ impl PinWindowState {
                                     .map(|rgb| (at, rgb));
                             }
                             self.image_input(ui, &area);
+                            image_rect = self.original_rect(area.rect());
                             area
                         })
                     }
@@ -738,9 +776,23 @@ impl PinWindowState {
                 }
             });
         // Keep the image node at the same index as the capsule appears.
+        if image && background.press_started() {
+            self.clear_selection();
+        }
         let declared_revision = self.revision;
-        let close = active && self.controls(ui, lang, image);
-        if self.revision != declared_revision {
+        let close = active && self.controls(ui, lang, image, scan_ready);
+        if (active || self.copied_until.is_some())
+            && !self.click_through
+            && !self.panel_open
+            && self.live_text
+            && !self.is_annotating()
+            && !self.selected.is_empty()
+        {
+            self.selection_pill(ui, lang, image_rect);
+        }
+        if self.revision != declared_revision
+            || (self.show_badges && self.selected != self.painted_selection)
+        {
             ui.request_repaint();
         }
         if let Some((at, rgb)) = sample {
@@ -786,6 +838,7 @@ impl PinWindowState {
 
     pub(crate) fn draw(&mut self, frame: &mut Frame<'_>, rect: Rect) {
         self.painted_badges = self.show_badges;
+        self.painted_selection.clone_from(&self.selected);
         let Some(content) = &self.content else { return };
         if let Some(edit) = &mut self.edit {
             edit.damage = None;
@@ -819,11 +872,15 @@ impl PinWindowState {
         if self.live_text {
             for (i, span) in self.highlights.iter().enumerate() {
                 let selected = self.selected.binary_search(&i).is_ok();
-                if selected || self.preview != Preview::InPlace {
-                    frame.rect(
-                        highlight(rect, span),
-                        Color::hex(0x33afff).alpha(if selected { 0.55 } else { 0.12 }),
-                    );
+                let bounds = highlight(rect, span);
+                if selected {
+                    frame.rect(bounds, self.accent.alpha(0.32));
+                    let px = 1. / frame.scale();
+                    crate::overlay::subtract(bounds, bounds.inset(px, px), |edge| {
+                        frame.rect(edge, self.accent.alpha(0.9));
+                    });
+                } else if self.preview != Preview::InPlace {
+                    frame.rect(bounds, self.accent.alpha(0.12));
                 }
             }
         }

@@ -278,8 +278,7 @@ impl PinWindowState {
         let edit = self.edit.as_mut().unwrap();
         edit.active = !edit.active;
         edit.draft = None;
-        self.selected.clear();
-        self.anchor = None;
+        self.clear_selection();
         self.revision += 1;
     }
 
