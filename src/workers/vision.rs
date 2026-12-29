@@ -90,7 +90,7 @@ fn configure(dir: &Path, options: &ipc::TranslationSettingsDto) -> io::Result<Me
         config.select(name.parse()?);
     }
     if let Some(endpoint) = &options.endpoint {
-        config.endpoint = Some(endpoint.clone());
+        config.set_endpoint(endpoint.clone());
     }
     if let Some(model) = &options.model {
         config.model = Some(model.clone());

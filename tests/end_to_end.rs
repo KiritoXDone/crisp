@@ -664,6 +664,13 @@ fn translation_config_reloads_in_the_worker_and_keeps_credentials_private() {
             .status
             .success()
     );
+    let changed = agent.json(&[
+        "translate",
+        "config",
+        "--endpoint",
+        "http://localhost:1234/v1/chat/completions",
+    ]);
+    assert!(changed["api_key_env"].is_null() && changed["api_key_file"].is_null());
     assert_eq!(
         agent.json(&["translate", "config", "--reset"])["provider"],
         "auto"

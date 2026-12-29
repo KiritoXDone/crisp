@@ -93,7 +93,7 @@ impl TranslationConfig {
             config.select(kind.parse()?);
         }
         if let Some(value) = setting("CRISP_TRANSLATE_ENDPOINT")? {
-            config.endpoint = Some(value);
+            config.set_endpoint(value);
         }
         if let Some(value) = setting("CRISP_TRANSLATE_MODEL")? {
             config.model = Some(value);
@@ -110,6 +110,22 @@ impl TranslationConfig {
         }
         config.validate()?;
         Ok(config)
+    }
+
+    /// Do not forward a saved key to a newly configured server. An explicit
+    /// key reference in the same update is applied after the URL.
+    pub fn set_endpoint(&mut self, endpoint: String) {
+        let default = match self.provider {
+            ProviderKind::OpenAi => OPENAI,
+            ProviderKind::DeepL => DEEPL,
+            ProviderKind::Ollama => OLLAMA,
+            _ => "",
+        };
+        if self.endpoint.as_deref().unwrap_or(default) != endpoint {
+            self.api_key_env = None;
+            self.api_key_file = None;
+        }
+        self.endpoint = Some(endpoint);
     }
 
     pub fn select(&mut self, provider: ProviderKind) {
