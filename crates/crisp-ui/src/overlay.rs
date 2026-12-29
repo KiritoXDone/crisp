@@ -188,6 +188,11 @@ impl Overlay {
         }
     }
 
+    // Image::snapshot reserves the high bit for imported and recalled PNGs.
+    pub(crate) fn synthetic(&self) -> bool {
+        self.desc.id.0 & (1 << 63) != 0
+    }
+
     pub fn options(&self) -> Options {
         let d = self.desc;
         let s = d.scale.numerator.get() as f32 / d.scale.denominator.get() as f32;
@@ -212,6 +217,21 @@ impl Overlay {
 
     pub(crate) fn desc(&self) -> SnapshotDesc {
         self.desc
+    }
+
+    pub(crate) fn shared(&self) -> bool {
+        matches!(&*self.source, Pixels::Shared(_))
+    }
+
+    // Once a display request closes the agent may immediately issue the
+    // same display ID again. Keep a retryable source in private pages.
+    pub(crate) fn make_private(&mut self) -> io::Result<()> {
+        if self.shared() {
+            let mut map = MmapMut::map_anon(self.bytes().len())?;
+            map.copy_from_slice(self.bytes());
+            self.source = Arc::new(Pixels::Mapped(map.make_read_only()?));
+        }
+        Ok(())
     }
 
     pub(crate) fn bytes(&self) -> &[u8] {

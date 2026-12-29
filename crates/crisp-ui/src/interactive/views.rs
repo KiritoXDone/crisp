@@ -97,8 +97,8 @@ impl Host {
                 + usize::from(
                     self.batch.is_some()
                         || self.encoding.is_some()
-                        || !self.imports.is_empty()
-                        || !self.exports.is_empty(),
+                        || self.import.is_some()
+                        || self.commit.is_some(),
                 ),
             pins: self.pins.len() + self.pending_pins.len(),
             history: self.history.is_some(),

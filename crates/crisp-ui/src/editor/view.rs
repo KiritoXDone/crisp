@@ -298,6 +298,9 @@ impl EditorOverlay {
     fn interact(&mut self, ui: &mut Ui<'_>) -> Result<(), doc::Error> {
         let scale = ui.scale_factor();
         let input = ui.input();
+        if self.exporting {
+            return Ok(());
+        }
         if input.secondary || input.keys.contains(&Key::Escape) {
             if self.more {
                 self.more = false;
@@ -314,7 +317,7 @@ impl EditorOverlay {
         if self.style_options {
             return Ok(());
         }
-        if self.text.at.is_some() || self.exporting || self.translation.pending() {
+        if self.text.at.is_some() || self.translation.pending() {
             return Ok(());
         }
         if self.gesture.is_none()

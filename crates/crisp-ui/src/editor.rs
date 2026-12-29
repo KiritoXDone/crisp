@@ -210,6 +210,29 @@ impl EditorOverlay {
         Ok(editor)
     }
 
+    pub(crate) fn holds_lease(&self, desc: SnapshotDesc) -> bool {
+        self.descriptor() == desc && self.source.shared()
+    }
+
+    pub(crate) fn make_private(&mut self) -> io::Result<()> {
+        self.source.make_private()
+    }
+
+    pub(crate) fn saving(&mut self) {
+        self.exporting = true;
+        self.notice = i18n::t(self.locale, "正在导出…", "Exporting…").into();
+    }
+
+    pub(crate) fn export_failed(&mut self) {
+        self.exporting = false;
+        self.notice = i18n::t(
+            self.locale,
+            "导出失败，标注已保留。请重试保存或复制。",
+            "Export failed. Edits kept. Retry Save or Copy.",
+        )
+        .into();
+    }
+
     pub fn set_capture_intent(&mut self, intent: CaptureIntent) {
         if self.intent != intent {
             self.clear_translation();
@@ -350,6 +373,7 @@ impl EditorOverlay {
     pub fn apply_preferences(&mut self, prefs: &UiPreferencesDto) {
         self.theme = prefs.theme;
         self.language = Some(prefs.language);
+        self.locale = i18n::resolve_locale(prefs.language);
         self.visible_tools.clear();
         self.visible_tools
             .extend(TOOLS.into_iter().filter(|&(tool, _)| tool.visible(prefs)));
