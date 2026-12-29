@@ -440,3 +440,26 @@ fn provider_only_sees_prose_after_a_matching_fence() {
     assert_eq!(result.blocks[0].translated, lines[..9].join("\n"));
     assert_eq!(result.blocks[2].translated, lines[10..].join("\n"));
 }
+
+#[test]
+fn provider_never_sees_parts_of_quoted_or_escaped_paths() {
+    for path in [
+        r#""/Users/team/Secret Project Details.txt""#,
+        r#"'/home/team/Secret Project Details.txt'"#,
+        r#""C:\Users\team\Secret Project Details.txt""#,
+        r#"'\\server\Secret Project\Details.txt'"#,
+        r"/Users/team/Secret\ Project\ Details.txt",
+        r"C:\Users\team\Secret\ Project\ Details.txt",
+        r#"--file="/Users/team/Secret Project Details.txt""#,
+        r#"`open "/Users/team/Secret Project Details.txt"`"#,
+    ] {
+        let text = format!("See {path} today");
+        let provider = FnProvider::new("observe", |s, _, _| {
+            assert_eq!(s, "See \u{e000}0\u{e001} today");
+            Ok(s.to_owned())
+        });
+        let result = translate_paragraphs(&[line(&text, 0.1)], &provider, None, "zh").unwrap();
+        assert!(!result.blocks[0].preserved_code);
+        assert_eq!(result.blocks[0].translated, text);
+    }
+}

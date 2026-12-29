@@ -186,6 +186,18 @@ impl TranslationProvider for OfflineGlossaryProvider {
     }
 }
 
+// A generic token (including --file=...) may stop in the middle of a path.
+// Protect quoted paths and shell-escaped spaces before merging inline tokens.
+static PATHS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r#""[^"\r\n]*?[/\\](?:\\"|[^"\r\n])*"|"#,
+        r"'[^'\r\n]*?[/\\](?:\\'|[^'\r\n])*'|",
+        r#"(?:[A-Za-z]:|\.{1,2}|~|\b[\w.-]+)?[/\\]"#,
+        r#"(?:\\[ \t]|[^\s<>"'`，。；！？、])+"#,
+    ))
+    .unwrap()
+});
+
 // Match larger constructs first so identifiers inside a URL or backticks
 // never become independent tokens. Literal delimiters are protected too.
 static INLINE: LazyLock<Regex> = LazyLock::new(|| {
@@ -340,14 +352,22 @@ fn mask<'a>(text: &'a str, (open, close): (&str, &str)) -> (String, Vec<&'a str>
     let mut masked = String::new();
     let mut tokens = Vec::new();
     let mut cursor = 0;
-    for m in INLINE.find_iter(text) {
-        let token = m
-            .as_str()
-            .trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']']);
-        masked.push_str(&text[cursor..m.start()]);
+    let mut ranges: Vec<_> = PATHS
+        .find_iter(text)
+        .chain(INLINE.find_iter(text))
+        .map(|m| m.range())
+        .collect();
+    ranges.sort_unstable_by_key(|r| r.start);
+    let mut ranges = ranges.into_iter().peekable();
+    while let Some(mut range) = ranges.next() {
+        while let Some(next) = ranges.next_if(|r| r.start < range.end) {
+            range.end = range.end.max(next.end);
+        }
+        let token = text[range.clone()].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']']);
+        masked.push_str(&text[cursor..range.start]);
         write!(masked, "{open}{}{close}", tokens.len()).unwrap();
         tokens.push(token);
-        cursor = m.start() + token.len();
+        cursor = range.start + token.len();
     }
     masked.push_str(&text[cursor..]);
     (masked, tokens)

@@ -229,3 +229,41 @@ fn errors_do_not_echo_auth_and_length_chunk_and_time_limits_are_enforced() {
         server.join().unwrap();
     }
 }
+
+#[test]
+fn http_request_excludes_nested_fences_and_spaced_paths() {
+    let prose =
+        r#"See "/Users/team/Secret Project Details.txt" and C:\Team\Private\ Plan.txt today"#;
+    let lines = [
+        "````text",
+        "```",
+        "private example",
+        "```",
+        "still private",
+        "````",
+        prose,
+    ];
+    let spans: Vec<_> = lines
+        .iter()
+        .enumerate()
+        .map(|(i, line)| OcrSpan {
+            text: line.to_string(),
+            x: 0.,
+            y: i as f64 * 0.1,
+            w: 0.9,
+            h: 0.08,
+            confidence: 1.,
+        })
+        .collect();
+    let masked = "See [[CRISP_0]] and [[CRISP_1]] today";
+    let (http, server) = mock("/api/chat", ok(json!({"message": {"content": masked}})));
+    let provider = OllamaProvider {
+        http,
+        model: "test-model".into(),
+    };
+    let result = translate_paragraphs(&spans, &provider, Some("en"), "zh").unwrap();
+    let (_, body) = server.join().unwrap();
+    assert_eq!(body["messages"][1]["content"], masked);
+    assert_eq!(result.blocks[0].translated, lines[..6].join("\n"));
+    assert_eq!(result.blocks[1].translated, prose);
+}
