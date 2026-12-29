@@ -45,6 +45,33 @@ fn exact_wire_layout_and_message_roundtrips() {
 }
 
 #[test]
+fn preview_timeline_fits_at_capacity_and_bounds_deserialization() {
+    assert_eq!(MAX_PREVIEW_FRAMES, 36_000);
+    let mut preview = RecordPreviewDto {
+        total_frames: MAX_PREVIEW_FRAMES as u32,
+        duration_ms: u64::MAX,
+        width: 1920,
+        height: 1080,
+        fps: 60,
+        format: RecordFormat::Gif,
+        default_output_path: "p".repeat(MAX_PATH_BYTES),
+        // Equal timestamps are allowed. Exercise the longest u64 varints.
+        timestamps_ms: vec![u64::MAX - 1; MAX_PREVIEW_FRAMES],
+    };
+    let expected = frame(Message::RecordPreviewReady(preview.clone()));
+    let mut buf = Vec::new();
+    expected.write(&mut buf).unwrap();
+    assert!(buf.len() <= MAX_FRAME);
+    assert_eq!(Frame::read(&buf[..]).unwrap(), expected);
+
+    // Bypass Message validation to test the DTO's own sequence limit.
+    preview.total_frames += 1;
+    preview.timestamps_ms.push(u64::MAX - 1);
+    let body = postcard::to_stdvec(&preview).unwrap();
+    assert!(postcard::from_bytes::<RecordPreviewDto>(&body).is_err());
+}
+
+#[test]
 fn reject_oversized_unknown_or_invalid_frames_before_reading_body() {
     let mut env = Envelope {
         version: VERSION,

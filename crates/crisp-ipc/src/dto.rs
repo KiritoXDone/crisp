@@ -396,6 +396,32 @@ pub struct RecordStartOptionsDto {
     pub capture_audio: bool,
 }
 
+/// Ten minutes at 60 fps, even with maximum-width postcard timestamps.
+pub const MAX_PREVIEW_FRAMES: usize = 36_000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordPreviewDto {
+    pub total_frames: u32,
+    pub duration_ms: u64,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u8,
+    pub format: RecordFormat,
+    pub default_output_path: String,
+    /// One non-decreasing recording-relative timestamp per seekable frame.
+    #[serde(deserialize_with = "bounded_vec::<_, _, MAX_PREVIEW_FRAMES>")]
+    pub timestamps_ms: Vec<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordPreviewExportDto {
+    pub trim_start_ms: u64,
+    pub trim_end_ms: u64,
+    pub format: RecordFormat,
+    pub action: CaptureCommitAction,
+    pub output_path: Option<String>,
+}
+
 /// Coordinates follow the same normalized convention as OcrHighlightDto.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TranslatedBlockDto {

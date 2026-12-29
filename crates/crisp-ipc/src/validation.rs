@@ -641,6 +641,35 @@ impl Message {
                     && options.output_path.as_deref().is_none_or(path),
                 "invalid recording options",
             )?,
+            Self::RecordPreviewReady(preview) => require(
+                (1..=MAX_PREVIEW_FRAMES).contains(&preview.timestamps_ms.len())
+                    && preview.total_frames as usize == preview.timestamps_ms.len()
+                    && preview.duration_ms > 0
+                    && preview.width > 0
+                    && preview.height > 0
+                    && (1..=60).contains(&preview.fps)
+                    && path(&preview.default_output_path)
+                    && preview.timestamps_ms.is_sorted()
+                    && preview
+                        .timestamps_ms
+                        .last()
+                        .is_some_and(|&t| t <= preview.duration_ms),
+                "invalid recording preview",
+            )?,
+            Self::RecordPreviewSeek(index) => require(
+                (*index as usize) < MAX_PREVIEW_FRAMES,
+                "invalid preview frame index",
+            )?,
+            Self::RecordPreviewExport(export) => {
+                require(
+                    export.trim_start_ms < export.trim_end_ms
+                        && export.output_path.as_deref().is_none_or(path),
+                    "invalid recording preview export",
+                )?;
+                if let CaptureCommitAction::SavePng(Some(target)) = &export.action {
+                    require(path(target), "invalid recording action path")?;
+                }
+            }
             Self::TranslationConfig(options) => require(
                 options.provider.as_deref().is_none_or(|s| label(s, 32))
                     && options.endpoint.as_deref().is_none_or(|s| label(s, 4096))
@@ -748,6 +777,7 @@ impl Message {
             | Self::ScrollCaptureStop
             | Self::RecordPause
             | Self::RecordResume
+            | Self::RecordPreviewDiscard
             | Self::SettingsOpen => {}
             _ => {}
         }

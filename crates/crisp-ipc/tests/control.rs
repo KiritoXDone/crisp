@@ -1638,6 +1638,122 @@ fn reject_invalid_recording_countdown_and_options() {
     }
 }
 
+fn preview() -> RecordPreviewDto {
+    RecordPreviewDto {
+        total_frames: 3,
+        duration_ms: 300,
+        width: 320,
+        height: 180,
+        fps: 10,
+        format: RecordFormat::Webp,
+        default_output_path: "v".into(),
+        timestamps_ms: vec![0, 100, 200],
+    }
+}
+
+fn preview_export() -> RecordPreviewExportDto {
+    RecordPreviewExportDto {
+        trim_start_ms: 100,
+        trim_end_ms: 300,
+        format: RecordFormat::Apng,
+        action: CaptureCommitAction::CopyPath,
+        output_path: Some("p".into()),
+    }
+}
+
+#[test]
+fn recording_preview_tags() {
+    golden(
+        106,
+        Message::RecordPreviewReady(preview()),
+        &[3, 172, 2, 192, 2, 180, 1, 10, 2, 1, b'v', 3, 0, 100, 200, 1],
+    );
+    golden(107, Message::RecordPreviewSeek(0), &[0]);
+    golden(107, Message::RecordPreviewSeek(35_999), &[159, 153, 2]);
+    golden(
+        108,
+        Message::RecordPreviewExport(preview_export()),
+        &[100, 172, 2, 1, 1, 1, 1, b'p'],
+    );
+    golden(
+        108,
+        Message::RecordPreviewExport(RecordPreviewExportDto {
+            action: CaptureCommitAction::Pin,
+            output_path: None,
+            ..preview_export()
+        }),
+        &[100, 172, 2, 1, 3, 0],
+    );
+    golden(109, Message::RecordPreviewDiscard, &[]);
+}
+
+#[test]
+fn reject_invalid_preview_metadata_and_seeks() {
+    let bad = |dto| reject(106, dto, Message::RecordPreviewReady);
+    for fps in [0, 61] {
+        bad(RecordPreviewDto { fps, ..preview() });
+    }
+    bad(RecordPreviewDto {
+        width: 0,
+        ..preview()
+    });
+    bad(RecordPreviewDto {
+        height: 0,
+        ..preview()
+    });
+    bad(RecordPreviewDto {
+        duration_ms: 0,
+        timestamps_ms: vec![0; 3],
+        ..preview()
+    });
+    bad(RecordPreviewDto {
+        total_frames: 0,
+        timestamps_ms: vec![],
+        ..preview()
+    });
+    for timestamps_ms in [vec![0, 100], vec![0, 200, 100], vec![0, 100, 301]] {
+        bad(RecordPreviewDto {
+            timestamps_ms,
+            ..preview()
+        });
+    }
+    bad(RecordPreviewDto {
+        total_frames: (MAX_PREVIEW_FRAMES + 1) as u32,
+        timestamps_ms: vec![0; MAX_PREVIEW_FRAMES + 1],
+        ..preview()
+    });
+    reject(107, MAX_PREVIEW_FRAMES as u32, Message::RecordPreviewSeek);
+}
+
+#[test]
+fn reject_invalid_preview_trim_and_paths() {
+    let bad = |dto| reject(108, dto, Message::RecordPreviewExport);
+    for trim_end_ms in [99, 100] {
+        bad(RecordPreviewExportDto {
+            trim_end_ms,
+            ..preview_export()
+        });
+    }
+    for path in invalid_recording_paths() {
+        reject(
+            106,
+            RecordPreviewDto {
+                default_output_path: path.clone(),
+                ..preview()
+            },
+            Message::RecordPreviewReady,
+        );
+        bad(RecordPreviewExportDto {
+            output_path: Some(path.clone()),
+            ..preview_export()
+        });
+        bad(RecordPreviewExportDto {
+            action: CaptureCommitAction::SavePng(Some(path)),
+            ..preview_export()
+        });
+    }
+}
+
 #[test]
 fn multi_route_controls_keep_existing_tags_and_validate_both_directions() {
     use SyncControlRequest::*;

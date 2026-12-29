@@ -1,4 +1,8 @@
 //! Control frames and immutable, process-scoped snapshot transfers.
+//!
+//! A [`Message::RecordPreviewSeek`] reply uses [`Message::SnapshotReady`] and
+//! a read-only handle on the same private channel. [`RecordPreviewDto`] carries
+//! only recording metadata and frame timestamps.
 mod dto;
 mod lease;
 pub mod local_file;

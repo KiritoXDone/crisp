@@ -485,6 +485,13 @@ messages! {
     /// Countdown ticks and pause transitions supplement the original RecordStatus.
     104 => RecordPausedState { paused: bool, countdown_secs: u8, duration_ms: u64 },
     105 => RecordStartOptions(RecordStartOptionsDto),
+
+    106 => RecordPreviewReady(RecordPreviewDto),
+    /// Zero-based frame index. The worker checks it against the current spool.
+    107 => RecordPreviewSeek(u32),
+    108 => RecordPreviewExport(RecordPreviewExportDto),
+    /// Drop the spool and exit the media worker without exporting.
+    109 => RecordPreviewDiscard,
 }
 
 #[derive(Debug, Clone, PartialEq)]
