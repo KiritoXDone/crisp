@@ -319,6 +319,8 @@ Cross-checks require the corresponding Rust targets and target C toolchains for 
 
 Windows and Linux cross-checks cover compilation. Native clipboard monitoring and restoration in the agent currently use macOS. The macOS integration tests also exercise the real extension provider when Node is installed. The sync test pairs two isolated loopback agents with separate pasteboards and no Tailscale executable.
 
+Release tags must match the full Cargo workspace version, including any prerelease suffix. For `vX.Y.Z` and `vX.Y.Z-rc.1`, both macOS bundle version fields use `X.Y.Z` and the Windows assembly version uses `X.Y.Z.0`. Tags with a suffix publish as GitHub prereleases.
+
 ## Reproduce the release benchmarks
 
 ```sh
