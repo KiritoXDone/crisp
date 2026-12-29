@@ -118,3 +118,61 @@ fn mixed_dpi_matches_by_area_and_rounds_outward() {
     }
     assert!(physical_bounds(&screens, &origins, -200., 0., 10., 10.).is_none());
 }
+
+unsafe extern "C" {
+    fn crisp_ax_elements(
+        x: f64,
+        y: f64,
+        seconds: f64,
+        visit: &Block<dyn Fn(f64, f64, f64, f64) + '_>,
+    );
+}
+
+pub(crate) fn elements(point: PointI32, timeout: std::time::Duration) -> Vec<RectI32> {
+    let start = std::time::Instant::now();
+    let Ok(displays) = quartz_displays() else {
+        return Vec::new();
+    };
+    let Ok((display, origin, x, y)) = quartz_hit(&displays, point) else {
+        return Vec::new();
+    };
+    // Use the cursor's display in both directions. A spanning ancestor
+    // can have most of its area on a screen with a different scale.
+    let display = std::slice::from_ref(display);
+    let rects = RefCell::new(Vec::new());
+    let visit = StackBlock::new(|left, top, width, height| {
+        if let Some(rect) = physical_bounds(display, &[origin], left, top, width, height) {
+            rects.borrow_mut().push(rect);
+        }
+    });
+    let remaining = timeout.saturating_sub(start.elapsed()).as_secs_f64();
+    // SAFETY: The native walk calls the borrowed block synchronously with scalar coordinates only.
+    unsafe { crisp_ax_elements(x, y, remaining, &visit) };
+    rects.into_inner()
+}
+
+#[test]
+fn ax_ancestors_crossing_a_seam_keep_the_hit_displays_scale() {
+    let normal = Display {
+        points: 100,
+        height_points: 100,
+        width: 100,
+        height: 100,
+        ..Default::default()
+    };
+    let screens = [
+        normal,
+        Display {
+            x: -100,
+            width: 200,
+            height: 200,
+            ..normal
+        },
+    ];
+    let cursor = PointI32 { x: -7, y: 15 };
+    let (hit, origin, x, y) = quartz_hit(&screens, cursor).unwrap();
+    assert_eq!((x, y), (-3.5, 7.5));
+    let ancestor =
+        physical_bounds(std::slice::from_ref(hit), &[origin], -5., 0., 85., 10.).unwrap();
+    assert!(ancestor.contains(cursor));
+}

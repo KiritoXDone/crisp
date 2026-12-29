@@ -1,4 +1,4 @@
-mod window;
+pub(super) mod window;
 use super::*;
 use crisp_core::{PointI32, SizeU32};
 use std::ffi::CStr;
@@ -147,6 +147,11 @@ pub fn quartz_point(point: PointI32) -> io::Result<(f64, f64)> {
 }
 
 fn quartz_point_on(displays: &[Display], point: PointI32) -> io::Result<(f64, f64)> {
+    let (_, _, x, y) = quartz_hit(displays, point)?;
+    Ok((x, y))
+}
+
+fn quartz_hit(displays: &[Display], point: PointI32) -> io::Result<(&Display, PointI32, f64, f64)> {
     let mut result = None;
     for (d, origin) in displays.iter().zip(pixel_origins(displays)?) {
         let (dx, dy) = (point.x.abs_diff(origin.x), point.y.abs_diff(origin.y));
@@ -156,10 +161,12 @@ fn quartz_point_on(displays: &[Display], point: PointI32) -> io::Result<(f64, f6
         if result.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "ambiguous scroll target",
+                "ambiguous display target",
             ));
         }
         result = Some((
+            d,
+            origin,
             f64::from(d.x) + f64::from(dx) * f64::from(d.points) / f64::from(d.width),
             f64::from(d.y) + f64::from(dy) * f64::from(d.height_points) / f64::from(d.height),
         ));

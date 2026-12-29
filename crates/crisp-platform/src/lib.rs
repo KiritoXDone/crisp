@@ -3,6 +3,8 @@ mod drag;
 #[cfg(any(target_os = "macos", windows))]
 pub use drag::{DragOutHandler, set_drag_out_handler};
 pub use drag::{DragOutRequest, drag_out_availability, start_drag_out};
+mod elements;
+pub use elements::ui_elements_at_point;
 mod focus;
 pub use focus::{
     PermissionPane, accessibility_availability, capture_focus_target, open_permission_settings,
