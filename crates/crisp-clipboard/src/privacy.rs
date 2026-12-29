@@ -8,13 +8,22 @@ impl ClipboardSnapshot {
         let mut flags = ClipboardExclusionFlags::default();
         for rep in &self.native {
             match (rep.platform, rep.format.as_str()) {
-                (Platform::Windows, "ExcludeClipboardContentFromMonitorProcessing") => {
+                // Win32 registers names case-insensitively but returns the
+                // original spelling, which must survive native round trips.
+                (Platform::Windows, name)
+                    if name
+                        .eq_ignore_ascii_case("ExcludeClipboardContentFromMonitorProcessing") =>
+                {
                     flags.exclude_history = true
                 }
-                (Platform::Windows, "CanIncludeInClipboardHistory") => {
+                (Platform::Windows, name)
+                    if name.eq_ignore_ascii_case("CanIncludeInClipboardHistory") =>
+                {
                     flags.exclude_history |= rep.bytes.as_ref() != 1u32.to_le_bytes()
                 }
-                (Platform::Windows, "CanUploadToCloudClipboard") => {
+                (Platform::Windows, name)
+                    if name.eq_ignore_ascii_case("CanUploadToCloudClipboard") =>
+                {
                     flags.exclude_sync |= rep.bytes.as_ref() != 1u32.to_le_bytes()
                 }
                 (Platform::MacOs, "org.nspasteboard.ConcealedType") => flags.concealed = true,

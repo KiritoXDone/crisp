@@ -62,6 +62,24 @@ pub struct NativeRepresentation {
 }
 
 impl NativeRepresentation {
+    /// One native plain-text item, shared by restores and path projections.
+    pub fn plain_text(platform: Platform, text: &str) -> Self {
+        let format = match platform {
+            Platform::MacOs => "public.utf8-plain-text",
+            Platform::Windows => "CF_UNICODETEXT",
+            Platform::X11 | Platform::Wayland => "text/plain;charset=utf-8",
+        };
+        let bytes = if platform == Platform::Windows {
+            text.encode_utf16()
+                .chain([0])
+                .flat_map(u16::to_le_bytes)
+                .collect()
+        } else {
+            Bytes::copy_from_slice(text.as_bytes())
+        };
+        Self::new(platform, 0, format, bytes)
+    }
+
     pub fn new(
         platform: Platform,
         item_index: usize,
@@ -141,8 +159,15 @@ impl ClipboardSnapshot {
                     }
                 }
                 "CF_UNICODETEXT" => {
-                    if let Some(s) = utf16le(bytes) {
-                        item.plain_text = Some(s.split('\0').next().unwrap_or_default().to_owned());
+                    // GlobalSize may include allocator padding after the NUL.
+                    let end = bytes
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .position(|p| *p == [0, 0])
+                        .map_or(bytes.len(), |n| n * 2);
+                    if let Some(s) = utf16le(&bytes[..end]) {
+                        item.plain_text = Some(s);
                     }
                 }
                 "HTML Format" | "public.html" | "text/html" => {

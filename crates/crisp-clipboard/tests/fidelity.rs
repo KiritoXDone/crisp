@@ -62,6 +62,22 @@ fn windows_markers_restrict_only_their_own_channel() {
 }
 
 #[test]
+fn windows_exclusions_follow_case_insensitive_registration() {
+    for (name, history, sync) in [
+        ("excludeclipboardcontentfrommonitorprocessing", true, false),
+        ("CANINCLUDEINCLIPBOARDHISTORY", true, false),
+        ("CanUploadToCloudClipBoard", false, true),
+    ] {
+        let snapshot = ClipboardSnapshot {
+            native: vec![rep(Platform::Windows, 0, name, &[0; 4])],
+        };
+        let flags = snapshot.exclusion_flags();
+        assert_eq!((flags.exclude_history, flags.exclude_sync), (history, sync));
+        assert_eq!(snapshot.native[0].format, name);
+    }
+}
+
+#[test]
 fn strict_platform_names_malformed_dwords_and_conflicting_items() {
     let mut snapshot = ClipboardSnapshot {
         native: vec![
@@ -177,6 +193,28 @@ fn mac_markers_and_password_managers_suppress_both_channels() {
 
 fn wide(s: &str) -> Vec<u8> {
     s.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+#[test]
+fn native_plain_text_encodes_and_decodes_non_bmp_characters() {
+    let text = "截图📷";
+    for (platform, name) in [
+        (Platform::MacOs, "public.utf8-plain-text"),
+        (Platform::X11, "text/plain;charset=utf-8"),
+        (Platform::Wayland, "text/plain;charset=utf-8"),
+        (Platform::Windows, "CF_UNICODETEXT"),
+    ] {
+        let mut rep = NativeRepresentation::plain_text(platform, text);
+        assert_eq!(rep.format, name);
+        if platform == Platform::Windows {
+            assert_eq!(rep.bytes, wide("截图📷\0"));
+            rep.bytes = [rep.bytes.as_ref(), &[0, 216, 0]].concat().into();
+        } else {
+            assert_eq!(rep.bytes, text.as_bytes());
+        }
+        let snapshot = ClipboardSnapshot { native: vec![rep] };
+        assert_eq!(snapshot.plain_text(&[]).unwrap().as_deref(), Some(text));
+    }
 }
 
 #[test]

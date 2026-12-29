@@ -1,13 +1,13 @@
 //! Only the agent writes the pasteboard. Promised formats are read on a
 //! separate thread so a slow provider cannot hold up agent RPC or eviction.
+#![forbid(unsafe_code)]
+
 use super::Sender;
 use crisp_clipboard::{
     Bytes, ClipboardBackend, ClipboardSnapshot, ForegroundAppIdentity, NativeRepresentation,
-    PasteOutcome, Platform, SmartPasteCoordinator,
+    PasteOutcome, PathStyle, Platform, Screenshot, SmartPasteCoordinator, TempPngStore,
 };
-#[cfg(target_os = "macos")]
-use crisp_clipboard::{PathStyle, Screenshot, TempPngStore};
-use crisp_core::{ClipboardProjectionMode, SnapshotId};
+use crisp_core::{Availability, ClipboardProjectionMode, SnapshotId};
 use crisp_platform::{FrontmostApp, Native, Platform as _};
 use std::{
     io,
@@ -18,10 +18,12 @@ use std::{
     },
 };
 
-#[cfg(not(target_os = "macos"))]
-use crisp_clipboard::MemoryClipboard as Board;
+#[cfg(target_os = "linux")]
+use crisp_clipboard::linux::X11Clipboard as Board;
 #[cfg(target_os = "macos")]
 use crisp_clipboard::macos::MacPasteboard as Board;
+#[cfg(windows)]
+use crisp_clipboard::windows::WinClipboard as Board;
 
 pub fn identity(app: Option<FrontmostApp>) -> ForegroundAppIdentity {
     let mut id = ForegroundAppIdentity::default();
@@ -40,53 +42,72 @@ pub struct Clipboard {
     smart: SmartPasteCoordinator<Board>,
     ignored: Arc<AtomicU64>,
     pub last_app: Option<String>,
-    #[cfg(target_os = "macos")]
     paused: Arc<std::sync::atomic::AtomicBool>,
     _watcher: Option<crisp_platform::ForegroundWatcher>,
 }
 
 impl Clipboard {
-    #[cfg(not(target_os = "macos"))]
-    pub fn start(_: &Path, _: Sender) -> io::Result<Self> {
-        Err(io::ErrorKind::Unsupported.into())
-    }
-
-    #[cfg(target_os = "macos")]
     pub fn start(data: &Path, events: Sender) -> io::Result<Self> {
         use super::Event;
-        use std::{env, thread, time::Duration};
-        let name = env::var("CRISP_PASTEBOARD_NAME").ok();
-        let open = || name.as_deref().map_or_else(Board::general, Board::named);
-        let board = open();
+        use std::{thread, time::Duration};
+        #[cfg(target_os = "macos")]
+        let (board, projection, open_reader) = {
+            let name = std::env::var("CRISP_PASTEBOARD_NAME").ok();
+            let open = move || name.as_deref().map_or_else(Board::general, Board::named);
+            (open(), open(), open)
+        };
+        #[cfg(windows)]
+        let (board, projection, open_reader) = (Board, Board, || Board);
+        #[cfg(target_os = "linux")]
+        let (board, projection, open_reader) = {
+            // Every handle must observe the same XFixes generation counter.
+            let owner = Board::new()?;
+            (owner.clone(), owner.clone(), move || owner)
+        };
         let mut seen = board.change_count()?;
         let ignored = Arc::new(AtomicU64::new(seen));
-        let written = ignored.clone();
+        let written = Arc::downgrade(&ignored);
         let paused = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let suspended = paused.clone();
         let mut directory = std::fs::DirBuilder::new();
-        use std::os::unix::fs::DirBuilderExt;
-        directory
-            .mode(0o700)
-            .recursive(true)
-            .create(data.join("tmp-pngs"))?;
-        let smart = SmartPasteCoordinator::new(
-            open(),
-            TempPngStore::new(data.join("tmp-pngs"))?,
-            crisp_core::Availability::Available,
-            PathStyle::Native,
-        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            directory.mode(0o700);
+        }
+        directory.recursive(true).create(data.join("tmp-pngs"))?;
         let notify = events.clone();
         let watcher = crisp_platform::watch_foreground(move |_| {
             let _ = notify.try_send(Event::Foreground);
         })
         .map_err(|e| eprintln!("foreground notifications unavailable, polling: {e}"))
         .ok();
+        let availability = if cfg!(target_os = "linux") && watcher.is_none() {
+            Availability::NeedsCompositorIntegration
+        } else {
+            Availability::Available
+        };
+        let style = if cfg!(windows) && std::env::var("CRISP_WSL_PATHS").as_deref() == Ok("1") {
+            PathStyle::Wsl
+        } else {
+            PathStyle::Native
+        };
+        let smart = SmartPasteCoordinator::new(
+            projection,
+            TempPngStore::new(data.join("tmp-pngs"))?,
+            availability,
+            style,
+        );
         thread::Builder::new()
             .name("pasteboard".into())
             .spawn(move || {
-                let reader = name.as_deref().map_or_else(Board::general, Board::named);
+                let reader = open_reader();
                 loop {
                     thread::sleep(Duration::from_millis(80));
+                    // Do not keep an X11 selection alive after the agent drops its board.
+                    let Some(ignored) = written.upgrade() else {
+                        break;
+                    };
                     let Ok(current) = reader.change_count() else {
                         continue;
                     };
@@ -95,7 +116,7 @@ impl Clipboard {
                     }
                     seen = current;
                     if suspended.load(Ordering::Acquire)
-                        || current == written.load(Ordering::Acquire)
+                        || current == ignored.load(Ordering::Acquire)
                     {
                         continue;
                     }
@@ -129,18 +150,22 @@ impl Clipboard {
 
     // Do not import our own projections or the generation that was current
     // when monitoring resumed, even if its read completed after the action.
-    pub fn checkpoint(&self, _paused: bool) -> io::Result<()> {
+    pub fn checkpoint(&self, paused: bool) -> io::Result<()> {
         self.ignored
             .store(self.board.change_count()?, Ordering::Release);
-        #[cfg(target_os = "macos")]
-        self.paused.store(_paused, Ordering::Release);
+        self.paused.store(paused, Ordering::Release);
         Ok(())
     }
 
-    #[cfg(target_os = "macos")]
     pub fn external(&mut self, sequence: u64) -> bool {
         let _ = self.smart.ownership();
-        sequence > self.ignored.load(Ordering::Acquire)
+        let ignored = self.ignored.load(Ordering::Acquire);
+        if cfg!(windows) {
+            // Win32's unsigned 32-bit sequence can wrap.
+            (sequence as u32).wrapping_sub(ignored as u32) as i32 > 0
+        } else {
+            sequence > ignored
+        }
     }
 
     pub fn materialize_owned(&mut self, png: &[u8]) -> io::Result<()> {
@@ -205,7 +230,6 @@ impl Clipboard {
         Ok(())
     }
 
-    #[cfg(target_os = "macos")]
     pub fn copy_image(
         &mut self,
         id: SnapshotId,
@@ -216,7 +240,12 @@ impl Clipboard {
         let shot = Screenshot {
             id,
             png,
+            #[cfg(target_os = "macos")]
             native_image: image.tiff()?,
+            #[cfg(windows)]
+            native_image: image.dibv5()?,
+            #[cfg(target_os = "linux")]
+            native_image: image.bmp()?,
         };
         let app = self.foreground();
         let outcome = self.smart.copy_screenshot(shot, &app)?;
@@ -228,32 +257,8 @@ impl Clipboard {
         Ok(self.smart.projected_path()?.map(str::to_owned))
     }
 
-    #[cfg(not(target_os = "macos"))]
-    pub fn copy_image(
-        &mut self,
-        _: SnapshotId,
-        _: Bytes,
-        _: &crate::image::Image,
-        _: bool,
-    ) -> io::Result<Option<String>> {
-        Err(io::ErrorKind::Unsupported.into())
-    }
-
     pub fn restore(&mut self, mut snapshot: ClipboardSnapshot, plain: bool) -> io::Result<()> {
-        if plain {
-            let text = snapshot
-                .plain_text(&[])?
-                .ok_or_else(|| io::Error::other("no plain text"))?;
-            snapshot.native = vec![NativeRepresentation::new(
-                Platform::MacOs,
-                0,
-                "public.utf8-plain-text",
-                Bytes::from(text),
-            )];
-        }
-        if snapshot.native.is_empty() {
-            return Err(io::Error::other("empty clipboard event"));
-        }
+        prepare_restore(&mut snapshot, self.board.platform(), plain)?;
         let generation = self
             .board
             .write(&snapshot, Some(self.board.change_count()?))?
@@ -262,4 +267,78 @@ impl Clipboard {
         self.smart.ownership()?;
         Ok(())
     }
+}
+
+fn prepare_restore(
+    snapshot: &mut ClipboardSnapshot,
+    platform: Platform,
+    plain: bool,
+) -> io::Result<()> {
+    if plain {
+        let text = snapshot
+            .plain_text(&[])?
+            .ok_or_else(|| io::Error::other("no plain text"))?;
+        snapshot.native = vec![NativeRepresentation::plain_text(platform, &text)];
+    } else if platform != Platform::MacOs {
+        // The history loader currently reconstructs every native item with
+        // a MacOs tag. Preserve local format names and adapt the portable
+        // UTIs produced by text rules, pins and sync.
+        for rep in &mut snapshot.native {
+            if rep.platform == platform {
+                continue;
+            }
+            rep.platform = platform;
+            let windows = platform == Platform::Windows;
+            match rep.format.as_str() {
+                "public.utf8-plain-text" if rep.item_index == 0 => {
+                    let text = std::str::from_utf8(&rep.bytes).map_err(io::Error::other)?;
+                    *rep = NativeRepresentation::plain_text(platform, text);
+                }
+                "public.png" => rep.format = if windows { "PNG" } else { "image/png" }.into(),
+                "public.rtf" => {
+                    rep.format = if windows {
+                        "Rich Text Format"
+                    } else {
+                        "text/rtf"
+                    }
+                    .into()
+                }
+                "public.html" if !windows => rep.format = "text/html".into(),
+                _ => {}
+            }
+        }
+    }
+    if snapshot.native.is_empty() {
+        return Err(io::Error::other("empty clipboard event"));
+    }
+    Ok(())
+}
+
+#[test]
+fn restore_selects_native_text_and_preserves_local_formats() -> io::Result<()> {
+    for platform in [Platform::MacOs, Platform::Windows, Platform::X11] {
+        let mut clip = ClipboardSnapshot {
+            native: vec![NativeRepresentation::new(
+                Platform::MacOs,
+                0,
+                "public.html",
+                Bytes::from_static("<b>图📷</b>".as_bytes()),
+            )],
+        };
+        prepare_restore(&mut clip, platform, true)?;
+        assert_eq!(
+            clip.native,
+            [NativeRepresentation::plain_text(platform, "图📷")]
+        );
+        let mut from_history = clip.clone();
+        from_history.native[0].platform = Platform::MacOs;
+        prepare_restore(&mut from_history, platform, false)?;
+        assert_eq!(from_history, clip);
+        let mut transformed = ClipboardSnapshot {
+            native: vec![NativeRepresentation::plain_text(Platform::MacOs, "图📷")],
+        };
+        prepare_restore(&mut transformed, platform, false)?;
+        assert_eq!(transformed, clip);
+    }
+    Ok(())
 }
