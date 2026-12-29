@@ -40,6 +40,8 @@ pub mod windows;
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(any(target_os = "linux", test))]
+mod linux_transfer;
+#[cfg(any(target_os = "linux", test))]
 mod x11_transfer;
 
 pub use backend::{ClipboardBackend, MemoryClipboard};

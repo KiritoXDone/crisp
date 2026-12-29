@@ -3,8 +3,9 @@
 #![forbid(unsafe_code)]
 
 use crate::{
-    Bytes, ClipboardBackend, ClipboardSnapshot, NativeRepresentation, Platform, Transfer,
-    x11_transfer::{CHUNK, Incoming, MIME, Outgoing, TIMEOUT, targets},
+    Bytes, ClipboardBackend, ClipboardSnapshot, NativeRepresentation, Platform,
+    linux_transfer::{Incoming, LIMIT, validate},
+    x11_transfer::{CHUNK, MIME, Outgoing, TIMEOUT, targets},
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::{
@@ -31,8 +32,6 @@ use x11rb::{
     rust_connection::RustConnection,
     wrapper::{ConnectionExt as _, GrabServer},
 };
-
-const LIMIT: usize = 256 << 20;
 
 x11rb::atom_manager! {
     Atoms: Cookies { CLIPBOARD, TARGETS, TIMESTAMP, INCR, CRISP_SELECTION, }
@@ -589,20 +588,7 @@ impl ClipboardBackend for X11Clipboard {
         snapshot: &ClipboardSnapshot,
         expected: Option<u64>,
     ) -> io::Result<Option<u64>> {
-        let mut remaining = LIMIT;
-        for (i, rep) in snapshot.native.iter().enumerate() {
-            if rep.platform != self.platform()
-                || rep.item_index != 0
-                || rep.transfer != Transfer::Immediate
-                || !MIME.contains(&rep.format.as_str())
-                || snapshot.native[..i].iter().any(|r| r.format == rep.format)
-            {
-                return Err(io::ErrorKind::InvalidInput.into());
-            }
-            remaining = remaining
-                .checked_sub(rep.bytes.len())
-                .ok_or(io::ErrorKind::InvalidInput)?;
-        }
+        validate(snapshot, self.platform(), &MIME)?;
         let mut writer = self
             .0
             .writer
