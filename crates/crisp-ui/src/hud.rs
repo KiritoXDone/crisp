@@ -19,6 +19,10 @@ pub struct Hud {
     pub active: bool,
     pub output_path: Option<String>,
     pub stopping: bool,
+    pub paused: bool,
+    pub countdown_secs: u8,
+    pub(crate) pause_pending: bool,
+    pub(crate) positioned: bool,
     pub ink: Option<InkTool>,
     pub fade: bool,
     pub notice: String,
@@ -37,6 +41,10 @@ impl Hud {
             active: false,
             output_path: None,
             stopping: false,
+            paused: false,
+            countdown_secs: 0,
+            pause_pending: false,
+            positioned: false,
             ink: None,
             fade: true,
             notice: String::new(),
@@ -51,7 +59,7 @@ impl Hud {
     pub fn options(&self) -> Options {
         let recording = matches!(self.job, Job::Recording { .. });
         Options::new("Capture controls")
-            .size(if recording { 704 } else { 380 }, 54)
+            .size(if recording { 780 } else { 380 }, 54)
             .transparent(true)
             .centered()
             .nonactivating()
@@ -61,6 +69,22 @@ impl Hud {
     }
     pub fn update(&mut self, message: &Message) -> bool {
         let (job, active, frames, path) = match message {
+            Message::RecordPausedState {
+                paused,
+                countdown_secs,
+                duration_ms,
+            } => {
+                self.active = true;
+                self.pause_pending = false;
+                self.countdown_secs = *countdown_secs;
+                if !(self.paused && *paused) {
+                    self.job = Job::Recording {
+                        duration_ms: *duration_ms,
+                    };
+                }
+                self.paused = *paused;
+                return true;
+            }
             Message::ScrollCaptureStatus {
                 active,
                 frames,
@@ -82,16 +106,41 @@ impl Hud {
             ),
             _ => return false,
         };
-        self.job = job;
+        if !self.paused || !*active || matches!(job, Job::Scroll { .. }) {
+            self.job = job;
+        }
         self.active = *active;
         self.frames = *frames;
         self.output_path = path.clone();
+        if !self.active || matches!(job, Job::Scroll { .. }) {
+            self.pause_pending = false;
+            self.paused = false;
+            self.countdown_secs = 0;
+        }
         if !self.active {
             self.stopping = false;
             self.ink = None;
         }
         true
     }
+    pub fn toggle_pause(&mut self) -> Option<Message> {
+        if !self.active
+            || self.stopping
+            || self.pause_pending
+            || self.countdown_secs != 0
+            || !matches!(self.job, Job::Recording { .. })
+        {
+            return None;
+        }
+        self.pause_pending = true;
+        self.notice.clear();
+        Some(if self.paused {
+            Message::RecordResume
+        } else {
+            Message::RecordPause
+        })
+    }
+
     pub fn toggle_ink(&mut self, tool: InkTool) {
         if self.active && matches!(self.job, Job::Recording { .. }) {
             self.last_tool = tool;
@@ -135,6 +184,7 @@ impl Hud {
         let l = locale(ui);
         let w = ui.window_size().0;
         let mut stop = false;
+        let mut pause = false;
         ui.column()
             .fill()
             .items_center()
@@ -149,7 +199,7 @@ impl Hud {
                             let colors = ui.theme();
                             let dot = if !self.active {
                                 colors.muted_foreground
-                            } else if self.stopping {
+                            } else if self.stopping || self.paused || self.countdown_secs > 0 {
                                 colors.warning
                             } else {
                                 colors.danger
@@ -157,6 +207,13 @@ impl Hud {
                             let value = match self.job {
                                 Job::Scroll { height } => {
                                     format!("{} · {height} px", t(l, "滚动截屏", "Scroll"))
+                                }
+                                Job::Recording { .. } if self.countdown_secs > 0 => {
+                                    let n = self.countdown_secs;
+                                    match l {
+                                        Locale::ZhCn => format!("{n} 秒后开始…"),
+                                        Locale::En => format!("Starting in {n}s…"),
+                                    }
                                 }
                                 Job::Recording { duration_ms } => format!(
                                     "{:02}:{:02}.{:01}",
@@ -179,11 +236,15 @@ impl Hud {
                                         .bg(dot)
                                         .children(|_| {});
                                     ui.text(value).font_semibold();
-                                    ui.badge(format_args!(
-                                        "{} {}",
-                                        self.frames,
-                                        t(l, "帧", "frames")
-                                    ));
+                                    if self.paused {
+                                        ui.badge(t(l, "已暂停", "Paused")).warning();
+                                    } else if self.countdown_secs == 0 && self.notice.is_empty() {
+                                        ui.badge(format_args!(
+                                            "{} {}",
+                                            self.frames,
+                                            t(l, "帧", "frames")
+                                        ));
+                                    }
                                     if !self.notice.is_empty() {
                                         ui.text(&self.notice)
                                             .text_color(colors.danger)
@@ -202,6 +263,21 @@ impl Hud {
                                 });
                             if self.active {
                                 if matches!(self.job, Job::Recording { .. }) {
+                                    let (icon, name) = if self.paused {
+                                        (IconName::Play, t(l, "继续", "Resume"))
+                                    } else {
+                                        (IconName::Pause, t(l, "暂停", "Pause"))
+                                    };
+                                    pause = ui
+                                        .button(name)
+                                        .small()
+                                        .icon(icon)
+                                        .disabled(
+                                            self.stopping
+                                                || self.countdown_secs > 0
+                                                || self.pause_pending,
+                                        )
+                                        .clicked();
                                     self.ink_controls(ui, l);
                                 }
                                 let name = if self.stopping {
@@ -228,6 +304,9 @@ impl Hud {
                         });
                 });
             });
+        if pause {
+            return self.toggle_pause();
+        }
         if !stop {
             return None;
         }
@@ -249,17 +328,15 @@ impl Hud {
     }
 
     fn ink_controls(&mut self, ui: &mut Ui<'_>, l: Locale) {
-        // The protocol can stop a capture, but only live ink can be toggled.
-        // Label Play/Pause explicitly so neither implies a suspended recording.
-        let (icon, label) = if self.ink.is_some() {
-            (IconName::Pause, t(l, "关闭实时标注", "Turn off live ink"))
+        let label = if self.ink.is_some() {
+            t(l, "关闭实时标注", "Turn off live ink")
         } else {
-            (IconName::Play, t(l, "开启实时标注", "Turn on live ink"))
+            t(l, "开启实时标注", "Turn on live ink")
         };
         if ui
             .button(t(l, "标注", "Ink"))
             .small()
-            .icon(icon)
+            .icon(IconName::PenTool)
             .tooltip(label)
             .aria_label(label)
             .when(self.ink.is_some(), |b| b.primary())

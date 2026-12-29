@@ -202,7 +202,9 @@ impl Host {
                     self.views.finders.push(panel);
                 }
             }
-            Message::RecordStatus { .. } | Message::ScrollCaptureStatus { .. } => {
+            Message::RecordPausedState { .. }
+            | Message::RecordStatus { .. }
+            | Message::ScrollCaptureStatus { .. } => {
                 if let Some(p) = self.views.hud.iter_mut().find(|p| p.request == request) {
                     p.view.update(&message);
                     if !p.view.active && self.views.draw_owner == Some(request) {
@@ -331,6 +333,17 @@ impl Host {
             return None;
         }
         if let Some(p) = self.views.hud.iter_mut().find(|p| p.window() == window) {
+            if !p.view.positioned
+                && let Some((x, y)) = self
+                    .views
+                    .finders
+                    .iter()
+                    .find(|f| f.request == p.request)
+                    .and_then(|f| f.view.hud_position(ui.window_size()))
+            {
+                ui.set_window_position(x, y);
+                p.view.positioned = true;
+            }
             let msg = p.view.show(ui);
             if p.view.ink_changed {
                 ui.waker().wake();
@@ -398,6 +411,7 @@ impl Views {
             }
             if let Some(p) = self.hud.iter_mut().find(|p| p.request == frame.request_id) {
                 p.view.stopping = false;
+                p.view.pause_pending = false;
                 p.view.notice = format!("{} ({code:?})", t(l, "请求失败", "Request failed"));
                 return true;
             }

@@ -1695,3 +1695,46 @@ fn global_shortcuts_capture_only_valid_chords_and_report_registration_errors() {
     }
     assert!(bindings[3..].iter().all(|b| b.shortcut.is_none()));
 }
+
+#[test]
+fn countdown_pause_and_resume_follow_agent_state_independently_of_live_ink() {
+    use crisp_ui::hud::Job;
+    let state = |paused, countdown_secs, duration_ms| Message::RecordPausedState {
+        paused,
+        countdown_secs,
+        duration_ms,
+    };
+    let hud = Hud::new(&state(false, 3, 0)).unwrap();
+    let mut s = Screen::new(hud.options().size.0, 54., panel(hud, Hud::show));
+    s.point("Starting in 3s…");
+    s.click("Pause");
+    assert!(s.app.messages.is_empty());
+    s.app.view.update(&state(false, 0, 1000));
+    s.frame();
+    s.click("Arrow");
+    s.click("Pause");
+    s.click("Pause");
+    assert_eq!(s.app.messages, [Message::RecordPause]);
+    s.app.view.update(&state(true, 0, 1350));
+    s.app.view.update(&Message::RecordStatus {
+        active: true,
+        frames: 99,
+        duration_ms: 2900,
+        output_path: None,
+    });
+    s.frame();
+    assert_eq!(s.app.view.job, Job::Recording { duration_ms: 1350 });
+    assert_eq!(s.app.view.ink, Some(InkTool::Arrow));
+    s.point("Paused");
+    s.point("00:01.3");
+    s.click("Fade after 2.6 s");
+    assert!(!s.app.view.fade);
+    s.click("Resume");
+    assert_eq!(
+        s.app.messages,
+        [Message::RecordPause, Message::RecordResume]
+    );
+    s.app.view.update(&state(false, 0, 1350));
+    s.frame();
+    assert!(!s.app.view.paused);
+}

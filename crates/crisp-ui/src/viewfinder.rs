@@ -15,6 +15,7 @@ pub struct Viewfinder {
     state: LiveRegionFrameDto,
     scale: f32,
     locale: Locale,
+    placement: Option<(Rect, Rect)>,
 }
 
 impl Viewfinder {
@@ -23,6 +24,7 @@ impl Viewfinder {
             state,
             scale: scale.numerator.get() as f32 / scale.denominator.get() as f32,
             locale: Locale::En,
+            placement: None,
         }
     }
 
@@ -81,6 +83,23 @@ impl Viewfinder {
             ui.close_window();
             return;
         }
+        if self.placement.is_none()
+            && let (Some((x, y)), Some(monitor)) = (ui.window_position(), ui.window_monitor())
+        {
+            let (dx, dy) = self.margin();
+            let size = self.region().size;
+            let s = ui.scale_factor();
+            self.placement = Some((
+                Rect::new(
+                    x + dx as f32 / s,
+                    y + dy as f32 / s,
+                    size.width as f32 / s,
+                    size.height as f32 / s,
+                ),
+                monitor.work_area,
+            ));
+            ui.waker().wake();
+        }
         self.locale = crate::locale(ui);
         let revision = u64::from(self.state.countdown_secs)
             | ((self.state.paused as u64) << 8)
@@ -88,6 +107,25 @@ impl Viewfinder {
             | ((self.locale as u64) << 10);
         ui.custom_area(tag, Sizing::FILL, Sizing::FILL)
             .revision(revision);
+    }
+
+    // Prefer a free strip outside the region and never move a panel the
+    // user has already dragged into place.
+    pub(crate) fn hud_position(&self, (w, h): (f32, f32)) -> Option<(f32, f32)> {
+        let (r, work) = self.placement?;
+        let x = (r.x + (r.w - w) * 0.5).clamp(work.x, (work.right() - w).max(work.x));
+        let y = (r.y + (r.h - h) * 0.5).clamp(work.y, (work.bottom() - h).max(work.y));
+        Some(if r.bottom() + h + 8. <= work.bottom() {
+            (x, r.bottom() + 8.)
+        } else if r.y - h - 8. >= work.y {
+            (x, r.y - h - 8.)
+        } else if r.right() + w + 8. <= work.right() {
+            (r.right() + 8., y)
+        } else if r.x - w - 8. >= work.x {
+            (r.x - w - 8., y)
+        } else {
+            (x, (work.bottom() - h - 8.).max(work.y))
+        })
     }
 
     pub(crate) fn draw(&self, f: &mut Frame<'_>, area: Rect) {

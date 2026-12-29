@@ -450,6 +450,7 @@ impl Host {
             }
             Message::SettingsOpen
             | Message::LiveRegionFrame(_)
+            | Message::RecordPausedState { .. }
             | Message::RecordStatus { .. }
             | Message::ScrollCaptureStatus { .. }
             | Message::FullScreenDrawClose
