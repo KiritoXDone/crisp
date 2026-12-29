@@ -12,14 +12,19 @@ case "$target" in
 esac
 
 # Use the distribution's SQLite with FTS5. Release builds already use
-# panic = "abort", so omit dead unwind tables and enable LLD safe ICF + packed
-# relative relocations on x86_64 glibc to stay well within the 8 MiB budget.
+# panic = "abort", so omit dead unwind tables and enable safe ICF (when
+# supported by the linker) plus packed relative relocations on x86_64 glibc
+# to stay well within the 8 MiB budget.
 export LIBSQLITE3_SYS_USE_PKG_CONFIG=1
 export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-Cforce-unwind-tables=no"
 if [[ "$target" == x86_64-unknown-linux-gnu ]]; then
-    if rustc -C help 2>/dev/null | grep -q 'linker-features'; then
-        export RUSTFLAGS="$RUSTFLAGS -Clinker-features=+lld -Clink-arg=-Wl,--icf=safe"
+    probe=$(mktemp)
+    if rustc --crate-type bin --target "$target" -Clink-arg=-Wl,--icf=safe -o "$probe" - <<< 'fn main() {}' 2>/dev/null; then
+        export RUSTFLAGS="$RUSTFLAGS -Clink-arg=-Wl,--icf=safe"
+    elif command -v ld.lld >/dev/null; then
+        export RUSTFLAGS="$RUSTFLAGS -Clink-arg=-fuse-ld=lld -Clink-arg=-Wl,--icf=safe"
     fi
+    rm -f "$probe"
     export RUSTFLAGS="$RUSTFLAGS -Clink-arg=-Wl,-z,pack-relative-relocs"
 fi
 cargo build --release --locked --bin crisp --target "$target" --target-dir "$PWD/target"
