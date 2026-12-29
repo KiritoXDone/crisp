@@ -14,6 +14,7 @@ mod views;
 use crate::{
     editor::{CaptureIntent, EditorOutcome, EditorOverlay, PreparedCommit},
     history_view::HistoryView,
+    i18n::{Locale, resolve_locale, t},
     managed,
     overlay::Overlay,
     pin::{PinCommand, PinWindowState},
@@ -282,7 +283,8 @@ impl Host {
                 _ => {}
             }
         }
-        if self.views.view_reply(&frame) {
+        let l = resolve_locale(self.preferences.language);
+        if self.views.view_reply(l, &frame) {
             return Ok(());
         }
         let request = frame.request_id;
@@ -427,7 +429,8 @@ impl Host {
             }
             Message::Error(code) if self.pins.iter().any(|p| p.request == request) => {
                 if let Some(pin) = self.pins.iter_mut().find(|p| p.request == request) {
-                    pin.view.notice = format!("Pin request failed ({code:?})");
+                    pin.view.notice =
+                        format!("{} ({code:?})", t(l, "贴图请求失败", "Pin request failed"));
                 }
             }
             Message::UiPreferencesState(prefs) => {
@@ -473,8 +476,13 @@ impl Host {
                             .auto_redact(&response.pii_boxes)
                             .map_err(io::Error::other)?;
                         editor.view.notice = format!(
-                            "{} PII boxes added. Review before copying.",
-                            response.pii_boxes.len()
+                            "{} {}",
+                            response.pii_boxes.len(),
+                            t(
+                                l,
+                                "个敏感信息遮盖框已添加，复制前请检查。",
+                                "PII boxes added. Review before copying."
+                            )
                         );
                     }
                 } else {
@@ -566,8 +574,14 @@ impl Host {
     fn vision_failed(&mut self, code: ipc::ErrorCode) {
         self.vision = None;
         for editor in &mut self.editors {
-            editor.view.notice =
-                format!("PII detection failed ({code:?}). Review and redact manually.");
+            editor.view.notice = format!(
+                "{} ({code:?})",
+                t(
+                    resolve_locale(self.preferences.language),
+                    "敏感信息检测失败，请手动检查并遮盖。",
+                    "PII detection failed. Review and redact manually."
+                )
+            );
         }
     }
 
@@ -759,6 +773,7 @@ impl Host {
     }
 
     fn outcomes(&mut self, app: &mut AppControl<'_>) -> io::Result<()> {
+        let l = resolve_locale(self.preferences.language);
         if self
             .editors
             .iter()
@@ -799,7 +814,8 @@ impl Host {
                 }
                 Some(PinCommand::Reannotate) => {
                     if !self.editors.is_empty() || self.batch.is_some() || self.encoding.is_some() {
-                        self.pins[i].view.notice = "Finish the current edit first".into();
+                        self.pins[i].view.notice =
+                            t(l, "请先完成当前编辑", "Finish the current edit first").into();
                         continue;
                     }
                     let mut editor = self.pins[i].view.editor()?;
@@ -824,11 +840,16 @@ impl Host {
             match outcome {
                 EditorOutcome::Cancel => return self.close_overlay(app, true),
                 _ if self.vision.is_some() => {
-                    self.editors[i].view.notice = "Waiting for PII detection…".into()
+                    self.editors[i].view.notice =
+                        t(l, "正在等待敏感信息检测结果…", "Waiting for PII detection…").into()
                 }
                 EditorOutcome::AutoRedactPii if self.detached || self.consumed => {
-                    self.editors[i].view.notice =
-                        "Use Redact to mask sensitive text on a pin".into();
+                    self.editors[i].view.notice = t(
+                        l,
+                        "请使用遮盖工具手动隐藏敏感信息",
+                        "Use Redact to mask sensitive text on a pin",
+                    )
+                    .into();
                 }
                 EditorOutcome::AutoRedactPii => {
                     let desc = self.editors[i].view.descriptor();
@@ -852,7 +873,8 @@ impl Host {
                             languages: vec![],
                         },
                     )?;
-                    self.editors[i].view.notice = "Scanning for PII…".into();
+                    self.editors[i].view.notice =
+                        t(l, "正在检测敏感信息…", "Scanning for PII…").into();
                 }
                 _ if self.encoding.is_some() => {}
                 EditorOutcome::Commit(_) | EditorOutcome::QuickTranslate => {

@@ -251,14 +251,29 @@ impl EditorOverlay {
             CaptureIntent::Standard => {}
             CaptureIntent::QuickTranslate => {
                 self.set_tool(Tool::Select);
-                self.notice = "Select a region to translate · Esc to close".into();
+                self.notice = i18n::t(
+                    self.locale,
+                    "框选翻译区域 · 按 Esc 关闭",
+                    "Select a region to translate · Esc to close",
+                )
+                .into();
             }
             CaptureIntent::Recall { offset } => {
                 self.edit_image();
                 self.notice = if offset == 0 {
-                    "Latest capture · ready to edit".into()
+                    i18n::t(
+                        self.locale,
+                        "最近一次截图 · 可编辑",
+                        "Latest capture · ready to edit",
+                    )
+                    .into()
                 } else {
-                    format!("Recent capture #{} · ready to edit", u32::from(offset) + 1)
+                    format!(
+                        "{} #{} · {}",
+                        i18n::t(self.locale, "最近截图", "Recent capture"),
+                        u32::from(offset) + 1,
+                        i18n::t(self.locale, "可编辑", "ready to edit")
+                    )
                 };
             }
         }

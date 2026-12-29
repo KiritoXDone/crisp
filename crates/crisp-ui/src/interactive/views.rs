@@ -338,16 +338,16 @@ impl Host {
 }
 
 impl Views {
-    pub(super) fn view_reply(&mut self, frame: &Control) -> bool {
+    pub(super) fn view_reply(&mut self, l: Locale, frame: &Control) -> bool {
         if let Some(p) = self
             .collages
             .iter_mut()
             .find(|p| p.request == frame.request_id)
         {
             p.view.notice = match &frame.message {
-                Message::Error(code) => format!("Export failed ({code:?})"),
+                Message::Error(code) => format!("{} ({code:?})", t(l, "导出失败", "Export failed")),
                 Message::OverlayResult(result) => result.message.clone(),
-                Message::Pong => "Export complete".into(),
+                Message::Pong => t(l, "导出完成", "Export complete").into(),
                 _ => return false,
             };
             return true;
@@ -358,12 +358,12 @@ impl Views {
                 && p.view.snapshot_pending
             {
                 p.view.snapshot_pending = false;
-                p.view.notice = format!("Snapshot failed ({code:?})");
+                p.view.notice = format!("{} ({code:?})", t(l, "截图失败", "Snapshot failed"));
                 return true;
             }
             if let Some(p) = self.hud.iter_mut().find(|p| p.request == frame.request_id) {
                 p.view.stopping = false;
-                p.view.notice = format!("Request failed ({code:?})");
+                p.view.notice = format!("{} ({code:?})", t(l, "请求失败", "Request failed"));
                 return true;
             }
         }
@@ -377,7 +377,9 @@ impl Views {
         {
             p.view.notice = match &frame.message {
                 Message::HistoryActionResult(r) => r.message.clone(),
-                Message::Error(code) => format!("Shelf action failed ({code:?})"),
+                Message::Error(code) => {
+                    format!("{} ({code:?})", t(l, "暂存操作失败", "Shelf action failed"))
+                }
                 _ => return false,
             };
             return true;
@@ -469,24 +471,42 @@ mod tests {
             message,
         };
         let id = views.settings.as_mut().unwrap().view.translation_id();
-        assert!(views.view_reply(&reply(id, Message::TranslationInfo("{}".into()))));
+        assert!(views.view_reply(
+            Locale::En,
+            &reply(id, Message::TranslationInfo("{}".into()))
+        ));
         let next = views.settings.as_mut().unwrap().view.translation_id();
         assert_ne!(id, next);
-        assert!(views.view_reply(&reply(
-            next,
-            Message::TranslationError("invalid provider".into())
-        )));
-        assert!(views.view_reply(&reply(id, Message::TranslationInfo("stale".into()))));
-        assert!(!views.view_reply(&reply(18, Message::TranslationError("pin".into()))));
-        assert!(views.view_reply(&reply(16, Message::TranslationInfo("stale".into()))));
+        assert!(views.view_reply(
+            Locale::En,
+            &reply(next, Message::TranslationError("invalid provider".into()))
+        ));
+        assert!(views.view_reply(
+            Locale::En,
+            &reply(id, Message::TranslationInfo("stale".into()))
+        ));
+        assert!(!views.view_reply(
+            Locale::En,
+            &reply(18, Message::TranslationError("pin".into()))
+        ));
+        assert!(views.view_reply(
+            Locale::En,
+            &reply(16, Message::TranslationInfo("stale".into()))
+        ));
         let settings = &mut views.settings.as_mut().unwrap().view;
         assert_eq!(settings.notice, "invalid provider");
         let refresh = settings.translation_id();
         settings.invalid_translation("local validation");
-        assert!(views.view_reply(&reply(refresh, Message::TranslationInfo("late".into()))));
+        assert!(views.view_reply(
+            Locale::En,
+            &reply(refresh, Message::TranslationInfo("late".into()))
+        ));
         let settings = views.settings.take().unwrap().view;
         assert_eq!(settings.translation_info.as_deref(), Some("{}"));
         assert_eq!(settings.notice, "local validation");
-        assert!(views.view_reply(&reply(17, Message::TranslationInfo("late".into()))));
+        assert!(views.view_reply(
+            Locale::En,
+            &reply(17, Message::TranslationInfo("late".into()))
+        ));
     }
 }
