@@ -1,0 +1,28 @@
+{
+    "##": "Template. Replace the zero digest with the ZIP hash from SHA256SUMS.txt before installing.",
+    "version": "0.1.0",
+    "description": "Native screenshot and clipboard manager with annotation and searchable history.",
+    "homepage": "https://github.com/KiritoXDone/crisp",
+    "license": {
+        "identifier": "LicenseRef-MITNA-1.0",
+        "url": "https://github.com/KiritoXDone/crisp/blob/main/LICENSE"
+    },
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/KiritoXDone/crisp/releases/download/v0.1.0/crisp-windows-x86_64.zip",
+            "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+    },
+    "bin": "crisp.exe",
+    "checkver": "github",
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/KiritoXDone/crisp/releases/download/v$version/crisp-windows-x86_64.zip",
+                "hash": {
+                    "url": "$baseurl/SHA256SUMS.txt"
+                }
+            }
+        }
+    }
+}

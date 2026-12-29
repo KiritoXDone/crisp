@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.9.0.schema.json
+# Template. Replace the zero digest with the ZIP hash from SHA256SUMS.txt.
+PackageIdentifier: KiritoXDone.Crisp
+PackageVersion: 0.1.0
+PackageLocale: en-US
+Publisher: KiritoXDone
+PublisherUrl: https://github.com/KiritoXDone
+PackageName: Crisp
+PackageUrl: https://github.com/KiritoXDone/crisp
+License: LicenseRef-MITNA-1.0
+LicenseUrl: https://github.com/KiritoXDone/crisp/blob/main/LICENSE
+ShortDescription: Native screenshot and clipboard manager with annotation and searchable history.
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+  - RelativeFilePath: crisp.exe
+    PortableCommandAlias: crisp
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/KiritoXDone/crisp/releases/download/v0.1.0/crisp-windows-x86_64.zip
+    InstallerSha256: '0000000000000000000000000000000000000000000000000000000000000000'
+ManifestType: singleton
+ManifestVersion: 1.9.0
