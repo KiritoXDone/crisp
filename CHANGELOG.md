@@ -3,7 +3,7 @@
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and [Semantic Versioning](https://semver.org/).
 
-## [0.1.0] - Unreleased
+## [0.1.0] - 2026-12-29
 
 ### Added
 
@@ -68,15 +68,15 @@ and [Semantic Versioning](https://semver.org/).
 
 ### Release measurements
 
-[CI run 52474789247](https://github.com/KiritoXDone/crisp/actions/runs/52474789247)
-at `514823a` checked stripped release executables with `--features sync`.
+[CI run 52482797837](https://github.com/KiritoXDone/crisp/actions/runs/52482797837)
+at `740fbf8` checked stripped release executables with `--features sync`.
 The 8 MiB limit applies to each executable, excluding the archive and resources.
 
 | CI target | Executable size | Limit |
 | --- | ---: | ---: |
-| macOS arm64 | 5.85 MiB (5.87 MiB ad hoc signed) | ≤ 8 MiB |
-| Windows x86_64 | 7.05 MiB | ≤ 8 MiB |
-| Linux x86_64 | 7.82 MiB | ≤ 8 MiB |
+| macOS arm64 | 5.87 MiB (5.89 MiB ad hoc signed) | ≤ 8 MiB |
+| Windows x86_64 | 7.06 MiB | ≤ 8 MiB |
+| Linux x86_64 | 7.84 MiB | ≤ 8 MiB |
 
 The separate [macOS benchmark](docs/BENCHMARKS.md) ran on an Apple M5 Pro
 (Mac17,9, 24 GiB, macOS 27.3) with the stripped, size-optimized release profile,
@@ -95,4 +95,4 @@ Windows and Linux packages and ran the extracted executables with `--help`.
 Live desktop smoke testing is ongoing on both platforms. The Linux ARM64
 VM and Xvfb results in the report cover a separate environment.
 
-[0.1.0]: https://github.com/KiritoXDone/crisp/releases
+[0.1.0]: https://github.com/KiritoXDone/crisp/releases/tag/v0.1.0
