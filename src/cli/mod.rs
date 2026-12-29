@@ -184,6 +184,30 @@ pub fn lines(text: &str) -> io::Result<Vec<ipc::OcrHighlightDto>> {
         .collect())
 }
 
+fn path_json(native: &str, wsl: bool) -> io::Result<serde_json::Value> {
+    if wsl {
+        let path = crisp_clipboard::PathStyle::Wsl.render(native)?;
+        let native_path = native.strip_prefix(r"\\?\").unwrap_or(native);
+        Ok(serde_json::json!({"path":path,"native_path":native_path}))
+    } else {
+        Ok(serde_json::json!({"path":native}))
+    }
+}
+
+#[test]
+fn bridge_paths_are_two_renderings_of_one_local_file() {
+    let native = r"C:\Users\李\shot.png";
+    assert_eq!(
+        path_json(native, true).unwrap(),
+        serde_json::json!({"path":"/mnt/c/Users/李/shot.png","native_path":native})
+    );
+    assert_eq!(
+        path_json(native, false).unwrap(),
+        serde_json::json!({"path":native})
+    );
+    assert!(path_json(r"\\server\share\shot.png", true).is_err());
+}
+
 pub fn run(message: Message) -> io::Result<()> {
     let recall = matches!(message, Message::CaptureRecall { .. });
     let live = matches!(
@@ -234,7 +258,13 @@ pub fn run(message: Message) -> io::Result<()> {
             "{}",
             serde_json::json!({"frames":frames,"duration_ms":duration_ms,"active":active,"output_path":output_path})
         ),
-        Message::OwnedImagePath(path) => println!("{}", serde_json::json!({"path":path})),
+        Message::OwnedImagePath(path) => println!(
+            "{}",
+            path_json(
+                &path,
+                cfg!(windows) && std::env::var("CRISP_WSL_PATHS").as_deref() == Ok("1")
+            )?
+        ),
         Message::ShelfState(s) => println!("{}", serde_json::to_string(&s)?),
         Message::PinWorkspaceResponse(s) => println!("{}", serde_json::to_string(&s)?),
         Message::SyncControlResponse(s) => println!("{}", serde_json::to_string(&s)?),
