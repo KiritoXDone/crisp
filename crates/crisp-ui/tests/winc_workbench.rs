@@ -483,6 +483,7 @@ fn canvas_capsule_preserves_each_strokes_color() {
 #[cfg(unix)]
 mod workbench {
     use super::*;
+    use cpui::{Key, Shortcut};
     use crisp_core::{ClipboardProjectionMode, SessionId};
     use crisp_ipc::{
         Channel, ClipboardStatusDto, Frame, HistoryCursorDto, HistoryOrgRequest as Request,
@@ -536,6 +537,144 @@ mod workbench {
                 None
             }),
         )
+    }
+
+    #[test]
+    fn numbered_paste_follows_the_visible_list_and_card_page() {
+        for cards in [false, true] {
+            let (agent, mut app) = history();
+            app.view.set_card_layout(cards);
+            app.view.refresh().unwrap();
+            let search = Frame::read(&agent).unwrap();
+            let hits = (101..=130).map(|id| hit(id, "match", false)).collect();
+            app.view.handle(search.reply(page(hits, None))).unwrap();
+            let mut s = Screen::new(1100., 950., app);
+            for plain_text in [false, true] {
+                for (i, digit) in ('1'..='9').enumerate() {
+                    let key = Shortcut::command(digit);
+                    s.ctx
+                        .input
+                        .push_shortcut(if plain_text { key.shift() } else { key });
+                    s.frame();
+                    let request = Frame::read(&agent).unwrap();
+                    assert_eq!(
+                        request.message,
+                        Message::HistoryAction(Action::Paste {
+                            event_id: EventId(101 + i as u64),
+                            plain_text
+                        })
+                    );
+                    // Keep this page open for the next shortcut.
+                    s.app
+                        .view
+                        .handle(request.reply(Message::Error(crisp_ipc::ErrorCode::Busy)))
+                        .unwrap();
+                }
+            }
+            s.ctx.input.pointer = Some((350., 330.));
+            s.ctx.input.scroll = if cards { 110. } else { 66. };
+            s.frame();
+            s.ctx.input.push_shortcut(Shortcut::command('1'));
+            s.frame();
+            assert_eq!(
+                Frame::read(&agent).unwrap().message,
+                Message::HistoryAction(Action::Paste {
+                    event_id: EventId(if cards { 103 } else { 102 }),
+                    plain_text: false
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn find_and_navigate_without_losing_the_edited_query() {
+        let id = EventId(22);
+        for (key, action) in [
+            (
+                Shortcut::new(Key::Enter),
+                Action::Paste {
+                    event_id: id,
+                    plain_text: false,
+                },
+            ),
+            (
+                Shortcut::new(Key::Enter).shift(),
+                Action::Paste {
+                    event_id: id,
+                    plain_text: true,
+                },
+            ),
+            (Shortcut::command('p'), Action::TogglePin { event_id: id }),
+            (
+                Shortcut::command('d'),
+                Action::ToggleFavorite { event_id: id },
+            ),
+        ] {
+            let (agent, app) = history();
+            let mut s = Screen::new(1100., 690., app);
+            s.click("Organize");
+            s.ctx.input.push_shortcut(Shortcut::command('f'));
+            s.frame();
+            s.ctx.input.text.push('图');
+            s.frame();
+            let search = Frame::read(&agent).unwrap();
+            assert!(matches!(&search.message, Message::HistorySearch(q) if q.query == "图"));
+            let hits = (21..=24).map(|id| hit(id, "图", false)).collect();
+            s.app.view.handle(search.reply(page(hits, None))).unwrap();
+            for k in [Key::Down, Key::Down, Key::Up] {
+                s.ctx.input.push_key(k);
+                s.frame();
+            }
+            assert_eq!(s.app.view.selected().unwrap().event_id, id);
+            s.ctx.input.push_shortcut(key);
+            s.frame();
+            assert_eq!(
+                Frame::read(&agent).unwrap().message,
+                Message::HistoryAction(action)
+            );
+        }
+    }
+
+    #[test]
+    fn editing_and_ime_take_precedence_over_deleting_an_entry() {
+        for key in [Key::Backspace, Key::Delete] {
+            let (agent, app) = history();
+            let mut s = Screen::new(1100., 690., app);
+            s.ctx.input.preedit = "图".into();
+            s.ctx.input.push_key(Key::Escape);
+            s.ctx.input.push_shortcut(Shortcut::command('1'));
+            s.frame();
+            assert!(!s.app.view.closed());
+            s.ctx.input.preedit.clear();
+            s.ctx.input.text.push('a');
+            s.frame();
+            let search = Frame::read(&agent).unwrap();
+            assert!(matches!(&search.message, Message::HistorySearch(q) if q.query == "a"));
+            s.app
+                .view
+                .handle(search.reply(page(vec![hit(2, "a", false)], None)))
+                .unwrap();
+            if key == Key::Delete {
+                s.ctx.input.push_key(Key::Home);
+                s.frame();
+            }
+            s.ctx.input.push_key(key);
+            s.frame();
+            let cleared = Frame::read(&agent).unwrap();
+            assert!(matches!(&cleared.message, Message::HistorySearch(q) if q.query.is_empty()));
+            s.app
+                .view
+                .handle(cleared.reply(page(vec![hit(3, "b", false)], None)))
+                .unwrap();
+            s.ctx.input.push_key(key);
+            s.frame();
+            assert_eq!(
+                Frame::read(&agent).unwrap().message,
+                Message::HistoryAction(Action::Delete {
+                    event_id: EventId(3)
+                })
+            );
+        }
     }
 
     #[test]

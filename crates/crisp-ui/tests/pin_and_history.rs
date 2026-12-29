@@ -299,8 +299,16 @@ mod history {
         );
         ctx.input.push_key(Key::Escape);
         ctx.frame(&mut target, &mut win);
-        assert!(win.0.closed());
+        assert!(!win.0.closed());
         assert_eq!(receive(&agent), search.reply(Message::HistorySearchCancel));
+        let cleared = receive(&agent);
+        assert!(
+            matches!(&cleared.message, Message::HistorySearch(q) if q.query.is_empty() && q.substring)
+        );
+        ctx.input.push_key(Key::Escape);
+        ctx.frame(&mut target, &mut win);
+        assert!(win.0.closed());
+        assert_eq!(receive(&agent), cleared.reply(Message::HistorySearchCancel));
     }
 
     #[test]
