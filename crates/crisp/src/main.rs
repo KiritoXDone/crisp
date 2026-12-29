@@ -58,6 +58,17 @@ const USAGE: &str = "Usage: crisp [COMMAND]
   mcp [grant|revoke capture|history|ocr]
   ping | status | pressure | shutdown";
 
+#[cfg(feature = "media")]
+fn record_extension(format: crisp_ipc::RecordFormat) -> &'static str {
+    use crisp_ipc::RecordFormat::*;
+    match format {
+        Gif => "gif",
+        Webp => "webp",
+        Apng => "png",
+        Mp4H264 | Mp4Hevc => "mp4",
+    }
+}
+
 fn config(value: Option<&str>) -> io::Result<LifecycleConfig> {
     let mut config = LifecycleConfig::default();
     let from_env = env::var("CRISP_WARM_IDLE_MS").ok();

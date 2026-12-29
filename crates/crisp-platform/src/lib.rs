@@ -54,6 +54,25 @@ mod windows;
 #[cfg(windows)]
 pub use windows::{clipboard_exclusion_flags, clipboard_sequence_number};
 
+#[cfg(target_os = "linux")]
+pub use linux::preview::PreviewSnapshot;
+#[cfg(target_os = "macos")]
+pub use macos::preview::PreviewSnapshot;
+#[cfg(windows)]
+pub use windows::preview::{PreviewSnapshot, receive_preview};
+
+/// Import a worker's read-only frame into a fresh agent-owned UI lease.
+/// Unix rights are received with the regular IPC size/seal/ownership checks.
+#[cfg(unix)]
+pub fn receive_preview(
+    channel: &crisp_ipc::Channel,
+    _worker: &std::process::Child,
+    desc: SnapshotDesc,
+) -> io::Result<Snapshot> {
+    let view = crisp_ipc::ReadOnlySnapshot::receive(channel, &desc)?;
+    Snapshot::create(desc, |out| out.copy_from_slice(view.pixels()))
+}
+
 use crisp_core::{
     Availability, ColorSpaceRef, Generation, PixelFormat, PlatformCapabilities, Rational, RectI32,
     SnapshotId,

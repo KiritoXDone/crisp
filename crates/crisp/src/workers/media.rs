@@ -113,3 +113,43 @@ pub fn save(
     tmp.persist_noclobber(output).map_err(|e| e.error)?;
     Ok(())
 }
+
+pub fn export_preview(
+    spool: &mut FrameSpool,
+    default: &str,
+    original: Format,
+    request: &crisp_ipc::RecordPreviewExportDto,
+) -> io::Result<(u32, u64, String)> {
+    use crisp_ipc::CaptureCommitAction as Action;
+    let range = TrimRange {
+        start_ms: request.trim_start_ms,
+        end_ms: request.trim_end_ms,
+    };
+    if range.start_ms >= range.end_ms || range.end_ms > spool.duration_ms() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let clip = spool.trim(range).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let count = clip.frame_count() as u32;
+    let duration = clip.duration_ms();
+    let target = match &request.action {
+        Action::SavePng(path) => path.as_ref(),
+        Action::CopyPath | Action::Pin => None,
+        _ => return Err(io::ErrorKind::Unsupported.into()),
+    };
+    let path = match request.output_path.as_ref().or(target) {
+        Some(path) => path.clone(),
+        None if request.format == original => default.to_owned(),
+        None => Path::new(default)
+            .with_extension(crate::record_extension(request.format))
+            .to_string_lossy()
+            .into_owned(),
+    };
+    save(
+        spool,
+        &path,
+        request.format,
+        Some(range.start_ms),
+        Some(range.end_ms),
+    )?;
+    Ok((count, duration, path))
+}

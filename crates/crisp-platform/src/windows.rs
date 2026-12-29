@@ -1,6 +1,7 @@
 mod capture;
 mod clipboard;
 pub(super) mod elements;
+pub(super) mod preview;
 pub use clipboard::{clipboard_exclusion_flags, clipboard_sequence_number};
 pub(crate) mod events;
 pub(crate) mod tray;

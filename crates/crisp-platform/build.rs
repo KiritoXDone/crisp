@@ -4,6 +4,7 @@ fn main() {
         for source in [
             "src/capture.m",
             "src/macos/elements.m",
+            "src/macos/preview.m",
             "src/focus.m",
             "src/hotkey.m",
             "src/tray.m",

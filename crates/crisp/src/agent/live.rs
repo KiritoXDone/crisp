@@ -220,3 +220,7 @@ impl Agent {
         }
     }
 }
+
+#[cfg(all(test, feature = "media"))]
+#[path = "../../tests/agent/live.rs"]
+mod tests;
