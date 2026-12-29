@@ -300,3 +300,65 @@ fn png_write_failure_does_not_consume_the_canvas() {
     assert!(s.write_png(Full).is_err());
     verify(&mut s, 0, 10);
 }
+
+#[test]
+fn moving_scrollbar_thumbs_are_excluded_on_both_edges_and_revisits() {
+    let render = |offset, thumb: u32| {
+        let mut pixels = viewport(offset);
+        for y in 0..VIEW.height {
+            for x in (0..FIXED.left).chain(VIEW.width - FIXED.right..VIEW.width) {
+                // Include a stationary inset on the right. The track spans
+                // the sticky header and footer as well as the scrolling body.
+                let active = x != VIEW.width - 1
+                    && x != VIEW.width - FIXED.right
+                    && (thumb..thumb + 18).contains(&y);
+                let pos = y as usize * STRIDE + x as usize * 4;
+                pixels[pos..pos + 4].copy_from_slice(&[if active { 40 } else { 220 }, 0, 0, 255]);
+            }
+        }
+        pixels
+    };
+    let mut stitch = ScrollStitcher::new(frame(&render(0, 0))).unwrap();
+    for (offset, thumb, shift) in [(35, 9, 35), (92, 90, 57), (53, 51, -39), (0, 0, -53)] {
+        let StitchUpdate::Moved { alignment, .. } =
+            stitch.push(frame(&render(offset, thumb))).unwrap()
+        else {
+            panic!("expected motion")
+        };
+        assert_eq!(alignment.displacement, shift);
+        assert_eq!(stitch.chrome(), Some(FIXED));
+    }
+    assert_eq!(
+        stitch.push(frame(&render(0, 1))).unwrap(),
+        StitchUpdate::Duplicate
+    );
+    verify(&mut stitch, 0, 92);
+
+    // Both thumbs can sit wholly outside the first overlap. Matching
+    // track backgrounds alone must not keep those columns in the output.
+    let mut jump = ScrollStitcher::new(frame(&render(0, 8))).unwrap();
+    jump.push(frame(&render(58, 84))).unwrap();
+    verify(&mut jump, 0, 58);
+}
+
+#[test]
+fn edge_graphic_moving_with_the_document_is_retained() {
+    let render = |offset| {
+        let mut pixels = viewport(offset);
+        for y in FIXED.top..VIEW.height - FIXED.bottom {
+            let pos = y as usize * STRIDE + FIXED.left as usize * 4;
+            pixels[pos..pos + 8].fill(if (45..58).contains(&(offset + y)) {
+                30
+            } else {
+                240
+            });
+        }
+        pixels
+    };
+    let mut stitch = ScrollStitcher::new(frame(&render(0))).unwrap();
+    stitch.push(frame(&render(23))).unwrap();
+    assert_eq!(stitch.chrome(), Some(FIXED));
+    let mut row = vec![0; WIDTH as usize * 4];
+    stitch.read_row(45, &mut row).unwrap();
+    assert_eq!(&row[..8], &[30; 8]);
+}

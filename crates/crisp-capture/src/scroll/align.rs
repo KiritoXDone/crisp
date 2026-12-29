@@ -1,8 +1,8 @@
 use super::BgraFrame;
 use crisp_core::SizeU32;
 
-/// Stationary edge bands, in viewport pixels. The sides are cropped from all
-/// rows, including the single retained copy of the header and footer.
+/// Fixed edge bands (including scrollbar tracks), in viewport pixels.
+/// Sides are cropped from every row, including the retained header and footer.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Chrome {
     pub top: u32,
@@ -21,16 +21,64 @@ impl Chrome {
         &row[self.left as usize * 4..row.len() - self.right as usize * 4]
     }
 
-    // Find the bounding rectangle of all changed pixels. An exactly identical
-    // pair provides no evidence of chrome and must not freeze the crop.
-    fn detect(a: BgraFrame<'_>, b: BgraFrame<'_>) -> Option<Self> {
+    // Scan only narrow edge strips. A moving thumb replaces track pixels
+    // at one end and uncovers them at the other. A column with more than
+    // two changed runs, or no such exchange, is document content.
+    fn track_column(a: BgraFrame<'_>, b: BgraFrame<'_>, x: u32) -> bool {
+        let mut first = None;
+        let mut exchanged = false;
+        let mut changing = false;
+        let mut runs = 0;
+        for y in 0..a.size().height {
+            let pixel = |frame: BgraFrame<'_>| frame.row(y).as_chunks::<4>().0[x as usize];
+            let pair = (pixel(a), pixel(b));
+            if pair.0 == pair.1 {
+                changing = false;
+                continue;
+            }
+            if !changing {
+                runs += 1;
+                if runs > 2 {
+                    return false;
+                }
+                changing = true;
+            }
+            let (old, new) = *first.get_or_insert(pair);
+            if pair == (new, old) {
+                exchanged = true;
+            } else if pair != (old, new) {
+                return false;
+            }
+        }
+        first.is_none() || exchanged
+    }
+
+    fn tracks(a: BgraFrame<'_>, b: BgraFrame<'_>, fixed: Option<Self>) -> Self {
+        let width = a.size().width;
+        // Respect the committed crop on later frames. Never mask a change
+        // to a retained column during alignment or revisit verification.
+        let limit = (width / 5).min(48);
+        Self {
+            left: (0..fixed.map_or(limit, |c| c.left.min(limit)))
+                .take_while(|&x| Self::track_column(a, b, x))
+                .count() as u32,
+            right: (0..fixed.map_or(limit, |c| c.right.min(limit)))
+                .take_while(|&x| Self::track_column(a, b, width - 1 - x))
+                .count() as u32,
+            ..Self::default()
+        }
+    }
+
+    // Find the bounding rectangle of changes outside any scrollbar tracks.
+    // Identical content supplies no evidence of a crop.
+    fn detect(a: BgraFrame<'_>, b: BgraFrame<'_>, edges: Self) -> Option<Self> {
         let SizeU32 { width, height } = a.size();
         let mut top = height;
         let mut bottom = height;
         let mut left = width;
         let mut right = width;
         for y in 0..height {
-            let (old, new) = (a.row(y), b.row(y));
+            let (old, new) = (edges.row(a, y), edges.row(b, y));
             if old == new {
                 continue;
             }
@@ -52,8 +100,8 @@ impl Chrome {
         (top < height).then_some(Self {
             top,
             bottom,
-            left,
-            right,
+            left: left + edges.left,
+            right: right + edges.right,
         })
     }
 
@@ -62,6 +110,34 @@ impl Chrome {
             && self.bottom <= observed.bottom
             && self.left <= observed.left
             && self.right <= observed.right
+    }
+
+    // An edge graphic can resemble a thumb. Restore it only if it has
+    // detail within the overlap and follows the verified body displacement.
+    // A uniform stretch of track between two thumb positions proves neither.
+    fn refine_sides(&mut self, from: BgraFrame<'_>, to: BgraFrame<'_>, shift: u32) {
+        let SizeU32 { width, height } = from.size();
+        let follows = |x: u32| {
+            let pixel = |frame: BgraFrame<'_>, y| frame.row(y).as_chunks::<4>().0[x as usize];
+            let first = pixel(to, self.top);
+            let mut detail = false;
+            let mut moved = false;
+            for y in self.top..height - self.bottom - shift {
+                let current = pixel(to, y);
+                if current != pixel(from, y + shift) {
+                    return false;
+                }
+                detail |= current != first;
+                moved |= current != pixel(from, y);
+            }
+            detail && moved
+        };
+        while self.left > 0 && follows(self.left - 1) {
+            self.left -= 1;
+        }
+        while self.right > 0 && follows(width - self.right) {
+            self.right -= 1;
+        }
     }
 
     // The first pair can show identical lines of whitespace on either side of
@@ -147,7 +223,8 @@ pub(super) fn align(
     current: BgraFrame<'_>,
     fixed: Option<Chrome>,
 ) -> Result<Option<(Chrome, Alignment)>, AlignmentError> {
-    let Some(observed) = Chrome::detect(previous, current) else {
+    let tracks = Chrome::tracks(previous, current, fixed);
+    let Some(observed) = Chrome::detect(previous, current, tracks) else {
         return Ok(None);
     };
     let crop = fixed.unwrap_or(observed);
@@ -222,6 +299,7 @@ pub(super) fn align(
         };
         let shift = alignment.displacement.unsigned_abs();
         crop.refine_rows(from, to, shift);
+        crop.refine_sides(from, to, shift);
         alignment.overlap = previous.size().height - crop.top - crop.bottom - shift;
     }
     Ok(Some((crop, alignment)))
