@@ -37,13 +37,12 @@ pub(crate) enum Source {
 
 pub(crate) fn source(display: &DisplayInfo) -> Result<Source, CaptureError> {
     if is_wayland() {
-        let mut link = Wayland::open().map_err(|_| {
-            CaptureError::Unavailable(wayland_capabilities((false, false)).screen_capture)
-        })?;
+        let mut link = Wayland::open()
+            .map_err(|_| CaptureError::Unavailable(wayland_capabilities(None).screen_capture))?;
         let features = link.client().features();
         if !features.1 {
             return Err(CaptureError::Unavailable(
-                wayland_capabilities(features).screen_capture,
+                wayland_capabilities(Some(features)).screen_capture,
             ));
         }
         link.client().validate(display)?;

@@ -1,6 +1,7 @@
 mod capture;
 pub(super) mod events;
 pub(super) mod hotkey;
+pub(crate) mod portal;
 pub(super) mod scroll;
 mod socket;
 mod wayland_capture;
@@ -147,12 +148,14 @@ pub(super) fn is_wayland() -> bool {
     inherited_socket() || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|s| !s.is_empty())
 }
 
-fn wayland_capabilities((layer_shell, screencopy): (bool, bool)) -> PlatformCapabilities {
+fn wayland_capabilities(features: Option<(bool, bool)>) -> PlatformCapabilities {
+    let (layer_shell, screencopy) = features.unwrap_or_default();
     LinuxSession {
         wayland: true,
         desktop: &std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default(),
         layer_shell,
         screencopy,
+        screenshot_portal: features.is_some() && !screencopy && portal::available(),
         ..Default::default()
     }
     .capabilities()
@@ -161,11 +164,7 @@ fn wayland_capabilities((layer_shell, screencopy): (bool, bool)) -> PlatformCapa
 impl Platform for Native {
     fn capabilities(&self) -> PlatformCapabilities {
         if is_wayland() {
-            return wayland_capabilities(
-                Wayland::open()
-                    .map(|mut w| w.client().features())
-                    .unwrap_or_default(),
-            );
+            return wayland_capabilities(Wayland::open().map(|mut w| w.client().features()).ok());
         }
         let Ok((conn, screen, displays)) = x11() else {
             return PlatformCapabilities::default();

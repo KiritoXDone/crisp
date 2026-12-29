@@ -49,6 +49,7 @@ fn advertised_services_match_the_native_backends() {
             crisp_platform::LinuxSession {
                 wayland,
                 screencopy: caps.screen_capture == Available,
+                screenshot_portal: caps.screen_capture == NeedsUserGesture,
                 desktop: &std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default(),
                 layer_shell: caps.fullscreen_overlay == Available,
                 ..Default::default()
@@ -154,11 +155,12 @@ fn wayland_sessions_never_offer_xwayland_root_capture() {
                 desktop,
                 layer_shell,
                 screencopy: false,
+                screenshot_portal: false,
             };
             assert_eq!(
                 session.capabilities(),
                 PlatformCapabilities {
-                    screen_capture: gated,
+                    screen_capture: NeedsCompositorIntegration,
                     fullscreen_overlay: if layer_shell {
                         Available
                     } else {
@@ -171,6 +173,29 @@ fn wayland_sessions_never_offer_xwayland_root_capture() {
                 },
                 "{desktop}"
             );
+        }
+    }
+}
+
+#[test]
+fn wayland_screen_access_depends_on_live_protocols_and_portal_not_desktop_name() {
+    for desktop in ["GNOME", "KDE:Plasma", "sway", ""] {
+        for (screencopy, screenshot_portal, expected) in [
+            (false, false, NeedsCompositorIntegration),
+            (false, true, NeedsUserGesture),
+            (true, false, Available),
+            (true, true, Available),
+        ] {
+            let s = crisp_platform::LinuxSession {
+                wayland: true,
+                screencopy,
+                screenshot_portal,
+                desktop,
+                x11: true,
+                x11_shm: true,
+                ..Default::default()
+            };
+            assert_eq!(s.capabilities().screen_capture, expected);
         }
     }
 }

@@ -56,6 +56,8 @@ pub struct LinuxSession<'a> {
     pub layer_shell: bool,
     /// Active output, wl_shm and a usable screen copy protocol.
     pub screencopy: bool,
+    /// org.freedesktop.portal.Screenshot answered a passive version query.
+    pub screenshot_portal: bool,
     /// XDG_CURRENT_DESKTOP, possibly a colon-separated list.
     pub desktop: &'a str,
 }
@@ -78,8 +80,10 @@ impl LinuxSession<'_> {
             return PlatformCapabilities {
                 screen_capture: if self.screencopy {
                     Available
+                } else if self.screenshot_portal {
+                    NeedsUserGesture
                 } else {
-                    portal_access
+                    NeedsCompositorIntegration
                 },
                 fullscreen_overlay: if self.layer_shell {
                     Available
