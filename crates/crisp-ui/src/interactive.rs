@@ -702,8 +702,10 @@ impl Host {
             scene.apply_preferences(&self.preferences);
             scene.set_capture_intent(intent);
             if !lease.source.synthetic() && !matches!(intent, CaptureIntent::Recall { .. }) {
-                // Replace the no-op with crisp_platform::ui_elements_at_point once available.
-                scene.set_element_probe(Box::new(|_, _| Vec::new()), app.waker())?;
+                scene.set_element_probe(
+                    Box::new(crisp_platform::ui_elements_at_point),
+                    app.waker(),
+                )?;
             }
             if intent == CaptureIntent::Standard
                 && matches!(
