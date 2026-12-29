@@ -675,3 +675,142 @@ mod workbench {
         );
     }
 }
+
+#[test]
+fn sync_route_controls_are_bilingual_and_confirmation_is_bound_to_the_prompt() {
+    use crisp_ipc::{
+        SyncControlRequest as Request, SyncControlResponse as Reply, SyncPeerDto,
+        SyncProbeRouteDto, SyncRouteDto, SyncRoutePeerDto, SyncRouteSourceDto as Source,
+    };
+    let id = "ab".repeat(32);
+    let lan = "10.10.0.5:41738";
+    let tail = "100.68.0.5:41738";
+    for zh in [false, true] {
+        let mut s = settings(950.);
+        let label = |cn: &'static str, en: &'static str| if zh { cn } else { en };
+        if zh {
+            s.click("简体中文");
+        }
+        s.app.messages.clear();
+        s.click(label("设备同步", "Device sync"));
+        s.click(label("启用同步", "Enable sync"));
+        assert_eq!(
+            s.app.messages.pop(),
+            Some(Message::SyncControlRequest(Request::SetEnabled(true)))
+        );
+        s.app
+            .view
+            .handle(Message::SyncControlResponse(Reply::RouteStatus {
+                enabled: true,
+                device_id_hex: "cd".repeat(32),
+                listen_addrs: vec!["192.168.0.10:41738".into(), "100.100.0.10:41738".into()],
+                paired_count: 1,
+                tailscale_available: true,
+            }));
+        s.frame();
+        s.click(label("接受配对", "Accept pairing"));
+        assert_eq!(
+            s.app.messages.pop(),
+            Some(Message::SyncControlRequest(Request::Pair {
+                address: "listen".into()
+            }))
+        );
+        s.app
+            .view
+            .handle(Message::SyncControlResponse(Reply::PairingChallenge {
+                peer_id_hex: id.clone(),
+                sas: "012345".into(),
+                challenge_id: "ab".repeat(8),
+            }));
+        s.frame();
+        assert!(s.app.messages.is_empty());
+        s.click(label("数字相同，确认", "Codes match"));
+        assert_eq!(
+            s.app.messages.pop(),
+            Some(Message::SyncControlRequest(Request::ConfirmSas {
+                address: "ab".repeat(8),
+                accepted: true
+            }))
+        );
+        s.app
+            .view
+            .handle(Message::SyncControlResponse(Reply::RoutePeers(vec![
+                SyncRoutePeerDto {
+                    peer: SyncPeerDto {
+                        device_id_hex: id.clone(),
+                        name: "Desktop".into(),
+                        address: lan.into(),
+                        via_tailscale: false,
+                        online: true,
+                        paired: true,
+                    },
+                    routes: vec![
+                        SyncRouteDto {
+                            address: lan.into(),
+                            via_tailscale: false,
+                            active: true,
+                            source: Source::Paired,
+                        },
+                        SyncRouteDto {
+                            address: tail.into(),
+                            via_tailscale: true,
+                            active: false,
+                            source: Source::Learned,
+                        },
+                    ],
+                },
+            ])));
+        s.frame();
+        s.click(label("测试路由", "Probe"));
+        assert_eq!(
+            s.app.messages.pop(),
+            Some(Message::SyncControlRequest(Request::ProbePeer(id.clone())))
+        );
+        s.app
+            .view
+            .handle(Message::SyncControlResponse(Reply::ProbeResult {
+                device_id_hex: id.clone(),
+                selected_address: Some(tail.into()),
+                selected_via_tailscale: Some(true),
+                routes: vec![
+                    SyncProbeRouteDto {
+                        address: lan.into(),
+                        via_tailscale: false,
+                        reachable: false,
+                        rtt_ms: None,
+                        error: Some("timeout".into()),
+                    },
+                    SyncProbeRouteDto {
+                        address: tail.into(),
+                        via_tailscale: true,
+                        reachable: true,
+                        rtt_ms: Some(6),
+                        error: None,
+                    },
+                ],
+            }));
+        s.frame();
+        let routes = &s.app.view.peers[0].routes;
+        assert!(!routes[0].active && routes[1].active);
+        s.click(label("取消配对", "Unpair"));
+        assert_eq!(
+            s.app.messages.pop(),
+            Some(Message::SyncControlRequest(Request::Unpair(id.clone())))
+        );
+        s.app
+            .view
+            .handle(Message::SyncControlResponse(Reply::Ack("unpaired".into())));
+        s.frame();
+        assert!(s.app.view.peers.is_empty());
+        s.click(label("停用同步", "Disable sync"));
+        assert_eq!(
+            s.app.messages.pop(),
+            Some(Message::SyncControlRequest(Request::SetEnabled(false)))
+        );
+        s.app
+            .view
+            .handle(Message::SyncControlResponse(Reply::Ack("disabled".into())));
+        s.frame();
+        assert!(s.point(label("启用同步", "Enable sync")).0 > 184.);
+    }
+}
