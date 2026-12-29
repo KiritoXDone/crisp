@@ -557,10 +557,21 @@ impl Agent {
     }
 }
 
+#[cfg(test)]
+fn private_tempdir() -> io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir()
+}
+
 #[test]
 fn maintenance_prunes_expired_rows_and_idle_paths() -> io::Result<()> {
     use std::fs;
-    let root = tempfile::tempdir()?;
+    let root = private_tempdir()?;
     let (events, _receiver) = std::sync::mpsc::sync_channel(2);
     let mut agent = Agent::new(Default::default(), events, root.path().to_path_buf());
     let mut event = db::NewEvent::new(1, Origin::Capture);
@@ -604,7 +615,7 @@ fn missing_vault_writer_never_opens_plaintext_history() -> io::Result<()> {
 
 #[test]
 fn recalled_edits_and_ocr_keep_their_capture_parent() -> io::Result<()> {
-    let root = tempfile::tempdir()?;
+    let root = private_tempdir()?;
     let (events, _receiver) = std::sync::mpsc::sync_channel(2);
     let mut agent = Agent::new(Default::default(), events, root.path().to_path_buf());
     let source = ForegroundAppIdentity::default();

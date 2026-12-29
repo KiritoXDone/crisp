@@ -403,6 +403,26 @@ mod tests {
             "ExcludeClipboardContentFromMonitorProcessing",
             Bytes::from_static(&[1, 0, 0, 0]),
         ));
+        assert!(
+            Transfer::from_local(
+                &snapshot,
+                PrivacyPolicy {
+                    allow_history: true,
+                    allow_sync: true,
+                },
+                EventId(1),
+                1,
+                sync::Origin::Clipboard,
+            )
+            .is_none()
+        );
+        snapshot.native.pop();
+        snapshot.native.push(NativeRepresentation::new(
+            Platform::Windows,
+            0,
+            "CanIncludeInClipboardHistory",
+            Bytes::from_static(&[0, 0, 0, 0]),
+        ));
         let data = transfer(&snapshot);
         assert!(!data.item.policy.allow_history);
         assert!(
