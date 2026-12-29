@@ -102,6 +102,8 @@ impl Clipboard {
             .name("pasteboard".into())
             .spawn(move || {
                 let reader = open_reader();
+                let mut retry = None;
+                let mut delay = 80;
                 loop {
                     thread::sleep(Duration::from_millis(80));
                     // Do not keep an X11 selection alive after the agent drops its board.
@@ -112,22 +114,51 @@ impl Clipboard {
                         continue;
                     };
                     if current == seen {
+                        retry = None;
                         continue;
                     }
+                    if suspended.load(Ordering::Acquire)
+                        || current == ignored.load(Ordering::Acquire)
+                    {
+                        seen = current;
+                        retry = None;
+                        continue;
+                    }
+                    // A delayed provider must not change the recorded source or
+                    // turn a denied generation into an allowed one on retry.
+                    let source = match retry.take() {
+                        Some((seq, source, due)) if current == seq => {
+                            if std::time::Instant::now() < due {
+                                retry = Some((seq, source, due));
+                                continue;
+                            }
+                            source
+                        }
+                        _ => {
+                            delay = 80;
+                            identity(Native.frontmost().ok().flatten())
+                        }
+                    };
+                    if source.is_password_manager() {
+                        seen = current;
+                        continue;
+                    }
+                    let snapshot = match reader.read() {
+                        Ok(snapshot) if reader.change_count().ok() == Some(current) => snapshot,
+                        _ => {
+                            delay = (delay * 2).min(640);
+                            retry = Some((
+                                current,
+                                source,
+                                std::time::Instant::now() + Duration::from_millis(delay),
+                            ));
+                            continue;
+                        }
+                    };
                     seen = current;
                     if suspended.load(Ordering::Acquire)
                         || current == ignored.load(Ordering::Acquire)
                     {
-                        continue;
-                    }
-                    let source = identity(Native.frontmost().ok().flatten());
-                    if source.is_password_manager() {
-                        continue;
-                    }
-                    let Ok(snapshot) = reader.read() else {
-                        continue;
-                    };
-                    if reader.change_count().ok() != Some(current) {
                         continue;
                     }
                     if events
