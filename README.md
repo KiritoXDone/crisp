@@ -244,7 +244,7 @@ The worker reloads `<data_dir>/translate.json` for each request. Config writes a
 {"schema":1,"name":"bergamot","binary":"bergamot-cli","models_dir":"models","pairs":[["en","zh"],["zh","en"]]}
 ```
 
-Use an `.exe` on Windows. Paths must stay inside the pack. An optional `binary_blake3` field pins the executable to a 64-digit hex digest. The adapter reads one JSON line with `source`, `target`, `text` and `models_dir`, writes `{"translated":"…"}` and exits within 20 seconds. It must preserve tokens such as `[[CRISP_0]]`. Select `--provider bergamot` to require that pack.
+Use an `.exe` on Windows. Paths must stay inside the pack. An optional `binary_blake3` field pins the executable to a 64-digit hex digest. Crisp hashes the adapter as it copies it into a private temporary directory and runs the staged copy. The temporary filesystem must allow execution. The adapter reads one JSON line with `source`, `target`, `text` and `models_dir`, writes `{"translated":"…"}` and exits within 20 seconds. It must preserve tokens such as `[[CRISP_0]]`. Select `--provider bergamot` to require that pack.
 
 ### Live jobs
 

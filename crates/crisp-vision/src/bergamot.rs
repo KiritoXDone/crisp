@@ -4,7 +4,7 @@ use crate::{Availability, TranslationProvider, child, translate::guess_language}
 use serde::Deserialize;
 use std::{
     fs::{self, File},
-    io::{self, Read},
+    io::{self, Read, Write},
     path::{Component, Path, PathBuf},
     process::Command,
     time::Duration,
@@ -19,6 +19,114 @@ struct Manifest {
     binary_blake3: Option<String>,
     models_dir: PathBuf,
     pairs: Vec<(String, String)>,
+}
+
+struct StagedPack {
+    directory: tempfile::TempDir,
+    models_dir: PathBuf,
+}
+
+impl StagedPack {
+    fn binary(&self) -> PathBuf {
+        self.directory.path().join(if cfg!(windows) {
+            "helper.exe"
+        } else {
+            "helper"
+        })
+    }
+
+    fn stage(pack: Manifest) -> io::Result<Self> {
+        let expected = pack
+            .binary_blake3
+            .as_deref()
+            .map(blake3::Hash::from_hex)
+            .transpose()
+            .map_err(|_| invalid())?;
+        // Reject special files before opening (e.g. blocking FIFOs), then
+        // validate the handle from which both the copy and digest are made.
+        let original = fs::symlink_metadata(&pack.binary)?;
+        if !original.is_file() || !pack.models_dir.is_dir() {
+            return Err(invalid());
+        }
+        #[cfg(windows)]
+        if !pack
+            .binary
+            .extension()
+            .is_some_and(|x| x.eq_ignore_ascii_case("exe"))
+        {
+            return Err(invalid());
+        }
+        let mut source = File::open(&pack.binary)?;
+        let metadata = source.metadata()?;
+        if !metadata.is_file() {
+            return Err(invalid());
+        }
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("crisp-bergamot-").rand_bytes(24);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            if metadata.mode() & 0o111 == 0
+                || original.dev() != metadata.dev()
+                || original.ino() != metadata.ino()
+            {
+                return Err(invalid());
+            }
+            builder.permissions(fs::Permissions::from_mode(0o700));
+        }
+        let staged = Self {
+            directory: builder.tempdir()?,
+            models_dir: pack.models_dir,
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let dir = fs::symlink_metadata(staged.directory.path())?;
+            if !dir.is_dir()
+                || dir.mode() & 0o777 != 0o700
+                || dir.uid() != rustix::process::geteuid().as_raw()
+            {
+                return Err(invalid());
+            }
+        }
+        let mut options = File::options();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut copy = options.open(staged.binary())?;
+        let mut hasher = blake3::Hasher::new();
+        let mut buffer = [0; 32 * 1024];
+        loop {
+            let n = source.read(&mut buffer)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buffer[..n]);
+            copy.write_all(&buffer[..n])?;
+        }
+        if expected.is_some_and(|hash| hash != hasher.finalize()) {
+            return Err(invalid());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            copy.set_permissions(fs::Permissions::from_mode(0o500))?;
+            let meta = copy.metadata()?;
+            if meta.mode() & 0o777 != 0o500
+                || meta.nlink() != 1
+                || meta.uid() != rustix::process::geteuid().as_raw()
+            {
+                return Err(invalid());
+            }
+        }
+        // Close the writer before exec. TempDir removes even a partial copy
+        // on a failed check, spawn error, timeout or normal return.
+        drop(copy);
+        Ok(staged)
+    }
 }
 
 pub struct BergamotPackProvider {
@@ -56,7 +164,7 @@ impl BergamotPackProvider {
         }
     }
 
-    fn load(&self, source: &str, target: &str) -> io::Result<Manifest> {
+    fn load(&self, source: &str, target: &str) -> io::Result<StagedPack> {
         let root = self.pack_dir.canonicalize()?;
         let manifest = inside(&root, Path::new("manifest.json"))?;
         let mut bytes = vec![];
@@ -83,34 +191,7 @@ impl BergamotPackProvider {
         }
         pack.binary = inside(&root, &pack.binary)?;
         pack.models_dir = inside(&root, &pack.models_dir)?;
-        let meta = fs::metadata(&pack.binary)?;
-        if !meta.is_file() || !pack.models_dir.is_dir() {
-            return Err(invalid());
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if meta.permissions().mode() & 0o111 == 0 {
-                return Err(invalid());
-            }
-        }
-        #[cfg(windows)]
-        if !pack
-            .binary
-            .extension()
-            .is_some_and(|x| x.eq_ignore_ascii_case("exe"))
-        {
-            return Err(invalid());
-        }
-        if let Some(hash) = &pack.binary_blake3 {
-            let expected = blake3::Hash::from_hex(hash).map_err(|_| invalid())?;
-            let mut hasher = blake3::Hasher::new();
-            io::copy(&mut File::open(&pack.binary)?, &mut hasher)?;
-            if hasher.finalize() != expected {
-                return Err(invalid());
-            }
-        }
-        Ok(pack)
+        StagedPack::stage(pack)
     }
 
     pub fn availability(&self, source: &str, target: &str) -> Availability {
@@ -147,7 +228,7 @@ impl TranslationProvider for BergamotPackProvider {
             "models_dir": pack.models_dir.to_str().ok_or_else(invalid)?,
         }))?;
         input.push(b'\n');
-        let mut cmd = Command::new(&pack.binary);
+        let mut cmd = Command::new(pack.binary());
         cmd.current_dir(&self.pack_dir);
         let bytes = child::exchange(&mut cmd, input, 1 << 20, self.timeout)?;
         #[derive(Deserialize)]
@@ -160,5 +241,45 @@ impl TranslationProvider for BergamotPackProvider {
             return Err(io::ErrorKind::InvalidData.into());
         }
         Ok(reply.translated)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn replacing_the_pack_after_validation_cannot_change_the_executed_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let binary = root.path().join("translator");
+        let script = b"#!/bin/sh\nprintf verified";
+        fs::write(&binary, script).unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        let staged = StagedPack::stage(Manifest {
+            schema: 1,
+            name: "bergamot".into(),
+            pairs: vec![],
+            binary: binary.clone(),
+            models_dir: root.path().into(),
+            binary_blake3: Some(blake3::hash(script).to_hex().to_string()),
+        })
+        .unwrap();
+        fs::write(&binary, b"#!/bin/sh\nprintf replaced").unwrap();
+        let path = staged.binary();
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o500);
+        assert_eq!(
+            path.parent()
+                .unwrap()
+                .metadata()
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(Command::new(&path).output().unwrap().stdout, b"verified");
+        drop(staged);
+        assert!(!path.parent().unwrap().exists());
     }
 }
