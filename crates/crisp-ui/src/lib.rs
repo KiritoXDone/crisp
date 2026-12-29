@@ -97,16 +97,21 @@ impl CrispApp {
         &mut self,
         ui: &mut Ui<'_>,
         title: &str,
-        actions: [(&str, IconName, char, Message); 4],
+        actions: [(&str, IconName, char, Message); 5],
     ) {
         let compact = ui.window_size().1 < 350.;
         let accent = ui.theme().accent;
         ui.text(title).font_semibold();
-        ui.grid_cols(4).w_fill().gap(8).children(|ui| {
+        ui.grid_cols(5).w_fill().gap(8).children(|ui| {
             for (label, icon, key, message) in actions {
                 let shortcut = Shortcut::command(key).alt();
                 let busy = self.queued.is_some() || self.pending.is_some();
-                let capture = matches!(message, Message::CaptureWithMode(_));
+                let capture = matches!(
+                    message,
+                    Message::CaptureWithMode(_)
+                        | Message::CaptureSelectScroll
+                        | Message::CaptureSelectRecord
+                );
                 let (clicked, area) = ui
                     .column()
                     .w_fill()
@@ -321,10 +326,16 @@ impl App for CrispApp {
                                 Message::QuickTranslateCapture,
                             ),
                             (
-                                t(l, "白板", "Whiteboard"),
-                                IconName::Brush,
-                                'w',
-                                Message::FullScreenDrawOpen,
+                                t(l, "滚动长截图", "Scroll Capture"),
+                                IconName::ListOrdered,
+                                'j',
+                                Message::CaptureSelectScroll,
+                            ),
+                            (
+                                t(l, "区域录屏", "Record Region"),
+                                IconName::Video,
+                                'b',
+                                Message::CaptureSelectRecord,
                             ),
                         ],
                     );
@@ -349,6 +360,12 @@ impl App for CrispApp {
                                 IconName::SplitView,
                                 'g',
                                 Message::CollageOpen(vec![]),
+                            ),
+                            (
+                                t(l, "白板", "Whiteboard"),
+                                IconName::Brush,
+                                'w',
+                                Message::FullScreenDrawOpen,
                             ),
                             (
                                 t(l, "设置", "Settings"),
@@ -422,6 +439,8 @@ mod tests {
             ("Recall Last", Message::CaptureRecall { offset: 0 }, false),
             ("Translate Screen", Message::QuickTranslateCapture, true),
             ("Whiteboard", Message::FullScreenDrawOpen, false),
+            ("Scroll Capture", Message::CaptureSelectScroll, true),
+            ("Record Region", Message::CaptureSelectRecord, true),
             ("Clipboard History", Message::HistoryOpen, false),
             ("Staging Shelf", Message::ShelfOpen, false),
             ("Collage Studio", Message::CollageOpen(vec![]), false),

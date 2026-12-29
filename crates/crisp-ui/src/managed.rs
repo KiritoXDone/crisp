@@ -61,6 +61,8 @@ pub fn run() -> io::Result<()> {
             }
             Message::OverlayOpen { .. }
             | Message::CaptureRecall { .. }
+            | Message::CaptureSelectScroll
+            | Message::CaptureSelectRecord
             | Message::QuickTranslateCapture
             | Message::HistoryOpen
             | Message::PinOpen(_)

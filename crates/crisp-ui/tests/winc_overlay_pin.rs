@@ -151,7 +151,7 @@ fn one_row_maps_all_tools_and_shows_only_the_active_properties() {
     assert_eq!(at(&screen, 248, 442), 0xffee7733);
     click(&mut ctx, 776., 488.);
     ctx.frame(&mut screen, &mut view);
-    click(&mut ctx, 670., 413.);
+    click(&mut ctx, 670., 353.);
     ctx.frame(&mut screen, &mut view);
     assert!(view.beautify.open);
     click(&mut ctx, 652., 442.);
@@ -197,7 +197,7 @@ fn more_uses_the_active_language_and_dismisses_without_touching_the_crop() {
         ctx.frame(&mut screen, &mut view);
         assert_eq!(screen.snapshot().pixels[280 * 900 + 610], 0xffffffff);
     }
-    click(&mut ctx, 640., 383.);
+    click(&mut ctx, 640., 323.);
     ctx.frame(&mut screen, &mut view);
     assert_eq!(view.take_outcome(), Some(EditorOutcome::QuickTranslate));
 }
@@ -784,4 +784,46 @@ fn premultiplied_png_pin_scales_rgb_and_alpha_exactly_once() {
     ctx.input.pointer = Some((121., 90.));
     ctx.input.push_shortcut(cpui::Shortcut::new('c').alt());
     assert!(ctx.frame(&mut screen, &mut pin).clipboard.is_none());
+}
+
+#[test]
+fn live_actions_are_available_from_more_and_as_pinned_buttons() {
+    for pinned in [false, true] {
+        for record in [false, true] {
+            let mut view = editor(solid(900, 520), UiThemeDto::Light);
+            view.select_monitor();
+            if pinned {
+                view.apply_preferences(&UiPreferencesDto {
+                    hidden_tools: vec!["action:scroll".into(), "action:record".into()],
+                    language: UiLanguageDto::ZhCn,
+                    ..Default::default()
+                });
+            }
+            let mut ctx = Context::new(daylight());
+            let mut screen = Offscreen::new(900., 520., 1.).unwrap();
+            ctx.frame(&mut screen, &mut view);
+            if pinned {
+                click(&mut ctx, if record { 736. } else { 704. }, 488.);
+            } else {
+                click(&mut ctx, 776., 488.);
+                ctx.frame(&mut screen, &mut view);
+                click(&mut ctx, 640., if record { 443. } else { 413. });
+            }
+            ctx.frame(&mut screen, &mut view);
+            if record {
+                assert!(!view.has_outcome());
+                assert!(
+                    ctx.accessibility()
+                        .nodes
+                        .iter()
+                        .any(|(_, n)| n.label() == Some("开始录制"))
+                );
+            } else {
+                assert_eq!(
+                    view.take_outcome(),
+                    Some(EditorOutcome::StartScroll(view.document().canvas()))
+                );
+            }
+        }
+    }
 }

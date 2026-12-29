@@ -302,6 +302,8 @@ impl Host {
                     return self.send(request, Message::SnapshotReleased(desc.key()));
                 }
                 Message::CaptureRecall { .. }
+                | Message::CaptureSelectScroll
+                | Message::CaptureSelectRecord
                 | Message::QuickTranslateCapture
                 | Message::OverlayExport(_)
                 | Message::OverlayCancel
@@ -324,6 +326,12 @@ impl Host {
                 });
                 self.send(request, Message::SnapshotMapped(desc.key()))?;
                 self.open_ready(app)?;
+            }
+            Message::CaptureSelectScroll => {
+                self.capture_intent(request, CaptureIntent::ScrollSelect)?
+            }
+            Message::CaptureSelectRecord => {
+                self.capture_intent(request, CaptureIntent::RecordSelect)?
             }
             Message::QuickTranslateCapture => {
                 self.capture_intent(request, CaptureIntent::QuickTranslate)?
@@ -876,6 +884,20 @@ impl Host {
             let request = self.editors[i].request;
             match outcome {
                 EditorOutcome::Cancel => return self.close_overlay(app, true),
+                EditorOutcome::StartScroll(region) => {
+                    self.close_overlay(app, false)?;
+                    return self.send(
+                        request,
+                        Message::ScrollCaptureStart {
+                            region,
+                            auto_scroll: true,
+                        },
+                    );
+                }
+                EditorOutcome::StartRecord(options) => {
+                    self.close_overlay(app, false)?;
+                    return self.send(request, Message::RecordStartOptions(options));
+                }
                 _ if self.vision.is_some() => {
                     self.editors[i].view.notice =
                         t(l, "正在等待敏感信息检测结果…", "Waiting for PII detection…").into()

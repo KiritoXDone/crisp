@@ -10,6 +10,7 @@ mod color;
 mod export;
 pub use export::PreparedCommit;
 mod probe;
+mod record;
 pub use probe::ElementProbe;
 mod translate;
 mod view;
@@ -62,6 +63,8 @@ pub enum Tool {
 pub enum EditorOutcome {
     Commit(CaptureCommitAction),
     AutoRedactPii,
+    StartScroll(RectI32),
+    StartRecord(crisp_ipc::RecordStartOptionsDto),
     QuickTranslate,
     Cancel,
 }
@@ -93,14 +96,26 @@ struct TextEntry {
 pub enum CaptureIntent {
     #[default]
     Standard,
+    ScrollSelect,
+    RecordSelect,
     QuickTranslate,
     Recall {
         offset: u16,
     },
 }
 
+impl CaptureIntent {
+    fn select_only(self) -> bool {
+        matches!(
+            self,
+            Self::QuickTranslate | Self::RecordSelect | Self::ScrollSelect
+        )
+    }
+}
+
 pub struct EditorOverlay {
     intent: CaptureIntent,
+    record: Option<crisp_ipc::RecordStartOptionsDto>,
     translation: translate::Translation,
     pub beautify: BeautifyBar,
     source: Overlay,
@@ -190,6 +205,7 @@ impl EditorOverlay {
         );
         let mut editor = Self {
             intent: CaptureIntent::Standard,
+            record: None,
             translation: Default::default(),
             beautify: BeautifyBar::default(),
             image_editor: source.synthetic(),
@@ -257,6 +273,7 @@ impl EditorOverlay {
 
     pub fn set_capture_intent(&mut self, intent: CaptureIntent) {
         if self.intent != intent {
+            self.record = None;
             self.clear_translation();
             self.notice.clear();
             self.more = false;
@@ -266,6 +283,23 @@ impl EditorOverlay {
         self.intent = intent;
         match intent {
             CaptureIntent::Standard => {}
+            CaptureIntent::ScrollSelect | CaptureIntent::RecordSelect => {
+                self.set_tool(Tool::Select);
+                self.notice = if intent == CaptureIntent::ScrollSelect {
+                    i18n::t(
+                        self.locale,
+                        "框选滚动长截图区域 · Esc 取消",
+                        "Select a scrolling region · Esc to cancel",
+                    )
+                } else {
+                    i18n::t(
+                        self.locale,
+                        "框选录屏区域 · Esc 取消",
+                        "Select a region to record · Esc to cancel",
+                    )
+                }
+                .into();
+            }
             CaptureIntent::QuickTranslate => {
                 self.set_tool(Tool::Select);
                 self.notice = i18n::t(
@@ -550,7 +584,7 @@ impl EditorOverlay {
                 .map(|r| self.rect(r))
                 .unwrap_or(Rect::new(0., 0., 0., 0.));
             let drag = Drag::begin(r, self.local(p));
-            if self.intent != CaptureIntent::QuickTranslate
+            if !self.intent.select_only()
                 && !drag.handle
                 && previous.is_some_and(|crop| crop.contains(p))
             {
@@ -699,12 +733,19 @@ impl EditorOverlay {
                 } else {
                     self.session.end_drag();
                 }
-                if self.intent == CaptureIntent::QuickTranslate
-                    && self
-                        .selection()
-                        .is_some_and(|r| r.size.width > 1 && r.size.height > 1)
+                if self
+                    .selection()
+                    .is_some_and(|r| r.size.width > 1 && r.size.height > 1)
                 {
-                    self.outcome = Some(EditorOutcome::QuickTranslate);
+                    match self.intent {
+                        CaptureIntent::QuickTranslate => {
+                            self.outcome = Some(EditorOutcome::QuickTranslate)
+                        }
+                        CaptureIntent::ScrollSelect | CaptureIntent::RecordSelect => {
+                            self.start_live(self.intent)
+                        }
+                        _ => {}
+                    }
                 }
             }
             Some(Gesture::Draw(stroke)) => {

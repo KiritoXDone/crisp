@@ -540,7 +540,7 @@ fn cpui_composition_color_copy_and_action_bar_use_one_window() {
     {
         assert_eq!(click(primary(10)), None);
         assert_eq!(
-            click((170., 19. + 29. * i as f32)),
+            click((170., 16. + 21.75 * i as f32)),
             Some(EditorOutcome::Commit(action))
         );
     }
@@ -649,4 +649,50 @@ fn accessibility_probes_are_debounced_and_leave_rendering_on_the_ui_thread() {
     assert!(e.poll_elements());
     assert_eq!(e.candidate().unwrap().source, Detection::Accessibility);
     assert!(!e.poll_elements());
+}
+
+#[test]
+fn scroll_and_record_use_the_signed_region_on_release_and_wait_for_start() {
+    use crisp_ui::editor::{CaptureIntent, EditorOutcome};
+    let region = rect(-90, -30, 200, 100);
+    for intent in [CaptureIntent::ScrollSelect, CaptureIntent::RecordSelect] {
+        let mut e = editor();
+        e.set_capture_intent(intent);
+        e.pointer_down(region.origin);
+        e.pointer_move(p(109, 69));
+        assert!(!e.has_outcome());
+        e.pointer_up(p(109, 69)).unwrap();
+        if intent == CaptureIntent::ScrollSelect {
+            assert_eq!(e.take_outcome(), Some(EditorOutcome::StartScroll(region)));
+            continue;
+        }
+        assert!(!e.has_outcome());
+        let mut ctx = Context::new(Theme::light());
+        let mut screen = cpui::Offscreen::new(320., 240., 1.).unwrap();
+        ctx.frame(&mut screen, &mut e);
+        let button = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Start"))
+            .unwrap()
+            .1
+            .bounds()
+            .unwrap();
+        assert!(button.y1 <= 240. && button.x1 <= 320.);
+        ctx.input.pointer = Some((
+            ((button.x0 + button.x1) * 0.5) as f32,
+            ((button.y0 + button.y1) * 0.5) as f32,
+        ));
+        ctx.input.pressed = true;
+        ctx.input.released = true;
+        ctx.frame(&mut screen, &mut e);
+        let Some(EditorOutcome::StartRecord(options)) = e.take_outcome() else {
+            panic!()
+        };
+        assert_eq!(options.region, region);
+        assert_eq!(options.fps, 30);
+        assert_eq!(options.countdown_secs, 3);
+        assert!(options.preview_before_save && !options.capture_audio);
+    }
 }

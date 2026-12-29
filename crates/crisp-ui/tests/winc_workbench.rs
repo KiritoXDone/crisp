@@ -332,10 +332,12 @@ fn launch_cards_are_visible_in_two_sections_with_a_permission_action() {
             "区域截屏",
             "最近截屏",
             "屏幕翻译",
-            "白板",
+            "滚动长截图",
+            "区域录屏",
             "剪贴板历史",
             "暂存架",
             "拼图工作室",
+            "白板",
             "设置",
             "授予录屏权限…",
         ]
@@ -344,17 +346,19 @@ fn launch_cards_are_visible_in_two_sections_with_a_permission_action() {
             "Capture Region",
             "Recall Last",
             "Translate Screen",
-            "Whiteboard",
+            "Scroll Capture",
+            "Record Region",
             "Clipboard History",
             "Staging Shelf",
             "Collage Studio",
+            "Whiteboard",
             "Settings",
             "Grant Screen Recording...",
         ]
     };
     let points = labels.map(|name| s.point(name));
-    assert!(points[8].1 < points[0].1);
-    for (a, b) in points[..4].iter().zip(&points[4..8]) {
+    assert!(points[10].1 < points[0].1);
+    for (a, b) in points[..5].iter().zip(&points[5..10]) {
         assert!(a.1 < b.1 && b.1 < 396.);
         assert!((a.0 - b.0).abs() < 1.);
     }

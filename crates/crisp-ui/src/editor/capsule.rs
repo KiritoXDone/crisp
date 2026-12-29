@@ -83,6 +83,8 @@ enum Button {
     Path,
     Ocr,
     Translate,
+    Scroll,
+    Record,
     Options,
     Swatch(u32),
     Width(u16),
@@ -92,16 +94,18 @@ enum Button {
 use Button::*;
 
 // The menu remains complete when a user explicitly pins an action.
-const MENU: [(Button, &str); 6] = [
+const MENU: [(Button, &str); 8] = [
     (Save, "action:save"),
     (Path, "action:path"),
     (Ocr, "action:ocr"),
     (Translate, "action:translate"),
     (Style, "action:style"),
     (Pii, "action:pii"),
+    (Scroll, "action:scroll"),
+    (Record, "action:record"),
 ];
 
-pub(crate) fn quick_actions(l: Locale) -> [(&'static str, &'static str); 6] {
+pub(crate) fn quick_actions(l: Locale) -> [(&'static str, &'static str); MENU.len()] {
     MENU.map(|(button, id)| (id, button.label(l)))
 }
 
@@ -142,6 +146,8 @@ impl Button {
             Path => IconName::Link,
             Ocr => IconName::FileSearch,
             Translate => IconName::Globe,
+            Scroll => IconName::ListOrdered,
+            Record => IconName::Video,
             Options => IconName::Settings,
             Preset(None) => IconName::Ban,
             Mark => match watermark {
@@ -159,6 +165,8 @@ impl Button {
             Path => action_label(locale, Action::CopyPath),
             Ocr => t(locale, "识别文字 (OCR)", "Recognize text (OCR)"),
             Translate => action_label(locale, Action::Translate),
+            Scroll => t(locale, "滚动长截图", "Scroll Capture"),
+            Record => t(locale, "区域录屏", "Record Region"),
             Style => t(locale, "美化与水印", "Beautify / watermark"),
             Pii => t(locale, "检测并遮盖隐私信息", "Detect and hide PII"),
             _ => unreachable!("only menu entries have labels"),
@@ -369,6 +377,8 @@ impl EditorOverlay {
             Path => self.outcome = Some(Outcome::Commit(Commit::CopyPath)),
             Ocr => self.outcome = Some(Outcome::Commit(Commit::RunOcr)),
             Translate => self.toggle_translate(),
+            Scroll => self.start_live(CaptureIntent::ScrollSelect),
+            Record => self.start_live(CaptureIntent::RecordSelect),
             Options => {
                 self.beautify.open = true;
                 self.style_options = true;
@@ -574,11 +584,11 @@ mod tests {
         };
         prefs.validate().unwrap();
         editor.apply_preferences(&prefs);
-        assert_eq!(editor.capsules(screen, crop).primary.count, 20);
+        assert_eq!(editor.capsules(screen, crop).primary.count, 22);
         for (i, (button, _)) in MENU.into_iter().enumerate() {
             assert!(editor.button(true, i + 10) == button);
         }
-        assert!(editor.button(true, 16) == More);
+        assert!(editor.button(true, 18) == More);
         editor.set_tool(Tool::RedactBox);
         assert!(editor.button(false, 0) == Pii);
     }

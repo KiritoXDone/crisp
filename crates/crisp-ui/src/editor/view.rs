@@ -112,7 +112,7 @@ impl EditorOverlay {
         };
         let (x, y) = self.local(self.pointer);
         let (x, y) = (x / scale, y / scale);
-        let translating = self.intent == CaptureIntent::QuickTranslate;
+        let select_only = self.intent.select_only() || self.record.is_some();
         let hovering = self.candidate().is_some();
         let selected = !hovering && !selection.size.is_empty();
         let layer = self
@@ -126,14 +126,14 @@ impl EditorOverlay {
             Rect::default()
         };
         let capsules =
-            (selected && !translating && self.gesture.is_none() && self.text.at.is_none())
+            (selected && !select_only && self.gesture.is_none() && self.text.at.is_none())
                 .then(|| self.capsules(screen, crop));
         let hot = capsules.and_then(|caps| self.hovered(caps, (x, y)));
         let loupe = (self.tool == Tool::Select
             && !self.more
             && !self.beautify.open
             && !capsules.is_some_and(|caps| caps.contains(x, y))
-            && (!translating || self.gesture.is_some() || hovering))
+            && (!select_only || self.gesture.is_some() || hovering))
             .then(|| {
                 let place = |v: f32, size: f32, limit: f32| {
                     if v + 20. + size <= limit {
@@ -365,7 +365,9 @@ impl EditorOverlay {
             return Ok(());
         }
         if input.secondary || input.keys.contains(&Key::Escape) {
-            if self.more {
+            if self.record.take().is_some() {
+                self.set_capture_intent(CaptureIntent::Standard);
+            } else if self.more {
                 self.more = false;
             } else if self.beautify.open {
                 self.beautify.open = false;
@@ -377,7 +379,7 @@ impl EditorOverlay {
             }
             return Ok(());
         }
-        if self.style_options {
+        if self.style_options || self.record.is_some() {
             return Ok(());
         }
         if self.text.at.is_some() || self.translation.pending() {
@@ -391,10 +393,7 @@ impl EditorOverlay {
             self.toggle_translate();
             return Ok(());
         }
-        if self.gesture.is_none()
-            && self.intent != CaptureIntent::QuickTranslate
-            && !self.more
-            && !self.beautify.open
+        if self.gesture.is_none() && !self.intent.select_only() && !self.more && !self.beautify.open
         {
             if input.preedit.is_empty()
                 && !input.alt
@@ -545,6 +544,7 @@ impl EditorOverlay {
             .revision(self.descriptor().generation.0)
             .damage(&damage)
             .track_pointer();
+        self.launch_bar(ui);
         if self.style_options {
             self.beautify.show(ui, self.viewport.w, self.locale);
             self.style_options = self.beautify.open;
