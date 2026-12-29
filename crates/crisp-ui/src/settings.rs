@@ -101,6 +101,7 @@ pub struct SettingsView {
     section: SettingsSection,
     translation: TranslationDraft,
     translation_error: Option<String>,
+    pub(crate) translation_request: Option<u64>,
     translation_lines: String,
     pub preferences: UiPreferencesDto,
     pub(crate) session_only: bool,
@@ -121,6 +122,7 @@ impl SettingsView {
             section: SettingsSection::Appearance,
             translation: TranslationDraft::default(),
             translation_error: None,
+            translation_request: None,
             translation_lines: String::new(),
             preferences: UiPreferencesDto::default(),
             session_only: false,
@@ -154,10 +156,30 @@ impl SettingsView {
         ]
     }
 
+    pub(crate) fn translation_id(&mut self) -> u64 {
+        let id = crate::history_view::HistoryView::next_id();
+        self.translation_request = Some(id);
+        id
+    }
+
+    fn safe_status(&self, text: String) -> String {
+        if credential_like(&text) {
+            t(
+                i18n::resolve_locale(self.preferences.language),
+                "状态包含疑似凭据，已隐藏",
+                "Status hidden because it may contain credentials",
+            )
+            .into()
+        } else {
+            text
+        }
+    }
+
     pub fn handle(&mut self, message: Message) {
         match message {
             Message::UiPreferencesState(prefs) => self.preferences = prefs,
             Message::TranslationInfo(info) => {
+                let info = self.safe_status(info);
                 if self.translation_error.take().as_ref() == Some(&self.notice) {
                     self.notice.clear();
                 }
@@ -165,6 +187,7 @@ impl SettingsView {
                 self.translation_info = Some(info);
             }
             Message::TranslationError(error) => {
+                let error = self.safe_status(error);
                 self.translation_error = Some(error.clone());
                 self.notice = error;
             }
@@ -574,6 +597,13 @@ impl SettingsView {
         });
     }
 
+    pub(crate) fn invalid_translation(&mut self, error: &str) {
+        // A preceding refresh is stale even though validation sent no IPC.
+        self.translation_request = None;
+        self.translation_error = Some(error.into());
+        self.notice = error.into();
+    }
+
     fn translation(&mut self, ui: &mut Ui<'_>, l: Locale, message: &mut Option<Message>) {
         if let Some(error) = &self.translation_error {
             ui.alert(error).danger().icon(IconName::Warning);
@@ -620,8 +650,8 @@ impl SettingsView {
                         self.notice.clear();
                     }
                     Err(error) => {
-                        self.translation_error = Some(error.into());
-                        self.notice = error.into();
+                        self.invalid_translation(error);
+                        *message = None;
                     }
                 }
             }
@@ -744,6 +774,84 @@ fn status_lines(raw: &str) -> String {
     } else {
         lines
     }
+}
+
+// Check the raw input as well as status/error text. Paths, JSON values
+// and URLs can all contain tokens. A key reference is safe, its value is not.
+fn credential_like(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("bearer ") || lower.contains("basic ") || lower.contains("ya29.") {
+        return true;
+    }
+    for (i, c) in lower.match_indices(['=', ':']) {
+        let key =
+            lower[..i].trim_end_matches(|ch: char| ch.is_whitespace() || matches!(ch, '"' | '\''));
+        if [
+            "key",
+            "token",
+            "secret",
+            "password",
+            "authorization",
+            "credential",
+        ]
+        .iter()
+        .any(|name| key.ends_with(name))
+            && (c == "=" || !lower[i + 1..].starts_with("//"))
+        {
+            return true;
+        }
+    }
+    const TOKENS: &[&str] = &[
+        "sk-",
+        "sk_",
+        "rk-",
+        "gsk_",
+        "xai-",
+        "pplx-",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "github_pat_",
+        "glpat-",
+        "xoxb-",
+        "xoxp-",
+        "hf_",
+        "aiza",
+    ];
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
+        .any(|part| {
+            if TOKENS
+                .iter()
+                .any(|prefix| part.starts_with(prefix) && part.len() > prefix.len())
+                || (part.len() == 20 && (part.starts_with("akia") || part.starts_with("asia")))
+            {
+                return true;
+            }
+            // DeepL uses a UUID, optionally followed by :fx.
+            part.len() == 36
+                && part.bytes().enumerate().all(|(i, c)| {
+                    if matches!(i, 8 | 13 | 18 | 23) {
+                        c == b'-'
+                    } else {
+                        c.is_ascii_hexdigit()
+                    }
+                })
+        })
+}
+
+fn valid_model(name: &str) -> bool {
+    name.len() <= 256
+        && name.split(['/', ':']).all(|part| {
+            part.as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+                && part
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        })
 }
 
 #[derive(Default)]
@@ -888,20 +996,22 @@ impl TranslationDraft {
                 "Enter a variable name such as OPENAI_API_KEY",
             ));
         }
-        if settings
-            .api_key_file
-            .as_deref()
-            .is_some_and(|s| !std::path::Path::new(s).is_absolute())
+        if [&settings.api_key_file, &settings.pack_dir]
+            .into_iter()
+            .flatten()
+            .any(|s| !std::path::Path::new(s).is_absolute() || s.contains("://"))
         {
             return Err(t(
                 l,
-                "请输入密钥文件的绝对路径",
-                "Enter an absolute path to a private key file",
+                "请输入密钥文件或语言包目录的绝对路径",
+                "Enter an absolute key file or pack directory path",
             ));
         }
         if settings.endpoint.as_deref().is_some_and(|s| {
-            !(s.starts_with("https://") || s.starts_with("http://"))
-                || s.contains(['@', '?', '#'])
+            !s.strip_prefix("https://")
+                .or_else(|| s.strip_prefix("http://"))
+                .is_some_and(|rest| !rest.is_empty() && !rest.starts_with(['/', ':']))
+                || s.contains(['@', '?', '#', '\\', '='])
                 || s.chars().any(char::is_whitespace)
         }) {
             return Err(t(
@@ -920,11 +1030,7 @@ impl TranslationDraft {
         .into_iter()
         .flatten()
         {
-            if field.len() > 4096
-                || field.chars().any(char::is_control)
-                || field.split(['/', ' ']).any(|part| part.starts_with("sk-"))
-                || field.to_ascii_lowercase().contains("bearer ")
-            {
+            if field.len() > 4096 || field.chars().any(char::is_control) || credential_like(field) {
                 return Err(t(
                     l,
                     "请检查字段长度和内容，切勿输入密钥",
@@ -932,11 +1038,11 @@ impl TranslationDraft {
                 ));
             }
         }
-        if settings.model.as_ref().is_some_and(|m| m.len() > 256) {
+        if settings.model.as_ref().is_some_and(|m| !valid_model(m)) {
             return Err(t(
                 l,
-                "模型名称不能超过 256 字节",
-                "Model name must fit in 256 bytes",
+                "请输入有效的模型名称，例如 org/model:tag（最多 256 字节）",
+                "Use a model name like org/model:tag (up to 256 bytes)",
             ));
         }
         Ok(settings)
@@ -954,6 +1060,83 @@ mod tests {
         fn ui(&mut self, ui: &mut Ui<'_>) {
             assert!(self.0.show(ui).is_none());
         }
+    }
+
+    #[test]
+    fn translation_rejects_credentials_in_each_field_and_redacts_replies() {
+        for token in [
+            "KEY=sk-test",
+            "sk-ant-secret",
+            "ghp_secret",
+            "AIzaExample",
+            "gsk_secret",
+            "pplx-secret",
+            "AKIAIOSFODNN7EXAMPLE",
+            "ya29.secret",
+            "Bearer token",
+            "12345678-90ab-cdef-0123-456789abcdef:fx",
+        ] {
+            let dir = std::env::temp_dir()
+                .join(token)
+                .to_string_lossy()
+                .into_owned();
+            for form in [
+                TranslationDraft {
+                    model: token.into(),
+                    ..Default::default()
+                },
+                TranslationDraft {
+                    pack_dir: dir.clone(),
+                    ..Default::default()
+                },
+                TranslationDraft {
+                    api_key_file: dir,
+                    ..Default::default()
+                },
+                TranslationDraft {
+                    api_key_env: token.into(),
+                    ..Default::default()
+                },
+                TranslationDraft {
+                    endpoint: format!("https://example.org/{token}"),
+                    ..Default::default()
+                },
+            ] {
+                assert!(form.settings(Locale::En).is_err(), "{token}");
+            }
+            let mut view = SettingsView::new(Default::default(), Duration::ZERO);
+            view.handle(Message::TranslationInfo(format!(
+                r#"{{"model":"{token}"}}"#
+            )));
+            view.handle(Message::TranslationError(token.into()));
+            assert!(!view.notice.contains(token));
+            assert!(!view.translation_lines.contains(token));
+            assert!(!view.translation_info.unwrap().contains(token));
+        }
+        for model in [
+            "my model",
+            "a=b",
+            "../test",
+            "org//model",
+            "name:",
+            "http://example.test",
+        ] {
+            assert!(!valid_model(model));
+        }
+        assert!(valid_model("org/llama3.2:8b-instruct_q4"));
+        assert!(!credential_like("OPENAI_API_KEY"));
+        assert!(!credential_like(
+            r#"{"api_key_env":"OPENAI_API_KEY","api_key_file":null,"pack_dir":"/packs/asia-east"}"#
+        ));
+        assert!(credential_like(r#"{"api_key":"private"}"#));
+        assert!(
+            TranslationDraft {
+                pack_dir: "relative/pack".into(),
+                ..Default::default()
+            }
+            .settings(Locale::En)
+            .is_err()
+        );
     }
 
     #[test]

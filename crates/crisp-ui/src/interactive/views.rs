@@ -292,7 +292,16 @@ impl Host {
         if let Some(p) = &mut self.views.settings
             && p.window() == window
         {
-            return p.view.show(ui).map(|m| (p.request, m));
+            let message = p.view.show(ui)?;
+            let id = if matches!(
+                message,
+                Message::TranslationStatus | Message::TranslationConfig(_)
+            ) {
+                p.view.translation_id()
+            } else {
+                p.request
+            };
+            return Some((id, message));
         }
         None
     }
@@ -339,12 +348,16 @@ impl Views {
             return true;
         }
         if let Some(p) = &mut self.settings
-            && p.request == frame.request_id
-            && matches!(
-                frame.message,
-                Message::TranslationInfo(_) | Message::TranslationError(_) | Message::Error(_)
-            )
+            && ((p.view.translation_request == Some(frame.request_id)
+                && matches!(
+                    frame.message,
+                    Message::TranslationInfo(_) | Message::TranslationError(_) | Message::Error(_)
+                ))
+                || (p.request == frame.request_id && matches!(frame.message, Message::Error(_))))
         {
+            if p.view.translation_request == Some(frame.request_id) {
+                p.view.translation_request = None;
+            }
             p.view.handle(frame.message.clone());
             return true;
         }
@@ -373,16 +386,25 @@ mod tests {
             session_id: SessionId(1),
             message,
         };
-        assert!(views.view_reply(&reply(17, Message::TranslationInfo("{}".into()))));
+        let id = views.settings.as_mut().unwrap().view.translation_id();
+        assert!(views.view_reply(&reply(id, Message::TranslationInfo("{}".into()))));
+        let next = views.settings.as_mut().unwrap().view.translation_id();
+        assert_ne!(id, next);
         assert!(views.view_reply(&reply(
-            17,
+            next,
             Message::TranslationError("invalid provider".into())
         )));
+        assert!(views.view_reply(&reply(id, Message::TranslationInfo("stale".into()))));
         assert!(!views.view_reply(&reply(18, Message::TranslationError("pin".into()))));
         assert!(views.view_reply(&reply(16, Message::TranslationInfo("stale".into()))));
+        let settings = &mut views.settings.as_mut().unwrap().view;
+        assert_eq!(settings.notice, "invalid provider");
+        let refresh = settings.translation_id();
+        settings.invalid_translation("local validation");
+        assert!(views.view_reply(&reply(refresh, Message::TranslationInfo("late".into()))));
         let settings = views.settings.take().unwrap().view;
         assert_eq!(settings.translation_info.as_deref(), Some("{}"));
-        assert_eq!(settings.notice, "invalid provider");
+        assert_eq!(settings.notice, "local validation");
         assert!(views.view_reply(&reply(17, Message::TranslationInfo("late".into()))));
     }
 }
