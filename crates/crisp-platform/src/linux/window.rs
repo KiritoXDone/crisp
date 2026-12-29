@@ -1,8 +1,8 @@
-//! Passive EWMH queries. Only the watcher selects events, on its own connection.
+//! EWMH queries and explicit activation. Only the watcher selects events.
 use super::{RustConnection, connect_x11, events::EventThread, x11};
 use crate::{FrontmostApp, WindowInfo};
 use crisp_core::{PointI32, RectI32, SizeU32};
-use std::io;
+use std::{io, path::PathBuf, sync::Mutex};
 use x11rb::{
     NONE,
     connection::Connection as _,
@@ -28,6 +28,27 @@ struct Details {
     pid: u32,
     title: String,
     class: String,
+}
+
+struct CapturedX11Focus {
+    window: Window,
+    pid: u32,
+    exe: PathBuf,
+    started: u64,
+}
+
+static TARGET: Mutex<Option<CapturedX11Focus>> = Mutex::new(None);
+
+fn executable(pid: u32) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+}
+
+fn start_time(pid: u32) -> Option<u64> {
+    // A PID and path can be reused by another launch. Field 22 is the start
+    // time in ticks. Skip the entire parenthesized comm (including any ')').
+    let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    let fields = std::str::from_utf8(stat.rsplit(|&b| b == b')').next()?).ok()?;
+    fields.split_ascii_whitespace().nth(19)?.parse().ok()
 }
 
 fn scalar(property: GetPropertyReply) -> u32 {
@@ -221,15 +242,7 @@ impl Desktop {
         Ok(scalar(property.reply()?))
     }
 
-    fn frontmost(&self) -> Result<Option<FrontmostApp>, ReplyError> {
-        let window = self.active()?;
-        if window == NONE || window == self.root {
-            return Ok(None);
-        }
-        let Details { pid, title, class } = self.details(window)?;
-        let bundle_id_or_exe = identity(pid, class);
-        // Recheck both the owner and activation after the process query.
-        // A stale terminal must never authorize projection into a new app.
+    fn owner(&self, window: Window) -> Result<u32, ReplyError> {
         let owner = self.conn.get_property(
             false,
             window,
@@ -238,14 +251,88 @@ impl Desktop {
             0,
             1,
         )?;
-        if scalar(owner.reply()?) != pid || self.active()? != window {
+        Ok(scalar(owner.reply()?))
+    }
+
+    fn read_foreground<T>(
+        &self,
+        read: impl FnOnce(Window, Details) -> Option<T>,
+    ) -> Result<Option<T>, ReplyError> {
+        let window = self.active()?;
+        if window == NONE || window == self.root {
             return Ok(None);
         }
-        Ok(Some(FrontmostApp {
-            pid,
-            title,
-            bundle_id_or_exe,
-        }))
+        let details = self.details(window)?;
+        let pid = details.pid;
+        let result = read(window, details);
+        // Recheck both the owner and activation after the process query.
+        // A stale terminal must never authorize projection into a new app.
+        if self.owner(window)? != pid || self.active()? != window {
+            return Ok(None);
+        }
+        Ok(result)
+    }
+
+    fn frontmost(&self) -> Result<Option<FrontmostApp>, ReplyError> {
+        self.read_foreground(|_, info| {
+            Some(FrontmostApp {
+                pid: info.pid,
+                title: info.title,
+                bundle_id_or_exe: identity(info.pid, info.class),
+            })
+        })
+    }
+
+    fn capture(&self) -> Result<Option<(FrontmostApp, CapturedX11Focus)>, ReplyError> {
+        self.read_foreground(|window, info| {
+            let pid = info.pid;
+            // A WM_CLASS or comm fallback is never sufficient for activation.
+            let started = start_time(pid)?;
+            let exe = executable(pid)?;
+            let app = FrontmostApp {
+                pid,
+                title: info.title,
+                bundle_id_or_exe: exe.file_name()?.to_string_lossy().into_owned(),
+            };
+            Some((
+                app,
+                CapturedX11Focus {
+                    window,
+                    pid,
+                    exe,
+                    started,
+                },
+            ))
+        })
+    }
+
+    fn restore(&self, target: &CapturedX11Focus, pid: u32) -> io::Result<()> {
+        // GetProperty also checks that the window still exists (BadWindow).
+        if pid != target.pid
+            || executable(pid).as_ref() != Some(&target.exe)
+            || start_time(pid) != Some(target.started)
+            || live(self.owner(target.window).map(Some)).map_err(io::Error::other)? != Some(pid)
+        {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        let request = ClientMessageEvent::new(
+            32,
+            target.window,
+            self.atoms._NET_ACTIVE_WINDOW,
+            [2, x11rb::CURRENT_TIME, NONE, 0, 0], // Pager request, no user timestamp.
+        );
+        // check() flushes the request and synchronizes with the server. The
+        // window manager decides whether and when to grant activation.
+        self.conn
+            .send_event(
+                false,
+                self.root,
+                EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+                request,
+            )
+            .map_err(io::Error::other)?
+            .check()
+            .map_err(io::Error::other)
     }
 
     fn watch(self, notify: impl Fn(FrontmostApp) + Send + 'static) -> io::Result<EventThread> {
@@ -289,6 +376,24 @@ pub(super) fn enumerate() -> io::Result<Vec<WindowInfo>> {
 pub(super) fn frontmost() -> io::Result<Option<FrontmostApp>> {
     let (conn, screen) = connect_x11()?;
     live(Desktop::new(conn, screen)?.frontmost()).map_err(io::Error::other)
+}
+
+pub(crate) fn capture_focus_target() -> io::Result<Option<FrontmostApp>> {
+    let mut saved = TARGET.lock().map_err(|_| io::ErrorKind::NotFound)?;
+    *saved = None;
+    let (conn, screen) = connect_x11()?;
+    let result = live(Desktop::new(conn, screen)?.capture()).map_err(io::Error::other)?;
+    Ok(result.map(|(app, target)| {
+        *saved = Some(target);
+        app
+    }))
+}
+
+pub(crate) fn restore_focus(pid: u32) -> io::Result<()> {
+    let (conn, screen) = connect_x11()?;
+    let saved = TARGET.lock().map_err(|_| io::ErrorKind::NotFound)?;
+    let target = saved.as_ref().ok_or(io::ErrorKind::NotFound)?;
+    Desktop::new(conn, screen)?.restore(target, pid)
 }
 
 pub(crate) fn watch(notify: impl Fn(FrontmostApp) + Send + 'static) -> io::Result<EventThread> {

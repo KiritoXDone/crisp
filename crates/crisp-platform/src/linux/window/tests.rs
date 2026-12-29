@@ -159,3 +159,75 @@ fn private_ewmh_tree_enumerates_and_reports_foreground_changes()
     assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     Ok(())
 }
+
+#[test]
+fn only_the_original_x11_client_receives_an_activation_request()
+-> Result<(), Box<dyn std::error::Error>> {
+    let Ok((c, screen)) = connect_x11() else {
+        return Ok(());
+    };
+    let (observer, index) = connect_x11()?;
+    let mut desktop = Desktop::new(observer, index)?;
+    let root = child(
+        &c,
+        c.setup().roots[screen].root,
+        -512,
+        -512,
+        WindowClass::INPUT_OUTPUT,
+    );
+    desktop.root = root;
+    let client = child(&c, root, 0, 0, WindowClass::INPUT_OUTPUT);
+    let active = desktop.atoms._NET_ACTIVE_WINDOW;
+    let owner = desktop.atoms._NET_WM_PID;
+    let pid = std::process::id();
+    let set = PropMode::REPLACE;
+    c.change_property32(set, root, active, AtomEnum::WINDOW, &[client])?
+        .check()?;
+    assert!(desktop.capture()?.is_none());
+    let set_pid = |value| -> Result<(), ReplyError> {
+        c.change_property32(set, client, owner, AtomEnum::CARDINAL, &[value])?
+            .check()
+    };
+    set_pid(pid)?;
+    let (app, mut target) = desktop.capture()?.unwrap();
+    assert_eq!(app.pid, pid);
+    assert_eq!(target.exe, std::env::current_exe()?);
+    c.delete_property(root, active)?.check()?;
+
+    // Act as the window manager on our own off-screen parent only.
+    c.change_window_attributes(
+        root,
+        &ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_REDIRECT),
+    )?
+    .check()?;
+    let missing = |target: &CapturedX11Focus, expected| {
+        assert_eq!(
+            desktop.restore(target, expected).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+    };
+    missing(&target, 0);
+    set_pid(pid + 1)?;
+    missing(&target, pid);
+    set_pid(pid)?;
+    target.started ^= 1;
+    missing(&target, pid);
+    target.started ^= 1;
+    let original = std::mem::take(&mut target.exe);
+    missing(&target, pid);
+    target.exe = original;
+    c.sync()?;
+    assert!(c.poll_for_event()?.is_none());
+    desktop.restore(&target, pid)?;
+    c.sync()?;
+    let Some(Event::ClientMessage(msg)) = c.poll_for_event()? else {
+        panic!("missing activation request");
+    };
+    assert_eq!((msg.window, msg.type_, msg.format), (client, active, 32));
+    assert_eq!(msg.data.as_data32(), [2, 0, 0, 0, 0]);
+    c.destroy_window(client)?.check()?;
+    missing(&target, pid);
+    c.sync()?;
+    assert!(c.poll_for_event()?.is_none());
+    Ok(())
+}

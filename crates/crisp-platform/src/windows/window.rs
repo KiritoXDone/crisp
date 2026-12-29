@@ -9,45 +9,56 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
-fn executable(pid: u32) -> String {
-    let mut path = [0u16; 1024];
+pub(super) fn process_image(pid: u32, path: &mut [u16; 1024]) -> Option<(OwnedHandle, &[u16])> {
     let mut length = path.len() as u32;
     // SAFETY: Take ownership only on success. The handle and writable buffer
     // remain live for QueryFullProcessImageNameW, which reports a UTF-16 count.
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if process.is_null() {
-            return String::new();
+            return None;
         }
-        let _owner = OwnedHandle::from_raw_handle(process);
-        if QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut length) == 0 {
-            return String::new();
+        let owner = OwnedHandle::from_raw_handle(process);
+        if QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut length) == 0
+            || length == 0
+        {
+            return None;
         }
+        Some((owner, &path[..length as usize]))
     }
-    let mut parts = path[..length as usize].rsplit(|&unit| unit == b'\\' as u16);
+}
+
+pub(super) fn executable_name(path: &[u16]) -> String {
+    let mut parts = path.rsplit(|&unit| unit == b'\\' as u16);
     String::from_utf16_lossy(parts.next().unwrap_or_default())
 }
 
-fn app(hwnd: HWND) -> Option<FrontmostApp> {
+pub(super) fn owner(hwnd: HWND) -> Option<u32> {
     let mut pid = 0;
+    // SAFETY: Windows validates the HWND and writes to a live PID slot.
+    let thread = unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    (thread != 0 && pid != 0).then_some(pid)
+}
+
+pub(super) fn title(hwnd: HWND, pid: u32) -> String {
+    // Avoid a synchronous WM_GETTEXT to an agent thread joining our watcher.
+    if pid == std::process::id() {
+        return String::new();
+    }
     let mut title = [0u16; 1024];
-    // SAFETY: Both queries validate HWND. The buffers match the requested sizes.
-    let length = unsafe {
-        if GetWindowThreadProcessId(hwnd, &mut pid) == 0 || pid == 0 {
-            return None;
-        }
-        // GetWindowText sends a synchronous WM_GETTEXT within this process.
-        // Avoid waiting on an agent thread that could be joining our watcher.
-        if pid == std::process::id() {
-            0
-        } else {
-            GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32)
-        }
-    };
+    // SAFETY: Windows validates the HWND and writes at most title.len() units.
+    let length = unsafe { GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32) };
+    String::from_utf16_lossy(&title[..length as usize])
+}
+
+fn app(hwnd: HWND) -> Option<FrontmostApp> {
+    let pid = owner(hwnd)?;
     Some(FrontmostApp {
         pid,
-        bundle_id_or_exe: executable(pid),
-        title: String::from_utf16_lossy(&title[..length as usize]),
+        bundle_id_or_exe: process_image(pid, &mut [0; 1024])
+            .map(|(_, path)| executable_name(path))
+            .unwrap_or_default(),
+        title: title(hwnd, pid),
     })
 }
 
@@ -58,14 +69,9 @@ pub(super) fn frontmost() -> Option<FrontmostApp> {
         return None;
     }
     let current = app(hwnd)?;
-    let mut pid = 0;
-    // SAFETY: Revalidate both the HWND and owning PID after querying the
-    // process. The foreground may have changed or recycled its window.
-    let still_current = unsafe {
-        GetWindowThreadProcessId(hwnd, &mut pid) != 0
-            && pid == current.pid
-            && GetForegroundWindow() == hwnd
-    };
+    // SAFETY: GetForegroundWindow has no preconditions. Recheck after the process query.
+    let still_current =
+        owner(hwnd) == Some(current.pid) && unsafe { GetForegroundWindow() } == hwnd;
     still_current.then_some(current)
 }
 

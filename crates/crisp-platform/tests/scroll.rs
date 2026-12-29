@@ -43,17 +43,31 @@ fn wheel_never_targets_a_gap_in_the_desktop() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn wheel_requires_wayland_integration_or_explicit_manual_scrolling() {
+fn wheel_fails_closed_on_wayland_and_outside_x11_outputs() {
     use crisp_core::Availability;
     use crisp_platform::CaptureError;
-    let expected = if ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+    let point = PointI32 {
+        x: i32::MAX,
+        y: i32::MIN,
+    };
+    if ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
         .iter()
         .any(|key| std::env::var_os(key).is_some_and(|s| !s.is_empty()))
     {
-        Availability::NeedsCompositorIntegration
-    } else {
-        Availability::Unsupported
-    };
-    assert!(matches!(scroll_wheel(PointI32::default(), -120),
-        Err(CaptureError::Unavailable(access)) if access == expected));
+        for delta in [0, -120] {
+            assert!(matches!(
+                scroll_wheel(point, delta),
+                Err(CaptureError::Unavailable(
+                    Availability::NeedsCompositorIntegration
+                ))
+            ));
+        }
+        return;
+    }
+    scroll_wheel(point, 0).unwrap();
+    match scroll_wheel(point, i32::MIN) {
+        Err(CaptureError::Unavailable(Availability::Unsupported)) => (),
+        Err(CaptureError::Acquisition(e)) => assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput),
+        result => panic!("unexpected off-screen wheel result {result:?}"),
+    }
 }

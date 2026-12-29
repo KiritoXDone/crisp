@@ -1,9 +1,9 @@
 use crate::CaptureError;
 use crisp_core::PointI32;
 
-/// Send one vertical wheel event at a physical desktop pixel. Positive is up.
-/// The delta is in pixels on macOS (at most 4096) and native wheel units on
-/// Windows (120 per detent, at most ten detents). Zero never injects input.
+/// Scroll vertically at a physical desktop pixel. Positive is up.
+/// The delta is in pixels on macOS (at most 4096) and wheel units on Windows
+/// and X11 (120 per detent, at most ten detents). Zero never injects input.
 pub fn scroll_wheel(point: PointI32, delta_y: i32) -> Result<(), CaptureError> {
     #[cfg(target_os = "macos")]
     {
@@ -38,13 +38,41 @@ pub fn scroll_wheel(point: PointI32, delta_y: i32) -> Result<(), CaptureError> {
     #[cfg(target_os = "linux")]
     {
         use crate::Availability;
-        let _ = (point, delta_y);
-        Err(CaptureError::Unavailable(if crate::linux::is_wayland() {
-            Availability::NeedsCompositorIntegration
-        } else {
-            Availability::Unsupported
-        }))
+        if crate::linux::is_wayland() {
+            return Err(CaptureError::Unavailable(
+                Availability::NeedsCompositorIntegration,
+            ));
+        }
+        let Some((button, detents)) = x11_wheel(delta_y) else {
+            return Ok(());
+        };
+        crate::linux::scroll::send(point, button, detents)
     }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn x11_wheel(delta: i32) -> Option<(u8, u32)> {
+    let button = match delta {
+        0 => return None,
+        1.. => 4,
+        _ => 5,
+    };
+    Some((button, (delta.unsigned_abs() / 120).clamp(1, 10)))
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn x11_point(
+    point: PointI32,
+    mut outputs: impl Iterator<Item = crisp_core::RectI32>,
+) -> std::io::Result<(i16, i16)> {
+    let invalid = std::io::ErrorKind::InvalidInput;
+    if !outputs.any(|bounds| bounds.contains(point)) {
+        return Err(invalid.into());
+    }
+    Ok((
+        point.x.try_into().map_err(|_| invalid)?,
+        point.y.try_into().map_err(|_| invalid)?,
+    ))
 }
 
 #[cfg(any(windows, test))]
@@ -132,4 +160,55 @@ fn virtual_desktop_coordinates_round_trip() {
     }
     assert!(absolute_pixel(i32::MAX, i32::MIN, 1920).is_err());
     assert!(absolute_pixel(0, 0, 0).is_err());
+}
+
+#[test]
+fn x11_detents_are_directional_bounded_and_overflow_safe() {
+    assert_eq!(x11_wheel(0), None);
+    for (delta, count) in [
+        (1, 1),
+        (119, 1),
+        (120, 1),
+        (239, 1),
+        (240, 2),
+        (1199, 9),
+        (1200, 10),
+        (i32::MAX, 10),
+    ] {
+        assert_eq!(x11_wheel(delta), Some((4, count)));
+        assert_eq!(x11_wheel(-delta), Some((5, count)));
+    }
+    assert_eq!(x11_wheel(i32::MIN), Some((5, 10)));
+}
+
+#[test]
+fn x11_warp_rejects_gaps_edges_and_unrepresentable_coordinates() {
+    use crisp_core::{RectI32, SizeU32};
+    let screen = |x, y| RectI32 {
+        origin: PointI32 { x, y },
+        size: SizeU32 {
+            width: 100,
+            height: 60,
+        },
+    };
+    let outputs = [screen(0, 0), screen(120, 20), screen(32767, 32767)];
+    let check = |x, y| x11_point(PointI32 { x, y }, outputs.into_iter());
+    assert_eq!(check(0, 0).unwrap(), (0, 0));
+    assert_eq!(check(219, 79).unwrap(), (219, 79));
+    assert_eq!(check(32767, 32767).unwrap(), (32767, 32767));
+    for (x, y) in [
+        (-1, 0),
+        (0, 60),
+        (100, 25),
+        (120, 19),
+        (220, 20),
+        (32768, 32767),
+        (32767, 32768),
+    ] {
+        assert_eq!(
+            check(x, y).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+    }
+    assert!(x11_point(PointI32::default(), std::iter::empty()).is_err());
 }
