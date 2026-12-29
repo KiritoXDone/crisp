@@ -181,7 +181,14 @@ impl Agent {
         snapshot: &ClipboardSnapshot,
         spans: &[ipc::OcrHighlightDto],
     ) -> io::Result<Option<EventId>> {
-        self.store(origin, source, snapshot, spans, PrivacyPolicy::default())
+        self.store(
+            origin,
+            source,
+            snapshot,
+            spans,
+            PrivacyPolicy::default(),
+            None,
+        )
     }
 
     // Only a monitored copy or a successfully published capture can leave this
@@ -192,13 +199,33 @@ impl Agent {
         source: &ForegroundAppIdentity,
         snapshot: &ClipboardSnapshot,
     ) -> io::Result<Option<EventId>> {
+        self.store(origin, source, snapshot, &[], self.copy_policy(), None)
+    }
+
+    fn copy_policy(&self) -> PrivacyPolicy {
         let policy = PrivacyPolicy::default();
         #[cfg(feature = "sync")]
         let policy = PrivacyPolicy {
             allow_sync: self.sync.enabled,
             ..policy
         };
-        self.store(origin, source, snapshot, &[], policy)
+        policy
+    }
+
+    pub(super) fn record_capture(
+        &mut self,
+        source: &ForegroundAppIdentity,
+        snapshot: &ClipboardSnapshot,
+        spans: &[ipc::OcrHighlightDto],
+        parent: Option<EventId>,
+        copied: bool,
+    ) -> io::Result<Option<EventId>> {
+        let policy = if copied {
+            self.copy_policy()
+        } else {
+            PrivacyPolicy::default()
+        };
+        self.store(Origin::Capture, source, snapshot, spans, policy, parent)
     }
 
     fn store(
@@ -208,6 +235,7 @@ impl Agent {
         snapshot: &ClipboardSnapshot,
         spans: &[ipc::OcrHighlightDto],
         base: PrivacyPolicy,
+        parent: Option<EventId>,
     ) -> io::Result<Option<EventId>> {
         let policy = snapshot.privacy_policy(base, source);
         if self.paused || !policy.allow_history || snapshot.native.is_empty() {
@@ -217,6 +245,7 @@ impl Agent {
         }
         let mut event = db::NewEvent::new(now(), origin);
         event.privacy_policy = policy;
+        event.provenance_parent_id = parent;
         event.source_app.bundle_id.clone_from(&source.bundle_id);
         event.source_app.exe = (!source.executable.is_empty()).then(|| source.executable.clone());
         for item in &snapshot.native {
@@ -461,4 +490,35 @@ impl Agent {
             _ => Err(io::ErrorKind::InvalidInput.into()),
         }
     }
+}
+
+#[test]
+fn recalled_edits_and_ocr_keep_their_capture_parent() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (events, _receiver) = std::sync::mpsc::sync_channel(2);
+    let mut agent = Agent::new(Default::default(), events, root.path().to_path_buf());
+    let source = ForegroundAppIdentity::default();
+    let clip = ClipboardSnapshot {
+        native: vec![NativeRepresentation::plain_text(Platform::MacOs, "test")],
+    };
+    let parent = agent
+        .record_capture(&source, &clip, &[], None, false)?
+        .unwrap();
+    let spans = [ipc::OcrHighlightDto {
+        text: "test".into(),
+        x: 0.,
+        y: 0.,
+        w: 1.,
+        h: 1.,
+        confidence: 1.,
+    }];
+    for (text, copied) in [(&[][..], true), (&spans[..], false)] {
+        let id = agent
+            .record_capture(&source, &clip, text, Some(parent), copied)?
+            .unwrap();
+        let event = agent.history()?.get(id).map_err(io::Error::other)?.unwrap();
+        assert_eq!(event.provenance_parent_id, Some(parent));
+        assert_eq!(event.derived[0].ocr.len(), text.len());
+    }
+    Ok(())
 }

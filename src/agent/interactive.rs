@@ -22,6 +22,7 @@ use std::{
 struct Overlay {
     id: u64,
     source: ForegroundAppIdentity,
+    parent: Option<crisp_core::EventId>,
     displays: Vec<SnapshotDesc>,
     consumed: bool,
     importer: Option<Client>,
@@ -31,7 +32,7 @@ enum OverlayIntent {
     Select,
     Draw(u64),
     Import(Action),
-    Recall(u16),
+    Recall(u16, crisp_core::EventId),
     QuickTranslate,
 }
 
@@ -362,7 +363,7 @@ impl Agent {
             CaptureMode::FullMonitor,
             vec![],
             vec![frame],
-            OverlayIntent::Recall(offset),
+            OverlayIntent::Recall(offset, event),
         )?;
         Ok(self.status())
     }
@@ -398,6 +399,10 @@ impl Agent {
             OverlayIntent::Draw(id) => id,
             _ => self.next()?.0,
         };
+        let parent = match intent {
+            OverlayIntent::Recall(_, event) => Some(event),
+            _ => None,
+        };
         let displays = frames.iter().map(Snapshot::desc).collect::<Vec<_>>();
         let display_count = frames.len().try_into().map_err(io::Error::other)?;
         let peer = self.interactive()?;
@@ -411,7 +416,7 @@ impl Agent {
                 },
             )?;
             match intent {
-                OverlayIntent::Recall(offset) => {
+                OverlayIntent::Recall(offset, _) => {
                     peer.send(id, Message::CaptureRecall { offset })?
                 }
                 OverlayIntent::QuickTranslate => peer.send(id, Message::QuickTranslateCapture)?,
@@ -432,6 +437,7 @@ impl Agent {
         self.desktop.overlay = Some(Overlay {
             id,
             source,
+            parent,
             displays,
             consumed: false,
             importer: None,
@@ -463,6 +469,7 @@ impl Agent {
         if bounds(*desc).intersection(dto.crop) != Some(dto.crop) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
+        let parent = overlay.parent;
         overlay.consumed = true;
         let source = std::mem::take(&mut overlay.source);
         let client = overlay.importer.take();
@@ -557,12 +564,7 @@ impl Agent {
                     let message = match reply {
                         Message::VisionResponse(dto) => {
                             let saved = if persist {
-                                agent.record(
-                                    crisp_history::Origin::Capture,
-                                    &source,
-                                    &clipboard,
-                                    &dto.spans,
-                                )
+                                agent.record_capture(&source, &clipboard, &dto.spans, parent, false)
                             } else {
                                 Ok(None)
                             };
@@ -596,11 +598,7 @@ impl Agent {
                 }),
             );
         } else {
-            let recorded = if copied {
-                self.record_copy(crisp_history::Origin::Capture, &source, &clipboard)
-            } else {
-                self.record(crisp_history::Origin::Capture, &source, &clipboard, &[])
-            };
+            let recorded = self.record_capture(&source, &clipboard, &[], parent, copied);
             let message = match recorded {
                 Ok(event) => {
                     result.event_id = event;
