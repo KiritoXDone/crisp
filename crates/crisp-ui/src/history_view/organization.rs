@@ -472,7 +472,7 @@ impl HistoryView {
                     .small()
                     .clicked()
                 {
-                    self.send(crate::shelf::Shelf::add(event_id))?;
+                    self.open_view = Some((Self::next_id(), crate::shelf::Shelf::add(event_id)));
                 }
                 Ok(())
             })?;

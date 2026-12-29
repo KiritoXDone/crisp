@@ -17,6 +17,9 @@ pub(super) struct Views {
     hud: Vec<Panel<Hud>>,
     pub(super) collages: Vec<Panel<CollageView>>,
     shelf: Option<Panel<Shelf>>,
+    // Only the latest UI open, mutation, or refresh may supply membership.
+    // The agent also sends unsolicited ShelfState for tray/CLI opens.
+    shelf_request: Option<u64>,
     settings: Option<Panel<SettingsView>>,
 }
 
@@ -110,6 +113,15 @@ impl Host {
         }
     }
 
+    pub(super) fn refresh_shelf(&mut self) -> io::Result<()> {
+        if self.views.shelf.is_some() {
+            let request = HistoryView::next_id();
+            self.views.shelf_request = Some(request);
+            self.send(request, Message::ShelfOpen)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn view_message(
         &mut self,
         app: &mut AppControl<'_>,
@@ -118,6 +130,13 @@ impl Host {
     ) -> io::Result<()> {
         match message {
             Message::ShelfOpen | Message::ShelfState(_) => {
+                if matches!(message, Message::ShelfState(_))
+                    && request & HistoryView::UI_REQUEST != 0
+                    && self.views.shelf_request != Some(request)
+                {
+                    return Ok(());
+                }
+                self.views.shelf_request = None;
                 if self.views.shelf.is_none() {
                     let screen = display_rect(&primary()?);
                     let inset = std::env::var("CRISP_NOTCH_INSET")
@@ -241,13 +260,18 @@ impl Host {
         self.views
             .collages
             .retain(|p| app.windows().contains(&p.window()));
-        closed(&mut self.views.shelf, app);
+        if closed(&mut self.views.shelf, app).is_some() {
+            self.views.shelf_request = None;
+        }
         closed(&mut self.views.settings, app);
         if let Some((request, message)) = self.open_view.take() {
             if matches!(message, Message::FullScreenDrawOpen) && self.views.draw.is_none() {
                 self.views.local_draw = true;
             }
-            if matches!(message, Message::PinOpenFile(_) | Message::ShelfOpen) {
+            if matches!(message, Message::ShelfOpen | Message::ShelfAdd(_)) {
+                self.views.shelf_request = Some(request);
+                self.send(request, message)?;
+            } else if matches!(message, Message::PinOpenFile(_)) {
                 self.send(request, message)?;
             } else {
                 self.view_message(app, request, message)?;
@@ -287,7 +311,13 @@ impl Host {
                 ui.waker().wake();
                 return None;
             }
-            return Some((p.request, message));
+            let request = HistoryView::next_id();
+            if matches!(message, Message::HistoryAction(_)) {
+                p.request = request;
+            } else {
+                self.views.shelf_request = Some(request);
+            }
+            return Some((request, message));
         }
         if let Some(p) = &mut self.views.settings
             && p.window() == window
@@ -337,8 +367,13 @@ impl Views {
                 return true;
             }
         }
+        let shelf_error = self.shelf_request == Some(frame.request_id)
+            && matches!(frame.message, Message::Error(_));
+        if shelf_error {
+            self.shelf_request = None;
+        }
         if let Some(p) = &mut self.shelf
-            && p.request == frame.request_id
+            && (p.request == frame.request_id || shelf_error)
         {
             p.view.notice = match &frame.message {
                 Message::HistoryActionResult(r) => r.message.clone(),
@@ -370,6 +405,53 @@ impl Views {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn shelf_refresh_is_bound_to_the_open_instance() {
+        let (ui, peer) = Channel::pair().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let mut host = Host::new(
+            ui,
+            SessionId(1),
+            Duration::ZERO,
+            Generations::default(),
+            None,
+        );
+        let panel = || Panel {
+            request: 4,
+            tag: 2,
+            view: Shelf::default(),
+        };
+        let reply = |request_id, message| Control {
+            request_id,
+            session_id: SessionId(1),
+            message,
+        };
+        cpui::doctest::update(|app| {
+            host.views.shelf = Some(panel());
+            host.receive(app, reply(0, Message::HistoryChanged))
+                .unwrap();
+            let refresh = Control::read(&peer).unwrap();
+            assert_eq!(refresh.message, Message::ShelfOpen);
+            let stale = reply(refresh.request_id, Message::ShelfState(vec![]));
+            host.view_outcomes(app).unwrap();
+            assert!(host.views.shelf.is_none());
+            host.receive(app, stale.clone()).unwrap();
+            assert!(host.views.shelf.is_none());
+            let mut fresh = panel();
+            fresh.view.notice = "current".into();
+            host.views.shelf = Some(fresh);
+            host.receive(app, stale).unwrap();
+            assert_eq!(host.views.shelf.as_ref().unwrap().view.notice, "current");
+            host.refresh_shelf().unwrap();
+            let latest = Control::read(&peer).unwrap();
+            assert_ne!(latest.request_id, refresh.request_id);
+            host.receive(app, reply(latest.request_id, Message::ShelfState(vec![])))
+                .unwrap();
+            assert!(host.views.shelf.unwrap().view.notice.is_empty());
+        });
+    }
 
     #[test]
     fn settings_replies_are_scoped_to_the_live_window() {

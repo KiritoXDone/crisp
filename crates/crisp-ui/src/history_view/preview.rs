@@ -217,7 +217,7 @@ impl HistoryView {
                     self.act(Action::TogglePin { event_id })?;
                 }
                 if icon_button(ui, IconName::Layers, t(l, "暂存", "Stage"), false, false) {
-                    self.send(crate::shelf::Shelf::add(event_id))?;
+                    self.open_view = Some((Self::next_id(), crate::shelf::Shelf::add(event_id)));
                 }
                 let delete = t(l, "删除", "Delete");
                 if ui

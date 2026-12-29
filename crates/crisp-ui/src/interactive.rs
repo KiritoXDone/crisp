@@ -502,11 +502,16 @@ impl Host {
             Message::Error(code) if self.vision.is_some_and(|(id, _)| id == request) => {
                 self.vision_failed(code)
             }
+            Message::HistoryChanged => {
+                self.refresh_shelf()?;
+                if let Some(h) = &mut self.history {
+                    h.view.handle(frame)?;
+                }
+            }
             Message::HistoryOrgResponse(_)
             | Message::HistorySearchResults(_)
             | Message::HistoryActionResult(_)
             | Message::ClipboardStatusResponse(_)
-            | Message::HistoryChanged
             | Message::Error(_) => {
                 if let Some(h) = &mut self.history {
                     h.view.handle(frame)?;
