@@ -1,5 +1,6 @@
 //! Platform-independent contracts. Coordinates are physical desktop pixels.
 #![forbid(unsafe_code)]
+pub mod sync_route;
 
 use serde::{Deserialize, Serialize};
 use std::{num::NonZeroU32, time::Duration};

@@ -41,6 +41,7 @@ pub mod echo;
 mod handshake;
 mod item;
 pub mod node;
+pub mod route;
 pub mod storage;
 pub mod tailscale;
 mod transfer;
@@ -52,6 +53,10 @@ pub use item::{
     BlobHash, BlobRef, ClipboardSyncItem, Origin, PortableFormat, Representation, prepare_sync_item,
 };
 pub use node::SyncNode;
+pub use route::{
+    MAX_SYNC_ROUTES, PeerProbeReport, PeerRoute, RouteKind, RouteProbe, RouteSource, classify_ip,
+    is_lan_ip,
+};
 pub use storage::{PairedPeer, SyncStateDir};
 pub use tailscale::{
     TailscaleDiscovery, TailscalePeer, TailscaleStatus, discover_tailscale_peers,

@@ -14,25 +14,14 @@ use serde::Deserialize;
 
 use crate::{Result, SyncError};
 
-pub fn is_tailscale_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => matches!(v4.octets(), [100, 64..=127, ..]),
-        IpAddr::V6(v6) => matches!(v6.segments(), [0xfd7a, 0x115c, 0xa1e0, ..]),
-    }
-}
+pub use crate::route::is_tailscale_ip;
 
-/// Deliberately excludes unspecified, multicast, link-local and IPv4-mapped
-/// IPv6 addresses. Only allow explicit unicast interfaces.
 pub fn is_private_or_loopback(ip: IpAddr) -> bool {
-    ip.is_loopback()
-        || match ip {
-            IpAddr::V4(v4) => v4.is_private() || is_tailscale_ip(ip),
-            IpAddr::V6(v6) => v6.is_unique_local(),
-        }
+    crate::classify_ip(ip).is_some()
 }
 
 pub fn validate_bind_addr(addr: SocketAddr) -> Result<()> {
-    if !is_private_or_loopback(addr.ip()) {
+    if !is_private_or_loopback(addr.ip()) || SocketAddr::new(addr.ip(), addr.port()) != addr {
         return Err(SyncError::UnsafeBindAddress);
     }
     Ok(())
