@@ -49,8 +49,10 @@ const USAGE: &str = "Usage: crisp [COMMAND]
   math TEXT [--svg]
   ocr INPUT.png
   media gif|apng|webp|h264|hevc OUTPUT FRAME_MS INPUT.png ... [--trim START_MS END_MS]
-  record start FORMAT OUTPUT FPS X Y W H | record status|stop [--trim START_MS END_MS]
-  scroll start X Y W H [--auto] | scroll status|stop
+  record select | record start FORMAT OUTPUT|- FPS X Y W H [--countdown N] [--preview]
+  record status|pause|resume|stop [--trim START_MS END_MS]
+  record export FORMAT OUTPUT|- START_MS END_MS | record discard
+  scroll select | scroll start X Y W H [--auto] | scroll status|stop
   worker vision [--idle-ms N] | worker media [FORMAT OUTPUT FRAME_MS INPUT.png ...]
   worker sync
   Vault uses CRISP_VAULT_PASSPHRASE or CRISP_VAULT_PASSPHRASE_FILE
@@ -58,7 +60,6 @@ const USAGE: &str = "Usage: crisp [COMMAND]
   mcp [grant|revoke capture|history|ocr]
   ping | status | pressure | shutdown";
 
-#[cfg(feature = "media")]
 fn record_extension(format: crisp_ipc::RecordFormat) -> &'static str {
     use crisp_ipc::RecordFormat::*;
     match format {

@@ -45,6 +45,7 @@ fn call_frame(message: Message) -> io::Result<Frame> {
         Message::ExportMedia { .. }
             | Message::ExportApng { .. }
             | Message::RecordStop { .. }
+            | Message::RecordPreviewExport(_)
             | Message::SyncControlRequest(ipc::SyncControlRequest::ProbePeer(_))
             | Message::ScrollCaptureStop
     ) {
@@ -331,6 +332,9 @@ pub fn run(message: Message) -> io::Result<()> {
         message,
         Message::ScrollCaptureStart { .. }
             | Message::RecordStart { .. }
+            | Message::RecordStartOptions(_)
+            | Message::CaptureSelectScroll
+            | Message::CaptureSelectRecord
             | Message::QuickTranslateCapture
     );
     let auto = matches!(
@@ -368,6 +372,15 @@ pub fn run(message: Message) -> io::Result<()> {
             "{}",
             serde_json::json!({"frames":frames,"height":height,"active":active,"output_path":output_path})
         ),
+        Message::RecordPausedState {
+            paused,
+            countdown_secs,
+            duration_ms,
+        } => println!(
+            "{}",
+            serde_json::json!({"paused":paused,"countdown_secs":countdown_secs,"duration_ms":duration_ms})
+        ),
+        Message::RecordPreviewReady(meta) => println!("{}", serde_json::to_string(&meta)?),
         Message::RecordStatus {
             frames,
             duration_ms,

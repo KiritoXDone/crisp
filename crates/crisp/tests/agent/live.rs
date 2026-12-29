@@ -269,3 +269,244 @@ fn discard_while_paused_exits_without_output() -> io::Result<()> {
     assert!(!std::path::Path::new(&preview.default_output_path).exists());
     Ok(())
 }
+
+#[test]
+fn interactive_live_roundtrip() -> io::Result<()> {
+    use super::super::{Agent, Event, Peer};
+    use std::{path::Path, sync::mpsc};
+    const HOST: &str = "CRISP_TEST_LIVE_HOST";
+    if let Ok(scenario) = std::env::var(HOST) {
+        return host(&scenario);
+    }
+    for scenario in ["record", "disconnect", "scroll", "paused-scroll"] {
+        let dir = tempfile::tempdir()?;
+        let (tx, rx) = mpsc::sync_channel(32);
+        let mut agent = Agent::new(Default::default(), tx, dir.path().join("data"));
+        agent.paused = scenario == "paused-scroll";
+        let mut ui = Peer::spawn_with(
+            ["--exact", "agent::live::tests::interactive_live_roundtrip"],
+            Some((HOST, Path::new(scenario))),
+        )?;
+        ui.negotiate(agent.config, agent.events.clone())?;
+        let session = ui.session;
+        agent.desktop.host = Some(ui);
+        loop {
+            match rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("live session stalled")
+            {
+                Event::Reply(id, f) if id == session => agent.desktop_reply(f)?,
+                Event::Reply(_, f) => agent.media_reply(f),
+                Event::Preview(_, f, resume) => {
+                    agent.preview_frame(f)?;
+                    resume.send(()).unwrap();
+                }
+                Event::Disconnected(id) if id == session => break,
+                Event::Disconnected(_) => assert!(agent.media.is_none()),
+                _ => panic!("unexpected live session event"),
+            }
+        }
+        assert_eq!(agent.desktop.host.as_ref().unwrap().leases.count(), 0);
+        if scenario == "disconnect" {
+            assert!(agent.media.as_ref().unwrap().preview.is_some());
+        }
+        agent.stop_desktop(None);
+        assert_eq!(agent.stats.clean_exits, 1, "{scenario}");
+        assert!(agent.media.is_none());
+        if scenario.ends_with("scroll") {
+            assert_eq!(
+                agent.history()?.count().unwrap(),
+                u64::from(scenario == "scroll")
+            );
+        } else {
+            let output = agent.data.join("recordings");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(output.metadata()?.permissions().mode() & 0o777, 0o700);
+            }
+            assert_eq!(
+                output.read_dir()?.count(),
+                usize::from(scenario == "record")
+            );
+        }
+    }
+    Ok(())
+}
+
+fn host(scenario: &str) -> io::Result<()> {
+    let channel = ipc::inherited()?;
+    ipc::set_timeout(&channel, Some(Duration::from_secs(5)))?;
+    Frame {
+        request_id: 0,
+        session_id: crisp_core::SessionId(0),
+        message: Message::Hello(std::process::id()),
+    }
+    .write(&channel)?;
+    let hello = Frame::read(&channel)?;
+    let id = 100;
+    let send = |message| {
+        Frame {
+            request_id: id,
+            session_id: hello.session_id,
+            message,
+        }
+        .write(&channel)
+    };
+    let next = || -> io::Result<Frame> {
+        loop {
+            let frame = Frame::read(&channel)?;
+            assert_eq!(frame.session_id, hello.session_id);
+            assert!(
+                !matches!(frame.message, Message::Error(_)),
+                "{:?}",
+                frame.message
+            );
+            if frame.message != Message::HistoryChanged {
+                return Ok(frame);
+            }
+        }
+    };
+    send(Message::HotkeysRequest)?;
+    let Message::HotkeysState(mut state) = next()?.message else {
+        panic!("missing shortcuts")
+    };
+    state.bindings[5].shortcut = Some("Alt+F9".to_owned());
+    send(Message::HotkeysUpdate(state.bindings.clone()))?;
+    assert_eq!(next()?.message, Message::HotkeysState(state));
+
+    let region = RectI32 {
+        origin: Default::default(),
+        size: SizeU32 {
+            width: 128,
+            height: 96,
+        },
+    };
+    let live = |kind, active, paused| {
+        Message::LiveRegionFrame(ipc::LiveRegionFrameDto {
+            region,
+            kind,
+            active,
+            paused,
+            countdown_secs: 0,
+        })
+    };
+    let snapshot = |f: Frame| -> io::Result<()> {
+        let Message::SnapshotReady(desc) = f.message else {
+            panic!("missing frame {:?}", f.message)
+        };
+        let view = ipc::ReadOnlySnapshot::receive(&channel, &desc)?;
+        f.reply(Message::SnapshotMapped(desc.key()))
+            .write(&channel)?;
+        assert_eq!(&view.pixels()[..4], &[1, 77, 31, 255]);
+        drop(view);
+        f.reply(Message::SnapshotReleased(desc.key()))
+            .write(&channel)
+    };
+    if scenario.ends_with("scroll") {
+        use ipc::LiveRegionKind::Scroll;
+        send(Message::ScrollCaptureStart {
+            region,
+            auto_scroll: false,
+        })?;
+        assert_eq!(next()?.message, live(Scroll, true, false));
+        assert!(matches!(
+            next()?.message,
+            Message::ScrollCaptureStatus { active: true, .. }
+        ));
+        send(Message::ScrollCaptureStop)?;
+        assert_eq!(next()?.message, live(Scroll, false, false));
+        assert!(matches!(
+            next()?.message,
+            Message::ScrollCaptureStatus {
+                active: false,
+                output_path: Some(_),
+                ..
+            }
+        ));
+        let open = next()?;
+        assert!(matches!(
+            open.message,
+            Message::OverlayOpen {
+                display_count: 1,
+                ..
+            }
+        ));
+        let intent = next()?;
+        assert_eq!(intent, open.reply(Message::CaptureRecall { offset: 0 }));
+        let image = next()?;
+        assert_eq!(image.request_id, open.request_id);
+        snapshot(image)?;
+        open.reply(Message::OverlayClosed).write(&channel)?;
+        return Ok(());
+    }
+    use ipc::LiveRegionKind::Recording;
+    send(Message::RecordStartOptions(RecordStartOptionsDto {
+        region,
+        fps: 15,
+        format: RecordFormat::Gif,
+        output_path: None,
+        countdown_secs: 0,
+        preview_before_save: true,
+        capture_audio: false,
+    }))?;
+    assert_eq!(next()?.message, live(Recording, true, false));
+    assert!(matches!(
+        next()?.message,
+        Message::RecordStatus { active: true, .. }
+    ));
+    send(Message::RecordPause)?;
+    assert_eq!(next()?.message, live(Recording, true, true));
+    assert!(matches!(
+        next()?.message,
+        Message::RecordPausedState { paused: true, .. }
+    ));
+    send(Message::RecordResume)?;
+    assert_eq!(next()?.message, live(Recording, true, false));
+    assert!(matches!(
+        next()?.message,
+        Message::RecordPausedState { paused: false, .. }
+    ));
+    assert!(matches!(
+        next()?.message,
+        Message::RecordStatus { active: true, .. }
+    ));
+    send(STOP)?;
+    assert_eq!(next()?.message, live(Recording, false, false));
+    assert!(matches!(
+        next()?.message,
+        Message::RecordStatus { active: false, .. }
+    ));
+    let Message::RecordPreviewReady(meta) = next()?.message else {
+        panic!("missing preview")
+    };
+    assert!(meta.default_output_path.ends_with(".gif"));
+    if scenario == "disconnect" {
+        return Ok(());
+    }
+    send(Message::RecordPreviewSeek(0))?;
+    let image = next()?;
+    assert_eq!(image.request_id, id);
+    snapshot(image)?;
+    send(Message::RecordPreviewExport(RecordPreviewExportDto {
+        trim_start_ms: 0,
+        trim_end_ms: meta.duration_ms,
+        format: RecordFormat::Gif,
+        action: Action::Pin,
+        output_path: None,
+    }))?;
+    let Message::RecordStatus {
+        active: false,
+        output_path: Some(path),
+        ..
+    } = next()?.message
+    else {
+        panic!("missing output")
+    };
+    assert_eq!(path, meta.default_output_path);
+    let Message::PinOpenFile(pin) = next()?.message else {
+        panic!("missing pin")
+    };
+    assert_eq!(pin.path, path);
+    Ok(())
+}

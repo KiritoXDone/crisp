@@ -61,6 +61,7 @@ enum Event {
     #[cfg(feature = "sync")]
     Remote(SessionId, Box<crate::sync_data::Transfer>),
     Reply(SessionId, Frame),
+    Preview(SessionId, Frame, mpsc::Sender<()>),
     Disconnected(SessionId),
     Copied(
         u64,
@@ -414,12 +415,16 @@ impl Agent {
             Message::ExportApng { .. }
             | Message::ExportMedia { .. }
             | Message::RecordStart { .. }
-            | Message::ScrollCaptureStart { .. } => {
-                self.start_media(client);
-                return true;
-            }
-            Message::RecordStop { .. } | Message::ScrollCaptureStop => {
-                self.finish_media(Some(client), None);
+            | Message::RecordStartOptions(_)
+            | Message::ScrollCaptureStart { .. }
+            | Message::RecordStop { .. }
+            | Message::ScrollCaptureStop
+            | Message::RecordPause
+            | Message::RecordResume
+            | Message::RecordPreviewExport(_)
+            | Message::RecordPreviewDiscard
+            | Message::Cancel => {
+                self.media_request(0, message.clone(), Some(client));
                 return true;
             }
             Message::ScrollCaptureStatus { .. } => {
@@ -635,6 +640,14 @@ impl Agent {
                 #[cfg(feature = "sync")]
                 Event::Reply(session, frame) if self.sync.session() == Some(session) => {
                     self.sync_reply(frame)
+                }
+                Event::Preview(session, frame, resume) if Some(session) == media => {
+                    if let Err(e) = self.preview_frame(frame) {
+                        eprintln!("preview handle: {e}");
+                        self.stop_media(None);
+                    } else {
+                        let _ = resume.send(());
+                    }
                 }
                 Event::Disconnected(session) if Some(session) == media => self.stop_media(None),
                 Event::Reply(session, frame) if Some(session) == media => self.media_reply(frame),

@@ -80,12 +80,56 @@ pub fn live(args: &[&str]) -> io::Result<Message> {
             active: false,
             output_path: None,
         },
-        ["record", "start", name, output, fps, x, y, w, h] => Message::RecordStart {
-            format: format(name)?,
-            output_path: absolute(output)?,
-            fps: fps.parse().map_err(io::Error::other)?,
-            region: region(x, y, w, h)?,
-        },
+        ["record", "start", name, output, fps, x, y, w, h, rest @ ..] => {
+            let region = region(x, y, w, h)?;
+            let fps = fps.parse().map_err(io::Error::other)?;
+            let format = format(name)?;
+            if rest.is_empty() && *output != "-" {
+                Message::RecordStart {
+                    format,
+                    output_path: absolute(output)?,
+                    fps,
+                    region,
+                }
+            } else {
+                let mut opts = crisp_ipc::RecordStartOptionsDto {
+                    region,
+                    fps,
+                    format,
+                    output_path: (*output != "-").then(|| absolute(output)).transpose()?,
+                    countdown_secs: 0,
+                    preview_before_save: false,
+                    capture_audio: false,
+                };
+                let mut flags = rest;
+                while !flags.is_empty() {
+                    flags = match flags {
+                        ["--preview", more @ ..] => {
+                            opts.preview_before_save = true;
+                            more
+                        }
+                        ["--countdown", n, more @ ..] => {
+                            opts.countdown_secs = n.parse().map_err(io::Error::other)?;
+                            more
+                        }
+                        _ => return Err(io::Error::other(crate::USAGE)),
+                    };
+                }
+                Message::RecordStartOptions(opts)
+            }
+        }
+        ["record", "pause"] => Message::RecordPause,
+        ["record", "resume"] => Message::RecordResume,
+        ["record", "discard"] => Message::RecordPreviewDiscard,
+        ["record", "export", name, output, start, end] => {
+            Message::RecordPreviewExport(crisp_ipc::RecordPreviewExportDto {
+                format: format(name)?,
+                output_path: (*output != "-").then(|| absolute(output)).transpose()?,
+                trim_start_ms: start.parse().map_err(io::Error::other)?,
+                trim_end_ms: end.parse().map_err(io::Error::other)?,
+                action: crisp_ipc::CaptureCommitAction::SavePng(None),
+            })
+        }
         ["record", "stop", rest @ ..] => {
             let (trim_start_ms, trim_end_ms) = trim(rest)?;
             Message::RecordStop {

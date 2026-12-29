@@ -27,6 +27,15 @@ impl Peer {
     pub fn spawn_with(args: [&str; 2], env: Option<(&str, &std::path::Path)>) -> io::Result<Self> {
         let session = ipc::new_session()?;
         let mut cmd = Command::new(env::current_exe()?);
+        // Unit tests re-enter the test harness in the child. There is no
+        // synthetic capture switch in the shipped executable.
+        #[cfg(all(test, feature = "media"))]
+        let args = if matches!(args, ["worker", "scroll" | "media"]) {
+            cmd.env("CRISP_TEST_LIVE_SOURCE", "1");
+            ["--exact", "agent::live::tests::worker"]
+        } else {
+            args
+        };
         cmd.args(args)
             .env_remove("CRISP_VAULT_PASSPHRASE")
             .env_remove("CRISP_VAULT_PASSPHRASE_FILE");
@@ -124,6 +133,17 @@ impl Peer {
                         };
                         if events.send(Event::Remote(session, Box::new(data))).is_err() {
                             return;
+                        }
+                        continue;
+                    }
+                    // Do not consume the SCM_RIGHTS marker (or the Windows
+                    // section identity) as the next frame header.
+                    if matches!(frame.message, Message::SnapshotReady(_)) {
+                        let (resume, wait) = std::sync::mpsc::channel();
+                        if events.send(Event::Preview(session, frame, resume)).is_err()
+                            || wait.recv().is_err()
+                        {
+                            break;
                         }
                         continue;
                     }

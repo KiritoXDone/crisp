@@ -33,7 +33,7 @@ enum OverlayIntent {
     Select,
     Draw(u64),
     Import(Action),
-    Recall(u16, crisp_core::EventId),
+    Recall(u16, Option<crisp_core::EventId>),
     QuickTranslate,
     ScrollSelect,
     RecordSelect,
@@ -57,6 +57,16 @@ impl Desktop {
     }
     pub fn session(&self) -> Option<SessionId> {
         self.host.as_ref().map(|h| h.session)
+    }
+    pub(super) fn preview(&mut self, id: u64, snapshot: Snapshot) -> io::Result<()> {
+        let generation = snapshot.desc().generation;
+        self.host
+            .as_mut()
+            .ok_or(io::ErrorKind::NotConnected)?
+            .snapshot_for(id, snapshot)?;
+        self.awaiting_map
+            .insert(generation, Instant::now() + super::CAPTURE_TIMEOUT);
+        Ok(())
     }
     pub(super) fn send(&self, id: u64, message: Message) -> io::Result<()> {
         self.host
@@ -110,6 +120,21 @@ fn read_export(root: &Path, path: &Path) -> io::Result<Bytes> {
     crate::image::read(file)
 }
 
+fn png_clipboard(png: Bytes) -> ClipboardSnapshot {
+    let (platform, format) = if cfg!(target_os = "macos") {
+        (ClipboardPlatform::MacOs, "public.png")
+    } else if cfg!(windows) {
+        (ClipboardPlatform::Windows, "PNG")
+    } else if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        (ClipboardPlatform::Wayland, "image/png")
+    } else {
+        (ClipboardPlatform::X11, "image/png")
+    };
+    ClipboardSnapshot {
+        native: vec![NativeRepresentation::new(platform, 0, format, png)],
+    }
+}
+
 impl Agent {
     pub fn changed(&self) {
         if let Some(host) = &self.desktop.host {
@@ -129,6 +154,9 @@ impl Agent {
 
     pub fn stop_desktop(&mut self, reason: Option<Message>) {
         let mut desktop = std::mem::take(&mut self.desktop);
+        if let Some(session) = desktop.session() {
+            self.media_disconnected(session);
+        }
         if desktop.pii_scan.is_some() {
             self.stop_vision(Some(Message::Shutdown));
         }
@@ -379,9 +407,58 @@ impl Agent {
             CaptureMode::FullMonitor,
             vec![],
             vec![frame],
-            OverlayIntent::Recall(offset, event),
+            OverlayIntent::Recall(offset, Some(event)),
         )?;
         Ok(self.status())
+    }
+
+    pub(super) fn scroll_source(&self, id: u64) -> ForegroundAppIdentity {
+        self.desktop
+            .overlay
+            .as_ref()
+            .filter(|o| o.id == id)
+            .map(|o| ForegroundAppIdentity {
+                bundle_id: o.source.bundle_id.clone(),
+                executable: o.source.executable.clone(),
+                ..Default::default()
+            })
+            .unwrap_or_else(|| identity(Native.frontmost().ok().flatten()))
+    }
+
+    pub(super) fn stitched(
+        &mut self,
+        session: SessionId,
+        path: &Path,
+        source: ForegroundAppIdentity,
+        edit: bool,
+    ) -> io::Result<()> {
+        let dir = self.data.join("captures");
+        if path != dir.join(format!("scroll-{:016x}.png", session.0)) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        super::private_dir(&dir)?;
+        let png = crate::image::read(ipc::local_file::open_input(path)?)?;
+        let event = self
+            .record_capture(&source, &png_clipboard(png.clone()), &[], None, false)
+            .unwrap_or_else(|e| {
+                eprintln!("scroll history: {e}");
+                None
+            });
+        if edit {
+            if self.desktop.overlay.is_some() {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            let image = Image::decode(io::Cursor::new(png))?;
+            let frame = image.snapshot(self.next()?)?;
+            self.open_overlay(
+                source,
+                CaptureMode::FullMonitor,
+                vec![],
+                vec![frame],
+                OverlayIntent::Recall(0, event),
+            )?;
+        }
+        Ok(())
     }
 
     pub fn import(&mut self, path: &str, action: Action) -> io::Result<()> {
@@ -416,7 +493,7 @@ impl Agent {
             _ => self.next()?.0,
         };
         let parent = match intent {
-            OverlayIntent::Recall(_, event) => Some(event),
+            OverlayIntent::Recall(_, event) => event,
             _ => None,
         };
         let displays = frames.iter().map(Snapshot::desc).collect::<Vec<_>>();
@@ -580,18 +657,7 @@ impl Agent {
                 return Ok(());
             }
         };
-        let (platform, format) = if cfg!(target_os = "macos") {
-            (ClipboardPlatform::MacOs, "public.png")
-        } else if cfg!(windows) {
-            (ClipboardPlatform::Windows, "PNG")
-        } else if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-            (ClipboardPlatform::Wayland, "image/png")
-        } else {
-            (ClipboardPlatform::X11, "image/png")
-        };
-        let clipboard = ClipboardSnapshot {
-            native: vec![NativeRepresentation::new(platform, 0, format, png)],
-        };
+        let clipboard = png_clipboard(png);
         if let Some(snapshot) = ocr {
             let persist = !self.paused;
             self.recognize(
@@ -685,6 +751,7 @@ impl Agent {
                 } else {
                     leases.release(key)?;
                     self.stats.released += 1;
+                    self.preview_released(key)?;
                 }
             }
             Message::HotkeysRequest | Message::HotkeysUpdate(_) => {
@@ -741,9 +808,17 @@ impl Agent {
                 let reply = self.shelf(&frame.message).unwrap_or_else(failure);
                 self.desktop.send(id, reply)?;
             }
-            Message::RecordStop { .. } | Message::ScrollCaptureStop => {
-                self.finish_media(None, Some((id, frame.message)))
-            }
+            Message::RecordStart { .. }
+            | Message::RecordStartOptions(_)
+            | Message::ScrollCaptureStart { .. }
+            | Message::RecordStop { .. }
+            | Message::ScrollCaptureStop
+            | Message::RecordPause
+            | Message::RecordResume
+            | Message::RecordPreviewSeek(_)
+            | Message::RecordPreviewExport(_)
+            | Message::RecordPreviewDiscard
+            | Message::Cancel => self.media_request(id, frame.message, None),
             Message::FullScreenDrawClose | Message::Pong => {}
             Message::CaptureWithMode(CaptureMode::FullMonitor) => {
                 if let Err(code) =

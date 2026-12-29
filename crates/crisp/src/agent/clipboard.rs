@@ -356,6 +356,11 @@ impl Clipboard {
         Ok(path)
     }
 
+    pub fn copy_path(&mut self, path: &str) -> io::Result<()> {
+        let text = NativeRepresentation::plain_text(self.board.platform(), path);
+        self.restore(ClipboardSnapshot { native: vec![text] }, false)
+    }
+
     pub fn restore(&mut self, mut snapshot: ClipboardSnapshot, plain: bool) -> io::Result<()> {
         prepare_restore(&mut snapshot, self.board.platform(), plain)?;
         let generation = self
