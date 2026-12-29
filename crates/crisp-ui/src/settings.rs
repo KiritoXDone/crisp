@@ -14,10 +14,6 @@ use crisp_ipc::{
 use crisp_platform::{Native, PermissionPane, Platform, open_permission_settings};
 use std::{io, time::Duration};
 
-pub(crate) fn availability_label(availability: Availability) -> &'static str {
-    i18n::availability_label(Locale::En, availability)
-}
-
 #[derive(Default)]
 pub(crate) struct ScreenPermission {
     lost_focus: bool,
@@ -40,9 +36,10 @@ impl ScreenPermission {
             return;
         }
         if ui.button(label).small().clicked() {
-            self.notice = Some(permission_notice(open_permission_settings(
-                PermissionPane::ScreenRecording,
-            )));
+            self.notice = Some(permission_notice(
+                crate::locale(ui),
+                open_permission_settings(PermissionPane::ScreenRecording),
+            ));
         }
         if let Some(notice) = self.notice {
             ui.text(notice).muted().w_fill();
@@ -50,13 +47,23 @@ impl ScreenPermission {
     }
 }
 
-fn permission_notice(result: io::Result<()>) -> &'static str {
+fn permission_notice(l: Locale, result: io::Result<()>) -> &'static str {
     match result {
-        Ok(()) => "Enable Screen Recording for Crisp, then return here.",
-        Err(e) if e.kind() == io::ErrorKind::Unsupported => {
-            "Opening privacy settings is unsupported on this platform."
-        }
-        Err(_) => "Could not open System Settings. Check Screen Recording manually.",
+        Ok(()) => t(
+            l,
+            "请在系统设置中授权 Crisp，然后返回。",
+            "Allow Crisp in System Settings, then return here.",
+        ),
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => t(
+            l,
+            "当前平台不支持打开隐私设置。",
+            "Opening privacy settings is unsupported on this platform.",
+        ),
+        Err(_) => t(
+            l,
+            "无法打开系统设置，请手动检查权限。",
+            "Could not open System Settings. Check permissions manually.",
+        ),
     }
 }
 
@@ -368,7 +375,7 @@ mod tests {
 
     #[test]
     fn unsupported_privacy_link_has_an_explicit_notice() {
-        let notice = permission_notice(Err(io::ErrorKind::Unsupported.into()));
+        let notice = permission_notice(Locale::En, Err(io::ErrorKind::Unsupported.into()));
         assert!(notice.contains("unsupported"));
     }
 }

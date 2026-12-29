@@ -21,58 +21,108 @@ pub mod theme;
 pub use interactive::run_interactive_host;
 pub use managed::run as run_managed;
 
-use cpui::{App, AppControl, Options, Ui, Window};
-use crisp_core::PlatformCapabilities;
-use crisp_ipc::{CaptureMode, ErrorCode, Message};
+use cpui::{App, AppControl, IconName, Options, Shortcut, Ui, Window};
+use crisp_core::{Availability, PlatformCapabilities};
+use crisp_ipc::{CaptureMode, ErrorCode, Message, UiPreferencesDto};
 use crisp_platform::{Native, Platform};
-use settings::{ScreenPermission, availability_label};
+use i18n::{Locale, t};
+use settings::ScreenPermission;
 use std::{
     io,
     sync::mpsc::{Receiver, TryRecvError},
 };
 
-struct CrispApp {
+fn locale(ui: &Ui<'_>) -> Locale {
+    if ui.locale() == cpui::Locale::zh_cn() {
+        Locale::ZhCn
+    } else {
+        Locale::En
+    }
+}
+
+fn icon_button(ui: &mut Ui<'_>, icon: IconName, label: &str, active: bool, disabled: bool) -> bool {
+    ui.button(label)
+        .icon(icon)
+        .icon_only()
+        .tooltip(label)
+        .small()
+        .ghost()
+        .when(active, |b| b.primary())
+        .disabled(disabled)
+        .clicked()
+}
+
+type StatusText = (&'static str, &'static str);
+type Pending = Receiver<io::Result<Message>>;
+
+/// Standalone command center. Requests run outside the CPUI frame loop.
+pub struct CrispApp {
     capabilities: PlatformCapabilities,
     permission: ScreenPermission,
-    status: &'static str,
+    preferences: UiPreferencesDto,
+    preferences_reply: Option<Pending>,
+    status: StatusText,
     queued: Option<Message>,
-    pending: Option<Receiver<io::Result<Message>>>,
+    pending: Option<Pending>,
 }
 
 impl CrispApp {
-    fn new(capabilities: PlatformCapabilities) -> Self {
+    pub fn new(capabilities: PlatformCapabilities) -> Self {
         Self {
             capabilities,
             permission: ScreenPermission::default(),
-            status: "Connecting to the agent…",
+            preferences: UiPreferencesDto::default(),
+            preferences_reply: None,
+            status: ("正在连接代理…", "Connecting to the agent…"),
             queued: Some(Message::Ping),
             pending: None,
         }
     }
 
-    fn actions(&mut self, ui: &mut Ui<'_>, title: &str, actions: [(&str, Message); 4]) {
+    fn actions(
+        &mut self,
+        ui: &mut Ui<'_>,
+        title: &str,
+        actions: [(&str, IconName, char, Message); 4],
+    ) {
+        let compact = ui.window_size().1 < 350.;
+        let accent = ui.theme().accent;
         ui.text(title).font_semibold();
         ui.row().w_fill().gap(8).children(|ui| {
-            for (label, message) in actions {
-                if ui
-                    .button(label)
+            for (label, icon, key, message) in actions {
+                let shortcut = Shortcut::command(key).alt();
+                let busy = self.queued.is_some() || self.pending.is_some();
+                let capture = matches!(message, Message::CaptureWithMode(_));
+                let (clicked, area) = ui
+                    .column()
                     .w_fill()
-                    .when(matches!(message, Message::CaptureWithMode(_)), |b| {
-                        b.primary()
-                    })
-                    .disabled(self.queued.is_some() || self.pending.is_some())
-                    .clicked()
-                {
-                    // Dispatch on the next wake so the launcher is already
-                    // hidden when the agent takes a screenshot.
-                    if matches!(
-                        message,
-                        Message::CaptureWithMode(_) | Message::QuickTranslateCapture
-                    ) {
+                    .items_center()
+                    .p(if compact { 3 } else { 10 })
+                    .gap(if compact { 2 } else { 8 })
+                    .bg_surface()
+                    .bordered()
+                    .rounded_lg()
+                    .hover(|s| s.border(1, accent))
+                    .disabled(busy)
+                    .children_with_response(|ui| {
+                        let clicked = ui
+                            .button(label)
+                            .icon(icon)
+                            .w_fill()
+                            .ghost()
+                            .when(compact, |b| b.small())
+                            .when(capture, |b| b.primary())
+                            .clicked();
+                        theme::keycap(ui, &shortcut.to_string());
+                        clicked
+                    });
+                if !busy && (clicked || area.clicked() || ui.shortcut_pressed(shortcut)) {
+                    // Hide before dispatch so the launcher isn't captured.
+                    if capture || matches!(message, Message::QuickTranslateCapture) {
                         ui.hide_window();
                     }
                     self.queued = Some(message);
-                    self.status = "Opening…";
+                    self.status = ("正在打开…", "Opening…");
                     ui.waker().wake();
                 }
             }
@@ -92,29 +142,42 @@ impl CrispApp {
 
 // Only close the launcher once the agent has accepted the action. Opening
 // the shelf returns its contents instead of a process status.
-fn launcher_status(reply: io::Result<Message>) -> Option<&'static str> {
+fn launcher_status(reply: io::Result<Message>) -> Option<StatusText> {
     Some(match reply {
         Ok(Message::StatusResponse(_) | Message::ShelfState(_)) => return None,
-        Ok(Message::Pong) => "Agent connected",
-        Ok(Message::Error(ErrorCode::PermissionDenied)) => {
-            "Permission denied. Check screen capture access."
+        Ok(Message::Pong) => ("代理已连接", "Agent connected"),
+        Ok(Message::Error(ErrorCode::PermissionDenied)) => (
+            "请检查录屏权限",
+            "Permission denied. Check screen capture access.",
+        ),
+        Ok(Message::Error(ErrorCode::Busy)) => (
+            "另一操作正在进行，请稍后重试",
+            "Another action is in progress. Try again shortly.",
+        ),
+        Ok(Message::Error(ErrorCode::Unsupported)) => (
+            "当前系统或版本不支持此操作",
+            "This action is unavailable on this system or build.",
+        ),
+        Ok(Message::Error(ErrorCode::InvalidRequest)) => {
+            ("无法打开此项目", "The requested item could not be opened.")
         }
-        Ok(Message::Error(ErrorCode::Busy)) => "Another action is in progress. Try again shortly.",
-        Ok(Message::Error(ErrorCode::Unsupported)) => {
-            "This action is unavailable on this system or build."
-        }
-        Ok(Message::Error(ErrorCode::InvalidRequest)) => "The requested item could not be opened.",
-        Ok(Message::Error(_)) => "The action failed. Try again.",
-        Ok(_) => "Unexpected reply from the agent.",
+        Ok(Message::Error(_)) => ("操作失败，请重试", "The action failed. Try again."),
+        Ok(_) => ("代理返回了意外响应", "Unexpected reply from the agent."),
         Err(e)
             if matches!(
                 e.kind(),
                 io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
             ) =>
         {
-            "Agent unavailable. Run “crisp agent” and try again."
+            (
+                "代理不可用，请运行 crisp agent 后重试",
+                "Agent unavailable. Run “crisp agent” and try again.",
+            )
         }
-        Err(_) => "Could not reach the agent. Check “crisp status” and try again.",
+        Err(_) => (
+            "无法连接代理，请检查 crisp status 后重试",
+            "Could not reach the agent. Check “crisp status” and try again.",
+        ),
     })
 }
 
@@ -125,11 +188,30 @@ impl App for CrispApp {
             return;
         }
         if let Some(message) = self.queued.take() {
+            if message == Message::Ping {
+                // A slow or older agent must not block actions on preference discovery.
+                self.preferences_reply =
+                    client::request_async(Message::UiPreferencesRequest, app.waker()).ok();
+            }
             match client::request_async(message, app.waker()) {
                 Ok(receiver) => self.pending = Some(receiver),
                 Err(_) => {
-                    self.status = "Could not start the request. Try again.";
+                    self.status = (
+                        "无法发送请求，请重试",
+                        "Could not start the request. Try again.",
+                    );
                     app.show_window(Window::MAIN);
+                }
+            }
+        }
+        if let Some(receiver) = &self.preferences_reply {
+            match receiver.try_recv() {
+                Err(TryRecvError::Empty) => {}
+                result => {
+                    self.preferences_reply = None;
+                    if let Ok(Ok(Message::UiPreferencesState(prefs))) = result {
+                        self.preferences = prefs;
+                    }
                 }
             }
         }
@@ -148,39 +230,132 @@ impl App for CrispApp {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         self.permission
             .refresh(ui.window_focused(), &mut self.capabilities);
+        theme::apply_theme(ui, self.preferences.theme);
+        let l = i18n::apply_language(ui, self.preferences.language);
         let access = self.capabilities.screen_capture;
-        ui.scroll().fill().p(22).gap(12).children(|ui| {
-            ui.heading("Crisp");
-            ui.row().w_fill().items_center().gap(8).children(|ui| {
-                ui.text("Screen capture").muted();
-                ui.badge(availability_label(access));
-                self.permission
-                    .show(ui, access, "Grant Screen Recording...");
+        let palette = theme::palette_for(self.preferences.theme, ui.theme().is_dark());
+        let compact = ui.window_size().1 < 350.;
+        ui.column().fill().gap(0).children(|ui| {
+            theme::panel_header(ui, IconName::Layers, "Crisp", "", |ui| {
+                ui.badge(i18n::availability_label(l, access))
+                    .icon(IconName::Monitor)
+                    .when(access == Availability::Available, |b| b.success())
+                    .when(access == Availability::NeedsPermission, |b| b.warning());
+                if icon_button(
+                    ui,
+                    IconName::Refresh,
+                    t(l, "刷新代理状态", "Refresh agent status"),
+                    false,
+                    self.pending.is_some() || self.queued.is_some(),
+                ) {
+                    self.queued = Some(Message::Ping);
+                    self.status = ("正在连接代理…", "Connecting to the agent…");
+                    ui.waker().wake();
+                }
             });
-            self.actions(
-                ui,
-                "Capture",
-                [
-                    (
-                        "Capture Region",
-                        Message::CaptureWithMode(CaptureMode::Region),
-                    ),
-                    ("Recall Last", Message::CaptureRecall { offset: 0 }),
-                    ("Translate Screen", Message::QuickTranslateCapture),
-                    ("Whiteboard", Message::FullScreenDrawOpen),
-                ],
+            ui.scroll()
+                .fill()
+                .px(16)
+                .pb(12)
+                .gap(if compact { 4 } else { 12 })
+                .children(|ui| {
+                    if access == Availability::NeedsPermission {
+                        let warning = ui.theme().warning;
+                        ui.row()
+                            .w_fill()
+                            .items_center()
+                            .gap(8)
+                            .p(10)
+                            .rounded_lg()
+                            .bg(warning.alpha(0.12))
+                            .border(1, warning.alpha(0.45))
+                            .children(|ui| {
+                                ui.icon(IconName::ShieldCheck).text_color(warning);
+                                ui.text(t(
+                                    l,
+                                    "截屏需要录屏权限",
+                                    "Screen recording access required",
+                                ))
+                                .w_fill();
+                                self.permission.show(
+                                    ui,
+                                    access,
+                                    t(l, "授予录屏权限…", "Grant Screen Recording..."),
+                                );
+                            });
+                    }
+                    self.actions(
+                        ui,
+                        t(l, "截屏", "Capture"),
+                        [
+                            (
+                                t(l, "区域截屏", "Capture Region"),
+                                IconName::Crop,
+                                'a',
+                                Message::CaptureWithMode(CaptureMode::Region),
+                            ),
+                            (
+                                t(l, "最近截屏", "Recall Last"),
+                                IconName::History,
+                                'r',
+                                Message::CaptureRecall { offset: 0 },
+                            ),
+                            (
+                                t(l, "屏幕翻译", "Translate Screen"),
+                                IconName::Type,
+                                't',
+                                Message::QuickTranslateCapture,
+                            ),
+                            (
+                                t(l, "白板", "Whiteboard"),
+                                IconName::Brush,
+                                'w',
+                                Message::FullScreenDrawOpen,
+                            ),
+                        ],
+                    );
+                    self.actions(
+                        ui,
+                        t(l, "剪贴板与创作", "Clipboard & Studio"),
+                        [
+                            (
+                                t(l, "剪贴板历史", "Clipboard History"),
+                                IconName::Clipboard,
+                                'v',
+                                Message::HistoryOpen,
+                            ),
+                            (
+                                t(l, "暂存架", "Staging Shelf"),
+                                IconName::Layers,
+                                'l',
+                                Message::ShelfOpen,
+                            ),
+                            (
+                                t(l, "拼图工作室", "Collage Studio"),
+                                IconName::SplitView,
+                                'g',
+                                Message::CollageOpen(vec![]),
+                            ),
+                            (
+                                t(l, "设置", "Settings"),
+                                IconName::Settings,
+                                ',',
+                                Message::SettingsOpen,
+                            ),
+                        ],
+                    );
+                });
+            let capture = format!(
+                "{} · {}",
+                t(l, "截屏", "Capture"),
+                i18n::availability_label(l, access)
             );
-            self.actions(
+            theme::status_bar(
                 ui,
-                "Clipboard & Studio",
-                [
-                    ("Clipboard History", Message::HistoryOpen),
-                    ("Staging Shelf", Message::ShelfOpen),
-                    ("Collage Studio", Message::CollageOpen(vec![])),
-                    ("Settings", Message::SettingsOpen),
-                ],
+                palette,
+                &[t(l, self.status.0, self.status.1)],
+                &[&capture],
             );
-            ui.text(self.status).w_fill().muted();
         });
     }
 }
@@ -197,8 +372,8 @@ pub fn run() -> Result<(), cpui::Error> {
         _ => {}
     }
     let options = Options::new("Crisp")
-        .size(680, 276)
-        .min_size(620, 260)
+        .size(780, 366)
+        .min_size(620, 320)
         .centered();
     cpui::run(options, CrispApp::new(Native.capabilities()))
 }
@@ -208,6 +383,7 @@ mod tests {
     use super::*;
     use cpui::{Context, Offscreen, Theme};
     use crisp_core::Availability;
+    use crisp_ipc::UiThemeDto;
 
     fn launcher(access: Availability) -> CrispApp {
         let mut app = CrispApp::new(PlatformCapabilities {
@@ -215,6 +391,7 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(app.queued.take(), Some(Message::Ping));
+        app.preferences.language = crisp_ipc::UiLanguageDto::En;
         app.status = launcher_status(Ok(Message::Pong)).unwrap();
         app
     }
@@ -283,6 +460,30 @@ mod tests {
     }
 
     #[test]
+    fn launcher_preferences_are_independent_of_ping_and_actions() {
+        let mut app = launcher(Availability::Available);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        app.preferences_reply = Some(receiver);
+        sender
+            .send(Ok(Message::UiPreferencesState(UiPreferencesDto {
+                theme: UiThemeDto::RicePaper,
+                language: crisp_ipc::UiLanguageDto::ZhCn,
+                ..Default::default()
+            })))
+            .unwrap();
+        cpui::doctest::update(|control| app.update(control));
+        let mut ctx = Context::new(Theme::dark());
+        let mut screen = Offscreen::new(780., 420., 1.).unwrap();
+        ctx.frame(&mut screen, &mut app);
+        assert_eq!(ctx.locale(), cpui::Locale::zh_cn());
+        assert_eq!(ctx.theme(), &theme::rice_paper());
+        assert_eq!(app.status.1, "Agent connected");
+        ctx.input.push_shortcut(Shortcut::command('r').alt());
+        ctx.frame(&mut screen, &mut app);
+        assert_eq!(app.queued, Some(Message::CaptureRecall { offset: 0 }));
+    }
+
+    #[test]
     fn launcher_stays_responsive_and_allows_retry_after_a_missing_agent() {
         let mut app = launcher(Availability::Available);
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -292,7 +493,7 @@ mod tests {
         sender.send(Err(io::ErrorKind::NotFound.into())).unwrap();
         cpui::doctest::update(|control| app.update(control));
         assert!(app.pending.is_none());
-        assert!(app.status.contains("crisp agent"));
+        assert!(app.status.1.contains("crisp agent"));
         assert!(launcher_status(Ok(Message::Error(ErrorCode::PermissionDenied))).is_some());
         assert!(launcher_status(Ok(Message::StatusResponse(Default::default()))).is_none());
         assert!(launcher_status(Ok(Message::ShelfState(vec![]))).is_none());
