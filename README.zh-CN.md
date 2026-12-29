@@ -17,10 +17,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/KiritoXDone/crisp/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/KiritoXDone/crisp/actions/workflows/ci.yml/badge.svg" /></a>
-  <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/License-GPL--3.0--only-blue" /></a>
+  <a href="https://kiritoxdone.github.io/crisp/"><img alt="Website" src="https://img.shields.io/badge/Website-Crisp-black" /></a>
+  <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/License-GPL--3.0--or--later-blue" /></a>
   <a href="https://github.com/DEEIX-AI/cpui"><img alt="Built with CPUI" src="https://img.shields.io/badge/Built%20with-CPUI-6e40c9" /></a>
-  <a href="./Cargo.toml"><img alt="Rust 1.89+" src="https://img.shields.io/badge/Rust-1.89%2B-b7410e" /></a>
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-2024-b7410e" />
   <img alt="Platforms" src="https://img.shields.io/badge/Platforms-macOS%20%7C%20Linux%20%7C%20Windows-555" />
 </p>
 
@@ -410,4 +410,4 @@ Crisp 采用三层进程模型：极简原生常驻 `agent`（负责托盘、全
 
 ## 许可证
 
-Crisp 以 **[GNU General Public License v3.0](LICENSE)**（`GPL-3.0-only`）授权，完整条款见 [LICENSE](LICENSE)。
+Crisp 以 **[GNU General Public License v3.0 or later](LICENSE)**（`GPL-3.0-or-later`）授权，完整条款见 [LICENSE](LICENSE)。

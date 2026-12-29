@@ -1,0 +1,3036 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="day">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Crisp — 更轻、更快、更利落的原生截屏与剪贴板管理器</title>
+<meta name="description" content="Crisp (CPUI · Rust · Instant · Snip &amp; Paste) — 以 Rust 与纯 CPU 渲染引擎 CPUI 构建的跨平台原生截屏与剪贴板管理器。冷闲置 2.25 MiB，零拷贝画面交接 3.16 ms，120 Hz 局部重绘 0.75 ms，支持 macOS、Linux 与 Windows。" />
+<meta name="theme-color" content="#f7f6f1" />
+<link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400..500;1,6..72,400&display=swap" rel="stylesheet" />
+<script>
+(() => {
+  const root = document.documentElement;
+  let theme = null;
+  try { theme = localStorage.getItem("crisp-site-theme"); } catch {}
+  if (!theme) theme = matchMedia("(prefers-color-scheme: dark)").matches ? "night" : "day";
+  root.dataset.theme = theme;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = theme === "night" ? "#000000" : "#f7f6f1";
+
+  let lang = null;
+  try {
+    const q = new URLSearchParams(location.search).get("lang");
+    if (q === "en" || q === "zh") lang = q;
+    else lang = localStorage.getItem("crisp-site-lang");
+  } catch {}
+  if (!lang) lang = "zh";
+  root.dataset.lang = lang;
+  root.lang = lang === "en" ? "en" : "zh-CN";
+})();
+</script>
+<style>
+:root {
+  --paper: #f7f6f1;
+  --ink: #1a1a18;
+  --soft: #5f5f59;
+  --quiet: color-mix(in srgb, var(--ink) 62%, var(--paper));
+  --rule: color-mix(in srgb, var(--ink) 14%, transparent);
+  --card: color-mix(in srgb, var(--paper) 70%, #ffffff);
+  --serif: "Newsreader", "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", "Noto Serif SC", Georgia, serif;
+  --ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --margin: max(clamp(0.875rem, 4vw, 4.5rem), calc((100vw - 1280px) / 2));
+  --inset: clamp(1rem, 2.5vw, 2.25rem);
+  --edge: calc(var(--margin) + var(--inset));
+  --hatch: repeating-linear-gradient(135deg, color-mix(in srgb, var(--ink) 11%, transparent) 0 1px, transparent 1px 7px);
+  --c-blue: #2563eb;
+  --c-cobalt: #2597fb;
+  --c-red: #cf3f2c;
+  --c-green: #2f7d57;
+  --c-ochre: #c28818;
+  --c-violet: #6b55b3;
+  color-scheme: light;
+}
+
+:root[data-theme="night"] {
+  --paper: #000000;
+  --ink: #eeebe2;
+  --soft: #a3a39d;
+  --quiet: color-mix(in srgb, var(--ink) 58%, var(--paper));
+  --rule: color-mix(in srgb, var(--ink) 16%, transparent);
+  --card: #111110;
+  --c-blue: #5b9cf6;
+  --c-cobalt: #3ba6ff;
+  --c-red: #f27e66;
+  --c-green: #5cb8a5;
+  --c-ochre: #f3d27a;
+  --c-violet: #b9a8f4;
+  color-scheme: dark;
+}
+
+/* Crisp embedded UI preview tokens (follows site day/night unless overridden by theme showcase) */
+.crisp-ui {
+  --u-bg: #f8f9fb;
+  --u-surface: #ffffff;
+  --u-rail: #f2f4f8;
+  --u-muted: #eef1f6;
+  --u-border: #e2e6ee;
+  --u-border-strong: #cbd2df;
+  --u-fg: #181c24;
+  --u-fg-muted: #667085;
+  --u-accent: #2563eb;
+  --u-sel: rgba(37, 99, 235, 0.11);
+  --u-ok: #15803d;
+  --u-warn: #b45309;
+  --u-danger: #dc2626;
+  font-family: var(--ui);
+}
+
+:root[data-theme="night"] .crisp-ui:not([data-preview-theme]) {
+  --u-bg: #13151a;
+  --u-surface: #1b1f27;
+  --u-rail: #161920;
+  --u-muted: #1e232d;
+  --u-border: #2a303d;
+  --u-border-strong: #3a4254;
+  --u-fg: #e8ecf4;
+  --u-fg-muted: #8c95a6;
+  --u-accent: #5b9cf6;
+  --u-sel: rgba(91, 156, 246, 0.16);
+  --u-ok: #4ade80;
+  --u-warn: #fbbf24;
+  --u-danger: #f87171;
+}
+
+/* Four real Crisp x Winc themes (verbatim hex from crates/crisp-ui/src/theme.rs) */
+[data-preview-theme="daylight"] {
+  --u-bg: #f8f9fb; --u-surface: #ffffff; --u-rail: #f2f4f8; --u-muted: #eef1f6;
+  --u-border: #e2e6ee; --u-border-strong: #cbd2df; --u-fg: #181c24; --u-fg-muted: #667085;
+  --u-accent: #2563eb; --u-sel: rgba(37, 99, 235, 0.11); --u-ok: #15803d; --u-danger: #dc2626;
+}
+[data-preview-theme="rice-paper"] {
+  --u-bg: #f7f4ec; --u-surface: #fcfaf5; --u-rail: #f1ede3; --u-muted: #ebe5d8;
+  --u-border: #e0d8c8; --u-border-strong: #c9bfab; --u-fg: #26231e; --u-fg-muted: #787166;
+  --u-accent: #3d6b99; --u-sel: rgba(61, 107, 153, 0.13); --u-ok: #2e6f4e; --u-danger: #b83b2a;
+}
+[data-preview-theme="night-flight"] {
+  --u-bg: #13151a; --u-surface: #1b1f27; --u-rail: #161920; --u-muted: #1e232d;
+  --u-border: #2a303d; --u-border-strong: #3a4254; --u-fg: #e8ecf4; --u-fg-muted: #8c95a6;
+  --u-accent: #5b9cf6; --u-sel: rgba(91, 156, 246, 0.16); --u-ok: #4ade80; --u-danger: #f87171;
+}
+[data-preview-theme="distant-hills"] {
+  --u-bg: #151b1b; --u-surface: #1d2626; --u-rail: #182020; --u-muted: #202a2a;
+  --u-border: #2b3838; --u-border-strong: #3b4d4d; --u-fg: #e2ece9; --u-fg-muted: #879d99;
+  --u-accent: #5cb8a5; --u-sel: rgba(92, 184, 165, 0.16); --u-ok: #6ee7b7; --u-danger: #f59e8b;
+}
+
+* { box-sizing: border-box; }
+
+html {
+  scroll-behavior: smooth;
+  background: var(--paper);
+  color: var(--ink);
+  font: 400 1.0625rem/1.65 var(--serif);
+  font-variant-numeric: lining-nums;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  scroll-padding-top: 4.5rem;
+  transition: background-color 0.45s, color 0.45s;
+  overflow-x: clip;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
+}
+
+body {
+  margin: 0;
+  position: relative;
+  overflow-x: clip;
+}
+
+a { color: inherit; text-decoration: none; }
+ul, ol, dl, dd, p, h1, h2, h3 { font-weight: inherit; margin: 0; padding: 0; list-style: none; }
+button { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; border-radius: 3px; }
+
+.wrap {
+  padding-inline: var(--edge);
+  position: relative;
+}
+
+/* Signature winc.si diagonal architectural hatch gutters & section dividers */
+.hatch {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+}
+
+.hatch::before,
+.hatch::after,
+main > [data-section] + [data-section]::before,
+.foot::before {
+  content: "";
+  pointer-events: none;
+  background: var(--hatch);
+  -webkit-mask-image: var(--fade);
+  mask-image: var(--fade);
+  position: absolute;
+}
+
+.hatch::before,
+.hatch::after {
+  --fade: linear-gradient(to bottom, transparent, #000 10rem, #000 calc(100% - 10rem), transparent);
+  width: var(--inset);
+  top: 0;
+  bottom: 0;
+}
+.hatch::before { left: var(--margin); }
+.hatch::after { right: var(--margin); }
+
+main > [data-section] + [data-section]::before,
+.foot::before {
+  --fade: linear-gradient(to right, transparent, #000 var(--margin), #000 calc(100% - var(--margin)), transparent);
+  top: calc(var(--inset) / -2);
+  height: var(--inset);
+  left: 0;
+  right: 0;
+}
+
+[data-section]:not(.bar) { position: relative; }
+
+.kicker {
+  font: 400 0.8125rem/1.4 var(--serif);
+  color: var(--quiet);
+  letter-spacing: 0.01em;
+}
+.kicker-mono {
+  font: 400 0.78rem/1.4 var(--mono);
+  color: var(--quiet);
+}
+
+h1, h2, h3, .brand, .foot-name {
+  font-family: var(--serif);
+  letter-spacing: -0.018em;
+  font-weight: 400;
+}
+:lang(zh) h1, :lang(zh) h2, :lang(zh) h3 { letter-spacing: 0; word-break: keep-all; }
+h1, h2 { text-wrap: balance; }
+p { text-wrap: pretty; }
+
+/* Sticky auto-hiding editorial header */
+header.bar {
+  z-index: 40;
+  position: sticky;
+  top: 0;
+  transition: background-color 0.2s, box-shadow 0.2s, translate 0.28s cubic-bezier(0.4, 0, 0.2, 1);
+}
+header.bar.is-hidden { translate: 0 -100%; }
+header.bar.is-scrolled {
+  background: color-mix(in srgb, var(--paper) 90%, transparent);
+  backdrop-filter: blur(8px);
+}
+header.bar.is-scrolled:not(.is-hidden) {
+  box-shadow: 0 1px 0 var(--rule);
+}
+
+.bar .wrap {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  height: 3.5rem;
+}
+
+.brand {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  font-size: 1.35rem;
+  line-height: 1;
+}
+.brand-mark {
+  width: 1.55rem;
+  height: 1.55rem;
+  display: block;
+  flex: none;
+  filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.16));
+}
+
+.tools {
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 0.2rem;
+}
+.nav {
+  display: flex;
+  align-items: center;
+  gap: 0.125rem;
+}
+.nav::after {
+  content: "";
+  background: var(--rule);
+  width: 1px;
+  height: 1rem;
+  margin: 0 0.45rem;
+}
+.nav a {
+  white-space: nowrap;
+  font: 400 0.9375rem/1.4 var(--serif);
+  color: var(--soft);
+  border-radius: 8px;
+  padding: 0.3rem 0.6rem;
+  transition: color 0.16s, background-color 0.16s;
+}
+.nav a:hover {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+
+.icon-btn {
+  width: 2rem;
+  height: 2rem;
+  color: var(--soft);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  transition: color 0.16s, background-color 0.16s;
+}
+.icon-btn:hover {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+.icon-btn svg {
+  width: 1.05rem;
+  height: 1.05rem;
+}
+.lang-btn {
+  width: auto;
+  padding: 0 0.5rem;
+  font: 500 0.75rem/1 var(--mono);
+  letter-spacing: 0.02em;
+}
+.light .sun, :root[data-theme="night"] .light .moon { display: none; }
+:root[data-theme="night"] .light .sun { display: block; }
+
+/* Pill buttons */
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-top: 2rem;
+}
+.button {
+  white-space: nowrap;
+  border-radius: 999px;
+  padding: 0.78rem 1.38rem;
+  font-size: 0.9375rem;
+  line-height: 1.2;
+  transition: opacity 0.18s, background-color 0.18s, transform 0.15s;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  cursor: pointer;
+  border: 0;
+}
+.button--ink {
+  background: var(--ink);
+  color: var(--paper);
+}
+.button--ink:hover { opacity: 0.86; }
+.button--line {
+  background: transparent;
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 28%, transparent);
+}
+.button--line:hover {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+
+/* Section heads */
+.head {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: baseline;
+  column-gap: 3rem;
+  padding: clamp(3.75rem, 7.5vw, 6rem) 0 clamp(2rem, 3.5vw, 3rem);
+}
+.head .kicker {
+  grid-column: 1 / -1;
+  margin-bottom: 1rem;
+}
+h2 {
+  font-size: clamp(1.75rem, 2.7vw, 2.45rem);
+  line-height: 1.1;
+}
+.aside {
+  width: min(27rem, 100%);
+  color: var(--soft);
+  justify-self: end;
+  font-size: 1.0625rem;
+  line-height: 1.65;
+}
+
+/* ================= HERO ================= */
+.hero .wrap {
+  padding-block: clamp(2.75rem, 6.5vw, 5.25rem) clamp(3.25rem, 6vw, 5rem);
+}
+.hero-copy {
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.hero-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  padding: 0.28rem 0.82rem 0.28rem 0.45rem;
+  border-radius: 999px;
+  border: 1px solid var(--rule);
+  background: var(--card);
+  font: 400 0.78rem/1.3 var(--mono);
+  color: var(--soft);
+}
+.hero-badge svg { width: 1.25rem; height: 1.25rem; display: block; }
+.hero-badge strong { color: var(--ink); font-weight: 500; }
+
+.hero h1 {
+  max-width: 14em;
+  margin: 1.25rem 0 1.2rem;
+  font-size: clamp(2.2rem, 4.4vw, 3.85rem);
+  line-height: 1.04;
+}
+:lang(zh) .hero h1 {
+  font-size: clamp(2rem, 3.9vw, 3.45rem);
+  line-height: 1.16;
+}
+.hero-acronym {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.35rem 0.9rem;
+  margin-bottom: 1.2rem;
+  font: 400 0.84rem/1.5 var(--mono);
+  color: var(--quiet);
+}
+.hero-acronym span b {
+  color: var(--ink);
+  font-weight: 500;
+}
+.lede {
+  max-width: 41rem;
+  color: var(--soft);
+  font-size: 1.125rem;
+  line-height: 1.65;
+  text-wrap: balance;
+}
+.hero .actions { justify-content: center; }
+
+/* Interactive Hero Window Stage */
+.hero-stage-wrap {
+  margin-top: clamp(2.5rem, 5vw, 3.75rem);
+}
+.stage-tabs {
+  display: flex;
+  justify-content: center;
+  gap: 0.35rem;
+  margin-bottom: 0.9rem;
+  flex-wrap: wrap;
+}
+.stage-tab {
+  border: 1px solid var(--rule);
+  background: var(--card);
+  color: var(--soft);
+  border-radius: 999px;
+  padding: 0.4rem 0.95rem;
+  font: 400 0.84rem/1.3 var(--ui);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  transition: all 0.18s;
+}
+.stage-tab:hover { color: var(--ink); border-color: color-mix(in srgb, var(--ink) 26%, transparent); }
+.stage-tab.is-active {
+  background: var(--ink);
+  color: var(--paper);
+  border-color: var(--ink);
+}
+.stage-tab .kbd {
+  font: 400 0.7rem/1 var(--mono);
+  opacity: 0.72;
+}
+
+.app-stage {
+  max-width: 1040px;
+  margin-inline: auto;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid var(--u-border-strong);
+  background: var(--u-bg);
+  color: var(--u-fg);
+  box-shadow: 0 32px 72px -34px rgba(18, 22, 34, 0.38), 0 0 0 1px color-mix(in srgb, var(--ink) 6%, transparent);
+  transition: background-color 0.3s, border-color 0.3s;
+}
+:root[data-theme="night"] .app-stage {
+  box-shadow: 0 36px 80px -30px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+.win-chrome {
+  height: 36px;
+  background: var(--u-rail);
+  border-bottom: 1px solid var(--u-border);
+  display: grid;
+  grid-template-columns: 76px 1fr auto;
+  align-items: center;
+  padding: 0 12px;
+  font-size: 12px;
+  color: var(--u-fg-muted);
+}
+.traffic {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+}
+.traffic i {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  display: block;
+}
+.traffic i:nth-child(1) { background: #ff5f57; }
+.traffic i:nth-child(2) { background: #febc2e; }
+.traffic i:nth-child(3) { background: #28c840; }
+.win-title {
+  text-align: center;
+  font-weight: 500;
+  color: var(--u-fg);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.win-meta {
+  font: 400 11px/1 var(--mono);
+  color: var(--u-fg-muted);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.win-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--u-sel);
+  color: var(--u-accent);
+  font-weight: 500;
+}
+
+.stage-panel { display: none; }
+.stage-panel.is-active { display: block; }
+
+/* Stage Panel 1: Capture Overlay & Winc Capsule */
+.capture-canvas {
+  position: relative;
+  min-height: 430px;
+  background:
+    radial-gradient(ellipse 65% 70% at 78% 24%, rgba(37, 151, 251, 0.14), transparent 70%),
+    linear-gradient(145deg, #10141c 0%, #161c28 55%, #11161f 100%);
+  color: #e6ebf5;
+  padding: 26px;
+  overflow: hidden;
+  font-family: var(--ui);
+}
+.cap-backdrop-grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+  background-size: 28px 28px;
+  pointer-events: none;
+}
+.cap-dim-veil {
+  position: absolute;
+  inset: 0;
+  background: rgba(6, 9, 14, 0.42);
+  pointer-events: none;
+}
+.cap-selection {
+  position: relative;
+  z-index: 2;
+  max-width: 720px;
+  margin: 12px auto 0;
+  border: 2px solid #3ba6ff;
+  border-radius: 6px;
+  background: #171c26;
+  box-shadow: 0 0 0 1px rgba(59, 166, 255, 0.3), 0 24px 56px -18px rgba(0, 0, 0, 0.72);
+}
+.cap-handle {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  background: #ffffff;
+  border: 1.5px solid #2597fb;
+  border-radius: 2px;
+}
+.cap-handle.tl { top: -5px; left: -5px; }
+.cap-handle.tr { top: -5px; right: -5px; }
+.cap-handle.bl { bottom: -5px; left: -5px; }
+.cap-handle.br { bottom: -5px; right: -5px; }
+
+.cap-size-badge {
+  position: absolute;
+  top: -30px;
+  left: 0;
+  background: rgba(19, 21, 26, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #e8ecf4;
+  font: 500 11px/1.2 var(--mono);
+  padding: 4px 8px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.cap-size-badge b { color: #3ba6ff; font-weight: 500; }
+
+.cap-color-hud {
+  position: absolute;
+  top: -30px;
+  right: 0;
+  background: rgba(19, 21, 26, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #e8ecf4;
+  font: 400 11px/1.2 var(--mono);
+  padding: 4px 8px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.cap-color-hud:hover { border-color: #3ba6ff; }
+.cap-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  background: #3ba6ff;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.35);
+}
+
+.cap-doc {
+  padding: 18px 20px;
+  display: grid;
+  grid-template-columns: 1.25fr 0.95fr;
+  gap: 16px;
+  align-items: start;
+}
+.cap-terminal {
+  background: #0f1218;
+  border: 1px solid #262d3b;
+  border-radius: 8px;
+  padding: 12px 14px;
+  font: 400 12px/1.75 var(--mono);
+  color: #cfd8e8;
+}
+.cap-term-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: #7d879b;
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid #222835;
+}
+.tok-dim { color: #758096; }
+.tok-ok { color: #4ade80; }
+.tok-blue { color: #5b9cf6; }
+.tok-amber { color: #fbbf24; }
+
+.pii-span {
+  display: inline-block;
+  padding: 0 5px;
+  border-radius: 4px;
+  transition: all 0.22s;
+  background: rgba(248, 113, 113, 0.16);
+  color: #fca5a5;
+  border: 1px dashed rgba(248, 113, 113, 0.65);
+}
+.is-redacted .pii-span {
+  background: #0a0c10;
+  color: transparent;
+  border: 1px solid #4ade80;
+  position: relative;
+  user-select: none;
+}
+.is-redacted .pii-span::after {
+  content: "REDACTED · OCR SCRUBBED";
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 9px;
+  letter-spacing: 0.04em;
+  color: #4ade80;
+}
+
+.cap-annot-card {
+  background: #1c222e;
+  border: 1px solid #2d3546;
+  border-radius: 8px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+}
+.cap-annot-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+.cap-annot-row strong { font-weight: 500; color: #eef2fa; font-size: 11.5px; }
+.cap-annot-row span { font: 400 10.5px/1.2 var(--mono); color: #8c96aa; }
+.cap-badge-ok {
+  color: #4ade80 !important;
+  background: rgba(74, 222, 128, 0.12);
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
+/* Single-row Winc Floating Capsule Toolbar */
+.winc-capsule {
+  position: relative;
+  z-index: 3;
+  width: fit-content;
+  max-width: 100%;
+  margin: 14px auto 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 5px 7px;
+  border-radius: 10px;
+  background: #1b1f27;
+  border: 1px solid #3a4254;
+  box-shadow: 0 14px 32px -10px rgba(0, 0, 0, 0.65);
+}
+.cap-tool {
+  border: 0;
+  background: transparent;
+  color: #c5cedf;
+  padding: 6px 9px;
+  border-radius: 6px;
+  font: 500 11.5px/1 var(--ui);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: background-color 0.14s, color 0.14s;
+}
+.cap-tool:hover { background: rgba(255, 255, 255, 0.08); color: #ffffff; }
+.cap-tool.is-on { background: rgba(91, 156, 246, 0.22); color: #7bb4ff; }
+.cap-tool.is-primary { background: #2563eb; color: #ffffff; }
+.cap-tool.is-primary:hover { background: #1d4ed8; }
+.cap-tool svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.cap-sep { width: 1px; height: 18px; background: #2f3646; margin: 0 2px; }
+
+/* Stage Panel 2: Clipboard History 3-Pane Workbench */
+.workbench {
+  display: grid;
+  grid-template-columns: 168px minmax(0, 1.05fr) minmax(0, 1fr);
+  min-height: 406px;
+  background: var(--u-bg);
+  color: var(--u-fg);
+  font-size: 12.5px;
+}
+.wb-rail {
+  background: var(--u-rail);
+  border-right: 1px solid var(--u-border);
+  padding: 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.wb-rail-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--u-fg-muted);
+  padding: 6px 8px 4px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.wb-nav-btn {
+  border: 0;
+  background: transparent;
+  color: var(--u-fg-muted);
+  border-radius: 6px;
+  padding: 6px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  text-align: left;
+}
+.wb-nav-btn:hover { background: color-mix(in srgb, var(--u-fg) 5%, transparent); color: var(--u-fg); }
+.wb-nav-btn.is-on { background: var(--u-sel); color: var(--u-accent); font-weight: 500; }
+.wb-badge {
+  font: 400 10.5px/1 var(--mono);
+  opacity: 0.78;
+}
+
+.wb-list-pane {
+  border-right: 1px solid var(--u-border);
+  display: flex;
+  flex-direction: column;
+}
+.wb-search-bar {
+  padding: 10px;
+  border-bottom: 1px solid var(--u-border);
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.wb-search-input {
+  flex: 1;
+  min-width: 0;
+  background: var(--u-surface);
+  border: 1px solid var(--u-border-strong);
+  border-radius: 6px;
+  padding: 5px 9px;
+  font: 400 12px/1.3 var(--ui);
+  color: var(--u-fg);
+}
+.wb-search-ms {
+  font: 500 10.5px/1 var(--mono);
+  color: var(--u-accent);
+  background: var(--u-sel);
+  padding: 4px 7px;
+  border-radius: 5px;
+  white-space: nowrap;
+}
+.wb-items {
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.wb-item {
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: 7px;
+  padding: 8px 10px;
+  text-align: left;
+  cursor: pointer;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 3px 8px;
+}
+.wb-item:hover { background: color-mix(in srgb, var(--u-fg) 4%, transparent); }
+.wb-item.is-on {
+  background: var(--u-surface);
+  border-color: var(--u-accent);
+  box-shadow: 0 2px 8px -4px rgba(0, 0, 0, 0.14);
+}
+.wb-item-title { font-weight: 500; color: var(--u-fg); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wb-item-sub { color: var(--u-fg-muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; grid-column: 1 / -1; }
+.wb-keycap {
+  font: 500 10px/1 var(--mono);
+  color: var(--u-fg-muted);
+  border: 1px solid var(--u-border-strong);
+  background: var(--u-muted);
+  border-radius: 4px;
+  padding: 2px 5px;
+  align-self: start;
+}
+
+.wb-inspector {
+  background: var(--u-surface);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.wb-insp-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-bottom: 1px solid var(--u-border);
+  padding-bottom: 8px;
+}
+.wb-insp-head strong { font-size: 12.5px; font-weight: 600; }
+.wb-insp-tags { display: flex; gap: 5px; flex-wrap: wrap; }
+.wb-tag {
+  font: 400 10.5px/1.2 var(--mono);
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--u-muted);
+  color: var(--u-fg-muted);
+  border: 1px solid var(--u-border);
+}
+.wb-preview-box {
+  background: var(--u-bg);
+  border: 1px solid var(--u-border);
+  border-radius: 7px;
+  padding: 10px 12px;
+  font: 400 11.5px/1.6 var(--mono);
+  color: var(--u-fg);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.smart-paste-sim {
+  margin-top: auto;
+  border: 1px solid var(--u-border);
+  background: var(--u-bg);
+  border-radius: 8px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.sp-targets { display: flex; gap: 5px; flex-wrap: wrap; }
+.sp-target {
+  border: 1px solid var(--u-border-strong);
+  background: var(--u-surface);
+  color: var(--u-fg-muted);
+  border-radius: 5px;
+  padding: 3px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.sp-target.is-on {
+  border-color: var(--u-accent);
+  background: var(--u-sel);
+  color: var(--u-accent);
+  font-weight: 500;
+}
+.sp-out {
+  font: 400 11px/1.5 var(--mono);
+  color: var(--u-fg);
+}
+.sp-out em { font-style: normal; color: var(--u-ok); font-weight: 500; }
+
+.wb-statusbar {
+  height: 24px;
+  background: var(--u-rail);
+  border-top: 1px solid var(--u-border);
+  padding: 0 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font: 400 10.5px/1 var(--mono);
+  color: var(--u-fg-muted);
+  gap: 12px;
+  overflow: hidden;
+}
+.wb-statusbar > div { display: flex; gap: 14px; white-space: nowrap; }
+
+/* Stage Panel 3: Floating Pins & Shelf */
+.pins-stage {
+  min-height: 430px;
+  padding: 20px 22px;
+  background:
+    radial-gradient(circle at 22% 28%, color-mix(in srgb, var(--u-accent) 12%, transparent), transparent 55%),
+    var(--u-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.shelf-pill {
+  margin-inline: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--u-surface);
+  border: 1px solid var(--u-border-strong);
+  box-shadow: 0 10px 26px -14px rgba(0, 0, 0, 0.28);
+  font-size: 11.5px;
+  color: var(--u-fg);
+  flex-wrap: wrap;
+}
+.shelf-chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--u-muted);
+  border: 1px solid var(--u-border);
+  font: 400 11px/1.3 var(--mono);
+  color: var(--u-fg-muted);
+}
+.pins-grid {
+  display: grid;
+  grid-template-columns: 1.2fr 0.8fr;
+  gap: 18px;
+  align-items: start;
+}
+.pin-card {
+  position: relative;
+  border-radius: 10px;
+  border: 1px solid var(--u-border-strong);
+  background: var(--u-surface);
+  overflow: hidden;
+  box-shadow: 0 20px 44px -22px rgba(0, 0, 0, 0.35);
+  transition: opacity 0.2s, transform 0.2s;
+}
+.pin-hover-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 6px 10px;
+  background: color-mix(in srgb, var(--u-rail) 94%, transparent);
+  border-bottom: 1px solid var(--u-border);
+  font: 400 11px/1 var(--mono);
+  color: var(--u-fg-muted);
+}
+.pin-controls {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+.pin-ctrl-btn {
+  border: 1px solid var(--u-border-strong);
+  background: var(--u-surface);
+  color: var(--u-fg);
+  border-radius: 5px;
+  padding: 3px 7px;
+  font: 500 10.5px/1 var(--mono);
+  cursor: pointer;
+}
+.pin-ctrl-btn:hover { border-color: var(--u-accent); color: var(--u-accent); }
+.pin-body {
+  padding: 16px;
+}
+.pin-palette {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.pin-swatch-tile {
+  border-radius: 7px;
+  padding: 18px 8px 8px;
+  color: #fff;
+  font: 500 10px/1.2 var(--mono);
+  cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+/* ================= NUMBERS (winc.si 2x2 telemetry cards) ================= */
+.figures {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  padding-bottom: clamp(3rem, 5.5vw, 4.5rem);
+}
+.figure {
+  --loop: 4.4s;
+  --bar: color-mix(in srgb, var(--ink) 84%, transparent);
+  --track: color-mix(in srgb, var(--ink) 7%, transparent);
+  border: 1px solid var(--rule);
+  background: var(--card);
+  border-radius: 18px;
+  display: grid;
+  grid-template-rows: auto 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+  column-gap: clamp(1.25rem, 2.5vw, 2rem);
+  padding: clamp(1.25rem, 2.2vw, 1.75rem);
+  overflow: clip;
+}
+.figure-highlight { --bar: var(--c-red); }
+.figure-highlight .figure-n { color: var(--c-red); }
+.figure dt {
+  grid-area: 1 / 1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+.figure-tag {
+  font: 400 0.8125rem/1.4 var(--serif);
+  color: var(--quiet);
+}
+.figure-value {
+  white-space: nowrap;
+  display: flex;
+  align-items: baseline;
+  gap: 0.35rem;
+}
+.figure-n {
+  font: 400 clamp(2.2rem, 3.4vw, 3.05rem) / 0.92 var(--serif);
+  letter-spacing: -0.035em;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+.figure-unit {
+  font: 400 clamp(1rem, 1.4vw, 1.25rem) / 1 var(--serif);
+  color: var(--quiet);
+}
+.figure dd { display: contents; }
+.figure-label {
+  grid-area: 2 / 1;
+  margin-top: 0.75rem;
+  font-size: 0.875rem;
+  line-height: 1.55;
+  color: var(--soft);
+  text-wrap: balance;
+}
+.viz {
+  grid-area: 1 / 2 / span 2;
+  align-self: end;
+}
+.plot {
+  height: 5.75rem;
+  position: relative;
+}
+.axis {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.5rem;
+  margin-top: 0.55rem;
+  font: 400 0.75rem/1.2 var(--serif);
+  color: var(--quiet);
+}
+.axis > span { white-space: nowrap; }
+.chip {
+  position: absolute;
+  top: 0;
+  right: 0;
+  font: 400 0.72rem/1 var(--mono);
+  color: var(--soft);
+  background: var(--paper);
+  box-shadow: inset 0 0 0 1px var(--rule);
+  border-radius: 999px;
+  padding: 0.32rem 0.6rem;
+}
+
+/* Telemetry viz 1: memory reclaim SVG curve */
+.mem-chart {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.mem-grid {
+  fill: none;
+  stroke: var(--rule);
+  stroke-dasharray: 3 4;
+}
+.mem-area {
+  fill: color-mix(in srgb, var(--bar) 10%, transparent);
+}
+.mem-line {
+  fill: none;
+  stroke: var(--bar);
+  stroke-width: 1.85;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.scan-line {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 1px;
+  background: color-mix(in srgb, var(--ink) 26%, transparent);
+  animation: scan-x var(--loop) linear infinite;
+}
+.scan-dot {
+  position: absolute;
+  top: 66%;
+  left: -4px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--bar);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--bar) 18%, transparent);
+}
+@keyframes scan-x {
+  0% { left: 4%; opacity: 0; }
+  10% { opacity: 1; }
+  90% { opacity: 1; }
+  100% { left: 96%; opacity: 0; }
+}
+
+/* Telemetry viz 2 & 3: precision ruler tracks */
+.ruler-wrap {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+}
+.track {
+  position: relative;
+  height: 0.65rem;
+  border-radius: 3px;
+  background: var(--track);
+  overflow: hidden;
+}
+.track-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--to);
+  border-radius: 3px;
+  background: var(--bar);
+  transform-origin: left;
+  animation: grow-bar 0.9s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes grow-bar {
+  0% { transform: scaleX(0); }
+  100% { transform: scaleX(1); }
+}
+.ruler-ticks {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 4px;
+  height: 6px;
+  align-items: flex-end;
+}
+.ruler-ticks i {
+  width: 1px;
+  height: 3px;
+  background: color-mix(in srgb, var(--ink) 20%, transparent);
+}
+.ruler-ticks i:nth-child(5n+1) { height: 6px; }
+.mini-pop {
+  position: absolute;
+  bottom: 1.5rem;
+  left: var(--at);
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  padding: 6px 9px;
+  box-shadow: 0 10px 24px -14px rgba(0, 0, 0, 0.35);
+  font: 400 10.5px/1.35 var(--mono);
+  color: var(--ink);
+  white-space: nowrap;
+}
+.mini-pop span { display: block; color: var(--soft); font-size: 9.5px; }
+
+/* Telemetry viz 4: Winc 8-block binary gauge */
+.blocks {
+  position: absolute;
+  inset: 2.05rem 0 0;
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 0.38rem;
+}
+.block {
+  background: var(--track);
+  border-radius: 5px;
+  position: relative;
+  overflow: hidden;
+}
+.block i {
+  position: absolute;
+  inset: 0;
+  background: var(--bar);
+  border-radius: 5px;
+  transform-origin: bottom;
+  transform: scaleY(var(--full));
+  animation: rise-block 0.85s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: calc(var(--k) * 0.05s);
+}
+@keyframes rise-block {
+  0% { transform: scaleY(0); }
+  100% { transform: scaleY(var(--full)); }
+}
+
+.bench-strip {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem 1.5rem;
+  padding: 0 0 clamp(3.5rem, 6vw, 5rem);
+  font-size: 0.875rem;
+  color: var(--soft);
+}
+.bench-strip a {
+  color: var(--ink);
+  border-bottom: 1px solid var(--rule);
+  padding-bottom: 1px;
+}
+.bench-strip a:hover { border-color: var(--ink); }
+
+/* ================= FEATURES (winc.si 6-col bento grid) ================= */
+.bento {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 1rem;
+  padding-bottom: clamp(4rem, 8vw, 6.5rem);
+}
+.work {
+  grid-column: span var(--span);
+  grid-row: span var(--rows, 1);
+  border: 1px solid var(--rule);
+  background: var(--card);
+  border-radius: 16px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.work.tall { --rows: 2; }
+.work.tall .ill { flex: 1; min-height: 18rem; }
+.ill {
+  background: var(--u-rail);
+  height: 12.25rem;
+  color: var(--u-fg);
+  border-bottom: 1px solid var(--rule);
+  position: relative;
+  overflow: hidden;
+  padding: 16px 16px 0;
+  font-family: var(--ui);
+}
+.ill-card {
+  background: var(--u-surface);
+  border: 1px solid var(--u-border);
+  border-bottom: 0;
+  border-radius: 10px 10px 0 0;
+  height: 100%;
+  padding: 12px 14px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 11.5px;
+}
+.work-copy {
+  padding: 1.25rem 1.45rem 1.5rem;
+}
+.work h3 {
+  margin: 0 0 0.4rem;
+  font-size: 1.25rem;
+  line-height: 1.18;
+}
+.work-text {
+  color: var(--soft);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+
+/* Bento mini illustrations */
+.mini-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--u-muted);
+  border: 1px solid var(--u-border);
+  font: 500 10px/1.2 var(--mono);
+  color: var(--u-fg-muted);
+}
+.mini-tag.accent { background: var(--u-sel); border-color: color-mix(in srgb, var(--u-accent) 35%, transparent); color: var(--u-accent); }
+.mini-tag.ok { background: color-mix(in srgb, var(--u-ok) 12%, transparent); border-color: color-mix(in srgb, var(--u-ok) 30%, transparent); color: var(--u-ok); }
+.mini-tag.danger { background: color-mix(in srgb, var(--u-danger) 12%, transparent); border-color: color-mix(in srgb, var(--u-danger) 30%, transparent); color: var(--u-danger); }
+
+.proc-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin-top: 4px;
+}
+.proc-node {
+  border: 1px solid var(--u-border);
+  background: var(--u-bg);
+  border-radius: 8px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.proc-node-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font: 500 11.5px/1.2 var(--mono);
+  color: var(--u-fg);
+}
+.proc-node-sub {
+  font-size: 11px;
+  color: var(--u-fg-muted);
+}
+
+.route-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: var(--u-bg);
+  border: 1px solid var(--u-border);
+  font: 400 11px/1.3 var(--mono);
+}
+
+.redact-box {
+  background: var(--u-bg);
+  border: 1px solid var(--u-border);
+  border-radius: 7px;
+  padding: 8px 10px;
+  font: 400 11px/1.6 var(--mono);
+}
+.redact-bar {
+  display: inline-block;
+  background: var(--u-fg);
+  color: var(--u-bg);
+  border-radius: 4px;
+  padding: 1px 7px;
+  font: 500 9.5px/1.35 var(--mono);
+  letter-spacing: 0.05em;
+  vertical-align: middle;
+}
+
+.search-hit {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--u-bg);
+  border: 1px solid var(--u-border);
+  font-size: 11.5px;
+}
+.search-hit mark {
+  background: rgba(240, 180, 41, 0.34);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.stitch-strips {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  align-items: stretch;
+  flex: 1;
+}
+.strip-col {
+  background: var(--u-bg);
+  border: 1px solid var(--u-border);
+  border-radius: 7px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.strip-bar {
+  height: 11px;
+  border-radius: 3px;
+  background: var(--u-muted);
+  border: 1px solid var(--u-border);
+}
+.strip-bar.active {
+  background: var(--u-sel);
+  border-color: var(--u-accent);
+}
+
+/* ================= THEMES (winc.si 4-theme showcase) ================= */
+.theme-show {
+  display: grid;
+  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.55fr);
+  align-items: stretch;
+  gap: clamp(1.5rem, 3vw, 2.5rem);
+  padding-bottom: clamp(4rem, 8vw, 6.5rem);
+}
+.theme-list {
+  display: grid;
+  grid-auto-rows: 1fr;
+  gap: 0.35rem;
+}
+.theme-item {
+  width: 100%;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  opacity: 0.64;
+  background: transparent;
+  border: 0;
+  display: grid;
+  align-content: center;
+  gap: 0.28rem;
+  padding: 0.65rem 0 0.65rem 1.25rem;
+  transition: opacity 0.25s;
+  position: relative;
+}
+.theme-item::before {
+  content: "";
+  background: var(--rule);
+  border-radius: 1px;
+  width: 2px;
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+}
+.theme-item:hover,
+.theme-item.on { opacity: 1; }
+.theme-progress {
+  transform-origin: top;
+  background: var(--ink);
+  border-radius: 1px;
+  width: 2px;
+  height: 100%;
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform: scaleY(0);
+}
+.theme-item.on .theme-progress { transform: scaleY(1); }
+.theme-show.is-cycling .theme-item.on .theme-progress {
+  animation: 4s linear theme-bar;
+}
+@keyframes theme-bar {
+  0% { transform: scaleY(0); }
+  100% { transform: scaleY(1); }
+}
+.theme-name {
+  font: 400 1.32rem/1.18 var(--serif);
+}
+.theme-body {
+  color: var(--soft);
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+.theme-dots {
+  display: flex;
+  gap: 5px;
+  margin-top: 0.35rem;
+}
+.theme-dots i {
+  width: 0.72rem;
+  height: 0.72rem;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(127, 127, 127, 0.35);
+}
+
+.theme-preview {
+  border-radius: 14px;
+  border: 1px solid var(--u-border-strong);
+  background: var(--u-bg);
+  color: var(--u-fg);
+  box-shadow: 0 30px 60px -36px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  transition: background-color 0.28s, color 0.28s, border-color 0.28s;
+}
+.tp-body {
+  display: grid;
+  grid-template-columns: 152px 1fr;
+  flex: 1;
+  min-height: 295px;
+}
+.tp-rail {
+  background: var(--u-rail);
+  border-right: 1px solid var(--u-border);
+  padding: 12px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+.tp-rail-item {
+  padding: 6px 8px;
+  border-radius: 6px;
+  color: var(--u-fg-muted);
+  display: flex;
+  justify-content: space-between;
+}
+.tp-rail-item.on {
+  background: var(--u-sel);
+  color: var(--u-accent);
+  font-weight: 500;
+}
+.tp-main {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.tp-capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 9px;
+  background: var(--u-surface);
+  border: 1px solid var(--u-border-strong);
+  font-size: 11.5px;
+  width: fit-content;
+  flex-wrap: wrap;
+}
+.tp-pill-btn {
+  padding: 4px 8px;
+  border-radius: 6px;
+  color: var(--u-fg-muted);
+}
+.tp-pill-btn.on {
+  background: var(--u-sel);
+  color: var(--u-accent);
+  font-weight: 500;
+}
+.tp-cards {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.tp-card {
+  background: var(--u-surface);
+  border: 1px solid var(--u-border);
+  border-radius: 9px;
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.tp-card.accent { border-color: var(--u-accent); }
+.tp-card strong { font-size: 12px; font-weight: 600; color: var(--u-fg); }
+.tp-card span { font-size: 11px; color: var(--u-fg-muted); line-height: 1.45; }
+.tp-card code { font: 400 10.5px/1.4 var(--mono); color: var(--u-accent); }
+
+/* ================= DOWNLOAD (winc.si dark architectural panel) ================= */
+.download .wrap {
+  padding-block: clamp(3.25rem, 6.5vw, 5.5rem);
+}
+.dl-panel {
+  --paper: #161614;
+  --ink: #f2efe6;
+  --soft: #a8a79f;
+  --quiet: #9d9c93;
+  --rule: rgba(255, 255, 255, 0.12);
+  background: var(--paper);
+  color: var(--ink);
+  border-radius: 28px;
+  padding: clamp(1.75rem, 4vw, 3.5rem);
+}
+:root[data-theme="night"] .dl-panel {
+  --paper: #111110;
+  box-shadow: inset 0 0 0 1px var(--rule);
+}
+.dl-panel h2 { margin-top: 0.9rem; }
+.dl-slots {
+  border-top: 1px solid var(--rule);
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(1rem, 3vw, 2.25rem);
+  margin-top: clamp(1.75rem, 3.5vw, 2.75rem);
+  padding-top: clamp(1.25rem, 2.5vw, 1.75rem);
+}
+.dl-slots li {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+.dl-slot {
+  font: 400 1.3rem/1.15 var(--serif);
+}
+.dl-slots .req {
+  color: var(--soft);
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+.dl-slots .pkg {
+  font: 400 0.76rem/1.4 var(--mono);
+  color: var(--quiet);
+}
+
+.dl-cmd-box {
+  margin-top: 1.75rem;
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.03);
+  overflow: hidden;
+}
+.dl-cmd-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--rule);
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.dl-cmd-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+.dl-cmd-tab {
+  border: 0;
+  background: transparent;
+  color: var(--soft);
+  padding: 4px 10px;
+  border-radius: 6px;
+  font: 400 0.78rem/1.2 var(--mono);
+  cursor: pointer;
+}
+.dl-cmd-tab.is-on {
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--ink);
+}
+.copy-btn {
+  border: 1px solid var(--rule);
+  background: transparent;
+  color: var(--soft);
+  border-radius: 6px;
+  padding: 4px 10px;
+  font: 400 0.75rem/1.2 var(--mono);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--ink); border-color: rgba(255, 255, 255, 0.28); }
+.dl-cmd-pre {
+  margin: 0;
+  padding: 14px 16px;
+  font: 400 0.82rem/1.65 var(--mono);
+  color: #e6e3d8;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.dl-panel .actions { margin-top: 1.75rem; }
+
+/* ================= FOOTER ================= */
+.foot { position: relative; }
+.foot .wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 2rem 2.5rem;
+  padding-block: clamp(2.5rem, 5vw, 3.5rem) 2rem;
+}
+.foot-name {
+  font-size: 1.38rem;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.foot-lead p {
+  color: var(--soft);
+  margin-top: 0.55rem;
+  font-size: 0.92rem;
+}
+.foot-col {
+  color: var(--soft);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.85rem 1.65rem;
+  font-size: 0.92rem;
+}
+.foot-col a:hover, .foot-col button:hover { color: var(--ink); }
+.foot-col button {
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  padding: 0;
+}
+.foot-sign {
+  border-top: 1px solid var(--rule);
+  color: var(--quiet);
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem 1rem;
+  padding-top: 1.2rem;
+  font-size: 0.8125rem;
+}
+
+/* ================= RESPONSIVE ================= */
+@media (max-width: 980px) {
+  .head { grid-template-columns: 1fr; row-gap: 1rem; }
+  .aside { justify-self: start; }
+  .figures { grid-template-columns: 1fr; }
+  .bento { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .work { grid-column: span 2 !important; grid-row: span 1 !important; }
+  .work.tall .ill { min-height: 14rem; }
+  .theme-show { grid-template-columns: 1fr; }
+  .theme-list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; }
+  .workbench { grid-template-columns: 1fr; }
+  .wb-rail { display: none; }
+  .wb-list-pane { border-right: 0; border-bottom: 1px solid var(--u-border); }
+  .cap-doc, .pins-grid, .dl-slots { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 640px) {
+  .nav { display: none; }
+  .hero-badge-extra { display: none; }
+  .axis-mid { display: none; }
+  .figure { grid-template-columns: 1fr; row-gap: 1rem; }
+  .viz { grid-area: auto; }
+  .theme-list { grid-template-columns: 1fr; }
+  .tp-body { grid-template-columns: 1fr; }
+  .tp-rail { display: none; }
+  .tp-cards { grid-template-columns: 1fr; }
+  .dl-panel { border-radius: 20px; }
+  .foot .wrap { grid-template-columns: 1fr; }
+  .win-meta { display: none; }
+  .cap-size-badge, .cap-color-hud { position: static; margin-bottom: 8px; }
+}
+</style>
+</head>
+<body>
+<div class="hatch" aria-hidden="true"></div>
+
+<header class="bar" data-section>
+  <div class="wrap">
+    <a class="brand" href="#top" aria-label="Crisp">
+      <svg class="brand-mark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" aria-hidden="true">
+        <defs>
+          <clipPath id="brand-clip"><path d="M 164 8 L 348 8 C 460 8 504 52 504 164 L 504 348 C 504 460 460 504 348 504 L 164 504 C 52 504 8 460 8 348 L 8 164 C 8 52 52 8 164 8 Z"/></clipPath>
+          <linearGradient id="brand-bg" x1="256" y1="8" x2="256" y2="504" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#45454B"/><stop offset="34%" stop-color="#323238"/><stop offset="72%" stop-color="#1B1B1F"/><stop offset="100%" stop-color="#121215"/>
+          </linearGradient>
+          <linearGradient id="brand-w" x1="256" y1="110" x2="256" y2="402" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#FFFFFF"/><stop offset="100%" stop-color="#E7EBF2"/>
+          </linearGradient>
+          <linearGradient id="brand-b" x1="256" y1="110" x2="256" y2="402" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#3BA6FF"/><stop offset="100%" stop-color="#2072FA"/>
+          </linearGradient>
+        </defs>
+        <path d="M 164 8 L 348 8 C 460 8 504 52 504 164 L 504 348 C 504 460 460 504 348 504 L 164 504 C 52 504 8 460 8 348 L 8 164 C 8 52 52 8 164 8 Z" fill="url(#brand-bg)"/>
+        <g clip-path="url(#brand-clip)" fill="none" stroke="#FFFFFF" stroke-opacity="0.13" stroke-width="3">
+          <line x1="8" y1="8" x2="504" y2="504"/><line x1="504" y1="8" x2="8" y2="504"/>
+          <circle cx="256" cy="256" r="204"/><circle cx="256" cy="256" r="134"/>
+        </g>
+        <path d="M 121 379 L 121 195 A 74 74 0 0 1 195 121 L 379 121 A 27 27 0 0 1 379 175 L 195 175 A 20 20 0 0 0 175 195 L 175 379 A 27 27 0 0 1 121 379 Z" fill="none" stroke="url(#brand-w)" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+        <g transform="rotate(180 256 256)">
+          <path d="M 121 379 L 121 195 A 74 74 0 0 1 195 121 L 379 121 A 27 27 0 0 1 379 175 L 195 175 A 20 20 0 0 0 175 195 L 175 379 A 27 27 0 0 1 121 379 Z" fill="none" stroke="url(#brand-b)" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+        </g>
+      </svg>
+      <span>Crisp</span>
+    </a>
+
+    <div class="tools">
+      <nav class="nav" aria-label="Primary">
+        <a href="#performance" data-i18n="nav.perf">性能</a>
+        <a href="#features" data-i18n="nav.feat">能力</a>
+        <a href="#themes" data-i18n="nav.themes">主题</a>
+        <a href="#download" data-i18n="nav.download">下载</a>
+      </nav>
+      <button type="button" class="icon-btn lang-btn" id="langToggle" title="Switch language">EN</button>
+      <a class="icon-btn" href="https://github.com/KiritoXDone/crisp" target="_blank" rel="noopener" aria-label="GitHub">
+        <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn light" id="themeToggle" aria-label="切换明暗主题">
+        <svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        <svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main id="top">
+  <!-- ================= HERO ================= -->
+  <section class="hero" data-section>
+    <div class="wrap">
+      <div class="hero-copy">
+        <div class="hero-badge">
+          <svg viewBox="0 0 512 512" aria-hidden="true"><use href="#crisp-symbol" /></svg>
+          <strong>Crisp 0.1.0</strong>
+          <span>·</span>
+          <span>GPL-3.0-or-later</span>
+          <span class="hero-badge-extra">·</span>
+          <span class="hero-badge-extra">macOS · Linux · Windows</span>
+        </div>
+
+        <h1 data-i18n="hero.h1">更轻，更快，更利落。</h1>
+
+        <div class="hero-acronym" aria-label="CPUI Rust Instant Snip and Paste">
+          <span><b>C</b>PUI</span>
+          <span>·</span>
+          <span><b>R</b>ust</span>
+          <span>·</span>
+          <span><b>I</b>nstant</span>
+          <span>·</span>
+          <span><b>S</b>nip &amp; <b>P</b>aste</span>
+        </div>
+
+        <p class="lede" data-i18n="hero.lede">
+          以 Rust 与纯 CPU 即时渲染框架 CPUI 打造的跨平台截屏与剪贴板管理器：零 WebView、零 GPU 常驻，冷空闲仅占 2.25 MiB；高分屏 3.16 ms 零拷贝交接，用完即退出界面进程，把内存真实归还系统。
+        </p>
+
+        <div class="actions">
+          <a class="button button--ink" href="#download" data-i18n="hero.cta1">开始使用 Crisp</a>
+          <a class="button button--line" href="https://github.com/KiritoXDone/crisp" target="_blank" rel="noopener" data-i18n="hero.cta2">查看 GitHub 源码</a>
+        </div>
+      </div>
+
+      <!-- Interactive Crisp Product Stage -->
+      <div class="hero-stage-wrap">
+        <div class="stage-tabs" role="tablist" aria-label="Crisp interactive preview">
+          <button type="button" class="stage-tab is-active" role="tab" aria-selected="true" data-stage="capture">
+            <span data-i18n="stage.tab1">截屏与安全脱敏</span>
+            <span class="kbd">⌥⌘A</span>
+          </button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" data-stage="history">
+            <span data-i18n="stage.tab2">剪贴板三栏工作台</span>
+            <span class="kbd">⌥⌘V</span>
+          </button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" data-stage="pins">
+            <span data-i18n="stage.tab3">置顶贴图与暂存架</span>
+            <span class="kbd">Pin</span>
+          </button>
+        </div>
+
+        <div class="app-stage crisp-ui" id="heroStage">
+          <div class="win-chrome">
+            <div class="traffic" aria-hidden="true"><i></i><i></i><i></i></div>
+            <div class="win-title" id="stageTitle">Crisp — Display Overlay (Display P3 · 120 Hz)</div>
+            <div class="win-meta">
+              <span class="win-pill">CPUI · 0 GPU</span>
+              <span>phys_footprint 4.58 MiB</span>
+            </div>
+          </div>
+
+          <!-- Panel 1: Capture Overlay -->
+          <div class="stage-panel is-active" data-panel="capture">
+            <div class="capture-canvas" id="captureCanvas">
+              <div class="cap-backdrop-grid"></div>
+              <div class="cap-dim-veil"></div>
+
+              <div class="cap-selection" id="capSelection">
+                <i class="cap-handle tl"></i><i class="cap-handle tr"></i>
+                <i class="cap-handle bl"></i><i class="cap-handle br"></i>
+
+                <div class="cap-size-badge">
+                  <span>1280 × 720</span>
+                  <b>120 Hz · 0.75 ms/frame</b>
+                </div>
+
+                <button type="button" class="cap-color-hud" id="colorCycleBtn" title="Click to cycle HEX / RGB / HSL / OKLCH">
+                  <span class="cap-swatch"></span>
+                  <span id="colorReadout">#3BA6FF · HEX</span>
+                </button>
+
+                <div class="cap-doc">
+                  <div class="cap-terminal">
+                    <div class="cap-term-head">
+                      <span>ghostty — ~/Project/crisp</span>
+                      <span class="tok-ok">● OCR 3 spans</span>
+                    </div>
+                    <div><span class="tok-dim">$</span> crisp status</div>
+                    <div><span class="tok-blue">agent_pid</span>=4182 <span class="tok-blue">leases</span>=1 <span class="tok-blue">handoff</span>=<span class="tok-ok">3.16ms</span></div>
+                    <div><span class="tok-dim"># Detected secret (1-click PII redaction):</span></div>
+                    <div>OPENAI_API_KEY=<span class="pii-span">sk-proj-9a8f2c71e4b0x99</span></div>
+                    <div>DATABASE_URL=<span class="pii-span">postgres://ops:s3cr3t@10.0.1.8</span></div>
+                    <div><span class="tok-amber">hint:</span> <span data-i18n="stage.capHint">点击下方「安全脱敏」体验不可逆压平</span></div>
+                  </div>
+
+                  <div class="cap-annot-card">
+                    <div class="cap-annot-row">
+                      <strong data-i18n="stage.capLayer1">只读共享内存快照</strong>
+                      <span class="cap-badge-ok">SHM · 0-Copy</span>
+                    </div>
+                    <div class="cap-annot-row">
+                      <strong data-i18n="stage.capLayer2">256×256 BGRA 瓦片缓存</strong>
+                      <span>0 full redraws</span>
+                    </div>
+                    <div class="cap-annot-row">
+                      <strong data-i18n="stage.capLayer3">PII 自动检测与脱敏</strong>
+                      <span id="redactStatus">2 matches ready</span>
+                    </div>
+                    <div class="cap-annot-row">
+                      <strong data-i18n="stage.capLayer4">导出策略</strong>
+                      <span>Display P3 · PNG</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="winc-capsule" role="toolbar" aria-label="Capture capsule toolbar">
+                <button type="button" class="cap-tool is-on" data-cap-tool="select">
+                  <svg viewBox="0 0 24 24"><path d="M5 5h6M5 5v6M19 19h-6M19 19v-6"/></svg>
+                  <span data-i18n="tool.select">选区</span>
+                </button>
+                <button type="button" class="cap-tool" data-cap-tool="arrow">
+                  <svg viewBox="0 0 24 24"><path d="M7 17 17 7M9 7h8v8"/></svg>
+                  <span data-i18n="tool.arrow">箭头 15°</span>
+                </button>
+                <button type="button" class="cap-tool" id="redactToggleBtn">
+                  <svg viewBox="0 0 24 24"><path d="M12 3 5 6v6c0 5 3.5 8 7 9 3.5-1 7-4 7-9V6l-7-3z"/><path d="m9 12 2 2 4-4"/></svg>
+                  <span data-i18n="tool.redact">安全脱敏</span>
+                </button>
+                <button type="button" class="cap-tool" id="colorToolBtn">
+                  <svg viewBox="0 0 24 24"><path d="m18 2 4 4-9 9-5 1 1-5 9-9z"/></svg>
+                  <span>OKLCH</span>
+                </button>
+                <span class="cap-sep" aria-hidden="true"></span>
+                <button type="button" class="cap-tool" data-switch-stage="pins">
+                  <svg viewBox="0 0 24 24"><path d="M12 17v5M9 4h6l1 7 3 2v2H5v-2l3-2 1-7z"/></svg>
+                  <span data-i18n="tool.pin">贴图</span>
+                </button>
+                <button type="button" class="cap-tool is-primary" data-switch-stage="history">
+                  <svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>
+                  <span data-i18n="tool.done">完成</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Panel 2: Clipboard History 3-Pane Workbench -->
+          <div class="stage-panel" data-panel="history">
+            <div class="workbench">
+              <aside class="wb-rail">
+                <div class="wb-rail-label" data-i18n="wb.library">剪贴库</div>
+                <button type="button" class="wb-nav-btn is-on" data-wb-filter="all"><span data-i18n="wb.all">全部记录</span><span class="wb-badge">100k</span></button>
+                <button type="button" class="wb-nav-btn" data-wb-filter="image"><span data-i18n="wb.images">截屏与图片</span><span class="wb-badge">1.8k</span></button>
+                <button type="button" class="wb-nav-btn" data-wb-filter="ocr"><span>OCR &amp; 代码</span><span class="wb-badge">4.2k</span></button>
+                <button type="button" class="wb-nav-btn" data-wb-filter="fav"><span data-i18n="wb.favs">星标收藏</span><span class="wb-badge">64</span></button>
+                <div class="wb-rail-label" style="margin-top:8px" data-i18n="wb.sync">路由状态</div>
+                <div class="wb-nav-btn" style="cursor:default"><span>LAN · Studio</span><span class="wb-badge" style="color:var(--u-ok)">1.4ms</span></div>
+              </aside>
+
+              <div class="wb-list-pane">
+                <div class="wb-search-bar">
+                  <input type="text" class="wb-search-input" id="wbSearch" value="截图" aria-label="Search clipboard history" />
+                  <span class="wb-search-ms">FTS5 · 5.48 ms</span>
+                </div>
+                <div class="wb-items" id="wbItems"></div>
+              </div>
+
+              <div class="wb-inspector">
+                <div class="wb-insp-head">
+                  <strong id="wbInspTitle">选区截屏 · Display P3</strong>
+                  <span class="mini-tag accent" id="wbInspKind">PNG · 1.4 MiB</span>
+                </div>
+                <div class="wb-insp-tags" id="wbInspTags">
+                  <span class="wb-tag">public.png</span>
+                  <span class="wb-tag">OCR: 3 spans</span>
+                  <span class="wb-tag">BLAKE3</span>
+                </div>
+                <div class="wb-preview-box" id="wbInspBody"></div>
+                <div class="smart-paste-sim">
+                  <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--u-fg-muted)">
+                    <strong style="color:var(--u-fg);font-weight:600" data-i18n="wb.spTitle">终端智能投影模拟（零全局键盘监听）</strong>
+                    <span class="mini-tag ok">Token #842</span>
+                  </div>
+                  <div class="sp-targets">
+                    <button type="button" class="sp-target is-on" data-sp="ghostty">Ghostty / Claude Code</button>
+                    <button type="button" class="sp-target" data-sp="wechat">WeChat / Feishu</button>
+                    <button type="button" class="sp-target" data-sp="vscode">Cursor / VS Code</button>
+                  </div>
+                  <div class="sp-out" id="spOutput"></div>
+                </div>
+              </div>
+            </div>
+            <div class="wb-statusbar">
+              <div>
+                <span>SQLite WAL · FTS5 CJK</span>
+                <span>100,000 events · 2.97 MiB PSS</span>
+              </div>
+              <div>
+                <span>⌘1–9 Instant Paste</span>
+                <span>Vault Ready</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Panel 3: Floating Pins & Top Shelf -->
+          <div class="stage-panel" data-panel="pins">
+            <div class="pins-stage">
+              <div class="shelf-pill">
+                <strong data-i18n="pins.shelf">顶部暂存架 · Top Shelf</strong>
+                <span class="shelf-chip">shot-041.png</span>
+                <span class="shelf-chip">architecture.pdf</span>
+                <span class="shelf-chip">invoice-redacted.png</span>
+                <span class="mini-tag accent" data-i18n="pins.drag">拖拽至任意应用</span>
+              </div>
+
+              <div class="pins-grid">
+                <div class="pin-card" id="pinCardMain">
+                  <div class="pin-hover-bar">
+                    <span id="pinMeta">Pin #12 · 100% · opacity 100%</span>
+                    <div class="pin-controls">
+                      <button type="button" class="pin-ctrl-btn" id="pinZoomOut">−</button>
+                      <button type="button" class="pin-ctrl-btn" id="pinZoomIn">+</button>
+                      <button type="button" class="pin-ctrl-btn" id="pinOpacity">⌥ 透明</button>
+                    </div>
+                  </div>
+                  <div class="pin-body">
+                    <div class="pin-palette">
+                      <button type="button" class="pin-swatch-tile" data-pick="#2563EB · oklch(0.55 0.21 262)" style="background:#2563eb">#2563EB</button>
+                      <button type="button" class="pin-swatch-tile" data-pick="#5CB8A5 · oklch(0.73 0.09 175)" style="background:#5cb8a5">#5CB8A5</button>
+                      <button type="button" class="pin-swatch-tile" data-pick="#3D6B99 · oklch(0.52 0.09 246)" style="background:#3d6b99">#3D6B99</button>
+                      <button type="button" class="pin-swatch-tile" data-pick="#13151A · oklch(0.20 0.01 264)" style="background:#13151a">#13151A</button>
+                    </div>
+                    <div style="display:flex;justify-content:space-between;align-items:center;font:400 11.5px/1.4 var(--mono);color:var(--u-fg-muted)">
+                      <span data-i18n="pins.eyedrop">Alt 像素吸管（点击色块采样）：</span>
+                      <strong id="pinPicked" style="color:var(--u-accent)">#2563EB · oklch(0.55 0.21 262)</strong>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="pin-card">
+                  <div class="pin-hover-bar">
+                    <span>Workspace · desk</span>
+                    <span class="mini-tag ok">Saved</span>
+                  </div>
+                  <div class="pin-body" style="display:flex;flex-direction:column;gap:8px;font-size:12px">
+                    <strong data-i18n="pins.wsTitle">静息零顶栏 · 悬停浮现胶囊</strong>
+                    <p style="color:var(--u-fg-muted);line-height:1.55" data-i18n="pins.wsDesc">
+                      平时仅留纯净画面与 1px 发丝边框；支持滚轮缩放、鼠标穿透、文件卡片直拖以及命名贴图工作区一键恢复。
+                    </p>
+                    <code style="font:400 11px/1.5 var(--mono);color:var(--u-accent);background:var(--u-bg);padding:6px 8px;border-radius:6px;border:1px solid var(--u-border)">crisp pin workspace restore desk</code>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= NUMBERS (MEASURED, NOT PROMISED) ================= -->
+  <section id="performance" class="numbers" data-section>
+    <div class="wrap">
+      <div class="head">
+        <p class="kicker" data-i18n="perf.kicker">性能</p>
+        <h2 data-i18n="perf.h2">实测，而非宣称。</h2>
+        <p class="aside" data-i18n="perf.aside">
+          所有内存数字统计的是整个存活进程树（agent + ui + worker）的真实物理足迹，而非藏起子进程的单一数字。测量环境为 Apple M5 Pro（macOS），高分屏压力基准按 5120 × 2880 满负载测得，可一键复现。
+        </p>
+      </div>
+
+      <dl class="figures">
+        <!-- 01 Cold Idle Memory -->
+        <div class="figure figure-highlight">
+          <dt>
+            <span class="figure-tag" data-i18n="m1.tag">01 · 冷闲置内存</span>
+            <span class="figure-value"><span class="figure-n">2.25</span><span class="figure-unit">MiB</span></span>
+          </dt>
+          <dd>
+            <p class="figure-label" data-i18n="m1.label">常驻 agent 物理足迹；连续 100 次截屏并冷却 60 秒后仅 2.36 MiB（+0.11 MiB）</p>
+            <div class="viz">
+              <div class="plot">
+                <span class="chip">100 captures → 2.36 MiB</span>
+                <svg class="mem-chart" viewBox="0 0 260 92" preserveAspectRatio="none" aria-hidden="true">
+                  <line class="mem-grid" x1="0" y1="22" x2="260" y2="22"/>
+                  <line class="mem-grid" x1="0" y1="56" x2="260" y2="56"/>
+                  <path class="mem-area" d="M 0 74 L 36 74 L 58 28 L 88 54 L 116 72 L 154 72 L 178 30 L 208 56 L 236 72 L 260 72 L 260 92 L 0 92 Z"/>
+                  <path class="mem-line" d="M 0 74 L 36 74 L 58 28 L 88 54 L 116 72 L 154 72 L 178 30 L 208 56 L 236 72 L 260 72"/>
+                </svg>
+                <div class="scan-line" aria-hidden="true"><span class="scan-dot"></span></div>
+              </div>
+              <div class="axis">
+                <span data-i18n="m1.a1">冷启动 2.25</span>
+                <span data-i18n="m1.a2">温驻留 4.58</span>
+                <span data-i18n="m1.a3">回收后 2.36 MiB</span>
+              </div>
+            </div>
+          </dd>
+        </div>
+
+        <!-- 02 Frame Handoff -->
+        <div class="figure">
+          <dt>
+            <span class="figure-tag" data-i18n="m2.tag">02 · 画面交接</span>
+            <span class="figure-value"><span class="figure-n">3.16</span><span class="figure-unit">ms</span></span>
+          </dt>
+          <dd>
+            <p class="figure-label" data-i18n="m2.label">高分屏全帧只读共享内存交接 P95，零拷贝直抵界面</p>
+            <div class="viz">
+              <div class="plot">
+                <span class="chip">P95 · 3.16 / 8 ms</span>
+                <div class="mini-pop" style="--at: 18%">
+                  Zero-Copy SHM
+                  <span>0 leaked FDs · (7,4)→(7,4)</span>
+                </div>
+                <div class="ruler-wrap">
+                  <div class="track"><span class="track-fill" style="--to: 39.5%"></span></div>
+                  <div class="ruler-ticks" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+                </div>
+              </div>
+              <div class="axis">
+                <span>0</span><span>2</span><span>4</span><span>6</span><span>8 ms</span>
+              </div>
+            </div>
+          </dd>
+        </div>
+
+        <!-- 03 120Hz CPU Frame -->
+        <div class="figure">
+          <dt>
+            <span class="figure-tag" data-i18n="m3.tag">03 · 120 Hz 帧耗时</span>
+            <span class="figure-value"><span class="figure-n">0.75</span><span class="figure-unit">ms</span></span>
+          </dt>
+          <dd>
+            <p class="figure-label" data-i18n="m3.label">选区拖拽与局部脏区重绘 P95，0 次全屏重绘、0 丢帧</p>
+            <div class="viz">
+              <div class="plot">
+                <span class="chip">123/123 exact · 0 misses</span>
+                <div class="mini-pop" style="--at: 8%">
+                  0.75 ms CPU
+                  <span>120 Hz budget: 6.0 ms</span>
+                </div>
+                <div class="ruler-wrap">
+                  <div class="track"><span class="track-fill" style="--to: 12.5%"></span></div>
+                  <div class="ruler-ticks" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+                </div>
+              </div>
+              <div class="axis">
+                <span>0</span><span>1.5</span><span>3</span><span>4.5</span><span>6 ms</span>
+              </div>
+            </div>
+          </dd>
+        </div>
+
+        <!-- 04 Single Binary Volume -->
+        <div class="figure">
+          <dt>
+            <span class="figure-tag" data-i18n="m4.tag">04 · 核心体积</span>
+            <span class="figure-value"><span class="figure-n">5.81</span><span class="figure-unit">MiB</span></span>
+          </dt>
+          <dd>
+            <p class="figure-label" data-i18n="m4.label">单文件集齐代理、UI、CLI、MCP 与视觉/媒体引擎，三端均 ≤ 8 MiB</p>
+            <div class="viz">
+              <div class="plot">
+                <span class="chip">5.81 / 8 MiB</span>
+                <div class="blocks" aria-hidden="true">
+                  <span class="block"><i style="--k:0;--full:1"></i></span>
+                  <span class="block"><i style="--k:1;--full:1"></i></span>
+                  <span class="block"><i style="--k:2;--full:1"></i></span>
+                  <span class="block"><i style="--k:3;--full:1"></i></span>
+                  <span class="block"><i style="--k:4;--full:1"></i></span>
+                  <span class="block"><i style="--k:5;--full:0.81"></i></span>
+                  <span class="block"><i style="--k:6;--full:0"></i></span>
+                  <span class="block"><i style="--k:7;--full:0"></i></span>
+                </div>
+              </div>
+              <div class="axis">
+                <span>0</span>
+                <span>4</span>
+                <span>8 MiB</span>
+              </div>
+            </div>
+          </dd>
+        </div>
+      </dl>
+
+      <div class="bench-strip">
+        <span data-i18n="perf.extra">同时达成：10 万条中英 + OCR 检索 7.67 ms P95 · 28,000 px 超长图拼接峰值 58.17 MiB（0 像素误差）· 内存压力 ≤ 2.4 ms 回收。</span>
+        <a href="https://github.com/KiritoXDone/crisp/blob/main/benchmarks/REPORT.md" target="_blank" rel="noopener" data-i18n="perf.link">查看完整基准报告 →</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= FEATURES (BENTO) ================= -->
+  <section id="features" class="features" data-section>
+    <div class="wrap">
+      <div class="head">
+        <p class="kicker" data-i18n="feat.kicker">能力</p>
+        <h2 data-i18n="feat.h2">好用，藏在细节里。</h2>
+        <p class="aside" data-i18n="feat.aside">
+          从零抢焦选区到不可逆隐私脱敏，从十万级混合中英检索到终端智能路径粘贴，每天高频用到的每一处细节都围绕「快、准、稳、省」打磨。
+        </p>
+      </div>
+
+      <div class="bento crisp-ui">
+        <!-- Card 1: Capture & Annotation (span 4) -->
+        <article class="work" style="--span: 4">
+          <div class="ill">
+            <div class="ill-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                <div style="display:flex;gap:6px;flex-wrap:wrap">
+                  <span class="mini-tag accent">HiDPI · Display P3</span>
+                  <span class="mini-tag">Shift 15° Snap</span>
+                  <span class="mini-tag">HEX · RGB · HSL · OKLCH</span>
+                </div>
+                <span class="mini-tag ok">recall 0..255</span>
+              </div>
+              <div style="display:grid;grid-template-columns:1.2fr 0.8fr;gap:10px;flex:1;align-items:center">
+                <div style="border:1.5px solid var(--u-accent);border-radius:7px;padding:10px 12px;background:var(--u-bg);position:relative">
+                  <div style="font:500 11px/1.3 var(--mono);color:var(--u-accent);margin-bottom:4px">256×256 Tile LRU · Disjoint Damage</div>
+                  <div style="font-size:11px;color:var(--u-fg-muted)">箭头、形状、手绘、荧光笔、中文输入法文字、序号、模糊/马赛克、美化背景与全屏白板。</div>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:6px;font:400 10.5px/1.3 var(--mono)">
+                  <div class="route-row"><span>macOS</span><span style="color:var(--u-accent)">ScreenCaptureKit</span></div>
+                  <div class="route-row"><span>Windows</span><span style="color:var(--u-accent)">DXGI · HDR→SDR</span></div>
+                  <div class="route-row"><span>Linux</span><span style="color:var(--u-accent)">MIT-SHM · wlroots</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="work-copy">
+            <h3 data-i18n="f1.h">零抢焦截屏与无损标注</h3>
+            <p class="work-text" data-i18n="f1.p">每台显示器独立不透明 CPUI 窗口，不偷焦点、不闪 Dock、Display P3 零色偏；支持 Shift 等比/15° 吸附、选区双击直出、四格式像素取色，随时通过 recall 重开最近 256 次截屏继续编辑。</p>
+          </div>
+        </article>
+
+        <!-- Card 2: Three-tier Memory Reclamation (span 2, tall) -->
+        <article class="work tall" style="--span: 2">
+          <div class="ill">
+            <div class="ill-card">
+              <span class="mini-tag accent">Three-Tier Lifecycle</span>
+              <div class="proc-stack">
+                <div class="proc-node">
+                  <div class="proc-node-top"><span>crisp agent</span><span style="color:var(--u-ok)">2.25 MiB</span></div>
+                  <div class="proc-node-sub" data-i18n="f2.n1">常驻托盘、热键、抓屏、SQLite 与 IPC，零 CPUI 字体缓存</div>
+                </div>
+                <div class="proc-node">
+                  <div class="proc-node-top"><span>crisp ui</span><span style="color:var(--u-accent)">25 s TTL</span></div>
+                  <div class="proc-node-sub" data-i18n="f2.n2">关窗 25 秒自动退出，系统内存压力 ≤ 2 s 立即回收</div>
+                </div>
+                <div class="proc-node">
+                  <div class="proc-node-top"><span>crisp worker</span><span style="color:var(--u-fg-muted)">On-demand</span></div>
+                  <div class="proc-node-sub" data-i18n="f2.n3">vision / media / sync 独立隔离，任务结束即释放整棵进程树</div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="work-copy">
+            <h3 data-i18n="f2.h">真实全进程树内存回收</h3>
+            <p class="work-text" data-i18n="f2.p">大尺寸整屏快照全部采用系统页映射（mmap / memfd / VirtualAlloc），绝不滞留堆空闲链表；无 GPU 上下文与 WebView，真正做到用完即归还内存。</p>
+          </div>
+        </article>
+
+        <!-- Card 3: Smart Terminal Paste (span 2) -->
+        <article class="work" style="--span: 2">
+          <div class="ill">
+            <div class="ill-card">
+              <span class="mini-tag ok">Zero Keylogging</span>
+              <div class="route-row"><span>Ghostty / Claude</span><span style="color:var(--u-ok)">PNG + Path</span></div>
+              <div class="route-row"><span>Cursor / VS Code</span><span style="color:var(--u-accent)">Extension</span></div>
+              <div class="route-row"><span>WeChat / Slack</span><span style="color:var(--u-fg-muted)">Image Only</span></div>
+            </div>
+          </div>
+          <div class="work-copy">
+            <h3 data-i18n="f3.h">终端智能路径粘贴</h3>
+            <p class="work-text" data-i18n="f3.p">基于剪贴板所有权令牌的前台安全投影：终端自动收到私有临时 PNG 路径，微信、飞书、浏览器与未知窗口严格仅贴图片，绝不泄漏本机路径。</p>
+          </div>
+        </article>
+
+        <!-- Card 4: Secure Redaction & Vault (span 2) -->
+        <article class="work" style="--span: 2">
+          <div class="ill">
+            <div class="ill-card">
+              <div style="display:flex;justify-content:space-between">
+                <span class="mini-tag danger">Secure Redact</span>
+                <span class="mini-tag">ChaCha20-Poly1305</span>
+              </div>
+              <div class="redact-box">
+                <div>token: <span class="redact-bar">REDACTED · API KEY</span></div>
+                <div style="margin-top:4px">phone: <span class="redact-bar">REDACTED · PII</span></div>
+                <div style="color:var(--u-ok);margin-top:5px">✓ Pixels flattened · OCR scrubbed</div>
+              </div>
+            </div>
+          </div>
+          <div class="work-copy">
+            <h3 data-i18n="f4.h">不可逆脱敏与加密库</h3>
+            <p class="work-text" data-i18n="f4.p">区分装饰性模糊与安全脱敏：导出时彻底压平像素、清除原始 OCR 文本并重绘缩略图；独立遵守系统隐私排除标记，可选 --vault 落盘加密。</p>
+          </div>
+        </article>
+
+        <!-- Card 5: 100k CJK Hybrid Search (span 3) -->
+        <article class="work" style="--span: 3">
+          <div class="ill">
+            <div class="ill-card">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <span class="mini-tag accent">FTS5 Unigram + Bigram + Word</span>
+                <span style="font:500 10.5px/1 var(--mono);color:var(--u-ok)">5.48 ms P95</span>
+              </div>
+              <div class="search-hit"><span>微信<mark>截图</mark> · OCR 发票明细</span><span class="wb-keycap">⌘1</span></div>
+              <div class="search-hit"><span><mark>图</mark>片 · Display P3 高清 PNG</span><span class="wb-keycap">⌘2</span></div>
+              <div class="search-hit"><span>JSON Transform · 11 项内置转换</span><span class="wb-keycap">⌘3</span></div>
+            </div>
+          </div>
+          <div class="work-copy">
+            <h3 data-i18n="f5.h">Ditto 级剪贴板与十万条毫秒检索</h3>
+            <p class="work-text" data-i18n="f5.p">完整留存多原生格式（含 Wayland data-control / X11 / Win32 / macOS），混合分词与中文单双字索引确保 1–2 字查询与 OCR 词框都能在毫秒内命中，配合 ⌘1–9 直贴、粘贴队列与本地规则。</p>
+          </div>
+        </article>
+
+        <!-- Card 6: Vision, OCR & Translation (span 3) -->
+        <article class="work" style="--span: 3">
+          <div class="ill">
+            <div class="ill-card">
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <span class="mini-tag accent">Apple Vision · WinRT OCR</span>
+                <span class="mini-tag">Table → MD</span>
+                <span class="mini-tag">LaTeX SVG</span>
+              </div>
+              <div class="redact-box" style="margin-top:2px">
+                <div><span style="color:var(--u-fg-muted)">EN:</span> Run <code style="color:var(--u-accent)">cargo test --locked</code> locally.</div>
+                <div><span style="color:var(--u-ok)">ZH:</span> 在本地运行 <code style="color:var(--u-accent)">cargo test --locked</code>。</div>
+              </div>
+              <div style="font-size:10.5px;color:var(--u-fg-muted)">默认离线（Apple Translation / Bergamot），按需启用 Ollama / OpenAI / DeepL。</div>
+            </div>
+          </div>
+          <div class="work-copy">
+            <h3 data-i18n="f6.h">离线识图、公式与保真翻译</h3>
+            <p class="work-text" data-i18n="f6.p">原生系统 OCR 词框、二维码解析、表格转 Markdown 与数学公式渲染全部离线完成；划屏与文本翻译自动掩码代码块、路径与 URL，绝不破坏命令和标识符。</p>
+          </div>
+        </article>
+
+        <!-- Card 7: Scrolling, Recording & Studio (span 3) -->
+        <article class="work" style="--span: 3">
+          <div class="ill">
+            <div class="ill-card">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <span class="mini-tag accent">Long Scrolling Stitch</span>
+                <span style="font:500 10.5px/1 var(--mono);color:var(--u-ok)">58.17 MiB peak</span>
+              </div>
+              <div class="stitch-strips">
+                <div class="strip-col">
+                  <span style="font:500 10px/1 var(--mono);color:var(--u-fg-muted)">DISK STRIPS</span>
+                  <div class="strip-bar active"></div>
+                  <div class="strip-bar active"></div>
+                  <div class="strip-bar"></div>
+                  <div class="strip-bar"></div>
+                </div>
+                <div class="strip-col">
+                  <span style="font:500 10px/1 var(--mono);color:var(--u-fg-muted)">LZ4 TIMELINE TRIM</span>
+                  <div style="display:flex;gap:4px;margin-top:4px;flex-wrap:wrap">
+                    <span class="mini-tag">GIF</span>
+                    <span class="mini-tag">APNG</span>
+                    <span class="mini-tag">WebP</span>
+                    <span class="mini-tag">MP4</span>
+                    <span class="mini-tag">PDF</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="work-copy">
+            <h3 data-i18n="f7.h">滚动长图、录屏与拼图工坊</h3>
+            <p class="work-text" data-i18n="f7.p">双向滚动拼接自动排除固定顶栏与滚动条，磁盘分条确保任意长度内存均 ≤ 128 MiB；内置实时画笔录屏、LZ4 无损裁剪及 Bento 拼图、切图、多页 PDF 与批量 PNG 导出。</p>
+          </div>
+        </article>
+
+        <!-- Card 8: LAN-First + Tailscale Sync & MCP (span 3) -->
+        <article class="work" style="--span: 3">
+          <div class="ill">
+            <div class="ill-card">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <span class="mini-tag ok">LAN → Tailscale Auto</span>
+                <span class="mini-tag">X25519 · 6-Digit SAS</span>
+              </div>
+              <div class="route-row"><span>1. LAN Direct (600 ms)</span><span style="color:var(--u-ok)">● Active · 1.4 ms</span></div>
+              <div class="route-row"><span>2. Tailscale Failover</span><span style="color:var(--u-fg-muted)">Standby · 20s sticky</span></div>
+              <div class="route-row"><span>MCP stdio · JSON-RPC</span><span style="color:var(--u-accent)">Scoped Grants</span></div>
+            </div>
+          </div>
+          <div class="work-copy">
+            <h3 data-i18n="f8.h">局域网优先多路由同步与安全 MCP</h3>
+            <p class="work-text" data-i18n="f8.p">同步默认零监听，开启后优先局域网直连、离开局域网自动无缝切至 Tailscale 并在回归后自动回切；内置权限隔离的 stdio MCP 服务，抓屏、历史与 OCR 均需显式会话授权。</p>
+          </div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= THEMES (4 WINC-INSPIRED THEMES) ================= -->
+  <section id="themes" class="themes" data-section>
+    <div class="wrap">
+      <div class="head">
+        <p class="kicker" data-i18n="th.kicker">主题</p>
+        <h2 data-i18n="th.h2">四套主题，各有其时。</h2>
+        <p class="aside" data-i18n="th.aside">
+          沿袭 Winc 视觉体系，由 CPUI 纯 CPU 渲染实现：白天用日光，偏爱暖调选宣纸，入夜切到夜航，深夜换成更柔和的远山；全套简体中文与英文界面随时切换。
+        </p>
+      </div>
+
+      <div class="theme-show is-cycling" id="themeShow">
+        <div class="theme-list" role="tablist" aria-label="Crisp UI themes">
+          <button type="button" class="theme-item on" role="tab" aria-selected="true" data-pick-theme="daylight">
+            <span class="theme-progress"></span>
+            <span class="theme-name" data-i18n="th.t1">Crisp 日光 · Daylight</span>
+            <span class="theme-body" data-i18n="th.d1">默认浅色，清透中性底色配钴蓝强调</span>
+            <span class="theme-dots"><i style="background:#f8f9fb"></i><i style="background:#ffffff"></i><i style="background:#2563eb"></i><i style="background:#181c24"></i></span>
+          </button>
+
+          <button type="button" class="theme-item" role="tab" aria-selected="false" data-pick-theme="rice-paper">
+            <span class="theme-progress"></span>
+            <span class="theme-name" data-i18n="th.t2">Crisp 宣纸 · Rice Paper</span>
+            <span class="theme-body" data-i18n="th.d2">暖调米白纸感，长时间整理历史更柔和</span>
+            <span class="theme-dots"><i style="background:#f7f4ec"></i><i style="background:#fcfaf5"></i><i style="background:#3d6b99"></i><i style="background:#26231e"></i></span>
+          </button>
+
+          <button type="button" class="theme-item" role="tab" aria-selected="false" data-pick-theme="night-flight">
+            <span class="theme-progress"></span>
+            <span class="theme-name" data-i18n="th.t3">Crisp 夜航 · Night Flight</span>
+            <span class="theme-body" data-i18n="th.d3">默认深色，沉静深蓝灰与清晰发丝边界</span>
+            <span class="theme-dots"><i style="background:#13151a"></i><i style="background:#1b1f27"></i><i style="background:#5b9cf6"></i><i style="background:#e8ecf4"></i></span>
+          </button>
+
+          <button type="button" class="theme-item" role="tab" aria-selected="false" data-pick-theme="distant-hills">
+            <span class="theme-progress"></span>
+            <span class="theme-name" data-i18n="th.t4">Crisp 远山 · Distant Hills</span>
+            <span class="theme-body" data-i18n="th.d4">青灰低对比深色配松青强调，适合深夜</span>
+            <span class="theme-dots"><i style="background:#151b1b"></i><i style="background:#1d2626"></i><i style="background:#5cb8a5"></i><i style="background:#e2ece9"></i></span>
+          </button>
+        </div>
+
+        <div class="theme-preview crisp-ui" id="themePreview" data-preview-theme="daylight">
+          <div class="win-chrome">
+            <div class="traffic" aria-hidden="true"><i></i><i></i><i></i></div>
+            <div class="win-title" id="tpTitle">Crisp · Daylight (#2563EB)</div>
+            <div class="win-meta"><span class="win-pill">中文 / EN</span></div>
+          </div>
+          <div class="tp-body">
+            <div class="tp-rail">
+              <div class="tp-rail-item on"><span data-i18n="tp.r1">常规与外观</span><span>●</span></div>
+              <div class="tp-rail-item"><span data-i18n="tp.r2">全局快捷键</span><span>⌥⌘A</span></div>
+              <div class="tp-rail-item"><span data-i18n="tp.r3">翻译源配置</span><span>Offline</span></div>
+              <div class="tp-rail-item"><span data-i18n="tp.r4">多路由同步</span><span>LAN</span></div>
+              <div class="tp-rail-item"><span data-i18n="tp.r5">隐私与权限</span><span>OK</span></div>
+            </div>
+            <div class="tp-main">
+              <div class="tp-capsule">
+                <span class="tp-pill-btn on" data-i18n="tp.c1">单排图标胶囊</span>
+                <span class="tp-pill-btn" data-i18n="tp.c2">矢量 cpui-icons</span>
+                <span class="tp-pill-btn" data-i18n="tp.c3">0 外部位图</span>
+              </div>
+              <div class="tp-cards">
+                <div class="tp-card accent">
+                  <strong data-i18n="tp.card1t">选区胶囊与二级属性条</strong>
+                  <span data-i18n="tp.card1d">沿用局部脏区重绘路径，胶囊切换耗时 &lt; 1 ms，120 Hz 始终丝滑。</span>
+                  <code id="tpAccentHex">accent: #2563eb · selection: 11%</code>
+                </div>
+                <div class="tp-card">
+                  <strong data-i18n="tp.card2t">三栏剪贴板与状态栏</strong>
+                  <span data-i18n="tp.card2d">左侧分类导航、可调双栏与底部 24 px 遥测状态栏，不直连 SQLite。</span>
+                  <code id="tpSurfaceHex">bg: #f8f9fb · surface: #ffffff</code>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="wb-statusbar">
+            <div><span id="tpStatusTheme">Theme: Daylight</span><span>Locale: 简体中文</span></div>
+            <div><span>CPUI 0.4.3</span><span>≤ 8 MiB</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= DOWNLOAD ================= -->
+  <section id="download" class="download" data-section>
+    <div class="wrap">
+      <div class="dl-panel">
+        <p class="kicker" data-i18n="dl.kicker">下载与构建 · Crisp 0.1.0 · GPL-3.0-or-later</p>
+        <h2 data-i18n="dl.h2">开始使用 Crisp。</h2>
+
+        <ul class="dl-slots">
+          <li>
+            <span class="dl-slot">macOS</span>
+            <span class="req" data-i18n="dl.macReq">macOS 14 及以上 · Apple Silicon</span>
+            <span class="pkg">Signed Crisp.app · ScreenCaptureKit · Apple Vision</span>
+          </li>
+          <li>
+            <span class="dl-slot">Linux</span>
+            <span class="req" data-i18n="dl.linReq">Ubuntu 24.04+ · x86_64 / ARM64</span>
+            <span class="pkg">Tarball · AppImage · X11 / Wayland data-control</span>
+          </li>
+          <li>
+            <span class="dl-slot">Windows</span>
+            <span class="req" data-i18n="dl.winReq">Windows 10 / 11 · x86_64</span>
+            <span class="pkg">Portable ZIP · Scoop · winget · WinRT OCR</span>
+          </li>
+        </ul>
+
+        <div class="dl-cmd-box">
+          <div class="dl-cmd-head">
+            <div class="dl-cmd-tabs" role="tablist">
+              <button type="button" class="dl-cmd-tab is-on" data-cmd="macos">macOS (.app)</button>
+              <button type="button" class="dl-cmd-tab" data-cmd="linux">Linux</button>
+              <button type="button" class="dl-cmd-tab" data-cmd="windows">Windows</button>
+              <button type="button" class="dl-cmd-tab" data-cmd="bench">Benchmarks</button>
+            </div>
+            <button type="button" class="copy-btn" id="copyCmdBtn" data-i18n="dl.copy">复制命令</button>
+          </div>
+          <pre class="dl-cmd-pre" id="dlCmdPre">git clone https://github.com/KiritoXDone/crisp.git &amp;&amp; cd crisp
+packaging/macos/build_app.sh
+open target/release/Crisp.app</pre>
+        </div>
+
+        <div class="actions">
+          <a class="button button--ink" href="https://github.com/KiritoXDone/crisp/releases" target="_blank" rel="noopener" data-i18n="dl.btn1">前往 GitHub Releases</a>
+          <a class="button button--line" href="https://github.com/KiritoXDone/crisp/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener" data-i18n="dl.btn2">阅读架构规范</a>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot" data-section>
+  <div class="wrap">
+    <div class="foot-lead">
+      <a class="foot-name" href="#top">Crisp</a>
+      <p data-i18n="foot.sub">CPUI · Rust · Instant · Snip &amp; Paste — 更轻、更快、更利落的原生截屏与剪贴板管理器。</p>
+    </div>
+    <ul class="foot-col">
+      <li><a href="#performance" data-i18n="nav.perf">性能</a></li>
+      <li><a href="#features" data-i18n="nav.feat">能力</a></li>
+      <li><a href="https://github.com/KiritoXDone/crisp/blob/main/benchmarks/REPORT.md" target="_blank" rel="noopener" data-i18n="foot.bench">基准报告</a></li>
+      <li><a href="https://github.com/DEEIX-AI/cpui" target="_blank" rel="noopener">CPUI</a></li>
+      <li><a href="https://github.com/KiritoXDone/crisp" target="_blank" rel="noopener">GitHub</a></li>
+      <li><button type="button" id="footLangToggle">English</button></li>
+    </ul>
+    <div class="foot-sign">
+      <span>© 2026 KiritoXDone · GPL-3.0-or-later · Built with Rust &amp; CPUI</span>
+      <span>Crisp 0.1.0</span>
+    </div>
+  </div>
+</footer>
+
+<!-- Reusable Concept B icon symbol -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="crisp-symbol" viewBox="0 0 512 512">
+    <defs>
+      <clipPath id="sym-clip"><path d="M 164 8 L 348 8 C 460 8 504 52 504 164 L 504 348 C 504 460 460 504 348 504 L 164 504 C 52 504 8 460 8 348 L 8 164 C 8 52 52 8 164 8 Z"/></clipPath>
+      <linearGradient id="sym-bg" x1="256" y1="8" x2="256" y2="504" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#45454B"/><stop offset="40%" stop-color="#2c2c32"/><stop offset="100%" stop-color="#121215"/>
+      </linearGradient>
+      <linearGradient id="sym-b" x1="256" y1="110" x2="256" y2="402" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#3BA6FF"/><stop offset="100%" stop-color="#2072FA"/>
+      </linearGradient>
+    </defs>
+    <path d="M 164 8 L 348 8 C 460 8 504 52 504 164 L 504 348 C 504 460 460 504 348 504 L 164 504 C 52 504 8 460 8 348 L 8 164 C 8 52 52 8 164 8 Z" fill="url(#sym-bg)"/>
+    <g clip-path="url(#sym-clip)" fill="none" stroke="#fff" stroke-opacity="0.14" stroke-width="3">
+      <line x1="8" y1="8" x2="504" y2="504"/><line x1="504" y1="8" x2="8" y2="504"/>
+      <circle cx="256" cy="256" r="204"/><circle cx="256" cy="256" r="134"/>
+    </g>
+    <path d="M 121 379 L 121 195 A 74 74 0 0 1 195 121 L 379 121 A 27 27 0 0 1 379 175 L 195 175 A 20 20 0 0 0 175 195 L 175 379 A 27 27 0 0 1 121 379 Z" fill="none" stroke="#f4f7fb" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+    <g transform="rotate(180 256 256)">
+      <path d="M 121 379 L 121 195 A 74 74 0 0 1 195 121 L 379 121 A 27 27 0 0 1 379 175 L 195 175 A 20 20 0 0 0 175 195 L 175 379 A 27 27 0 0 1 121 379 Z" fill="none" stroke="url(#sym-b)" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+  </symbol>
+</svg>
+
+<script>
+(() => {
+  const I18N = {
+    zh: {
+      title: "Crisp — 更轻、更快、更利落的原生截屏与剪贴板管理器",
+      "nav.perf": "性能", "nav.feat": "能力", "nav.themes": "主题", "nav.download": "下载",
+      "hero.h1": "更轻，更快，更利落。",
+      "hero.lede": "以 Rust 与纯 CPU 即时渲染框架 CPUI 打造的跨平台截屏与剪贴板管理器：零 WebView、零 GPU 常驻，冷空闲仅占 2.25 MiB；高分屏 3.16 ms 零拷贝交接，用完即退出界面进程，把内存真实归还系统。",
+      "hero.cta1": "开始使用 Crisp", "hero.cta2": "查看 GitHub 源码",
+      "stage.tab1": "截屏与安全脱敏", "stage.tab2": "剪贴板三栏工作台", "stage.tab3": "置顶贴图与暂存架",
+      "stage.capHint": "点击下方「安全脱敏」体验不可逆压平",
+      "stage.capLayer1": "只读共享内存快照", "stage.capLayer2": "256×256 BGRA 瓦片缓存",
+      "stage.capLayer3": "PII 自动检测与脱敏", "stage.capLayer4": "导出策略",
+      "tool.select": "选区", "tool.arrow": "箭头 15°", "tool.redact": "安全脱敏", "tool.pin": "贴图", "tool.done": "完成",
+      "wb.library": "剪贴库", "wb.all": "全部记录", "wb.images": "截屏与图片", "wb.favs": "星标收藏", "wb.sync": "路由状态",
+      "wb.spTitle": "终端智能投影模拟（零全局键盘监听）",
+      "pins.shelf": "顶部暂存架 · Top Shelf", "pins.drag": "拖拽至任意应用",
+      "pins.eyedrop": "Alt 像素吸管（点击色块采样）：",
+      "pins.wsTitle": "静息零顶栏 · 悬停浮现胶囊",
+      "pins.wsDesc": "平时仅留纯净画面与 1px 发丝边框；支持滚轮缩放、鼠标穿透、文件卡片直拖以及命名贴图工作区一键恢复。",
+      "perf.kicker": "性能", "perf.h2": "实测，而非宣称。",
+      "perf.aside": "所有内存数字统计的是整个存活进程树（agent + ui + worker）的真实物理足迹，而非藏起子进程的单一数字。测量环境为 Apple M5 Pro（macOS），高分屏压力基准按 5120 × 2880 满负载测得，可一键复现。",
+      "m1.tag": "01 · 冷闲置内存", "m1.label": "常驻 agent 物理足迹；连续 100 次截屏并冷却 60 秒后仅 2.36 MiB（+0.11 MiB）",
+      "m1.a1": "冷启动 2.25", "m1.a2": "温驻留 4.58", "m1.a3": "回收后 2.36 MiB",
+      "m2.tag": "02 · 画面交接", "m2.label": "高分屏全帧只读共享内存交接 P95，零拷贝直抵界面",
+      "m3.tag": "03 · 120 Hz 帧耗时", "m3.label": "选区拖拽与局部脏区重绘 P95，0 次全屏重绘、0 丢帧",
+      "m4.tag": "04 · 核心体积", "m4.label": "单文件集齐代理、UI、CLI、MCP 与视觉/媒体引擎，三端均 ≤ 8 MiB",
+      "perf.extra": "同时达成：10 万条中英 + OCR 检索 7.67 ms P95 · 28,000 px 超长图拼接峰值 58.17 MiB（0 像素误差）· 内存压力 ≤ 2.4 ms 回收。",
+      "perf.link": "查看完整基准报告 →",
+      "feat.kicker": "能力", "feat.h2": "好用，藏在细节里。",
+      "feat.aside": "从零抢焦选区到不可逆隐私脱敏，从十万级混合中英检索到终端智能路径粘贴，每天高频用到的每一处细节都围绕「快、准、稳、省」打磨。",
+      "f1.h": "零抢焦截屏与无损标注",
+      "f1.p": "每台显示器独立不透明 CPUI 窗口，不偷焦点、不闪 Dock、Display P3 零色偏；支持 Shift 等比/15° 吸附、选区双击直出、四格式像素取色，随时通过 recall 重开最近 256 次截屏继续编辑。",
+      "f2.h": "真实全进程树内存回收",
+      "f2.p": "大尺寸整屏快照全部采用系统页映射（mmap / memfd / VirtualAlloc），绝不滞留堆空闲链表；无 GPU 上下文与 WebView，真正做到用完即归还内存。",
+      "f2.n1": "常驻托盘、热键、抓屏、SQLite 与 IPC，零 CPUI 字体缓存",
+      "f2.n2": "关窗 25 秒自动退出，系统内存压力 ≤ 2 s 立即回收",
+      "f2.n3": "vision / media / sync 独立隔离，任务结束即释放整棵进程树",
+      "f3.h": "终端智能路径粘贴",
+      "f3.p": "基于剪贴板所有权令牌的前台安全投影：终端自动收到私有临时 PNG 路径，微信、飞书、浏览器与未知窗口严格仅贴图片，绝不泄漏本机路径。",
+      "f4.h": "不可逆脱敏与加密库",
+      "f4.p": "区分装饰性模糊与安全脱敏：导出时彻底压平像素、清除原始 OCR 文本并重绘缩略图；独立遵守系统隐私排除标记，可选 --vault 落盘加密。",
+      "f5.h": "Ditto 级剪贴板与十万条毫秒检索",
+      "f5.p": "完整留存多原生格式（含 Wayland data-control / X11 / Win32 / macOS），混合分词与中文单双字索引确保 1–2 字查询与 OCR 词框都能在毫秒内命中，配合 ⌘1–9 直贴、粘贴队列与本地规则。",
+      "f6.h": "离线识图、公式与保真翻译",
+      "f6.p": "原生系统 OCR 词框、二维码解析、表格转 Markdown 与数学公式渲染全部离线完成；划屏与文本翻译自动掩码代码块、路径与 URL，绝不破坏命令和标识符。",
+      "f7.h": "滚动长图、录屏与拼图工坊",
+      "f7.p": "双向滚动拼接自动排除固定顶栏与滚动条，磁盘分条确保任意长度内存均 ≤ 128 MiB；内置实时画笔录屏、LZ4 无损裁剪及 Bento 拼图、切图、多页 PDF 与批量 PNG 导出。",
+      "f8.h": "局域网优先多路由同步与安全 MCP",
+      "f8.p": "同步默认零监听，开启后优先局域网直连、离开局域网自动无缝切至 Tailscale 并在回归后自动回切；内置权限隔离的 stdio MCP 服务，抓屏、历史与 OCR 均需显式会话授权。",
+      "th.kicker": "主题", "th.h2": "四套主题，各有其时。",
+      "th.aside": "沿袭 Winc 视觉体系，由 CPUI 纯 CPU 渲染实现：白天用日光，偏爱暖调选宣纸，入夜切到夜航，深夜换成更柔和的远山；全套简体中文与英文界面随时切换。",
+      "th.t1": "Crisp 日光 · Daylight", "th.d1": "默认浅色，清透中性底色配钴蓝强调",
+      "th.t2": "Crisp 宣纸 · Rice Paper", "th.d2": "暖调米白纸感，长时间整理历史更柔和",
+      "th.t3": "Crisp 夜航 · Night Flight", "th.d3": "默认深色，沉静深蓝灰与清晰发丝边界",
+      "th.t4": "Crisp 远山 · Distant Hills", "th.d4": "青灰低对比深色配松青强调，适合深夜",
+      "tp.r1": "常规与外观", "tp.r2": "全局快捷键", "tp.r3": "翻译源配置", "tp.r4": "多路由同步", "tp.r5": "隐私与权限",
+      "tp.c1": "单排图标胶囊", "tp.c2": "矢量 cpui-icons", "tp.c3": "0 外部位图",
+      "tp.card1t": "选区胶囊与二级属性条", "tp.card1d": "沿用局部脏区重绘路径，胶囊切换耗时 < 1 ms，120 Hz 始终丝滑。",
+      "tp.card2t": "三栏剪贴板与状态栏", "tp.card2d": "左侧分类导航、可调双栏与底部 24 px 遥测状态栏，不直连 SQLite。",
+      "dl.kicker": "下载与构建 · Crisp 0.1.0 · GPL-3.0-or-later",
+      "dl.h2": "开始使用 Crisp。",
+      "dl.macReq": "macOS 14 及以上 · Apple Silicon",
+      "dl.linReq": "Ubuntu 24.04+ · x86_64 / ARM64",
+      "dl.winReq": "Windows 10 / 11 · x86_64",
+      "dl.copy": "复制命令", "dl.copied": "已复制",
+      "dl.btn1": "前往 GitHub Releases", "dl.btn2": "阅读架构规范",
+      "foot.sub": "CPUI · Rust · Instant · Snip & Paste — 更轻、更快、更利落的原生截屏与剪贴板管理器。",
+      "foot.bench": "基准报告"
+    },
+    en: {
+      title: "Crisp — Lighter, Faster, Native Screenshot & Clipboard Manager",
+      "nav.perf": "Performance", "nav.feat": "Features", "nav.themes": "Themes", "nav.download": "Download",
+      "hero.h1": "Lighter. Faster. Sharper to capture.",
+      "hero.lede": "A cross-platform native screenshot and clipboard manager built with Rust and CPUI: zero WebView, zero GPU context, 2.25 MiB cold idle, 3.16 ms zero-copy display handoff — and deterministic whole-process-tree memory reclamation.",
+      "hero.cta1": "Get Started", "hero.cta2": "View on GitHub",
+      "stage.tab1": "Capture & Redaction", "stage.tab2": "Clipboard Workbench", "stage.tab3": "Floating Pins & Shelf",
+      "stage.capHint": "Click Secure Redact below to flatten & scrub OCR",
+      "stage.capLayer1": "Read-Only SHM Snapshot", "stage.capLayer2": "256×256 BGRA Tile LRU",
+      "stage.capLayer3": "Local PII Detection", "stage.capLayer4": "Export Color Profile",
+      "tool.select": "Select", "tool.arrow": "Arrow 15°", "tool.redact": "Secure Redact", "tool.pin": "Pin", "tool.done": "Done",
+      "wb.library": "Library", "wb.all": "All Items", "wb.images": "Screenshots", "wb.favs": "Favorites", "wb.sync": "Sync Route",
+      "wb.spTitle": "Smart Terminal Projection (Zero Keylogging)",
+      "pins.shelf": "Top Staging Shelf", "pins.drag": "Drag to any app",
+      "pins.eyedrop": "Alt Eyedropper (click any swatch):",
+      "pins.wsTitle": "0 px Resting Chrome · Hover Capsule",
+      "pins.wsDesc": "Clean frameless media with a 1 px hairline border at rest; scroll to zoom, toggle opacity or click-through, drag file cards, and save or restore named pin workspaces.",
+      "perf.kicker": "Performance", "perf.h2": "Measured, not promised.",
+      "perf.aside": "Every memory metric sums the entire live process tree (agent + ui + workers) using attributable physical footprint. Measured on Apple M5 Pro (macOS) at full 5120 × 2880 display load with reproducible open-source benchmarks.",
+      "m1.tag": "01 · Cold Idle", "m1.label": "Resident agent footprint; 2.36 MiB (+0.11 MiB) after 100 captures & 60 s cooldown",
+      "m1.a1": "Cold 2.25", "m1.a2": "Warm 4.58", "m1.a3": "Cooled 2.36 MiB",
+      "m2.tag": "02 · Frame Handoff", "m2.label": "Full-display read-only shared-memory handoff P95 to the UI host",
+      "m3.tag": "03 · 120 Hz Frame", "m3.label": "Interactive selection drag & dirty-region CPU redraw P95, 0 full redraws, 0 misses",
+      "m4.tag": "04 · Core Binary", "m4.label": "Single multi-call executable for agent, UI, CLI, MCP, vision & media — ≤ 8 MiB everywhere",
+      "perf.extra": "Also measured: 7.67 ms worst-case P95 search over 100,000 CJK + OCR events · 58.17 MiB peak for 28,000 px scrolling stitch (0 pixel errors) · ≤ 2.4 ms pressure eviction.",
+      "perf.link": "Full Benchmark Report →",
+      "feat.kicker": "Features", "feat.h2": "It’s all in the details.",
+      "feat.aside": "From non-activating overlays and irreversible PII redaction to 100k hybrid CJK search and smart terminal path projection — built to feel instantaneous on every desktop.",
+      "f1.h": "Non-Activating Capture & Vector Markup",
+      "f1.p": "One opaque CPUI window per monitor with zero focus steal, zero Dock flash, and Display P3 color fidelity; Shift 1:1/15° snapping, double-click commit, HEX/RGB/HSL/OKLCH picker, and instant recall of the last 256 captures.",
+      "f2.h": "True Process-Tree Reclamation",
+      "f2.p": "Large display snapshots live in OS page mappings (mmap / memfd / VirtualAlloc) instead of heap free lists. No GPU context, no WebView — memory returns cleanly to the OS.",
+      "f2.n1": "Tray, hotkeys, capture, SQLite & IPC — zero CPUI font caches",
+      "f2.n2": "Exits 25 s after last window closes, or ≤ 2 s under OS memory pressure",
+      "f2.n3": "Isolated vision / media / sync workers exit immediately on idle or completion",
+      "f3.h": "Smart Terminal Path Paste",
+      "f3.p": "Ownership-aware foreground projection without global keylogging: terminals receive a private temp PNG path alongside image formats, while chat apps and browsers receive images only.",
+      "f4.h": "Irreversible Redaction & Vault",
+      "f4.p": "Cosmetic blur stays separate from Secure Redaction, which flattens pixels, scrubs original OCR text, and regenerates thumbnails on export; optional ChaCha20-Poly1305 --vault.",
+      "f5.h": "Ditto-Grade History & 100k Search",
+      "f5.p": "Faithful multi-format capture across macOS, Windows, Wayland data-control, and X11; hybrid CJK unigram/bigram + word FTS5 + OCR spans with ⌘1–9 instant paste, queues, transforms, and local rules.",
+      "f6.h": "Offline OCR, Math & Code-Safe Translation",
+      "f6.p": "Native OCR boxes (Apple Vision / WinRT / signed packs), QR/barcodes, table-to-Markdown, LaTeX SVG, and screen translation that masks code blocks, paths, and URLs before calling offline or opt-in HTTP providers.",
+      "f7.h": "Scrolling Stitch, Recording & Studio",
+      "f7.p": "Bidirectional disk-backed scrolling stitch (≤ 128 MiB RAM), live-ink recording with lossless LZ4 timeline trimming to GIF/APNG/WebP/MP4, plus Bento collage, image splitting, PDF, and batch PNG export.",
+      "f8.h": "LAN-First + Tailscale Sync & Scoped MCP",
+      "f8.p": "Zero open sockets until enabled; tries direct LAN first (600 ms), fails over seamlessly to Tailscale, and recovers back to LAN automatically. Local stdio MCP gates capture, history, and OCR with explicit session grants.",
+      "th.kicker": "Themes", "th.h2": "Four themes, one for every hour.",
+      "th.aside": "Inspired by Winc and rendered purely on the CPU by CPUI: Daylight for morning clarity, Rice Paper for warm softness, Night Flight for focused evenings, and Distant Hills for late nights — in English and Simplified Chinese.",
+      "th.t1": "Crisp Daylight", "th.d1": "Default light theme — neutral paper & crisp cobalt accent",
+      "th.t2": "Crisp Rice Paper", "th.d2": "Warm archival tone for gentle daytime browsing",
+      "th.t3": "Crisp Night Flight", "th.d3": "Default dark theme — calm slate blue & crisp 1 px hairlines",
+      "th.t4": "Crisp Distant Hills", "th.d4": "Low-contrast teal charcoal crafted for late hours",
+      "tp.r1": "General & Theme", "tp.r2": "Global Hotkeys", "tp.r3": "Translation", "tp.r4": "Multi-Route Sync", "tp.r5": "Privacy & Access",
+      "tp.c1": "Single-Row Capsule", "tp.c2": "Vector cpui-icons", "tp.c3": "0 Bitmap Bloat",
+      "tp.card1t": "Capture Capsule & Contextual Bar", "tp.card1d": "Shares the exact dirty-region paint path — sub-millisecond hover and tool switches at 120 Hz.",
+      "tp.card2t": "3-Pane History & Status Bar", "tp.card2d": "Sidebar rail, resizable preview inspector, and 24 px telemetry bar over private IPC (never direct SQLite).",
+      "dl.kicker": "Download & Build · Crisp 0.1.0 · GPL-3.0-or-later",
+      "dl.h2": "Get started with Crisp.",
+      "dl.macReq": "macOS 14 or later · Apple Silicon",
+      "dl.linReq": "Ubuntu 24.04+ · x86_64 / ARM64",
+      "dl.winReq": "Windows 10 / 11 · x86_64",
+      "dl.copy": "Copy", "dl.copied": "Copied",
+      "dl.btn1": "GitHub Releases", "dl.btn2": "Architecture Spec",
+      "foot.sub": "CPUI · Rust · Instant · Snip & Paste — A lighter, faster, native screenshot and clipboard manager.",
+      "foot.bench": "Benchmarks"
+    }
+  };
+
+  const root = document.documentElement;
+  const langToggle = document.getElementById("langToggle");
+  const footLangToggle = document.getElementById("footLangToggle");
+
+  function applyLang(lang) {
+    root.dataset.lang = lang;
+    root.lang = lang === "en" ? "en" : "zh-CN";
+    const dict = I18N[lang];
+    document.title = dict.title;
+    document.querySelectorAll("[data-i18n]").forEach((el) => {
+      const k = el.dataset.i18n;
+      if (dict[k]) el.textContent = dict[k];
+    });
+    langToggle.textContent = lang === "zh" ? "EN" : "中文";
+    footLangToggle.textContent = lang === "zh" ? "English" : "简体中文";
+    try { localStorage.setItem("crisp-site-lang", lang); } catch {}
+    renderWorkbench();
+    renderSmartPaste();
+  }
+
+  // Day / Night toggle
+  const themeToggle = document.getElementById("themeToggle");
+  themeToggle.addEventListener("click", () => {
+    const next = root.dataset.theme === "night" ? "day" : "night";
+    root.dataset.theme = next;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.content = next === "night" ? "#000000" : "#f7f6f1";
+    try { localStorage.setItem("crisp-site-theme", next); } catch {}
+  });
+
+  // Auto-hiding header (winc.si behavior)
+  const bar = document.querySelector("header.bar");
+  let lastY = Math.max(0, scrollY);
+  let pointerTop = false;
+  function syncBar() {
+    const y = Math.max(0, scrollY);
+    const hide = y > 220 && y > lastY + 4 && !pointerTop;
+    const show = y < lastY - 4 || y <= 220 || pointerTop;
+    bar.classList.toggle("is-scrolled", y > 8);
+    if (hide) bar.classList.add("is-hidden");
+    else if (show) bar.classList.remove("is-hidden");
+    lastY = y;
+  }
+  addEventListener("scroll", syncBar, { passive: true });
+  document.addEventListener("pointermove", (e) => {
+    if (e.pointerType !== "mouse") return;
+    const near = e.clientY < 60;
+    if (near !== pointerTop) { pointerTop = near; syncBar(); }
+  });
+  syncBar();
+
+  // Hero stage tabs
+  const stageTitles = {
+    capture: "Crisp — Display Overlay (Display P3 · 120 Hz)",
+    history: "Crisp — Clipboard History Workbench (SQLite WAL · FTS5)",
+    pins: "Crisp — Floating Pins & Top Staging Shelf"
+  };
+  function setStage(name) {
+    document.querySelectorAll(".stage-tab").forEach((b) => {
+      const on = b.dataset.stage === name;
+      b.classList.toggle("is-active", on);
+      b.setAttribute("aria-selected", String(on));
+    });
+    document.querySelectorAll(".stage-panel").forEach((p) => {
+      p.classList.toggle("is-active", p.dataset.panel === name);
+    });
+    document.getElementById("stageTitle").textContent = stageTitles[name];
+  }
+  document.querySelectorAll(".stage-tab, [data-switch-stage]").forEach((btn) => {
+    btn.addEventListener("click", () => setStage(btn.dataset.stage || btn.dataset.switchStage));
+  });
+
+  // Hero Capture Panel interactivity: PII Redact & Color Format cycle
+  const captureCanvas = document.getElementById("captureCanvas");
+  const redactBtn = document.getElementById("redactToggleBtn");
+  const redactStatus = document.getElementById("redactStatus");
+  let redacted = false;
+  redactBtn.addEventListener("click", () => {
+    redacted = !redacted;
+    captureCanvas.classList.toggle("is-redacted", redacted);
+    redactBtn.classList.toggle("is-on", redacted);
+    redactStatus.textContent = redacted ? "Flattened · 0 OCR leaks" : "2 matches ready";
+    redactStatus.classList.toggle("cap-badge-ok", redacted);
+  });
+
+  const colorFormats = [
+    "#3BA6FF · HEX",
+    "rgb(59, 166, 255) · RGB",
+    "hsl(207, 100%, 62%) · HSL",
+    "oklch(0.70 0.16 247) · OKLCH"
+  ];
+  let colorIdx = 0;
+  function cycleColor() {
+    colorIdx = (colorIdx + 1) % colorFormats.length;
+    document.getElementById("colorReadout").textContent = colorFormats[colorIdx];
+  }
+  document.getElementById("colorCycleBtn").addEventListener("click", cycleColor);
+  document.getElementById("colorToolBtn").addEventListener("click", cycleColor);
+
+  // Hero Workbench Panel interactivity
+  const WB_DATA = [
+    {
+      id: 0, cat: "image", fav: true, key: "⌘1",
+      titleZh: "选区截屏 · Display P3", titleEn: "Region Capture · Display P3",
+      subZh: "Ghostty · 1280×720 · OCR 3 段 · 刚刚", subEn: "Ghostty · 1280×720 · 3 OCR spans · just now",
+      kind: "PNG · 1.4 MiB",
+      tags: ["public.png", "OCR: 3 spans", "BLAKE3: 9c4f…"],
+      body: "width=1280 height=720 color_space=DisplayP3\nocr_text: \"agent_pid=4182 handoff=3.16ms\"\nprivacy: local_ok · sync_ok · tmp_ttl=24h"
+    },
+    {
+      id: 1, cat: "ocr", fav: true, key: "⌘2",
+      titleZh: "微信截图 · 发票 OCR 表格提取", titleEn: "Invoice Table · OCR → Markdown",
+      subZh: "Apple Vision 离线识别 · 6 行表格 · 2 分钟前", subEn: "Offline Apple Vision · 6 rows · 2m ago",
+      kind: "OCR · Markdown",
+      tags: ["text/markdown", "PII scrubbed", "CJK FTS5"],
+      body: "| Item | Qty | Amount |\n| --- | ---: | ---: |\n| Cloud Compute | 2 | ¥1,280.00 |\n| Storage Backup | 1 | ¥240.00 |"
+    },
+    {
+      id: 2, cat: "ocr", fav: false, key: "⌘3",
+      titleZh: "cargo clippy --workspace --all-targets", titleEn: "cargo clippy --workspace --all-targets",
+      subZh: "Cursor 终端 · 代码片段 #clip · 9 分钟前", subEn: "Cursor Terminal · snippet #clip · 9m ago",
+      kind: "UTF-8 · Snippet",
+      tags: ["text/plain", "snippet: clip", "LAN synced"],
+      body: "cargo fmt --all -- --check && \\\ncargo clippy --workspace --all-targets --locked -- -D warnings && \\\ncargo test --workspace --locked"
+    }
+  ];
+  let wbFilter = "all";
+  let wbSelected = 0;
+  let spTarget = "ghostty";
+
+  function renderWorkbench() {
+    const lang = root.dataset.lang || "zh";
+    const listEl = document.getElementById("wbItems");
+    const items = WB_DATA.filter((it) => {
+      if (wbFilter === "all") return true;
+      if (wbFilter === "fav") return it.fav;
+      return it.cat === wbFilter;
+    });
+    if (!items.some((i) => i.id === wbSelected) && items.length) wbSelected = items[0].id;
+    listEl.innerHTML = items.map((it) => `
+      <button type="button" class="wb-item ${it.id === wbSelected ? "is-on" : ""}" data-wb-id="${it.id}">
+        <span class="wb-item-title">${lang === "zh" ? it.titleZh : it.titleEn}</span>
+        <span class="wb-keycap">${it.key}</span>
+        <span class="wb-item-sub">${lang === "zh" ? it.subZh : it.subEn}</span>
+      </button>
+    `).join("");
+    listEl.querySelectorAll("[data-wb-id]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        wbSelected = Number(btn.dataset.wbId);
+        renderWorkbench();
+      });
+    });
+    const cur = WB_DATA.find((i) => i.id === wbSelected) || WB_DATA[0];
+    document.getElementById("wbInspTitle").textContent = lang === "zh" ? cur.titleZh : cur.titleEn;
+    document.getElementById("wbInspKind").textContent = cur.kind;
+    document.getElementById("wbInspTags").innerHTML = cur.tags.map((t) => `<span class="wb-tag">${t}</span>`).join("");
+    document.getElementById("wbInspBody").textContent = cur.body;
+  }
+
+  function renderSmartPaste() {
+    const lang = root.dataset.lang || "zh";
+    const out = document.getElementById("spOutput");
+    if (spTarget === "ghostty") {
+      out.innerHTML = lang === "zh"
+        ? `<em>✓ 终端投影：</em>PNG + <code>/tmp/crisp-0700/shot-9a2f.png</code>`
+        : `<em>✓ Terminal:</em> PNG + <code>/tmp/crisp-0700/shot-9a2f.png</code>`;
+    } else if (spTarget === "wechat") {
+      out.innerHTML = lang === "zh"
+        ? `<em>✓ 严格纯图（ImageOnly）：</em>仅投影 PNG，绝不泄漏本机路径`
+        : `<em>✓ Strict ImageOnly:</em> PNG bytes only — zero local path leak`;
+    } else {
+      out.innerHTML = lang === "zh"
+        ? `<em>✓ VS Code 桥接：</em><code>crisp clip path --json</code> → <code>terminal.sendText</code>`
+        : `<em>✓ VS Code Bridge:</em> <code>crisp clip path --json</code> → <code>terminal.sendText</code>`;
+    }
+  }
+
+  document.querySelectorAll("[data-wb-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      wbFilter = btn.dataset.wbFilter;
+      document.querySelectorAll("[data-wb-filter]").forEach((b) => b.classList.toggle("is-on", b === btn));
+      renderWorkbench();
+    });
+  });
+  document.querySelectorAll("[data-sp]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      spTarget = btn.dataset.sp;
+      document.querySelectorAll("[data-sp]").forEach((b) => b.classList.toggle("is-on", b === btn));
+      renderSmartPaste();
+    });
+  });
+
+  // Hero Pins Panel interactivity
+  let pinZoom = 100;
+  let pinOp = 100;
+  function syncPin() {
+    document.getElementById("pinMeta").textContent = `Pin #12 · ${pinZoom}% · opacity ${pinOp}%`;
+    document.getElementById("pinCardMain").style.opacity = String(pinOp / 100);
+  }
+  document.getElementById("pinZoomIn").addEventListener("click", () => { pinZoom = Math.min(150, pinZoom + 10); syncPin(); });
+  document.getElementById("pinZoomOut").addEventListener("click", () => { pinZoom = Math.max(70, pinZoom - 10); syncPin(); });
+  document.getElementById("pinOpacity").addEventListener("click", () => { pinOp = pinOp === 100 ? 78 : pinOp === 78 ? 55 : 100; syncPin(); });
+  document.querySelectorAll("[data-pick]").forEach((sw) => {
+    sw.addEventListener("click", () => { document.getElementById("pinPicked").textContent = sw.dataset.pick; });
+  });
+
+  // 4-Theme Interactive Showcase (auto-cycle + manual pick)
+  const THEME_META = {
+    "daylight": { title: "Crisp · Daylight (#2563EB)", accent: "accent: #2563eb · selection: 11%", surface: "bg: #f8f9fb · surface: #ffffff", status: "Theme: Daylight" },
+    "rice-paper": { title: "Crisp · Rice Paper (#3D6B99)", accent: "accent: #3d6b99 · selection: 13%", surface: "bg: #f7f4ec · surface: #fcfaf5", status: "Theme: Rice Paper" },
+    "night-flight": { title: "Crisp · Night Flight (#5B9CF6)", accent: "accent: #5b9cf6 · selection: 16%", surface: "bg: #13151a · surface: #1b1f27", status: "Theme: Night Flight" },
+    "distant-hills": { title: "Crisp · Distant Hills (#5CB8A5)", accent: "accent: #5cb8a5 · selection: 16%", surface: "bg: #151b1b · surface: #1d2626", status: "Theme: Distant Hills" }
+  };
+  const themeOrder = ["daylight", "rice-paper", "night-flight", "distant-hills"];
+  const themeShow = document.getElementById("themeShow");
+  const themePreview = document.getElementById("themePreview");
+  let themeIdx = 0;
+  let themeTimer = null;
+
+  function selectPreviewTheme(key, userAction) {
+    themeIdx = themeOrder.indexOf(key);
+    themePreview.dataset.previewTheme = key;
+    const m = THEME_META[key];
+    document.getElementById("tpTitle").textContent = m.title;
+    document.getElementById("tpAccentHex").textContent = m.accent;
+    document.getElementById("tpSurfaceHex").textContent = m.surface;
+    document.getElementById("tpStatusTheme").textContent = m.status;
+    document.querySelectorAll("[data-pick-theme]").forEach((btn) => {
+      const on = btn.dataset.pickTheme === key;
+      btn.classList.toggle("on", on);
+      btn.setAttribute("aria-selected", String(on));
+    });
+    if (userAction) {
+      themeShow.classList.remove("is-cycling");
+      if (themeTimer) { clearInterval(themeTimer); themeTimer = null; }
+    }
+  }
+  document.querySelectorAll("[data-pick-theme]").forEach((btn) => {
+    btn.addEventListener("click", () => selectPreviewTheme(btn.dataset.pickTheme, true));
+  });
+  if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    themeTimer = setInterval(() => {
+      themeIdx = (themeIdx + 1) % themeOrder.length;
+      selectPreviewTheme(themeOrder[themeIdx], false);
+    }, 4000);
+  }
+
+  // Download command switcher + copy
+  const CMDS = {
+    macos: `git clone https://github.com/KiritoXDone/crisp.git && cd crisp\npackaging/macos/build_app.sh\nopen target/release/Crisp.app`,
+    linux: `git clone https://github.com/KiritoXDone/crisp.git && cd crisp\npackaging/linux/build_tarball.sh\n# or wrap as AppImage:\npackaging/linux/build_appimage.sh`,
+    windows: `git clone https://github.com/KiritoXDone/crisp.git; cd crisp\npwsh -NoProfile -File packaging/windows/build_zip.ps1\n.\\target\\x86_64-pc-windows-msvc\\release\\crisp.exe`,
+    bench: `# Reproduce full macOS M-series release benchmarks\npython3 -B -u benchmarks/suite.py\npython3 -B -u benchmarks/handoff.py --runs 100 --cooldown`
+  };
+  let activeCmd = "macos";
+  const dlPre = document.getElementById("dlCmdPre");
+  const copyBtn = document.getElementById("copyCmdBtn");
+  document.querySelectorAll("[data-cmd]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      activeCmd = btn.dataset.cmd;
+      dlPre.textContent = CMDS[activeCmd];
+      document.querySelectorAll("[data-cmd]").forEach((b) => b.classList.toggle("is-on", b === btn));
+    });
+  });
+  copyBtn.addEventListener("click", async () => {
+    const lang = root.dataset.lang || "zh";
+    try { await navigator.clipboard.writeText(CMDS[activeCmd]); } catch {}
+    copyBtn.textContent = I18N[lang]["dl.copied"];
+    setTimeout(() => { copyBtn.textContent = I18N[root.dataset.lang || "zh"]["dl.copy"]; }, 1400);
+  });
+
+  // Language toggles
+  const toggleLang = () => applyLang(root.dataset.lang === "zh" ? "en" : "zh");
+  langToggle.addEventListener("click", toggleLang);
+  footLangToggle.addEventListener("click", toggleLang);
+
+  // Initial render
+  applyLang(root.dataset.lang || "zh");
+})();
+</script>
+</body>
+</html>

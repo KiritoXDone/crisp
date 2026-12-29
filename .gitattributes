@@ -1,0 +1,2 @@
+# Exclude the static promotional website from GitHub Linguist language statistics.
+site/** linguist-documentation linguist-detectable=false

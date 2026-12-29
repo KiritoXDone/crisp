@@ -20,7 +20,7 @@ name = "crisp"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license = "GPL-3.0-only"
+license = "GPL-3.0-or-later"
 description = "Lightweight screenshot and clipboard manager built with CPUI."
 
 [features]

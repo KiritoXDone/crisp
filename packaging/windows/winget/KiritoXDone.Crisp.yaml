@@ -7,7 +7,7 @@ Publisher: KiritoXDone
 PublisherUrl: https://github.com/KiritoXDone
 PackageName: Crisp
 PackageUrl: https://github.com/KiritoXDone/crisp
-License: GPL-3.0-only
+License: GPL-3.0-or-later
 LicenseUrl: https://github.com/KiritoXDone/crisp/blob/main/LICENSE
 ShortDescription: Native screenshot and clipboard manager with annotation and searchable history.
 InstallerType: zip

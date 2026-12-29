@@ -22,4 +22,4 @@ placeholder that fails verification. For a published `vX.Y.Z` tag, set the
 version to `X.Y.Z`, update both download URLs and replace each placeholder
 with the ZIP's SHA-256 from the release's `SHA256SUMS.txt`. Verify the download
 against that digest before testing the manifests. Keep the license identifier
-`GPL-3.0-only`.
+`GPL-3.0-or-later`.

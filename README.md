@@ -17,10 +17,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/KiritoXDone/crisp/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/KiritoXDone/crisp/actions/workflows/ci.yml/badge.svg" /></a>
-  <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/License-GPL--3.0--only-blue" /></a>
+  <a href="https://kiritoxdone.github.io/crisp/"><img alt="Website" src="https://img.shields.io/badge/Website-Crisp-black" /></a>
+  <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/License-GPL--3.0--or--later-blue" /></a>
   <a href="https://github.com/DEEIX-AI/cpui"><img alt="Built with CPUI" src="https://img.shields.io/badge/Built%20with-CPUI-6e40c9" /></a>
-  <a href="./Cargo.toml"><img alt="Rust 1.89+" src="https://img.shields.io/badge/Rust-1.89%2B-b7410e" /></a>
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-2024-b7410e" />
   <img alt="Platforms" src="https://img.shields.io/badge/Platforms-macOS%20%7C%20Linux%20%7C%20Windows-555" />
 </p>
 
@@ -410,4 +410,4 @@ Release tags must match the full Cargo workspace version, including any prerelea
 
 ## License
 
-Crisp is licensed under the **[GNU General Public License, version 3](LICENSE)** (`GPL-3.0-only`). See [LICENSE](LICENSE) for the full terms.
+Crisp is licensed under the **[GNU General Public License, version 3](LICENSE)** or (at your option) any later version (`GPL-3.0-or-later`). See [LICENSE](LICENSE) for the full terms.
