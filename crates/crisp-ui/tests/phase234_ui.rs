@@ -553,6 +553,10 @@ fn every_open_window_resets_the_idle_interval() {
             ..Default::default()
         },
         WindowActivity {
+            viewfinder: true,
+            ..Default::default()
+        },
+        WindowActivity {
             hud: true,
             ..Default::default()
         },

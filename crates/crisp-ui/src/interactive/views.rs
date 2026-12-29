@@ -6,6 +6,7 @@ use crate::{
     hud::Hud,
     settings::SettingsView,
     shelf::{Shelf, display_rect},
+    viewfinder::Viewfinder,
 };
 use crisp_platform::{Native, Platform};
 
@@ -15,6 +16,7 @@ pub(super) struct Views {
     draw_owner: Option<u64>,
     local_draw: bool,
     hud: Vec<Panel<Hud>>,
+    pub(super) finders: Vec<Panel<Viewfinder>>,
     pub(super) collages: Vec<Panel<CollageView>>,
     shelf: Option<Panel<Shelf>>,
     // Only the latest UI open, mutation, or refresh may supply membership.
@@ -30,6 +32,7 @@ pub struct WindowActivity {
     pub history: bool,
     pub draw: bool,
     pub hud: bool,
+    pub viewfinder: bool,
     pub collage: bool,
     pub shelf: bool,
     pub settings: bool,
@@ -49,6 +52,7 @@ impl WarmIdle {
             windows.pins,
             windows.collage
                 || windows.draw
+                || windows.viewfinder
                 || windows.hud
                 || windows.history
                 || windows.shelf
@@ -105,6 +109,7 @@ impl Host {
             draw: self.views.draw.is_some(),
             collage: !self.views.collages.is_empty(),
             hud: !self.views.hud.is_empty(),
+            viewfinder: !self.views.finders.is_empty(),
             shelf: self.views.shelf.is_some(),
             settings: self.views.settings.is_some(),
         }
@@ -173,6 +178,30 @@ impl Host {
                 self.views.draw_owner = None;
                 self.views.local_draw = false;
             }
+            Message::LiveRegionFrame(state) => {
+                if let Some(i) = self.views.finders.iter().position(|p| p.request == request) {
+                    let panel = &mut self.views.finders[i];
+                    if state.active && panel.view.region() == state.region {
+                        panel.view.update(state);
+                        return Ok(());
+                    }
+                    app.close_window(self.views.finders.remove(i).window());
+                }
+                if state.active {
+                    let display = Native
+                        .displays()?
+                        .into_iter()
+                        .find(|d| d.bounds.contains(state.region.origin))
+                        .ok_or_else(|| io::Error::other("live region is outside the desktop"))?;
+                    let view = Viewfinder::new(state, display.scale);
+                    #[cfg(target_os = "macos")]
+                    let options = view.quartz_options()?;
+                    #[cfg(not(target_os = "macos"))]
+                    let options = view.options();
+                    let panel = self.open(app, request, view, options);
+                    self.views.finders.push(panel);
+                }
+            }
             Message::RecordStatus { .. } | Message::ScrollCaptureStatus { .. } => {
                 if let Some(p) = self.views.hud.iter_mut().find(|p| p.request == request) {
                     p.view.update(&message);
@@ -238,6 +267,9 @@ impl Host {
             }
         }
         self.views
+            .finders
+            .retain(|p| app.windows().contains(&p.window()));
+        self.views
             .hud
             .retain(|p| app.windows().contains(&p.window()));
         if let Some(p) = self.views.hud.iter_mut().find(|p| p.view.ink_changed) {
@@ -293,6 +325,10 @@ impl Host {
             && p.window() == window
         {
             return p.view.show(ui, p.tag).map(|m| (p.request, m));
+        }
+        if let Some(p) = self.views.finders.iter_mut().find(|p| p.window() == window) {
+            p.view.show(ui, p.tag);
+            return None;
         }
         if let Some(p) = self.views.hud.iter_mut().find(|p| p.window() == window) {
             let msg = p.view.show(ui);

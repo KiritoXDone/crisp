@@ -19,6 +19,7 @@ pub mod settings;
 pub mod shelf;
 pub mod theme;
 mod thumbnail;
+pub mod viewfinder;
 pub use interactive::run_interactive_host;
 pub use managed::run as run_managed;
 

@@ -449,6 +449,7 @@ impl Host {
                 self.apply_preferences(prefs);
             }
             Message::SettingsOpen
+            | Message::LiveRegionFrame(_)
             | Message::RecordStatus { .. }
             | Message::ScrollCaptureStatus { .. }
             | Message::FullScreenDrawClose
@@ -1261,6 +1262,8 @@ impl App for Host {
             && draw.tag == tag
         {
             draw.view.draw(frame, rect);
+        } else if let Some(p) = self.views.finders.iter().find(|p| p.tag == tag) {
+            p.view.draw(frame, rect);
         } else if let Some(p) = self.views.collages.iter().find(|p| p.tag == tag) {
             p.view.draw(frame, rect);
         }
