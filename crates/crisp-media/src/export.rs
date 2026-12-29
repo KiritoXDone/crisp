@@ -105,7 +105,8 @@ fn quantize(rgba: &mut [u8], indices: &mut [u8]) -> (Vec<u8>, Option<u8>) {
 
 /// GIF89a with local, exact palettes up to 256 colors and NeuQuant thereafter.
 /// GIF supports binary transparency and a minimum nonzero delay of 10 ms.
-/// Round cumulative boundaries to avoid accumulating error at e.g. 30 fps.
+/// Round cumulative boundaries, coalescing frames that share a centisecond.
+/// Even a clip shorter than 5 ms produces one visible frame.
 pub fn export_gif(
     clip: &mut Timeline<'_>,
     output: impl Write,
@@ -120,8 +121,11 @@ pub fn export_gif(
     let mut written_cs = 0;
     rgba_frames(clip, options, |frame| {
         let end = frame.timestamp_ms + frame.duration_ms;
-        let end_cs = end / 10 + u64::from(end % 10 >= 5);
-        let delay = end_cs.saturating_sub(written_cs).max(1);
+        let end_cs = (end / 10 + u64::from(end % 10 >= 5)).max(1);
+        if end_cs == written_cs {
+            return Ok(());
+        }
+        let delay = end_cs - written_cs;
         let (palette, transparent) = gif_palette(frame.bgra, &mut indices);
         encoder.write_frame(&gif::Frame {
             width,
@@ -133,7 +137,7 @@ pub fn export_gif(
             dispose: gif::DisposalMethod::Background,
             ..Default::default()
         })?;
-        written_cs += delay;
+        written_cs = end_cs;
         Ok(())
     })?;
     encoder.into_inner()?.flush()?;
@@ -175,7 +179,13 @@ pub fn export_apng(
     Ok(())
 }
 
-/// Lossless animated WebP. The destination must be seekable so RIFF and
+// image-webp 0.2.5 copies the entire RGBA input with data.to_vec() for
+// its lossless transforms and buffers a VP8L chunk. Limit the input copy
+// to 32 MiB (includes 3840 × 2160), independent of the RIFF size limit.
+const WEBP_MAX_PIXELS: u64 = 8 * 1024 * 1024;
+
+/// Lossless animated WebP, limited to 8,388,608 pixels per frame.
+/// The destination must be seekable so RIFF and
 /// ANMF sizes can be filled in without buffering the movie (RIFF limit 4 GiB).
 pub fn export_webp(
     clip: &mut Timeline<'_>,
@@ -183,7 +193,10 @@ pub fn export_webp(
     options: ExportOptions<'_>,
 ) -> Result<()> {
     let size = clip.size();
-    if size.width > 16384 || size.height > 16384 {
+    if size.width > 16384
+        || size.height > 16384
+        || u64::from(size.width) * u64::from(size.height) > WEBP_MAX_PIXELS
+    {
         return Err(Error::FormatLimit);
     }
     let start = output.stream_position()?;
@@ -206,7 +219,10 @@ pub fn export_webp(
         // prefix followed by a padded VP8L chunk. Overwrite that prefix
         // with the second half of our 24-byte ANMF header in place.
         output.write_all(&[0; 12])?;
-        image_webp::WebPEncoder::new(&mut output).encode(
+        // encode consumes this per-frame encoder, dropping both temporary
+        // buffers before backpatching ANMF or decoding the next frame.
+        let encoder = image_webp::WebPEncoder::new(&mut output);
+        encoder.encode(
             frame.bgra,
             size.width,
             size.height,

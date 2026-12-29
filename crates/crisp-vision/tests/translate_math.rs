@@ -406,3 +406,60 @@ fn svg_escapes_raw_input_text_commands_and_malformed_groups() {
     assert!(!svg.contains(['\0', '\u{b}', '\u{fffe}']));
     assert!(render_latex_svg("").ends_with("</svg>"));
 }
+
+#[test]
+fn provider_only_sees_prose_after_a_matching_fence() {
+    let lines = [
+        "````markdown",
+        "```text",
+        "hidden example",
+        "```",
+        "still hidden",
+        "~~~~",
+        "````more",
+        "still local",
+        "  ````` \t",
+        "Translate this.",
+        "~~~~",
+        "~~~",
+        "````",
+        "unclosed secret",
+    ];
+    let spans: Vec<_> = lines
+        .iter()
+        .enumerate()
+        .map(|(i, text)| line(text, 0.06 * i as f64))
+        .collect();
+    let calls = RefCell::new(Vec::new());
+    let provider = FnProvider::new("observe", |s, _, _| {
+        calls.borrow_mut().push(s.to_owned());
+        Ok(s.to_owned())
+    });
+    let result = translate_paragraphs(&spans, &provider, None, "zh").unwrap();
+    assert_eq!(*calls.borrow(), ["Translate this."]);
+    assert_eq!(result.blocks[0].translated, lines[..9].join("\n"));
+    assert_eq!(result.blocks[2].translated, lines[10..].join("\n"));
+}
+
+#[test]
+fn provider_never_sees_parts_of_quoted_or_escaped_paths() {
+    for path in [
+        r#""/Users/team/Secret Project Details.txt""#,
+        r#"'/home/team/Secret Project Details.txt'"#,
+        r#""C:\Users\team\Secret Project Details.txt""#,
+        r#"'\\server\Secret Project\Details.txt'"#,
+        r"/Users/team/Secret\ Project\ Details.txt",
+        r"C:\Users\team\Secret\ Project\ Details.txt",
+        r#"--file="/Users/team/Secret Project Details.txt""#,
+        r#"`open "/Users/team/Secret Project Details.txt"`"#,
+    ] {
+        let text = format!("See {path} today");
+        let provider = FnProvider::new("observe", |s, _, _| {
+            assert_eq!(s, "See \u{e000}0\u{e001} today");
+            Ok(s.to_owned())
+        });
+        let result = translate_paragraphs(&[line(&text, 0.1)], &provider, None, "zh").unwrap();
+        assert!(!result.blocks[0].preserved_code);
+        assert_eq!(result.blocks[0].translated, text);
+    }
+}

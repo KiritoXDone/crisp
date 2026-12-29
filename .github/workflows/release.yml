@@ -13,9 +13,49 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Match the release tag to Cargo and native package versions
+        if: github.ref_type == 'tag'
+        shell: python
+        run: |
+          import os
+          import plistlib
+          import re
+          import tomllib
+          from xml.etree import ElementTree
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          number = r"(?:0|[1-9][0-9]*)"
+          identifier = rf"(?:{number}|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)"
+          match = re.fullmatch(rf"v({number}\.{number}\.{number})(?:-{identifier}(?:\.{identifier})*)?", tag)
+          if not match:
+              raise SystemExit(f"Invalid release tag {tag!r}")
+          # Native version fields are numeric. Cargo includes the prerelease suffix.
+          core = match[1]
+          with open("Cargo.toml", "rb") as f:
+              version = tomllib.load(f)["workspace"]["package"]["version"]
+          with open("packaging/macos/Info.plist", "rb") as f:
+              info = plistlib.load(f)
+          manifest = ElementTree.parse("packaging/windows/crisp.exe.manifest")
+          identity = manifest.find("{urn:schemas-microsoft-com:asm.v1}assemblyIdentity")
+          for name, actual, expected in [
+              ("workspace.package.version", version, tag[1:]),
+              ("CFBundleShortVersionString", info["CFBundleShortVersionString"], core),
+              ("CFBundleVersion", info["CFBundleVersion"], core),
+              ("assemblyIdentity", identity.get("version"), core + ".0"),
+          ]:
+              if actual != expected:
+                  raise SystemExit(f"{tag}: {name} is {actual!r}, expected {expected!r}")
+
   # Reuse the CI matrix so release assets come from the very builds that passed
   # the native 8 MiB gates. Manual runs on branches produce test artifacts only.
   build:
+    needs: validate
     uses: ./.github/workflows/ci.yml
     with:
       upload-packages: true
@@ -41,5 +81,9 @@ jobs:
         run: |
           assets=(Crisp-macos-arm64.tar.gz crisp-linux-x86_64.tar.gz crisp-windows-x86_64.zip)
           sha256sum "${assets[@]}" > SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" "${flags[@]}" --verify-tag --generate-notes \
             --title "Crisp $GITHUB_REF_NAME" "${assets[@]}" SHA256SUMS.txt

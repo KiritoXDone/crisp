@@ -337,3 +337,33 @@ fn cropped_normalized_and_malformed_spans_fail_closed_and_overlapping_masks_are_
     png[18] ^= 1;
     assert!(!result.verify(&doc, &spans, &png).unwrap());
 }
+
+#[test]
+fn plain_export_is_bound_to_the_original_crop_and_redactions() {
+    let canvas = rect(0, 0, 4, 1);
+    let left = rect(0, 0, 2, 1);
+    let right = rect(2, 0, 2, 1);
+    let pixels = [COLORS[0], COLORS[0], COLORS[1], COLORS[1]];
+    let mut doc = AnnotationDocument::new(canvas).unwrap();
+    doc.apply(Command::Crop(left)).unwrap();
+    let out = export_secure(
+        &doc,
+        ExportInput {
+            source: source(canvas, pixels.as_flattened(), 1),
+            ocr: &[],
+            metadata: None,
+        },
+    )
+    .unwrap();
+    let mut png = Vec::new();
+    out.write_png(&mut png).unwrap();
+    assert!(out.verify(&doc, &[], &png).unwrap());
+    // Same dimensions, no OCR and no visible masks in the new crop.
+    doc.apply(Command::Crop(right)).unwrap();
+    assert!(!out.verify(&doc, &[], &png).unwrap());
+    doc.apply(redact(left, FILL)).unwrap();
+    assert!(!out.verify(&doc, &[], &png).unwrap());
+    // Even a matching fill is insufficient evidence of a current export.
+    doc.apply(redact(right, COLORS[0])).unwrap();
+    assert!(!out.verify(&doc, &[], &png).unwrap());
+}

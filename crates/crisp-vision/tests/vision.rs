@@ -87,7 +87,7 @@ fn near(value: f64, expected: f64) {
 }
 
 #[test]
-fn assignment_boxes_exclude_labels_quotes_and_separators() {
+fn assignment_values_exclude_labels_quotes_and_separators() {
     for (text, label, value) in [
         ("API_KEY=sk-live-12345", "API_KEY=", "sk-live-12345"),
         ("password: hunter2", "password: ", "hunter2"),
@@ -117,13 +117,8 @@ fn assignment_boxes_exclude_labels_quotes_and_separators() {
         assert_eq!(hit.kind, PiiKind::SecretAssignment);
         assert_eq!(hit.matched_value, value);
         assert_eq!(hit.preserved_label.as_deref(), Some(label));
-        let start = text.find(value).unwrap();
-        let advance = span.w / text.chars().count() as f64;
-        near(
-            hit.x,
-            span.x + advance * text[..start].chars().count() as f64,
-        );
-        near(hit.w, advance * value.chars().count() as f64);
+        near(hit.x, span.x);
+        near(hit.w, span.w);
         near(hit.y, span.y);
         near(hit.h, span.h);
     }
@@ -425,4 +420,46 @@ fn qr_actions_are_classified_without_running_them() {
         QrContent::parse("tel:+14155550100"),
         QrContent::Phone("+14155550100".into())
     );
+}
+
+#[test]
+fn encrypted_private_key_covers_all_ocr_spans_until_the_matching_footer() {
+    let spans = [
+        line("before"),
+        line("----- BEGIN  RSA PRIVATE  KEY -----"),
+        line("Proc-Type: 4,ENCRYPTED"),
+        line("DEK-Info: AES-256-CBC,0099AABB"),
+        line("YWJj ZGVm MTIz NDU2"),
+        line("-----END EC PRIVATE KEY-----"),
+        line("OCR ? damage"),
+        line("ZA=="),
+        line("-----END RSA PRIVATE KEY-----"),
+        line("after"),
+    ];
+    let hits = detect_pii(&spans);
+    assert_eq!(hits.len(), 8);
+    for (index, hit) in hits.iter().enumerate() {
+        assert_eq!(hit.kind, PiiKind::PrivateKey);
+        assert_eq!(hit.source_span_index, index + 1);
+        assert_eq!(hit.matched_value, spans[index + 1].text);
+    }
+}
+
+#[test]
+fn card_prefix_is_checked_before_a_trailing_numeric_field() {
+    for number in ["4111 1111 1111 1111 123", "4111 1111 1111 1111-123"] {
+        let hits = detect_pii(&[line(number)]);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].kind, PiiKind::CreditCard);
+        assert_eq!(hits[0].matched_value, "4111 1111 1111 1111");
+    }
+    assert!(detect_pii(&[line("4111111111111111123")]).is_empty());
+}
+
+#[test]
+fn proportional_text_without_native_geometry_covers_the_entire_span() {
+    let span = line("iiiiiiii alice@example.com");
+    let hits = detect_pii(std::slice::from_ref(&span));
+    assert_eq!(hits[0].matched_value, "alice@example.com");
+    assert_eq!((hits[0].x, hits[0].w), (span.x, span.w));
 }

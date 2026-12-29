@@ -32,7 +32,7 @@ The tray registers **Cmd+Option+A** for a region, **Cmd+Option+S** for the prima
 
 - The data directory defaults to `~/Library/Application Support/Crisp` on macOS, `%LOCALAPPDATA%\Crisp` on Windows and `$XDG_DATA_HOME/crisp` or `~/.local/share/crisp` on Linux. Override it with `--data-dir PATH` or `CRISP_DATA_DIR`, in that order.
 - Use `crisp agent --no-clipboard` or `CRISP_NO_CLIPBOARD=1` to disable clipboard access. A normal macOS agent monitors the general pasteboard.
-- Set `CRISP_RUNTIME_DIR` for a separate private endpoint. On Unix, choose a short, user-owned directory with mode `0700`. On Windows this setting namespaces the local user-only named pipe. Unless overridden, data goes under `$CRISP_RUNTIME_DIR/data`. An isolated agent disables clipboard access unless you supply a private `CRISP_PASTEBOARD_NAME` on macOS.
+- Set `CRISP_RUNTIME_DIR` for a separate private endpoint. On Unix, choose a short, user-owned directory with mode `0700`. On Windows this setting namespaces the local user-only named pipe. Unless overridden, data goes under `$CRISP_RUNTIME_DIR/data`. Isolated agents disable clipboard access by default. Only macOS supports a private named pasteboard through `CRISP_PASTEBOARD_NAME`. Leave it unset on Windows and Linux, and use `--no-clipboard` to explicitly disable system clipboard access.
 
 ### Encrypted history
 
@@ -70,7 +70,7 @@ Live capture defaults to `region`. The interactive host receives read-only displ
 
 `recall [OFFSET]` reopens a stored PNG capture in the editor without reading the live screen. Offset 0 (the default) selects the newest, 1 selects the previous capture, and 255 is the maximum. Expired events, clipboard images and standalone pins are skipped. Opening a capture leaves history unchanged.
 
-The editor offers regions and window selection, annotation layers, filters, crop, backgrounds and redaction. Blur and mosaic are cosmetic. Use secure redaction to flatten the covered pixels before export. Check automatic PII matches before sharing. `draw` opens a full-screen ink surface. Open pins keep the UI alive. Saving a named workspace stores its history references, text, zoom, opacity and the last window geometry reported by the host. Restore opens surviving pins alongside current windows. Positioning depends on the window system.
+The editor offers regions and window selection, annotation layers, filters, crop, backgrounds and redaction. Blur and mosaic are cosmetic. Use secure redaction to flatten the covered pixels before export. Check automatic PII matches before sharing. When OCR cannot locate a value precisely, Crisp covers the full text span, which may include the label. `draw` opens a full-screen ink surface. Open pins keep the UI alive. Saving a named workspace stores its history references, text, zoom, opacity and the last window geometry reported by the host. Restore opens surviving pins alongside current windows. Positioning depends on the window system.
 
 `pin --file PATH` opens a card for an existing regular file. You can drag the file, reveal it or copy its path. File cards are temporary references and stay out of history and saved workspaces. Closing a card with `pin --close ID` leaves the source file untouched.
 
@@ -220,7 +220,7 @@ crisp translate --provider glossary en '截图'
 crisp translate --live
 ```
 
-Text and pin OCR produce structured blocks and Markdown. Code blocks stay local. Inline code, identifiers, paths and URLs are masked and restored after translation. A missing or duplicated placeholder fails the request. With `--live`, drag over text to preview a translation. OCR runs locally and the crop stays out of history. Live translation requires native capture and OCR support, plus Screen Recording access on macOS.
+Text and pin OCR produce structured blocks and Markdown. Fenced code stays local through the matching closing fence or the end of the input. Inline code, identifiers, paths and URLs are masked and restored after translation. Quote paths that contain spaces or escape each space with a backslash. A missing or duplicated placeholder fails the request. With `--live`, drag over text to preview a translation. OCR runs locally and the crop stays out of history. Live translation requires native capture and OCR support, plus Screen Recording access on macOS.
 
 **Offline by default.** `auto` tries installed Apple Translation languages on macOS 15+, then an installed Bergamot pair, then the bundled 12-entry English–Chinese glossary. The glossary copies unknown words unchanged. An explicit provider runs alone. Use `--provider apple` to check a specific pair. For `NeedsUserGesture`, download languages under System Settings → General → Language & Region → Translation Languages.
 
@@ -244,7 +244,7 @@ The worker reloads `<data_dir>/translate.json` for each request. Config writes a
 {"schema":1,"name":"bergamot","binary":"bergamot-cli","models_dir":"models","pairs":[["en","zh"],["zh","en"]]}
 ```
 
-Use an `.exe` on Windows. Paths must stay inside the pack. An optional `binary_blake3` field pins the executable to a 64-digit hex digest. The adapter reads one JSON line with `source`, `target`, `text` and `models_dir`, writes `{"translated":"…"}` and exits within 20 seconds. It must preserve tokens such as `[[CRISP_0]]`. Select `--provider bergamot` to require that pack.
+Use an `.exe` on Windows. Paths must stay inside the pack. An optional `binary_blake3` field pins the executable to a 64-digit hex digest. Crisp hashes the adapter as it copies it into a private temporary directory and runs the staged copy. The temporary filesystem must allow execution. The adapter reads one JSON line with `source`, `target`, `text` and `models_dir`, writes `{"translated":"…"}` and exits within 20 seconds. It must preserve tokens such as `[[CRISP_0]]`. Select `--provider bergamot` to require that pack.
 
 ### Live jobs
 
@@ -270,7 +270,7 @@ crisp media webp animation.webp 100 a.png b.png c.png
 crisp worker media apng standalone.png 100 a.png b.png
 ```
 
-Supply a new output path, positive frame duration in milliseconds and up to 4,096 equal-size PNGs. `media` asks the agent to launch a one-shot worker. Direct `worker media` accepts the same arguments without an agent. The LZ4 disk spool supports lossless timeline trimming before encoding. `--trim START_MS END_MS` selects frames starting at or after the start and before the exclusive end. The last frame can be shortened. Use `-` for either open endpoint. GIF uses palette colors and centisecond timing. APNG and WebP support lossless image data.
+Supply a new output path, positive frame duration in milliseconds and up to 4,096 equal-size PNGs. `media` asks the agent to launch a one-shot worker. Direct `worker media` accepts the same arguments without an agent. The LZ4 disk spool supports lossless timeline trimming before encoding. `--trim START_MS END_MS` selects frames starting at or after the start and before the exclusive end. The last frame can be shortened. Use `-` for either open endpoint. GIF uses palette colors and merges frames that round to the same centisecond. APNG and WebP support lossless image data. WebP allows up to 8,388,608 pixels per frame and 16,384 pixels per side to bound encoder memory.
 
 Build with `cargo build --release --features hardware-mp4` for optional `h264` and `hevc` MP4 output. These video-only formats need a supported macOS hardware encoder and even frame dimensions. Unsupported codecs return an error. The formats accepted by `record start FORMAT OUTPUT FPS X Y WIDTH HEIGHT` match the file exporter.
 
@@ -317,7 +317,9 @@ codesign --verify --deep --strict target/release/Crisp.app
 
 Cross-checks require the corresponding Rust targets and target C toolchains for bundled SQLite and BLAKE3. The macOS end-to-end suite uses a private runtime and named pasteboard, a generated vision fixture and an interactive PNG export. Run it in a graphical session with the Xcode command line tools installed.
 
-Windows and Linux cross-checks cover compilation. Native clipboard monitoring and restoration in the agent currently use macOS. The macOS integration tests also exercise the real extension provider when Node is installed. The sync test pairs two isolated loopback agents with separate pasteboards and no Tailscale executable.
+Windows and Linux cross-checks cover compilation. Native clipboard support depends on the platform backend. The macOS integration tests also exercise the real extension provider when Node is installed. The sync test pairs two isolated loopback agents with separate pasteboards and no Tailscale executable.
+
+Release tags must match the full Cargo workspace version, including any prerelease suffix. For `vX.Y.Z` and `vX.Y.Z-rc.1`, both macOS bundle version fields use `X.Y.Z` and the Windows assembly version uses `X.Y.Z.0`. Tags with a suffix publish as GitHub prereleases.
 
 ## Reproduce the release benchmarks
 
@@ -325,11 +327,11 @@ Windows and Linux cross-checks cover compilation. Native clipboard monitoring an
 python3 -B -u benchmarks/suite.py
 ```
 
-On macOS this builds the locked default release, verifies the signed app and runs the 100-capture handoff test with cooldown, the 5K renderer, 100,000-event history search, document redaction, 5120 × 28000 stitching and 120-frame 1080p media workloads. It prints JSON and Markdown and rewrites `target/release/benchmarks.json` and the [published measurements and budget comparison](benchmarks/REPORT.md). Close other heavy workloads first. Reproduction uses synthetic inputs. Competitor figures in the report are architecture references only.
+On macOS this builds the locked default release, verifies the signed app and runs the 100-capture handoff test with cooldown, the 5K renderer, 100,000-event history search, document redaction, 5120 × 28000 stitching and 120-frame 1080p media workloads. It prints JSON and Markdown and updates `target/release/benchmarks.json` and only the marked macOS section of the [published measurements and budget comparison](benchmarks/REPORT.md). Close other heavy workloads first. Reproduction uses synthetic inputs. Competitor figures in the report are architecture references only.
 
 Run `python3 -B -u benchmarks/handoff.py --runs 100 --cooldown` for the transport test alone. The macOS probe starts a private agent, includes the first capture, and reports the median and nearest-rank P95. The agent starts its clock just before shared-memory allocation, after initiating any UI spawn. `handoff_ns` ends on receipt of `SnapshotMapped` after descriptor, backing, generation and boundary pixel checks. `release_ns` also includes a full byte comparison, unmapping and receipt of `SnapshotReleased`. The CLI waits for release. These times exclude CLI startup, native screen acquisition and visible rendering.
 
-The probe sums process-tree `phys_footprint` from `footprint` and RSS from `ps`, checks `vmmap` summaries and counts open descriptors with `lsof`. The optional cooldown waits 60 seconds for the default idle policy to return to the agent alone.
+The probe sums process-tree `phys_footprint` from `footprint` and RSS from `ps`, checks `vmmap` summaries and counts open descriptors with `lsof`. The gate fails if the counts do not stabilize or if either process retains more open descriptors after the last capture than after the first. The optional cooldown waits 60 seconds for the default idle policy to return to the agent alone.
 
 ## License
 

@@ -1,5 +1,9 @@
 //! One bounded exchange for an external translation pack or Linux curl.
-#![forbid(unsafe_code)]
+#![cfg_attr(not(windows), forbid(unsafe_code))]
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod windows;
 
 use std::{
     io::{self, Read, Write},
@@ -20,12 +24,14 @@ pub(crate) fn exchange(
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    let mut child = cmd
-        .env_clear()
+    cmd.env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    let (mut child, job) = windows::spawn(cmd)?;
+    #[cfg(not(windows))]
+    let mut child = cmd.spawn()?;
     let mut stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
     // Both pipes can fill independently. The deadline also covers a child
@@ -61,6 +67,10 @@ pub(crate) fn exchange(
             pause(start, timeout)?;
         }
     })();
+    // Close the sole job handle even on a successful parent exit. This
+    // releases any inherited pipe ends held by surviving descendants.
+    #[cfg(windows)]
+    drop(job);
     if !reaped {
         #[cfg(unix)]
         if let Some(group) = rustix::process::Pid::from_raw(child.id() as i32) {

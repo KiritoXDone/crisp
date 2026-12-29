@@ -1,3 +1,5 @@
+<!-- MACOS_BENCHMARK_START -->
+
 # Crisp release measurements
 
 Measured 2026-12-29T03:44:38+08:00 on Apple M5 Pro (Mac17,9, arm64, 15 logical CPUs, 24 GiB). macOS 27.3 (26C62), rustc 1.101.0 (4fe83d837 2026-12-22).
@@ -89,6 +91,20 @@ The timeline drops three frames from each end. Both exports include live ink and
 | stitch peak | 61,014,424 | 61,571,072 |
 | media peak | 26,329,448 | 26,869,760 |
 
+## Architecture references
+
+Only Crisp ran in this suite. The other entries reproduce project estimates from [the architecture guide](../docs/ARCHITECTURE.md#1-competitive-landscape--design-thesis). Operating systems, build versions, units and accounting differ. No head-to-head ranking follows.
+
+| Product | Scope | Reference |
+| --- | --- | --- |
+| Crisp | macOS, Windows and Linux architecture with 5K tiled rendering, CJK FTS5, secure redaction, smart terminal paste, permission-scoped MCP and optional Tailscale/LAN sync | Measured macOS cold headless tree (agent only), 2.2191 MiB / 8.2344 MiB footprint / RSS |
+| [SnowAir 轻雪 (CM-idea/SnowAir)](https://github.com/CM-idea/SnowAir#readme) | Windows-only C++ Lite edition, demo whiteboard, PDF/PPT merge and optional SnowAir Rack | Project estimates of ~5 MB for a single executable and ~5 MB idle RAM (~10 MB with Rack) |
+| SnowShot | Documented Tauri and WebView estimate | ~150–400 MiB RAM |
+| Ditto | Documented Windows MFC implementation | No comparable numeric baseline |
+| MSnip | Documented macOS launch and post-use estimates | 15 MB at launch, 51–62 MB after use |
+
+<!-- MACOS_BENCHMARK_END -->
+
 ## Linux ARM64 VM measurements
 
 Measured 2026-12-29 inside an ephemeral Ubuntu 24.04.5 LTS ARM64 VM (`Linux 6.8.0-155-generic aarch64`, Apple `Virtualization.framework` (`vz`), 8 vCPUs, 6 GiB RAM on the same Apple M5 Pro host, `rustc 1.101.0`, full LTO + `opt-level = "z"` + stripped, default features). The VM and its `lima` cache were destroyed immediately after collecting these measurements.
@@ -112,15 +128,3 @@ Measured 2026-12-29 inside an ephemeral Ubuntu 24.04.5 LTS ARM64 VM (`Linux 6.8.
 | 120 × 1080p media (`media_bench`) | peak RSS 25.625 MiB · spool 316.8 / APNG 78.3 / GIF 46.0 fps | — | Pass |
 
 \* Whole-process-tree memory on Linux sums `/proc/<pid>/smaps_rollup` (`Pss`, `Uss = Private_Clean + Private_Dirty`, `Rss`). Standalone workload peaks use GNU `/usr/bin/time -v` maximum RSS. On virtualized `vz` guest memory, zero-faulting a fresh 56.25 MiB `memfd` per capture added ~6–7 ms over bare-metal macOS (`3.02 ms` P95); bare-metal Linux and native Wayland compositor / Windows runtime measurements remain open.
-
-## Architecture references
-
-Only Crisp ran in this suite. The other entries reproduce project estimates from [the architecture guide](../docs/ARCHITECTURE.md#1-competitive-landscape--design-thesis). Operating systems, build versions, units and accounting differ. No head-to-head ranking follows.
-
-| Product | Scope | Reference |
-| --- | --- | --- |
-| Crisp | macOS, Windows and Linux architecture with 5K tiled rendering, CJK FTS5, secure redaction, smart terminal paste, permission-scoped MCP and optional Tailscale/LAN sync | Measured macOS cold headless tree (agent only), 2.2191 MiB / 8.2344 MiB footprint / RSS |
-| [SnowAir 轻雪 (CM-idea/SnowAir)](https://github.com/CM-idea/SnowAir#readme) | Windows-only C++ Lite edition, demo whiteboard, PDF/PPT merge and optional SnowAir Rack | Project estimates of ~5 MB for a single executable and ~5 MB idle RAM (~10 MB with Rack) |
-| SnowShot | Documented Tauri and WebView estimate | ~150–400 MiB RAM |
-| Ditto | Documented Windows MFC implementation | No comparable numeric baseline |
-| MSnip | Documented macOS launch and post-use estimates | 15 MB at launch, 51–62 MB after use |

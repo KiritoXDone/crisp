@@ -83,7 +83,8 @@ pub struct SecureExport {
     ocr: Vec<OcrSpan>,
     // Decorations can cover or soften opaque fills. Audit them before
     // compositing and bind that audit to the exact immutable scene revision.
-    audited_revision: Option<u64>,
+    scene_revision: u64,
+    decorated: bool,
 }
 
 /// Flatten at full quality into new mappings. All outputs use crop-local pixels.
@@ -106,7 +107,8 @@ pub(crate) fn flatten(
         image,
         thumbnail,
         ocr,
-        audited_revision: decoration.map(|_| doc.scene_revision()),
+        scene_revision: doc.scene_revision(),
+        decorated: decoration.is_some(),
     })
 }
 
@@ -199,19 +201,17 @@ impl SecureExport {
 
     /// Check mask fills (last enabled mask wins), derived data and the exact
     /// canonical PNG stream. Reject unexpected chunks, changes or trailing bytes.
-    /// Beautified exports require the same scene revision whose opaque mask
-    /// fills were checked immediately before applying presentation effects.
+    /// Require the original scene even if the new crop has the same size.
+    /// Decorated exports were audited before applying presentation effects.
     pub fn verify(
         &self,
         doc: &AnnotationDocument,
         spans: &[OcrSpan],
         png: &[u8],
     ) -> Result<bool, Error> {
-        let audited = match self.audited_revision {
-            Some(revision) => doc.scene_revision() == revision,
-            None => self.image.bounds.size == doc.crop().size && masks_match(doc, &self.image),
-        };
-        if !audited
+        if self.scene_revision != doc.scene_revision()
+            || (!self.decorated
+                && (self.image.bounds.size != doc.crop().size || !masks_match(doc, &self.image)))
             || scrub(doc, spans, &self.image) != self.ocr
             || thumbnail(&self.image)?.bytes() != self.thumbnail.bytes()
         {
