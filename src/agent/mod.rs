@@ -420,8 +420,10 @@ impl Agent {
                 return true;
             }
             Message::OcrFile(path) => {
-                let path = path.clone();
-                self.ocr_file(path.as_ref(), Box::new(move |_, reply| client.reply(reply)));
+                self.ocr_file(
+                    ipc::local_file::open_input(path.as_ref()),
+                    Box::new(move |_, reply| client.reply(reply)),
+                );
                 return true;
             }
             Message::Clip => Message::Error(ErrorCode::Unsupported),

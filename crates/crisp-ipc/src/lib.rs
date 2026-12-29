@@ -1,6 +1,7 @@
 //! Control frames and immutable, process-scoped snapshot transfers.
 mod dto;
 mod lease;
+pub mod local_file;
 pub mod probe;
 mod protocol;
 #[cfg(unix)]

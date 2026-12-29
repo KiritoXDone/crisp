@@ -990,3 +990,34 @@ fn paired_loopback_sync_requires_two_confirmations_and_suppresses_echoes() {
     b.run(&["sync", "disable"]);
     assert_eq!(a.json(&["sync", "status"])["Status"]["enabled"], false);
 }
+
+#[test]
+fn idle_fifo_never_blocks_import_or_pin() {
+    let agent = Agent::start();
+    let fifo = agent.dir.path().join("input.png");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let path = fifo.to_str().unwrap();
+    for args in [
+        &["pin", path][..],
+        &["capture", "--file", path, "--action", "save"][..],
+    ] {
+        let mut request = agent.command(args).spawn().unwrap();
+        let start = Instant::now();
+        while request.try_wait().unwrap().is_none() {
+            if start.elapsed() > Duration::from_secs(3) {
+                let _ = request.kill();
+                let _ = request.wait();
+                panic!("coordinator blocked on FIFO");
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!request.wait().unwrap().success());
+        agent.run(&["ping"]);
+    }
+}
