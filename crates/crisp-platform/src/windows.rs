@@ -2,6 +2,7 @@ mod capture;
 mod clipboard;
 pub use clipboard::{clipboard_exclusion_flags, clipboard_sequence_number};
 pub(crate) mod events;
+pub(crate) mod tray;
 mod window;
 use super::*;
 pub(super) use capture::source;
