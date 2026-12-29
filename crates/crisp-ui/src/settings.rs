@@ -9,7 +9,7 @@ use cpui::{IconName, Options, Shortcut, Ui};
 use crisp_core::{Availability, PlatformCapabilities};
 use crisp_ipc::{
     ActionRuleDto, MAX_HIDDEN_TOOLS, Message, SettingsRequest, SettingsResponse,
-    SyncControlRequest as SyncRequest, SyncControlResponse as SyncReply, SyncPeerDto,
+    SyncControlRequest as SyncRequest, SyncControlResponse as SyncReply, SyncRoutePeerDto,
     TranslationSettingsDto, UiLanguageDto, UiPreferencesDto, UiThemeDto,
 };
 use crisp_platform::{Native, PermissionPane, Platform, open_permission_settings};
@@ -97,6 +97,8 @@ fn title(l: Locale, section: SettingsSection) -> &'static str {
     }
 }
 
+mod sync;
+
 pub struct SettingsView {
     section: SettingsSection,
     translation: TranslationDraft,
@@ -112,7 +114,8 @@ pub struct SettingsView {
     pub status: Option<SyncReply>,
     /// Latest non-secret status or configuration returned by the vision worker.
     pub translation_info: Option<String>,
-    pub peers: Vec<SyncPeerDto>,
+    pub peers: Vec<SyncRoutePeerDto>,
+    sync_panel: sync::Panel,
     pub notice: String,
 }
 
@@ -133,6 +136,7 @@ impl SettingsView {
             status: None,
             translation_info: None,
             peers: vec![],
+            sync_panel: sync::Panel::default(),
             notice: String::new(),
         }
     }
@@ -192,20 +196,8 @@ impl SettingsView {
                 self.notice = error;
             }
             Message::SettingsResponse(SettingsResponse::ActionRules(rules)) => self.rules = rules,
-            Message::SyncControlResponse(response @ SyncReply::Status { .. }) => {
-                self.status = Some(response)
-            }
-            Message::SyncControlResponse(SyncReply::Peers(peers)) => self.peers = peers,
-            Message::SettingsResponse(SettingsResponse::Ack(text))
-            | Message::SyncControlResponse(SyncReply::Ack(text)) => self.notice = text,
-            Message::SyncControlResponse(SyncReply::SasPrompt { .. }) => {
-                self.notice = t(
-                    i18n::resolve_locale(self.preferences.language),
-                    "请在两台设备上确认配对",
-                    "Pairing requires confirmation on both devices",
-                )
-                .into()
-            }
+            Message::SyncControlResponse(reply) => self.handle_sync(reply),
+            Message::SettingsResponse(SettingsResponse::Ack(text)) => self.notice = text,
             Message::Error(code) => {
                 self.notice = format!(
                     "{} ({code:?})",
@@ -459,88 +451,6 @@ impl SettingsView {
                 detail(ui, t(l, "触发条件", "Trigger"), &rule.trigger);
                 detail(ui, t(l, "匹配模式", "Pattern"), &rule.match_pattern);
                 detail(ui, t(l, "执行操作", "Action"), &rule.action);
-            });
-        }
-    }
-
-    fn sync(&self, ui: &mut Ui<'_>, l: Locale, message: &mut Option<Message>) {
-        card(ui, |ui| {
-            ui.row().w_fill().items_center().gap(6).children(|ui| {
-                if ui
-                    .button(t(l, "刷新状态", "Refresh status"))
-                    .icon(IconName::Refresh)
-                    .small()
-                    .clicked()
-                {
-                    *message = Some(Message::SyncControlRequest(SyncRequest::Status));
-                }
-                if ui
-                    .button(t(l, "查看设备", "List peers"))
-                    .icon(IconName::Laptop)
-                    .small()
-                    .clicked()
-                {
-                    *message = Some(Message::SyncControlRequest(SyncRequest::ListPeers));
-                }
-            });
-            if let Some(SyncReply::Status {
-                enabled,
-                device_id_hex,
-                listen_addr,
-                paired_count,
-                tailscale_available,
-            }) = &self.status
-            {
-                ui.row().items_center().gap(8).children(|ui| {
-                    enabled_badge(ui, l, *enabled);
-                    ui.text(format_args!(
-                        "{} · {paired_count}",
-                        t(l, "已配对", "Paired")
-                    ));
-                    ui.badge(if *tailscale_available {
-                        t(l, "Tailscale 可用", "Tailscale available")
-                    } else {
-                        t(l, "Tailscale 不可用", "Tailscale unavailable")
-                    });
-                });
-                detail(ui, t(l, "设备 ID", "Device ID"), device_id_hex);
-                detail(
-                    ui,
-                    t(l, "监听地址", "Listener"),
-                    listen_addr
-                        .as_deref()
-                        .unwrap_or(t(l, "未监听", "No listener")),
-                );
-            } else {
-                ui.text(t(l, "同步状态未知", "Sync status unknown")).muted();
-            }
-        });
-        for peer in &self.peers {
-            card(ui, |ui| {
-                ui.row().w_fill().items_center().gap(8).children(|ui| {
-                    ui.text(&peer.name).w_fill().font_semibold().truncate();
-                    if peer.paired {
-                        ui.badge(t(l, "已配对", "Paired"))
-                            .success()
-                            .icon(IconName::ShieldCheck);
-                    } else {
-                        ui.badge(t(l, "未配对", "Unpaired")).warning();
-                    }
-                    ui.badge(if peer.online {
-                        t(l, "在线", "Online")
-                    } else {
-                        t(l, "离线", "Offline")
-                    });
-                });
-                detail(
-                    ui,
-                    if peer.via_tailscale {
-                        "Tailscale"
-                    } else {
-                        "LAN"
-                    },
-                    &peer.address,
-                );
             });
         }
     }

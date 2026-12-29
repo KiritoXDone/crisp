@@ -45,6 +45,7 @@ fn call_frame(message: Message) -> io::Result<Frame> {
         Message::ExportMedia { .. }
             | Message::ExportApng { .. }
             | Message::RecordStop { .. }
+            | Message::SyncControlRequest(ipc::SyncControlRequest::ProbePeer(_))
             | Message::ScrollCaptureStop
     ) {
         Duration::from_secs(310)
@@ -287,6 +288,34 @@ pub fn run(message: Message) -> io::Result<()> {
                 serde_json::json!({"SasPrompt":{"peer_id_hex":peer_id_hex,"sas":sas,
                 "challenge_id":format!("{:016x}",response.session_id.0)}})
             );
+        }
+        Message::SyncControlResponse(ipc::SyncControlResponse::RouteStatus {
+            enabled,
+            device_id_hex,
+            listen_addrs,
+            paired_count,
+            tailscale_available,
+        }) => {
+            println!(
+                "{}",
+                serde_json::json!({"Status":{"enabled":enabled,"device_id_hex":device_id_hex,
+                "listen_addr":listen_addrs.first(),"listen_addrs":listen_addrs,"paired_count":paired_count,
+                "tailscale_available":tailscale_available}})
+            );
+        }
+        Message::SyncControlResponse(ipc::SyncControlResponse::RoutePeers(peers)) => {
+            let rows = peers
+                .into_iter()
+                .map(|entry| {
+                    let mut row = serde_json::to_value(entry.peer)?;
+                    row["active_route"] = serde_json::json!(
+                        entry.routes.iter().find(|r| r.active).map(|r| &r.address)
+                    );
+                    row["routes"] = serde_json::to_value(entry.routes)?;
+                    Ok(row)
+                })
+                .collect::<serde_json::Result<Vec<_>>>()?;
+            println!("{}", serde_json::json!({"Peers":rows}));
         }
         Message::SyncControlResponse(s) => println!("{}", serde_json::to_string(&s)?),
         Message::SettingsResponse(s) => println!("{}", serde_json::to_string(&s)?),

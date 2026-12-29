@@ -165,3 +165,19 @@ pub fn section_name(locale: Locale, section: SettingsSection) -> &'static str {
         SettingsSection::Permissions => t(locale, "权限与诊断", "Permissions and diagnostics"),
     }
 }
+
+pub fn sync_policy(l: Locale) -> &'static str {
+    t(
+        l,
+        "优先走 LAN 直连，不可达时自动切换 Tailscale，回到局域网后自动回切",
+        "Direct LAN first, automatic Tailscale failover, automatic LAN recovery",
+    )
+}
+
+pub fn sync_transport(l: Locale, via_tailscale: bool) -> &'static str {
+    if via_tailscale {
+        t(l, "Tailscale 备援", "Tailscale backup")
+    } else {
+        t(l, "LAN 直连", "Direct LAN")
+    }
+}

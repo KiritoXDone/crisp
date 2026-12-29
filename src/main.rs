@@ -30,6 +30,8 @@ const USAGE: &str = "Usage: crisp [COMMAND]
   clip transform ID KIND | clip timeline|formats ID
   clip rules [set ID TRIGGER PATTERN ACTION [off]|remove ID]
   sync status|peers|enable|disable|pair ADDR|accept|confirm CHALLENGE_ID yes|no|unpair ID
+  sync route add|remove DEVICE_ID ADDR
+  sync probe DEVICE_ID
   settings | shelf [add ID|remove ID|clear] | draw [close]
   prefs [--theme system|light|dark] [--cards|--list] [--hide-tool NAME]
   collage [h|v|horizontal|vertical|grid|bento OUTPUT.png INPUT.png ...]
@@ -187,6 +189,15 @@ fn dispatch(args: &[&str]) -> io::Result<()> {
                     }
                 }
                 ["unpair", id] => Unpair((*id).into()),
+                ["route", "add", id, addr] => AddRoute {
+                    device_id_hex: (*id).into(),
+                    address: (*addr).into(),
+                },
+                ["route", "remove", id, addr] => RemoveRoute {
+                    device_id_hex: (*id).into(),
+                    address: (*addr).into(),
+                },
+                ["probe", id] => ProbePeer((*id).into()),
                 _ => return Err(io::Error::other(USAGE)),
             }))
         }

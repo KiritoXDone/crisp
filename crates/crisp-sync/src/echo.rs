@@ -77,6 +77,8 @@ pub struct SyncTransferPolicy {
     pub max_auto_blob_bytes: u64,
     pub connect_timeout: Duration,
     pub io_timeout: Duration,
+    pub lan_connect_timeout: Duration,
+    pub lan_recovery_interval: Duration,
 }
 
 impl Default for SyncTransferPolicy {
@@ -85,6 +87,8 @@ impl Default for SyncTransferPolicy {
             max_auto_blob_bytes: 8 * 1024 * 1024,
             connect_timeout: Duration::from_secs(5),
             io_timeout: Duration::from_secs(30),
+            lan_connect_timeout: Duration::from_millis(600),
+            lan_recovery_interval: Duration::from_secs(20),
         }
     }
 }

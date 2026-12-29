@@ -18,7 +18,7 @@
 
 <p align="center">
   <a href="https://github.com/KiritoXDone/crisp/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/KiritoXDone/crisp/actions/workflows/ci.yml/badge.svg" /></a>
-  <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/License-GPL--3.0--or--later-blue" /></a>
+  <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/License-GPL--3.0--only-blue" /></a>
   <a href="https://github.com/DEEIX-AI/cpui"><img alt="Built with CPUI" src="https://img.shields.io/badge/Built%20with-CPUI-6e40c9" /></a>
   <a href="./Cargo.toml"><img alt="Rust 1.89+" src="https://img.shields.io/badge/Rust-1.89%2B-b7410e" /></a>
   <img alt="Platforms" src="https://img.shields.io/badge/Platforms-macOS%20%7C%20Linux%20%7C%20Windows-555" />
@@ -322,23 +322,29 @@ Build with `cargo build --release --features hardware-mp4` for optional `h264` a
 </details>
 
 <details>
-<summary>Optional Tailscale &amp; LAN clipboard sync (<code>--features sync</code>)</summary>
+<summary>Optional LAN-first &amp; Tailscale clipboard sync (<code>--features sync</code>)</summary>
 
-Build with `cargo build --release --features sync` on both devices (default builds report `Unsupported`). Each session starts disabled; set `CRISP_SYNC_BIND` to the device's own private LAN or Tailscale IP and port when launching its agent (wildcard and public addresses are rejected):
+Build with `cargo build --release --features sync` on both devices (default builds report `Unsupported`). Sync starts disabled and opens zero sockets until enabled.
+
+1. Run `crisp sync enable` on both devices, then inspect `crisp sync status` to view all explicit private LAN and Tailscale listeners (Crisp prefers port `41738`, falls back to an ephemeral port on busy interfaces, uses loopback only if no private NIC is available, and never binds `0.0.0.0` or `::`).
+2. On device A run `crisp sync accept`; within 25 seconds run `crisp sync pair <ADDR>` on device B using device A's reported endpoint. Both peers automatically learn each other's LAN and Tailscale routes after mutual authentication.
+3. Independently compare all six SAS digits, then confirm on both devices using each prompt's 16-hex-character `challenge_id`: `crisp sync confirm <CHALLENGE_ID> yes` (or `no` to reject). Start both confirmations before waiting for either to finish.
+4. Inspect ordered routes and the active authenticated path, probe live LAN/Tailscale reachability, or manage manual routes and trust using the peer's 64-hex-character `DEVICE_ID`:
 
 ```sh
-CRISP_SYNC_BIND=192.168.1.20:47621 crisp agent
-crisp sync status
 crisp sync peers
-crisp sync enable
+crisp sync probe DEVICE_ID
+crisp sync route add DEVICE_ID 192.168.1.25:41738
+crisp sync route remove DEVICE_ID 192.168.1.25:41738
+crisp sync unpair DEVICE_ID
+crisp sync disable
 ```
 
-1. Enable sync on both devices.
-2. On device A run `crisp sync accept`; within 25 seconds run `crisp sync pair 192.168.1.20:47621` on device B.
-3. Independently verify both six-digit SAS codes, then confirm on both devices using each prompt's 16-hex-character `challenge_id`: `crisp sync confirm <CHALLENGE_ID> yes` (or `no` to reject).
-4. Manage peers with `crisp sync peers`, `crisp sync unpair <64-HEX-ID>`, and `crisp sync disable`.
+- **LAN-first → Tailscale failover &amp; automatic LAN recovery:** Transfers try direct LAN first (`600 ms` connect deadline), automatically fail over to Tailscale when LAN is unreachable (keeping Tailscale sticky during the `20 s` cooldown to avoid repeated stalls), and automatically promote back to LAN once the cooldown expires or a fresh LAN discovery hint arrives.
+- **Discovery never grants trust:** Optional LAN multicast announcements (`239.255.73.83:41739`, TTL 1) and local `tailscale status --json` provide reachability hints only. Spoofed hints are rejected by X25519 public-key pinning before any clipboard data is read or sent.
+- **Tuning overrides:** `CRISP_SYNC_BIND_ADDRS` (comma-separated explicit endpoints; overrides `CRISP_SYNC_BIND`), `CRISP_SYNC_DISCOVERY=0`, `CRISP_SYNC_TAILSCALE=0`, `CRISP_SYNC_LAN_TIMEOUT_MS`, and `CRISP_SYNC_LAN_RETRY_MS`.
 
-Eligible new copies (UTF-8 plain text, HTML, RTF, PNG up to 8 MiB) sync live in encrypted sessions while honoring independent sync-exclusion markers and omitting temporary image paths.
+Eligible new copies (UTF-8 plain text, HTML, RTF, PNG up to 8 MiB) sync live in encrypted sessions while honoring independent sync-exclusion markers, suppressing echoes across route failovers, and omitting temporary image paths.
 
 </details>
 
@@ -404,4 +410,4 @@ Release tags must match the full Cargo workspace version, including any prerelea
 
 ## License
 
-Crisp is licensed under the **[GNU General Public License, version 3](LICENSE)** or (at your option) any later version (`GPL-3.0-or-later`). See [LICENSE](LICENSE) for the full terms.
+Crisp is licensed under the **[GNU General Public License, version 3](LICENSE)** (`GPL-3.0-only`). See [LICENSE](LICENSE) for the full terms.

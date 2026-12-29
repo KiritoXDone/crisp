@@ -18,7 +18,7 @@
 
 <p align="center">
   <a href="https://github.com/KiritoXDone/crisp/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/KiritoXDone/crisp/actions/workflows/ci.yml/badge.svg" /></a>
-  <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/License-GPL--3.0--or--later-blue" /></a>
+  <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/License-GPL--3.0--only-blue" /></a>
   <a href="https://github.com/DEEIX-AI/cpui"><img alt="Built with CPUI" src="https://img.shields.io/badge/Built%20with-CPUI-6e40c9" /></a>
   <a href="./Cargo.toml"><img alt="Rust 1.89+" src="https://img.shields.io/badge/Rust-1.89%2B-b7410e" /></a>
   <img alt="Platforms" src="https://img.shields.io/badge/Platforms-macOS%20%7C%20Linux%20%7C%20Windows-555" />
@@ -322,23 +322,29 @@ crisp worker media apng standalone.png 100 a.png b.png
 </details>
 
 <details>
-<summary>可选 Tailscale 与局域网剪贴板同步（<code>--features sync</code>）</summary>
+<summary>可选 LAN 优先与 Tailscale 剪贴板同步（<code>--features sync</code>）</summary>
 
-两端设备需使用 `cargo build --release --features sync` 构建（默认构建返回 `Unsupported`）。每次启动默认关闭；启动代理时通过 `CRISP_SYNC_BIND` 绑定本机私有局域网或 Tailscale IP 与固定端口（拒绝通配符与公网地址）：
+两端设备需使用 `cargo build --release --features sync` 构建（默认构建返回 `Unsupported`）。每次启动默认关闭，停用状态下零监听、零网络开销。
+
+1. 两端分别执行 `crisp sync enable`，通过 `crisp sync status` 查看自动绑定的所有显式私有局域网与 Tailscale 监听端点（默认优先端口 `41738`，冲突时回退临时端口，仅无可用私网网卡时回退回环，绝不绑定 `0.0.0.0` 或 `::`）。
+2. 在设备 A 运行 `crisp sync accept`；25 秒内在设备 B 运行 `crisp sync pair <ADDR>`。双向认证通过后，两端自动交换并持久化彼此的全部 LAN 与 Tailscale 路由。
+3. 独立核对两端 6 位 SAS 校验码一致后，使用各自提示返回的 16 位十六进制 `challenge_id` 执行确认：`crisp sync confirm <CHALLENGE_ID> yes`（拒绝传 `no`）。请在等待任一端返回前先启动两端确认。
+4. 使用已配对设备的 64 位十六进制 `DEVICE_ID` 查看排序路由与当前活跃路径、实时探测 LAN/Tailscale 连通性或管理手动路由：
 
 ```sh
-CRISP_SYNC_BIND=192.168.1.20:47621 crisp agent
-crisp sync status
 crisp sync peers
-crisp sync enable
+crisp sync probe DEVICE_ID
+crisp sync route add DEVICE_ID 192.168.1.25:41738
+crisp sync route remove DEVICE_ID 192.168.1.25:41738
+crisp sync unpair DEVICE_ID
+crisp sync disable
 ```
 
-1. 两端分别执行 `crisp sync enable`。
-2. 在设备 A 运行 `crisp sync accept`；25 秒内在设备 B 运行 `crisp sync pair 192.168.1.20:47621`。
-3. 独立核对两端 6 位 SAS 校验码一致后，使用各自提示返回的 16 位十六进制 `challenge_id` 执行确认：`crisp sync confirm <CHALLENGE_ID> yes`（拒绝传 `no`）。
-4. 通过 `crisp sync peers`、`crisp sync unpair <64位HEX设备ID>` 与 `crisp sync disable` 管理信任列表与会话。
+- **LAN 优先 → Tailscale 自动备援与回切**：传输优先尝试局域网直连（`600 ms` 快速连接超时），局域网不可达时自动切换至 Tailscale 并在 `20 s` 冷却期内保持粘性避免重复卡顿；冷却到期或收到新的局域网发现提示后自动探测并无缝回切 LAN 直连。
+- **发现绝不授予信任**：可选局域网组播信标（`239.255.73.83:41739`，TTL 1）与本地 `tailscale status --json` 仅提供可达性提示；任何伪造提示都会在 X25519 公钥钉扎认证阶段被拒绝并自动回退到合法路由，零剪贴板字节泄露。
+- **高级覆盖环境变量**：`CRISP_SYNC_BIND_ADDRS`（逗号分隔显式监听端点，优先于 `CRISP_SYNC_BIND`）、`CRISP_SYNC_DISCOVERY=0`、`CRISP_SYNC_TAILSCALE=0`、`CRISP_SYNC_LAN_TIMEOUT_MS` 与 `CRISP_SYNC_LAN_RETRY_MS`。
 
-启用后，符合隐私规则的新增复制（UTF-8 纯文本、HTML、RTF 与 ≤ 8 MiB PNG）会通过加密会话实时同步，严格遵守独立的同步排除标记且不发送本地临时文件路径。
+启用后，符合隐私规则的新增复制（UTF-8 纯文本、HTML、RTF 与 ≤ 8 MiB PNG）会通过加密会话实时同步，严格遵守独立的同步排除标记、跨路由故障切换抑制回声且不发送本地临时文件路径。
 
 </details>
 
@@ -404,4 +410,4 @@ Crisp 采用三层进程模型：极简原生常驻 `agent`（负责托盘、全
 
 ## 许可证
 
-Crisp 以 **[GNU General Public License v3.0 or later](LICENSE)**（`GPL-3.0-or-later`）授权，完整条款见 [LICENSE](LICENSE)。
+Crisp 以 **[GNU General Public License v3.0](LICENSE)**（`GPL-3.0-only`）授权，完整条款见 [LICENSE](LICENSE)。

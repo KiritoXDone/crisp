@@ -228,8 +228,8 @@ fn accepts_multiple_pins_on_one_ip_and_remembers_revocations() -> Result<()> {
 fn declined_sas_never_persists_a_pin() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (a_dir, b_dir) = (root.path().join("a"), root.path().join("b"));
-    let mut a = bind(&a_dir, local())?;
-    let mut b = bind(&b_dir, local())?;
+    let a = bind(&a_dir, local())?;
+    let b = bind(&b_dir, local())?;
     let addr = b.local_addr()?;
     thread::scope(|scope| {
         let client = scope.spawn(|| a.pair_with(addr, "b", |_, _| true));
@@ -322,5 +322,341 @@ fn slow_drip_cannot_extend_inbound_handshake() -> Result<()> {
     );
     assert!(start.elapsed() < Duration::from_millis(800));
     writer.join().unwrap();
+    Ok(())
+}
+
+#[test]
+fn multi_listener_pairing_probes_and_refreshes_authenticated_return_addresses() -> Result<()> {
+    use crisp_sync::RouteKind;
+    let dir = tempfile::tempdir()?;
+    let endpoints = [local(), "[::1]:0".parse().unwrap(), local()];
+    let bind_many = |name: &str| {
+        SyncNode::bind_many(
+            &endpoints,
+            SyncStateDir::open(&dir.path().join(name))?,
+            Default::default(),
+        )
+    };
+    let (mut a, mut b) = (bind_many("a")?, bind_many("b")?);
+    pair(&mut a, &mut b)?;
+    for (node, peer) in [(&a, &b), (&b, &a)] {
+        let addrs = peer.listen_addrs();
+        assert_eq!(addrs.len(), 2);
+        assert_eq!(peer.local_addr()?, addrs[0]);
+        assert_eq!(
+            node.peers()[0]
+                .routes
+                .iter()
+                .map(|r| r.address)
+                .collect::<Vec<_>>(),
+            addrs
+        );
+    }
+    thread::scope(|scope| -> Result<()> {
+        let probe = scope.spawn(|| a.probe_peer(b.id()));
+        for _ in 0..2 {
+            assert!(matches!(
+                b.receive(&mut Sink::default()),
+                Err(SyncError::Closed)
+            ));
+        }
+        let report = probe.join().unwrap()?;
+        assert_eq!(report.selected, Some(b.local_addr()?));
+        assert_eq!(report.selected_kind, Some(RouteKind::Lan));
+        assert_eq!(report.routes.len(), 2);
+        assert!(
+            report
+                .routes
+                .iter()
+                .all(|r| r.reachable && r.rtt_ms.is_some() && r.error.is_none())
+        );
+        Ok(())
+    })?;
+    let old = b.listen_addrs();
+    drop(b);
+    let b = bind(&dir.path().join("b"), local())?;
+    transfer(&b, &a, &text(b"changed port"), b"changed port")?;
+    assert_eq!(a.active_route(b.id()), Some(b.local_addr()?));
+    assert!(a.peers()[0].routes.iter().any(|r| r.address == old[1]));
+    transfer(&a, &b, &text(b"reply"), b"reply")?;
+    Ok(())
+}
+
+#[test]
+fn no_retry_after_authenticated_offer_or_open_and_no_tcp_for_private_items() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut a, mut b) = (
+        bind(&dir.path().join("a"), local())?,
+        bind(&dir.path().join("b"), local())?,
+    );
+    pair(&mut a, &mut b)?;
+    let backup = TcpListener::bind(local())?;
+    backup.set_nonblocking(true)?;
+    a.add_peer_route(b.id(), backup.local_addr()?)?;
+    b.set_nonblocking(true)?;
+    for marker in 0..5 {
+        let mut item = text(b"private");
+        match marker {
+            0 => item.flags.concealed = true,
+            1 => item.flags.transient = true,
+            2 => item.flags.auto_generated = true,
+            3 => item.flags.exclude_sync = true,
+            _ => item.policy.allow_sync = false,
+        }
+        assert!(matches!(
+            a.push(b.id(), &item, never_open),
+            Err(SyncError::SyncExcluded)
+        ));
+    }
+    assert!(
+        matches!(b.accept_incoming(),Err(SyncError::Io(e)) if e.kind()==io::ErrorKind::WouldBlock)
+    );
+    b.set_nonblocking(false)?;
+    thread::scope(|scope| {
+        let sender = scope.spawn(|| {
+            a.push(b.id(), &text(b"broken"), |_| -> io::Result<io::Empty> {
+                Err(io::ErrorKind::UnexpectedEof.into())
+            })
+        });
+        assert!(b.receive(&mut Sink::default()).is_err());
+        assert!(sender.join().unwrap().is_err());
+    });
+    assert_eq!(
+        backup.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    Ok(())
+}
+
+#[test]
+fn reject_unsafe_batch_before_binding_and_allow_only_automatic_port_fallback() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let state = || SyncStateDir::open(dir.path());
+    let occupied = TcpListener::bind(local())?;
+    let addr = occupied.local_addr()?;
+    for addrs in [vec![], vec![addr, "[::]:0".parse().unwrap()]] {
+        assert!(matches!(
+            SyncNode::bind_many(&addrs, state()?, Default::default()),
+            Err(SyncError::UnsafeBindAddress)
+        ));
+    }
+    assert!(SyncNode::bind_many(&[addr], state()?, Default::default()).is_err());
+    let node =
+        SyncNode::bind_preferred_port(&[addr.ip()], addr.port(), state()?, Default::default())?;
+    assert_ne!(node.local_addr()?, addr);
+    Ok(())
+}
+
+fn local_interfaces() -> Option<(SocketAddr, SocketAddr)> {
+    let ips = crisp_sync::discover_local_ips();
+    let find = |kind| {
+        ips.iter()
+            .find(|ip| ip.is_ipv4() && crisp_sync::classify_ip(**ip) == Some(kind))
+            .map(|ip| SocketAddr::new(*ip, 0))
+    };
+    Some((
+        find(crisp_sync::RouteKind::Lan)?,
+        find(crisp_sync::RouteKind::Tailscale)?,
+    ))
+}
+
+fn deliver(a: &SyncNode, b: &SyncNode, data: &[u8], addr: SocketAddr) -> Result<()> {
+    thread::scope(|scope| {
+        let sender = scope.spawn(|| a.push(b.id(), &text(data), |_| Ok(data)));
+        let mut sink = Sink::default();
+        let (source, _) = b.receive(&mut sink)?;
+        let stats = sender.join().unwrap()?;
+        assert_eq!(source, a.id());
+        assert_eq!(sink.received, data);
+        assert_eq!(stats.route, Some(addr));
+        assert_eq!(stats.route_kind, crisp_sync::classify_ip(addr.ip()));
+        assert_eq!(a.active_route(b.id()), Some(addr));
+        Ok(())
+    })
+}
+
+#[test]
+fn real_lan_failover_stickiness_recovery_and_remote_loopback_filtering() -> Result<()> {
+    let Some((lan, tail)) = local_interfaces() else {
+        eprintln!("SKIP LAN/Tailscale test requires both local IPv4 interfaces");
+        return Ok(());
+    };
+    let dir = tempfile::tempdir()?;
+    let policy = SyncTransferPolicy {
+        lan_recovery_interval: Duration::from_millis(500),
+        ..Default::default()
+    };
+    let create = |name: &str, addrs: &[SocketAddr]| {
+        SyncNode::bind_many(addrs, SyncStateDir::open(&dir.path().join(name))?, policy)
+    };
+    let mut a = create("a", &[tail, lan, local()])?;
+    let mut b = create("b", &[tail, lan, local()])?;
+    pair(&mut a, &mut b)?;
+    for (node, peer) in [(&a, &b), (&b, &a)] {
+        let routes = &node.peers()[0].routes;
+        assert_eq!(routes.len(), 2);
+        assert_eq!(routes[0].address, peer.local_addr()?);
+        assert_eq!(routes[1].address, peer.listen_addrs()[2]);
+    }
+    let (primary, backup) = (b.local_addr()?, b.listen_addrs()[2]);
+    deliver(&a, &b, b"direct", primary)?;
+    b.set_nonblocking(true)?;
+    assert!(
+        matches!(b.accept_incoming(),Err(SyncError::Io(e)) if e.kind()==io::ErrorKind::WouldBlock)
+    );
+    b.set_nonblocking(false)?;
+    thread::scope(|scope| -> Result<()> {
+        let job = scope.spawn(|| a.probe_peer(b.id()));
+        for _ in 0..2 {
+            assert!(matches!(
+                b.receive(&mut Sink::default()),
+                Err(SyncError::Closed)
+            ));
+        }
+        let report = job.join().unwrap()?;
+        assert_eq!(report.selected, Some(primary));
+        assert_eq!(report.routes.len(), 2);
+        assert!(
+            report
+                .routes
+                .iter()
+                .all(|r| r.reachable && r.rtt_ms.is_some())
+        );
+        Ok(())
+    })?;
+    deliver(&b, &a, b"echo from LAN", a.local_addr()?)?;
+    drop(b);
+    let b = create("b", &[backup])?;
+    let start = std::time::Instant::now();
+    deliver(&a, &b, b"failover", backup)?;
+    assert!(start.elapsed() < policy.lan_connect_timeout);
+    assert!(matches!(
+        a.push(b.id(), &text(b"echo from LAN"), never_open),
+        Err(SyncError::EchoSuppressed)
+    ));
+    let observer = TcpListener::bind(primary)?;
+    observer.set_nonblocking(true)?;
+    deliver(&a, &b, b"sticky", backup)?;
+    assert_eq!(
+        observer.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    drop(observer);
+    // Exercise the reverse direction over Tailscale too.
+    b.remove_peer_route(a.id(), a.local_addr()?)?;
+    deliver(&b, &a, b"echo from tail", a.listen_addrs()[2])?;
+    drop(b);
+    let b = create("b", &[primary, backup])?;
+    thread::sleep(policy.lan_recovery_interval);
+    deliver(&a, &b, b"recovered", primary)?;
+    assert!(matches!(
+        a.push(b.id(), &text(b"echo from tail"), never_open),
+        Err(SyncError::EchoSuppressed)
+    ));
+    eprintln!("verified direct {primary} -> fallback {backup} -> sticky -> recovered {primary}");
+
+    // A newly received LAN announcement can cut the cooldown short.
+    drop(b);
+    let b = create("b", &[backup])?;
+    deliver(&a, &b, b"away again", backup)?;
+    drop(b);
+    let b = create("b", &[primary, backup])?;
+    a.inject_lan_hint(b.id(), primary)?;
+    assert_eq!(a.active_route(b.id()), Some(backup));
+    deliver(&a, &b, b"fresh hint", primary)?;
+
+    // Even inside the cooldown, losing Tailscale must leave LAN as a backup.
+    drop(b);
+    let b = create("b", &[backup])?;
+    deliver(&a, &b, b"sticky again", backup)?;
+    drop(b);
+    let b = create("b", &[primary])?;
+    deliver(&a, &b, b"tail down", primary)?;
+    Ok(())
+}
+
+#[test]
+fn rogue_beacon_cannot_see_an_offer_or_replace_a_pin_and_falls_back() -> Result<()> {
+    let Some((lan, tail)) = local_interfaces() else {
+        eprintln!("SKIP spoof failover requires both local IPv4 interfaces");
+        return Ok(());
+    };
+    let dir = tempfile::tempdir()?;
+    let mut a = bind(&dir.path().join("a"), tail)?;
+    let mut b = bind(&dir.path().join("b"), tail)?;
+    let rogue = bind(&dir.path().join("rogue"), lan)?;
+    pair(&mut a, &mut b)?;
+    let original = a.peers()[0].clone();
+    let hint = rogue.local_addr()?;
+    a.inject_lan_hint(b.id(), hint)?;
+    assert_eq!(a.candidate_routes(b.id())?[0].address, hint);
+    assert_eq!(a.peers(), std::slice::from_ref(&original));
+    thread::scope(|scope| -> Result<()> {
+        let fake = scope.spawn(|| {
+            let mut sink = Sink::default();
+            assert!(matches!(
+                rogue.receive(&mut sink),
+                Err(SyncError::UntrustedPeer)
+            ));
+            assert!(sink.policy.is_none() && sink.received.is_empty());
+        });
+        deliver(&a, &b, b"only for B", b.local_addr()?)?;
+        fake.join().unwrap();
+        Ok(())
+    })?;
+    assert_eq!(a.peers(), [original]);
+    assert!(rogue.peers().is_empty());
+    Ok(())
+}
+
+#[test]
+fn failed_probes_clear_selection_and_a_fresh_hint_requires_pinned_authentication() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut a, mut b) = (
+        bind(&dir.path().join("a"), local())?,
+        bind(&dir.path().join("b"), local())?,
+    );
+    pair(&mut a, &mut b)?;
+    let peer = b.id();
+    let old = b.local_addr()?;
+    drop(b);
+    let report = a.probe_peer(peer)?;
+    assert!(report.selected.is_none() && report.selected_kind.is_none());
+    assert!(report.routes[0].error.is_some() && report.routes[0].rtt_ms.is_none());
+    assert_eq!(a.active_route(peer), None);
+    let rogue = bind(&dir.path().join("rogue"), local())?;
+    a.inject_lan_hint(peer, rogue.local_addr()?)?;
+    thread::scope(|scope| -> Result<()> {
+        let job = scope.spawn(|| a.probe_peer(peer));
+        assert!(matches!(
+            rogue.receive(&mut Sink::default()),
+            Err(SyncError::UntrustedPeer)
+        ));
+        let report = job.join().unwrap()?;
+        assert_eq!(report.selected, None);
+        assert_eq!(
+            report.routes[1].error,
+            Some(SyncError::UntrustedPeer.to_string())
+        );
+        Ok(())
+    })?;
+    assert_eq!(a.peers()[0].last_address, old);
+    assert_eq!(a.peers()[0].routes.len(), 1);
+    a.remove_peer_route(peer, old).unwrap_err();
+    drop(rogue);
+    let b = bind(&dir.path().join("b"), local())?;
+    let addr = b.local_addr()?;
+    a.inject_lan_hint(peer, addr)?;
+    assert_eq!(a.active_route(peer), None);
+    deliver(&a, &b, b"fresh address", addr)?;
+    drop(a);
+    let stored = SyncStateDir::open(&dir.path().join("a"))?;
+    assert_eq!(stored.peers()[0].active_route, Some(addr));
+    assert!(
+        stored.peers()[0]
+            .routes
+            .iter()
+            .any(|r| r.address == addr && r.source == crisp_sync::RouteSource::Learned)
+    );
     Ok(())
 }

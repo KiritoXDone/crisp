@@ -33,6 +33,40 @@ pub(crate) enum Message {
     Goodbye,
     // Initiator's return port, only after mutual SAS confirmation on a node.
     ListenPort(u16),
+    PeerRoutes(#[serde(deserialize_with = "bounded_routes")] Vec<std::net::SocketAddr>),
+}
+
+fn bounded_routes<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Vec<std::net::SocketAddr>, D::Error> {
+    use serde::de::{Error, SeqAccess, Visitor};
+    struct Routes;
+    impl<'de> Visitor<'de> for Routes {
+        type Value = Vec<std::net::SocketAddr>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("one to sixteen endpoints")
+        }
+        fn visit_seq<A: SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            let mut routes = Vec::new();
+            while let Some(addr) = seq.next_element()? {
+                if routes.len() == crate::MAX_SYNC_ROUTES
+                    || routes.contains(&addr)
+                    || crate::route::classify_endpoint(addr).is_none()
+                {
+                    return Err(A::Error::custom("invalid route list"));
+                }
+                routes.push(addr);
+            }
+            if routes.is_empty() {
+                return Err(A::Error::custom("empty route list"));
+            }
+            Ok(routes)
+        }
+    }
+    d.deserialize_seq(Routes)
 }
 
 pub(crate) fn decode<T: DeserializeOwned>(data: &[u8]) -> Result<T> {
@@ -184,6 +218,22 @@ mod tests {
     use super::*;
     use std::net::TcpListener;
     use std::time::Duration;
+
+    #[test]
+    fn reject_invalid_peer_routes_before_learning() {
+        let local = std::net::SocketAddr::from(([127, 0, 0, 1], 41738));
+        let oversized = (1..=17).map(|port| ([10, 0, 0, 1], port).into()).collect();
+        for routes in [
+            vec![],
+            vec![local, local],
+            oversized,
+            vec![([10, 0, 0, 1], 0).into()],
+            vec![([8, 8, 8, 8], 41738).into()],
+        ] {
+            let encoded = postcard::to_stdvec(&Message::PeerRoutes(routes)).unwrap();
+            assert!(decode::<Message>(&encoded).is_err());
+        }
+    }
 
     #[test]
     fn counter_never_wraps() {

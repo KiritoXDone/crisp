@@ -1537,3 +1537,190 @@ fn translation_settings_are_bounded_and_additive() {
         reject(98, options, Message::TranslationConfig);
     }
 }
+
+#[test]
+fn multi_route_controls_keep_existing_tags_and_validate_both_directions() {
+    use SyncControlRequest::*;
+    use SyncControlResponse::*;
+    let id = "ab".repeat(32);
+    let lan = "10.0.0.2:41738";
+    let tail = "100.64.0.5:41738";
+    for (tag, request) in [
+        (
+            6,
+            AddRoute {
+                device_id_hex: id.clone(),
+                address: lan.into(),
+            },
+        ),
+        (
+            7,
+            RemoveRoute {
+                device_id_hex: id.clone(),
+                address: tail.into(),
+            },
+        ),
+        (8, ProbePeer(id.clone())),
+    ] {
+        assert_eq!(
+            roundtrip(Message::SyncControlRequest(request))[HEADER_LEN],
+            tag
+        );
+    }
+    for bad in [
+        "127.0.0.1:0",
+        "0.0.0.0:1",
+        "8.8.8.8:1",
+        "[::ffff:192.168.0.1]:2",
+        "[fe80::1]:3",
+        "localhost:2",
+    ] {
+        reject(
+            79,
+            AddRoute {
+                device_id_hex: id.clone(),
+                address: bad.into(),
+            },
+            Message::SyncControlRequest,
+        );
+    }
+    reject(79, ProbePeer("abcd".into()), Message::SyncControlRequest);
+    reject(
+        79,
+        RemoveRoute {
+            device_id_hex: "z".repeat(64),
+            address: lan.into(),
+        },
+        Message::SyncControlRequest,
+    );
+    let status = |listen_addrs| RouteStatus {
+        enabled: true,
+        device_id_hex: id.clone(),
+        listen_addrs,
+        paired_count: 1,
+        tailscale_available: true,
+    };
+    roundtrip(Message::SyncControlResponse(status(vec![
+        lan.into(),
+        tail.into(),
+    ])));
+    for addrs in [
+        vec![],
+        vec![tail.into(), lan.into()],
+        vec![lan.into(), lan.into()],
+        vec![lan.into(); MAX_SYNC_ROUTES + 1],
+    ] {
+        reject(80, status(addrs), Message::SyncControlResponse);
+    }
+    let route = SyncRouteDto {
+        address: lan.into(),
+        via_tailscale: false,
+        active: true,
+        source: SyncRouteSourceDto::Paired,
+    };
+    let peer = SyncRoutePeerDto {
+        peer: SyncPeerDto {
+            device_id_hex: id.clone(),
+            name: "Laptop".into(),
+            address: lan.into(),
+            via_tailscale: false,
+            online: true,
+            paired: true,
+        },
+        routes: vec![route.clone()],
+    };
+    roundtrip(Message::SyncControlResponse(RoutePeers(vec![peer.clone()])));
+    reject(
+        80,
+        RoutePeers(vec![peer.clone(); MAX_SYNC_PEERS + 1]),
+        Message::SyncControlResponse,
+    );
+    for routes in [
+        vec![],
+        vec![route.clone(); MAX_SYNC_ROUTES + 1],
+        vec![SyncRouteDto {
+            via_tailscale: true,
+            ..route.clone()
+        }],
+        vec![SyncRouteDto {
+            source: SyncRouteSourceDto::Discovered,
+            ..route.clone()
+        }],
+    ] {
+        reject(
+            80,
+            RoutePeers(vec![SyncRoutePeerDto {
+                routes,
+                ..peer.clone()
+            }]),
+            Message::SyncControlResponse,
+        );
+    }
+    let probe = |selected: &str, via| ProbeResult {
+        device_id_hex: id.clone(),
+        selected_address: Some(selected.into()),
+        selected_via_tailscale: Some(via),
+        routes: vec![
+            SyncProbeRouteDto {
+                address: lan.into(),
+                via_tailscale: false,
+                reachable: true,
+                rtt_ms: Some(1),
+                error: None,
+            },
+            SyncProbeRouteDto {
+                address: tail.into(),
+                via_tailscale: true,
+                reachable: true,
+                rtt_ms: Some(2),
+                error: None,
+            },
+        ],
+    };
+    roundtrip(Message::SyncControlResponse(probe(lan, false)));
+    reject(80, probe(tail, true), Message::SyncControlResponse);
+    reject(80, probe(lan, true), Message::SyncControlResponse);
+    roundtrip(Message::SyncControlResponse(PairingChallenge {
+        peer_id_hex: id,
+        sas: "012345".into(),
+        challenge_id: "ab".repeat(8),
+    }));
+}
+
+#[test]
+fn a_new_lan_hint_may_precede_but_cannot_replace_the_saved_endpoint() {
+    let mut entry = SyncRoutePeerDto {
+        peer: SyncPeerDto {
+            device_id_hex: "ef".repeat(32),
+            name: "Desktop".into(),
+            address: "100.64.1.1:1".into(),
+            via_tailscale: true,
+            online: false,
+            paired: true,
+        },
+        routes: vec![
+            SyncRouteDto {
+                address: "10.1.0.2:1".into(),
+                via_tailscale: false,
+                active: false,
+                source: SyncRouteSourceDto::Discovered,
+            },
+            SyncRouteDto {
+                address: "100.64.1.1:1".into(),
+                via_tailscale: true,
+                active: false,
+                source: SyncRouteSourceDto::Paired,
+            },
+        ],
+    };
+    roundtrip(Message::SyncControlResponse(
+        SyncControlResponse::RoutePeers(vec![entry.clone()]),
+    ));
+    entry.peer.address = entry.routes[0].address.clone();
+    entry.peer.via_tailscale = false;
+    reject(
+        80,
+        SyncControlResponse::RoutePeers(vec![entry]),
+        Message::SyncControlResponse,
+    );
+}

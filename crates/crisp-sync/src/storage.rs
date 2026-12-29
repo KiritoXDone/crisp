@@ -14,8 +14,8 @@ use tempfile::NamedTempFile;
 use zeroize::Zeroizing;
 
 use crate::{
-    DeviceId, DeviceIdentity, Result, SyncError, SyncSession, TrustStore, is_tailscale_ip,
-    validate_bind_addr,
+    DeviceId, DeviceIdentity, MAX_SYNC_ROUTES, PeerRoute, Result, RouteSource, SyncError,
+    SyncSession, TrustStore, is_tailscale_ip, route::classify_endpoint,
 };
 
 const KEY: &str = "identity.key";
@@ -29,10 +29,16 @@ pub struct PairedPeer {
     pub name: String,
     pub last_address: SocketAddr,
     pub via_tailscale: bool,
+    #[serde(default)]
+    pub routes: Vec<PeerRoute>,
+    #[serde(default)]
+    pub active_route: Option<SocketAddr>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct SavedTrust {
+    #[serde(default)]
+    version: u8,
     local_id: DeviceId,
     peers: Vec<PairedPeer>,
 }
@@ -44,20 +50,48 @@ pub(crate) fn validate_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+impl PairedPeer {
+    fn normalize(&mut self) -> Result<()> {
+        self.routes.sort_by_key(|route| route.kind);
+        self.last_address = self
+            .active_route
+            .or_else(|| self.routes.first().map(|r| r.address))
+            .ok_or(SyncError::InvalidState)?;
+        self.via_tailscale = is_tailscale_ip(self.last_address.ip());
+        Ok(())
+    }
+
+    fn validate(&self) -> Result<()> {
+        let mut seen = HashSet::new();
+        if !(1..=MAX_SYNC_ROUTES).contains(&self.routes.len())
+            || self.routes.iter().any(|r| {
+                r.source == RouteSource::Discovered
+                    || !seen.insert(r.address)
+                    || classify_endpoint(r.address) != Some(r.kind)
+            })
+            || !self.routes.is_sorted_by_key(|route| route.kind)
+            || self.active_route.is_some_and(|a| !seen.contains(&a))
+            || self.last_address != self.active_route.unwrap_or(self.routes[0].address)
+            || self.via_tailscale != is_tailscale_ip(self.last_address.ip())
+        {
+            return Err(SyncError::InvalidState);
+        }
+        Ok(())
+    }
+}
+
 impl SavedTrust {
     fn validate(&self, local_id: DeviceId) -> Result<()> {
-        if self.local_id != local_id || self.peers.len() > 256 {
+        if self.version != 2 || self.local_id != local_id || self.peers.len() > 256 {
             return Err(SyncError::InvalidState);
         }
         let mut seen = HashSet::new();
         for peer in &self.peers {
-            validate_bind_addr(peer.last_address)?;
+            peer.validate()?;
             validate_name(&peer.name)?;
             if peer.device_id != DeviceId::from_public_key(&peer.public_key)
                 || peer.device_id == local_id
                 || !seen.insert(peer.device_id)
-                || peer.last_address.port() == 0
-                || peer.via_tailscale != is_tailscale_ip(peer.last_address.ip())
             {
                 return Err(SyncError::InvalidState);
             }
@@ -117,25 +151,42 @@ impl SyncStateDir {
             File::open(&dir)?.sync_all()?;
             identity
         };
+        let mut migrated = false;
         let peers = if let Some(file) = trust_file {
             let mut bytes = Vec::new();
             file.take(MAX_TRUST_BYTES + 1).read_to_end(&mut bytes)?;
             if bytes.len() as u64 > MAX_TRUST_BYTES {
                 return Err(SyncError::InvalidState);
             }
-            let saved: SavedTrust =
+            let mut saved: SavedTrust =
                 serde_json::from_slice(&bytes).map_err(|_| SyncError::InvalidState)?;
+            if saved.version <= 1 {
+                for peer in &mut saved.peers {
+                    if !peer.routes.is_empty() || peer.active_route.is_some() {
+                        return Err(SyncError::InvalidState);
+                    }
+                    peer.routes
+                        .push(PeerRoute::new(peer.last_address, RouteSource::Paired)?);
+                    peer.active_route = Some(peer.last_address);
+                }
+                saved.version = 2;
+                migrated = true;
+            }
             saved.validate(identity.id())?;
             saved.peers
         } else {
             Vec::new()
         };
-        Ok(Self {
+        let mut state = Self {
             dir,
             identity: Arc::new(identity),
             peers,
             _lock: lock,
-        })
+        };
+        if migrated {
+            state.replace(state.peers.clone())?;
+        }
+        Ok(state)
     }
 
     pub fn identity(&self) -> &DeviceIdentity {
@@ -158,20 +209,140 @@ impl SyncStateDir {
         name: &str,
         address: SocketAddr,
     ) -> Result<()> {
+        self.save_paired_routes(session, name, &[address], Some(address))
+    }
+
+    pub(crate) fn save_paired_routes(
+        &mut self,
+        session: &SyncSession,
+        name: &str,
+        addrs: &[SocketAddr],
+        active_route: Option<SocketAddr>,
+    ) -> Result<()> {
         if session.local_id != self.identity.id() {
             return Err(SyncError::UntrustedPeer);
         }
         let device_id = session.peer_id();
         let mut peers = self.peers.clone();
-        peers.retain(|peer| peer.device_id != device_id);
-        peers.push(PairedPeer {
+        if peers
+            .iter()
+            .any(|p| p.device_id == device_id && p.public_key != session.peer_key)
+        {
+            return Err(SyncError::UntrustedPeer);
+        }
+        let address = *addrs.first().ok_or(SyncError::Protocol)?;
+        let mut peer = PairedPeer {
             device_id,
             public_key: session.peer_key,
             name: name.to_owned(),
             last_address: address,
             via_tailscale: is_tailscale_ip(address.ip()),
-        });
+            routes: addrs
+                .iter()
+                .map(|&a| PeerRoute::new(a, RouteSource::Paired))
+                .collect::<Result<_>>()?,
+            active_route,
+        };
+        peer.normalize()?;
+        peers.retain(|p| p.device_id != device_id);
+        peers.push(peer);
         self.replace(peers)
+    }
+
+    fn edit(
+        &mut self,
+        id: DeviceId,
+        edit: impl FnOnce(&mut PairedPeer) -> Result<()>,
+    ) -> Result<()> {
+        let mut peers = self.peers.clone();
+        let peer = peers
+            .iter_mut()
+            .find(|p| p.device_id == id)
+            .ok_or(SyncError::UntrustedPeer)?;
+        edit(peer)?;
+        peer.normalize()?;
+        if peers != self.peers {
+            self.replace(peers)?;
+        }
+        Ok(())
+    }
+
+    pub fn add_peer_route(&mut self, id: DeviceId, address: SocketAddr) -> Result<()> {
+        let route = PeerRoute::new(address, RouteSource::Manual)?;
+        self.edit(id, |peer| {
+            peer.routes.push(route);
+            Ok(())
+        })
+    }
+
+    pub fn remove_peer_route(&mut self, id: DeviceId, address: SocketAddr) -> Result<()> {
+        PeerRoute::new(address, RouteSource::Manual)?;
+        self.edit(id, |peer| {
+            let index = peer
+                .routes
+                .iter()
+                .position(|r| r.address == address)
+                .ok_or(SyncError::InvalidState)?;
+            peer.routes.remove(index);
+            if peer.active_route == Some(address) {
+                peer.active_route = None;
+            }
+            Ok(())
+        })
+    }
+
+    /// Only for routes supplied by an authenticated peer. Discovery stays in memory.
+    pub fn merge_peer_routes(
+        &mut self,
+        id: DeviceId,
+        addresses: &[SocketAddr],
+        active: Option<SocketAddr>,
+    ) -> Result<()> {
+        let mut seen = HashSet::new();
+        if addresses.len() > MAX_SYNC_ROUTES || addresses.iter().any(|a| !seen.insert(a)) {
+            return Err(SyncError::InvalidState);
+        }
+        self.edit(id, |peer| {
+            for address in active.into_iter().chain(addresses.iter().copied()) {
+                let route = PeerRoute::new(address, RouteSource::Learned)?;
+                if peer.routes.iter().any(|r| r.address == address) {
+                    continue;
+                }
+                if peer.routes.len() == MAX_SYNC_ROUTES {
+                    // Keep explicit addresses. A working replacement takes precedence over a stale learned one.
+                    if active != Some(address) {
+                        continue;
+                    }
+                    let index = peer
+                        .routes
+                        .iter()
+                        .rposition(|r| {
+                            r.source == RouteSource::Learned && Some(r.address) != peer.active_route
+                        })
+                        .ok_or(SyncError::InvalidState)?;
+                    peer.routes.remove(index);
+                }
+                peer.routes.push(route);
+            }
+            if let Some(address) = active {
+                peer.active_route = Some(address);
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn clear_active_route(&mut self, id: DeviceId) -> Result<()> {
+        self.edit(id, |peer| {
+            peer.active_route = None;
+            Ok(())
+        })
+    }
+
+    pub fn record_active_route(&mut self, id: DeviceId, address: SocketAddr) -> Result<()> {
+        self.edit(id, |peer| {
+            peer.active_route = Some(address);
+            Ok(())
+        })
     }
 
     pub fn forget(&mut self, id: DeviceId) -> Result<bool> {
@@ -186,9 +357,16 @@ impl SyncStateDir {
 
     fn replace(&mut self, peers: Vec<PairedPeer>) -> Result<()> {
         let local_id = self.identity.id();
-        let saved = SavedTrust { local_id, peers };
+        let saved = SavedTrust {
+            version: 2,
+            local_id,
+            peers,
+        };
         saved.validate(local_id)?;
         let bytes = serde_json::to_vec(&saved).map_err(|_| SyncError::InvalidState)?;
+        if bytes.len() as u64 > MAX_TRUST_BYTES {
+            return Err(SyncError::InvalidState);
+        }
         staged(&self.dir, &bytes)?
             .persist(self.dir.join(TRUST))
             .map_err(|e| e.error)?;

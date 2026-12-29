@@ -18,71 +18,28 @@ fn hex(id: DeviceId) -> String {
     id.0.iter().map(|v| format!("{v:02x}")).collect()
 }
 
-fn describe(
+mod routes;
+use routes::Discovery;
+
+fn edit_route(
     request: &Request,
-    me: DeviceId,
-    peers: &[PairedPeer],
-    addr: Option<SocketAddr>,
-) -> Reply {
-    let discovery = sync::discover_tailscale_peers();
-    if !matches!(request, Request::ListPeers) {
-        return Reply::Status {
-            enabled: addr.is_some(),
-            device_id_hex: hex(me),
-            listen_addr: addr.map(|a| a.to_string()),
-            paired_count: peers.len() as u32,
-            tailscale_available: discovery.availability == crisp_core::Availability::Available,
-        };
-    }
-    let mut result: Vec<_> = peers
-        .iter()
-        .map(|p| ipc::SyncPeerDto {
-            device_id_hex: hex(p.device_id),
-            name: p.name.clone(),
-            address: p.last_address.to_string(),
-            via_tailscale: p.via_tailscale,
-            paired: true,
-            online: false,
-        })
-        .collect();
-    for p in discovery.status.into_iter().flat_map(|s| s.peers) {
-        let Some(ip) = p
-            .tailscale_ips
-            .iter()
-            .copied()
-            .find(|ip| sync::is_tailscale_ip(*ip))
-        else {
-            continue;
-        };
-        if let Some(index) = peers
-            .iter()
-            .position(|e| p.tailscale_ips.contains(&e.last_address.ip()))
-        {
-            result[index].online = p.online;
-            continue;
-        }
-        if result.len() >= ipc::MAX_SYNC_PEERS {
-            break;
-        }
-        let name = if p.host_name.trim().is_empty()
-            || p.host_name.chars().any(char::is_control)
-            || p.host_name.len() > ipc::MAX_NAME_BYTES
-        {
-            ip.to_string()
-        } else {
-            p.host_name
-        };
-        // A discovered host has no verified Crisp identity yet.
-        result.push(ipc::SyncPeerDto {
-            device_id_hex: "0".repeat(64),
-            name,
-            address: ip.to_string(),
-            via_tailscale: true,
-            paired: false,
-            online: p.online,
-        });
-    }
-    Reply::Peers(result)
+    edit: impl FnOnce(&str, SocketAddr, bool) -> io::Result<()>,
+) -> io::Result<Reply> {
+    let (id, address, add) = match request {
+        Request::AddRoute {
+            device_id_hex,
+            address,
+        } => (device_id_hex, address, true),
+        Request::RemoveRoute {
+            device_id_hex,
+            address,
+        } => (device_id_hex, address, false),
+        _ => return Err(io::ErrorKind::InvalidInput.into()),
+    };
+    edit(id, address.parse().map_err(io::Error::other)?, add)?;
+    Ok(Reply::Ack(
+        if add { "route added" } else { "route removed" }.into(),
+    ))
 }
 
 fn find(peers: &[PairedPeer], id: &str) -> io::Result<DeviceId> {
@@ -95,12 +52,20 @@ fn find(peers: &[PairedPeer], id: &str) -> io::Result<DeviceId> {
 
 fn offline(request: &Request, state: &mut SyncStateDir) -> io::Result<Reply> {
     match request {
-        Request::Status | Request::ListPeers => Ok(describe(
-            request,
-            state.identity().id(),
-            state.peers(),
-            None,
-        )),
+        Request::Status | Request::ListPeers => {
+            Ok(Discovery::new().describe(request, state.identity().id(), state.peers(), None))
+        }
+        Request::AddRoute { .. } | Request::RemoveRoute { .. } => {
+            edit_route(request, |id, addr, add| {
+                let id = find(state.peers(), id)?;
+                if add {
+                    state.add_peer_route(id, addr)
+                } else {
+                    state.remove_peer_route(id, addr)
+                }
+                .map_err(io::Error::other)
+            })
+        }
         Request::Unpair(id) => {
             state
                 .forget(find(state.peers(), id)?)
@@ -118,7 +83,7 @@ enum Input {
 }
 
 fn pair(
-    node: &mut SyncNode,
+    node: &SyncNode,
     address: &str,
     frame: &mut Frame,
     channel: &ipc::Channel,
@@ -160,7 +125,7 @@ fn pair(
             node.accept_pair("Crisp peer", verify)
         } else {
             let addr = address.parse::<SocketAddr>().map_err(io::Error::other)?;
-            if addr == node.local_addr()? {
+            if node.listen_addrs().contains(&addr) {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
             node.pair_with(addr, address, verify)
@@ -210,24 +175,19 @@ pub fn run() -> io::Result<()> {
     if request != &Request::SetEnabled(true) {
         return reply(&channel, &first, offline(request, &mut state));
     }
-    let addr = std::env::var("CRISP_SYNC_BIND")
-        .unwrap_or_else(|_| "127.0.0.1:0".into())
-        .parse::<SocketAddr>()
-        .map_err(io::Error::other)?;
-    let Ok(node) = SyncNode::bind(addr, state, Default::default()) else {
-        return reply(
-            &channel,
-            &first,
-            Err(io::ErrorKind::PermissionDenied.into()),
-        );
+    let mut discovery = Discovery::new();
+    let node = match routes::bind(state, &discovery) {
+        Ok(node) => Arc::new(node),
+        Err(e) => return reply(&channel, &first, Err(e)),
     };
     node.set_nonblocking(true)?;
-    let mut node = Arc::new(node);
-    let addr = node.local_addr()?;
+    if let Err(e) = discovery.enable(&node) {
+        eprintln!("sync discovery: {e}");
+    }
     reply(
         &channel,
         &first,
-        Ok(describe(request, node.id(), node.peers(), Some(addr))),
+        Ok(discovery.describe(request, node.id(), &node.peers(), Some(&node))),
     )?;
     let mut reader = ipc::reply_reader(&channel)?;
     let (tx, rx) = mpsc::sync_channel(4);
@@ -292,24 +252,50 @@ pub fn run() -> io::Result<()> {
                 }
             }
         })?;
+    let (probe_tx, probe_rx) = mpsc::sync_channel::<(Frame, io::Result<Reply>)>(1);
+    let mut probing = false;
     let mut receiving = false;
     let mut revoked = false;
     loop {
-        match rx.recv_timeout(Duration::from_millis(40)) {
+        discovery.poll(&node);
+        if let Ok((frame, result)) = probe_rx.try_recv() {
+            probing = false;
+            reply(&channel, &frame, result)?;
+        }
+        match rx.recv_timeout(Duration::from_millis(20)) {
             Ok(Input::Command(mut frame)) => {
                 let Message::SyncControlRequest(request) = frame.message.clone() else {
                     return Ok(());
                 };
-                let exclusive = || io::Error::from(io::ErrorKind::WouldBlock);
                 let result = match &request {
-                    Request::Pair { address } => Arc::get_mut(&mut node)
-                        .ok_or_else(exclusive)
-                        .and_then(|n| pair(n, address, &mut frame, &channel, &rx)),
-                    Request::Unpair(id) => find(node.peers(), id).and_then(|id| {
-                        Arc::get_mut(&mut node)
-                            .ok_or_else(exclusive)?
-                            .forget(id)
-                            .map_err(io::Error::other)?;
+                    Request::Pair { address } => pair(&node, address, &mut frame, &channel, &rx),
+                    Request::AddRoute { .. } | Request::RemoveRoute { .. } => {
+                        edit_route(&request, |id, addr, add| {
+                            let id = find(&node.peers(), id)?;
+                            if add {
+                                node.add_peer_route(id, addr)
+                            } else {
+                                node.remove_peer_route(id, addr)
+                            }
+                            .map_err(io::Error::other)
+                        })
+                    }
+                    Request::ProbePeer(_) if probing => Err(io::ErrorKind::WouldBlock.into()),
+                    Request::ProbePeer(id) => {
+                        let peer = find(&node.peers(), id);
+                        let node = node.clone();
+                        let tx = probe_tx.clone();
+                        thread::Builder::new()
+                            .name("sync-probe".into())
+                            .spawn(move || {
+                                let result = peer.and_then(|id| routes::probe(&node, id));
+                                let _ = tx.send((frame, result));
+                            })?;
+                        probing = true;
+                        continue;
+                    }
+                    Request::Unpair(id) => find(&node.peers(), id).and_then(|id| {
+                        node.forget(id).map_err(io::Error::other)?;
                         // Discard any transfer authenticated against the old pins,
                         // even if the same device is immediately paired again.
                         revoked = receiving;
@@ -319,7 +305,7 @@ pub fn run() -> io::Result<()> {
                         return reply(&channel, &frame, Ok(Reply::Ack("disabled".into())));
                     }
                     Request::ConfirmSas { .. } => Err(io::ErrorKind::PermissionDenied.into()),
-                    _ => Ok(describe(&request, node.id(), node.peers(), Some(addr))),
+                    _ => Ok(discovery.describe(&request, node.id(), &node.peers(), Some(&node))),
                 };
                 reply(&channel, &frame, result)?;
             }
@@ -346,6 +332,7 @@ pub fn run() -> io::Result<()> {
                                 transfer.send(&channel, session)?
                             }
                             Ok(_) => {}
+                            Err(SyncError::Closed) => {} // authenticated probe
                             Err(e) => eprintln!("sync receive: {e}"),
                         }
                     }
@@ -356,7 +343,7 @@ pub fn run() -> io::Result<()> {
                 Err(mpsc::TryRecvError::Empty) => continue,
             }
         }
-        if !node.peers().is_empty() {
+        if node.has_peers() {
             match node.accept_incoming() {
                 Ok(connection) => {
                     incoming
