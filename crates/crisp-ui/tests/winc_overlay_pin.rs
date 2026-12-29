@@ -44,6 +44,65 @@ fn editor(overlay: Overlay, theme: UiThemeDto) -> EditorOverlay {
 }
 
 #[test]
+fn double_click_commits_only_a_locked_interior_and_keeps_the_crop() {
+    use std::time::Duration;
+    for (tool, first, second, delay, copies) in [
+        (Tool::Select, (240., 180.), (243., 184.), 350, true),
+        (Tool::Select, (240., 180.), (244., 184.), 100, false),
+        (Tool::Select, (240., 180.), (240., 180.), 351, false),
+        (Tool::Select, (50., 50.), (50., 50.), 100, false),
+        (Tool::Select, (103., 103.), (103., 103.), 100, false),
+        (Tool::Select, (400., 103.), (400., 103.), 100, false),
+        (Tool::FreehandPen, (240., 180.), (240., 180.), 100, false),
+        (Tool::Text, (240., 180.), (240., 180.), 100, false),
+    ] {
+        let mut view = editor(solid(900, 520), UiThemeDto::RicePaper);
+        view.pointer_down(p(100, 100));
+        view.pointer_up(p(699, 379)).unwrap();
+        view.set_tool(tool);
+        let crop = view.selection();
+        let mut ctx = Context::new(daylight());
+        let mut screen = Offscreen::new(900., 520., 1.).unwrap();
+        let start = Instant::now();
+        ctx.input.time = Some(start);
+        click(&mut ctx, first.0, first.1);
+        ctx.frame(&mut screen, &mut view);
+        assert_eq!(view.take_outcome(), None);
+        if copies {
+            assert_eq!(view.selection(), crop);
+        }
+        if tool == Tool::Text {
+            ctx.input.preedit = "画".into();
+        }
+        ctx.input.time = Some(start + Duration::from_millis(delay));
+        click(&mut ctx, second.0, second.1);
+        ctx.frame(&mut screen, &mut view);
+        let copy = crisp_ipc::CaptureCommitAction::CopyImage;
+        assert_eq!(
+            view.take_outcome(),
+            copies.then_some(EditorOutcome::Commit(copy)),
+            "{tool:?} {second:?} {delay}"
+        );
+        if copies {
+            assert_eq!(view.selection(), crop);
+        }
+    }
+}
+
+#[test]
+fn dragging_from_inside_replaces_the_crop_and_disarms_double_click() {
+    let mut view = editor(solid(900, 520), UiThemeDto::Light);
+    view.select_monitor();
+    view.pointer_down(p(120, 140));
+    view.pointer_up(p(410, 320)).unwrap();
+    let crop = view.selection().unwrap();
+    assert_eq!(crop.origin, p(120, 140));
+    assert_eq!((crop.size.width, crop.size.height), (291, 181));
+    view.pointer_down(p(122, 142));
+    assert!(!view.has_outcome());
+}
+
+#[test]
 fn one_row_maps_all_tools_and_shows_only_the_active_properties() {
     let mut view = editor(solid(900, 520), UiThemeDto::Dark);
     view.select_monitor();

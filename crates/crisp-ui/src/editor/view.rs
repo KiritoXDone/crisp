@@ -378,6 +378,7 @@ impl EditorOverlay {
         {
             if let Some(caps) = self.hud(scale).capsules {
                 if self.press_capsule(caps, (start.0 / scale, start.1 / scale)) {
+                    self.last_click = None;
                     self.pointer = self.physical(start);
                     return Ok(());
                 }
@@ -389,7 +390,10 @@ impl EditorOverlay {
             if self.image_editor && !self.source.bounds().contains(start.0, start.1) {
                 return Ok(());
             }
-            self.pointer_down(self.physical(start));
+            self.pointer_down_at(
+                self.physical(start),
+                input.time.unwrap_or_else(Instant::now),
+            );
             if self.text.at.is_some() {
                 return Ok(());
             }

@@ -108,6 +108,7 @@ pub struct EditorOverlay {
     tiles: VisibleTileCache,
     filter_preview: Option<AnnotationDocument>,
     pointer: PointI32,
+    last_click: Option<(Instant, PointI32)>,
     gesture: Option<Gesture>,
     tool: Tool,
     visible_tools: Vec<(Tool, &'static str)>,
@@ -192,6 +193,7 @@ impl EditorOverlay {
             filter_preview: None,
             tiles: VisibleTileCache::new(8 * 1024 * 1024).map_err(io::Error::other)?,
             pointer: bounds.origin,
+            last_click: None,
             gesture: None,
             tool: Tool::Select,
             visible_tools: TOOLS.to_vec(),
@@ -383,6 +385,7 @@ impl EditorOverlay {
 
     pub fn nudge(&mut self, direction: Direction, shift: bool) -> Option<RectI32> {
         if self.gesture.is_none() {
+            self.last_click = None;
             self.session.nudge(direction, shift)
         } else {
             self.selection()
@@ -417,6 +420,7 @@ impl EditorOverlay {
             self.lock(self.selection().unwrap_or(self.document.canvas()));
         }
         self.tool = tool;
+        self.last_click = None;
         self.more = false;
         self.beautify.open = false;
         self.style_options = false;
@@ -455,6 +459,10 @@ impl EditorOverlay {
     }
 
     pub fn pointer_down(&mut self, p: PointI32) {
+        self.pointer_down_at(p, Instant::now());
+    }
+
+    fn pointer_down_at(&mut self, p: PointI32, now: Instant) {
         if self.gesture.is_some() || self.text.at.is_some() || self.translation.pending() {
             return;
         }
@@ -462,6 +470,7 @@ impl EditorOverlay {
         let p = self.clamp(p);
         self.pointer = p;
         self.notice.clear();
+        let last_click = self.last_click.take();
         if self.tool == Tool::Select {
             let click = self
                 .hover(p)
@@ -475,9 +484,25 @@ impl EditorOverlay {
                 .map(|r| self.rect(r))
                 .unwrap_or(Rect::new(0., 0., 0., 0.));
             let drag = Drag::begin(r, self.local(p));
-            self.session.begin_drag(self.physical(drag.fixed), None);
-            self.session
-                .drag_to(self.physical(drag.endpoint(self.local(p))));
+            if self.intent != CaptureIntent::QuickTranslate
+                && !drag.handle
+                && previous.is_some_and(|crop| crop.contains(p))
+            {
+                if let Some((at, point)) = last_click
+                    && now.saturating_duration_since(at) <= Duration::from_millis(350)
+                    && f64::from(point.x.abs_diff(p.x)).hypot(f64::from(point.y.abs_diff(p.y)))
+                        <= 5.
+                {
+                    self.outcome = Some(EditorOutcome::Commit(CaptureCommitAction::CopyImage));
+                    return;
+                }
+                // Leave the locked crop intact until this press becomes a drag.
+                self.last_click = Some((now, p));
+            } else {
+                self.session.begin_drag(self.physical(drag.fixed), None);
+                self.session
+                    .drag_to(self.physical(drag.endpoint(self.local(p))));
+            }
             self.gesture = Some(Gesture::Select {
                 drag,
                 previous,
@@ -511,6 +536,9 @@ impl EditorOverlay {
             } => {
                 if p != *start {
                     *click = None;
+                    if self.last_click.take().is_some() {
+                        self.session.begin_drag(*start, None);
+                    }
                 }
                 self.session
                     .drag_to(self.physical(drag.endpoint(self.local(p))));
@@ -552,6 +580,7 @@ impl EditorOverlay {
     }
 
     fn cancel_gesture(&mut self) {
+        self.last_click = None;
         self.filter_preview = None;
         match self.gesture.take() {
             Some(Gesture::Select { previous, .. }) => {
