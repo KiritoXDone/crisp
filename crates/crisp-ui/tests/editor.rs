@@ -509,14 +509,11 @@ fn cpui_composition_color_copy_and_action_bar_use_one_window() {
         matches!(&e.document().layers()[0].primitive,Primitive::Text{text,..} if &**text=="截图")
     );
     assert_eq!(e.take_outcome(), None);
-    // A 320px capture compresses all 22 cells and the three quarter-cell
-    // gaps. The More popover opens above the bottom-anchored capsule.
-    let unit = 320. / 22.75;
+    // Four quarter-cell gaps surround the 14 default cells.
+    let unit = 320. / 15.;
     let primary = |i: usize| {
-        (
-            (i as f32 + if i >= 19 { 1.125 } else { 0.875 }) * unit,
-            208.,
-        )
+        let gaps = [8, 10, 11].into_iter().filter(|&start| start <= i).count();
+        ((i as f32 + 0.625 + 0.25 * gaps as f32) * unit, 208.)
     };
     let mut click = |at| {
         ctx.input.pointer = Some(at);
@@ -526,10 +523,9 @@ fn cpui_composition_color_copy_and_action_bar_use_one_window() {
         e.take_outcome()
     };
     for (i, action) in [
-        (21, EditorOutcome::Commit(CaptureCommitAction::CopyImage)),
-        (19, EditorOutcome::Commit(CaptureCommitAction::Pin)),
-        (17, EditorOutcome::AutoRedactPii),
-        (20, EditorOutcome::Cancel),
+        (13, EditorOutcome::Commit(CaptureCommitAction::CopyImage)),
+        (11, EditorOutcome::Commit(CaptureCommitAction::Pin)),
+        (12, EditorOutcome::Cancel),
     ] {
         assert_eq!(click(primary(i)), Some(action));
     }
@@ -541,7 +537,7 @@ fn cpui_composition_color_copy_and_action_bar_use_one_window() {
     .into_iter()
     .enumerate()
     {
-        assert_eq!(click(primary(18)), None);
+        assert_eq!(click(primary(10)), None);
         assert_eq!(
             click((170., 19. + 29. * i as f32)),
             Some(EditorOutcome::Commit(action))

@@ -109,22 +109,30 @@ fn one_row_maps_all_tools_and_shows_only_the_active_properties() {
     let mut ctx = Context::new(night_flight());
     let mut screen = Offscreen::new(900., 520., 1.).unwrap();
     ctx.frame(&mut screen, &mut view);
-    // Full-monitor selection places the 728 × 40 row 12px above the bottom.
+    view.apply_preferences(&UiPreferencesDto {
+        theme: UiThemeDto::Dark,
+        hidden_tools: ["line", "curve", "highlight", "step", "blur", "spotlight"]
+            .map(|tool| format!("show:{tool}"))
+            .to_vec(),
+        ..Default::default()
+    });
+    ctx.frame(&mut screen, &mut view);
+    // All fourteen tools and six core actions occupy 672 logical pixels.
     let at = |s: &Offscreen, x, y| s.snapshot().pixels[y * 900 + x];
-    assert_eq!(at(&screen, 220usize, 468usize), 0xff3a4254);
-    assert_eq!(at(&screen, 220, 469), 0xff1b1f27);
+    assert_eq!(at(&screen, 270usize, 468usize), 0xff3a4254);
+    assert_eq!(at(&screen, 270, 469), 0xff1b1f27);
     assert_eq!(at(&screen, 870, 480), 0xff5b9cf6);
-    assert_eq!(at(&screen, 192, 442), 0xffee7733);
+    assert_eq!(at(&screen, 248, 442), 0xffee7733);
     for (i, (tool, _)) in TOOLS.into_iter().enumerate() {
         assert!(TOOLS[..i].iter().all(|(t, _)| t.icon() != tool.icon()));
-        click(&mut ctx, 192. + 32. * i as f32, 488.);
+        click(&mut ctx, 248. + 32. * i as f32, 488.);
         ctx.frame(&mut screen, &mut view);
         assert_eq!(view.tool(), tool);
         if tool == Tool::Rect {
-            assert_eq!(at(&screen, 192, 442), 0xfff24955);
-            click(&mut ctx, 224., 442.);
+            assert_eq!(at(&screen, 248, 442), 0xfff24955);
+            click(&mut ctx, 280., 442.);
             ctx.frame(&mut screen, &mut view);
-            click(&mut ctx, 488., 442.);
+            click(&mut ctx, 544., 442.);
             ctx.frame(&mut screen, &mut view);
             view.pointer_down(p(60, 80));
             view.pointer_up(p(90, 95)).unwrap();
@@ -133,21 +141,23 @@ fn one_row_maps_all_tools_and_shows_only_the_active_properties() {
             assert_eq!(layer.style.stroke_width, 12);
         }
     }
-    for (x, n) in [(648., 0), (680., 1)] {
+    for (x, n) in [(704., 0), (736., 1)] {
         click(&mut ctx, x, 488.);
         ctx.frame(&mut screen, &mut view);
         assert_eq!(view.document().layers().len(), n);
     }
-    click(&mut ctx, 192., 488.);
+    click(&mut ctx, 248., 488.);
     ctx.frame(&mut screen, &mut view);
-    assert_eq!(at(&screen, 192, 442), 0xffee7733);
-    click(&mut ctx, 712., 488.);
+    assert_eq!(at(&screen, 248, 442), 0xffee7733);
+    click(&mut ctx, 776., 488.);
+    ctx.frame(&mut screen, &mut view);
+    click(&mut ctx, 670., 413.);
     ctx.frame(&mut screen, &mut view);
     assert!(view.beautify.open);
-    click(&mut ctx, 612., 442.);
+    click(&mut ctx, 652., 442.);
     ctx.frame(&mut screen, &mut view);
     assert!(view.beautify.preset.is_some());
-    click(&mut ctx, 812., 442.);
+    click(&mut ctx, 836., 442.);
     ctx.frame(&mut screen, &mut view);
     assert_eq!(view.beautify.watermark, Watermark::Badge);
 }
@@ -242,13 +252,13 @@ fn five_k_capsules_match_full_frames_through_three_buffers_in_all_themes() {
                     1 => view.pointer_down(p(4224, 2400)),
                     2..=5 => view.pointer_move(p(4223 + i * 3, 2399 + i * 2)),
                     6 => view.pointer_up(p(4241, 2411)).unwrap(),
-                    7 => click(ctx, 3566., 2444.),
-                    8 => ctx.input.pointer = Some((3566., 2490.)),
+                    7 => click(ctx, 3814., 2444.),
+                    8 => ctx.input.pointer = Some((3814., 2490.)),
                     9 => click(ctx, 4118., 2444.),
                     10 => ctx.input.push_key(Key::Escape),
                     11 => ctx.input.push_key(Key::Left),
-                    12 => click(ctx, 4053., 2444.),
-                    13 => click(ctx, 3545., 2444.),
+                    12 => click(ctx, 4118., 2444.),
+                    13 => click(ctx, 4050., 2609.),
                     14..=16 => {
                         view.set_tool(Tool::Select);
                         ctx.input.pointer = Some((420., 310.));

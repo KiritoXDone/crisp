@@ -805,10 +805,13 @@ fn editor_style_panel_consumes_keys_without_committing_the_crop() {
     let mut ctx = cpui::Context::new(cpui::Theme::dark());
     let mut target = cpui::Offscreen::new(900., 520., 1.).unwrap();
     ctx.frame(&mut target, &mut editor);
-    ctx.input.pointer = Some((712., 488.));
-    ctx.input.pressed = true;
-    ctx.input.released = true;
-    ctx.frame(&mut target, &mut editor);
+    // More → Style → the secondary capsule's options gear.
+    for at in [(776., 488.), (670., 413.), (876., 442.)] {
+        ctx.input.pointer = Some(at);
+        ctx.input.pressed = true;
+        ctx.input.released = true;
+        ctx.frame(&mut target, &mut editor);
+    }
     assert!(editor.beautify.open);
     ctx.input.push_key(cpui::Key::Enter);
     ctx.frame(&mut target, &mut editor);

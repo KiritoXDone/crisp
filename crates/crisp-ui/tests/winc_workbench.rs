@@ -135,20 +135,31 @@ fn settings(h: f32) -> Screen<Panel<SettingsView>> {
 
 #[test]
 fn settings_navigate_six_sections_and_only_send_requested_changes() {
-    let mut s = settings(580.);
+    let mut s = settings(900.);
     s.click("Rice Paper");
     assert!(
         matches!(s.app.messages.pop(),Some(Message::UpdateUiPreferences(p)) if p.theme==Preset::RicePaper)
     );
     s.click("Curved arrow");
     assert!(
-        matches!(s.app.messages.pop(),Some(Message::UpdateUiPreferences(p)) if p.hidden_tools==["curve"])
+        matches!(s.app.messages.pop(),Some(Message::UpdateUiPreferences(p)) if p.hidden_tools==["show:curve"])
     );
     s.click("Select");
     assert!(s.app.messages.is_empty());
-    s.click("Show history as a card grid");
     assert!(
-        matches!(s.app.messages.pop(),Some(Message::UpdateUiPreferences(p)) if p.history_card_layout)
+        !s.ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Show history as a card grid"))
+    );
+    s.click("Save PNG");
+    assert!(
+        matches!(s.app.messages.pop(), Some(Message::UpdateUiPreferences(p)) if p.hidden_tools==["show:curve","action:save"])
+    );
+    s.click("Reset defaults");
+    assert!(
+        matches!(s.app.messages.pop(), Some(Message::UpdateUiPreferences(p)) if p.hidden_tools.is_empty())
     );
     s.click("简体中文");
     assert!(
