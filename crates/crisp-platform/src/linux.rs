@@ -1,4 +1,7 @@
 mod capture;
+pub(super) mod events;
+pub(super) mod hotkey;
+pub(super) mod window;
 pub(super) mod xdnd;
 use super::*;
 pub(super) use capture::source;
@@ -150,11 +153,15 @@ fn wayland_displays(state: &Outputs) -> io::Result<Vec<DisplayInfo>> {
     Ok(displays)
 }
 
-fn x11() -> io::Result<(RustConnection, usize, Vec<DisplayInfo>)> {
-    if std::env::var_os("DISPLAY").is_none_or(|s| s.is_empty()) {
+fn connect_x11() -> io::Result<(RustConnection, usize)> {
+    if is_wayland() || std::env::var_os("DISPLAY").is_none_or(|s| s.is_empty()) {
         return Err(io::ErrorKind::Unsupported.into());
     }
-    let (conn, screen) = x11rb::connect(None).map_err(io::Error::other)?;
+    x11rb::connect(None).map_err(io::Error::other)
+}
+
+fn x11() -> io::Result<(RustConnection, usize, Vec<DisplayInfo>)> {
+    let (conn, screen) = connect_x11()?;
     let root = conn.setup().roots[screen].root;
     let resources = conn
         .randr_get_screen_resources_current(root)
@@ -257,6 +264,9 @@ impl Platform for Native {
         frame::snapshot(display, generation)
     }
     fn frontmost(&self) -> io::Result<Option<FrontmostApp>> {
-        Err(io::Error::from(io::ErrorKind::Unsupported))
+        window::frontmost()
+    }
+    fn windows(&self) -> io::Result<Vec<WindowInfo>> {
+        window::enumerate()
     }
 }

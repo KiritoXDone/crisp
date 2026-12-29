@@ -2,11 +2,11 @@ use std::io;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Modifiers {
-    /// Command on macOS, Control on Windows.
+    /// Command on macOS, Control on Windows and X11.
     pub cmd_or_ctrl: bool,
     pub shift: bool,
     pub alt: bool,
-    /// Command on macOS, the Windows logo key on Windows.
+    /// Command on macOS, the Windows logo key on Windows, Mod4 on X11.
     pub super_key: bool,
 }
 
@@ -54,7 +54,6 @@ pub struct HotkeyEvent {
     pub id: u32,
 }
 
-#[cfg(any(target_os = "macos", windows, test))]
 #[repr(C)]
 pub(crate) struct Encoded {
     pub id: u32,
@@ -123,8 +122,55 @@ fn win32(spec: HotkeySpec) -> Option<Encoded> {
     })
 }
 
-#[cfg(any(target_os = "macos", windows, test))]
-fn encode(
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn x11_encode(spec: HotkeySpec) -> Option<Encoded> {
+    use HotkeyKey::*;
+    // Core X11 keysyms are independent of the server's keyboard layout.
+    let key = match spec.key {
+        Letter(c) if c.is_ascii_alphabetic() => c.to_ascii_lowercase() as u32,
+        Digit(n @ 0..=9) => u32::from(b'0' + n),
+        Function(n @ 1..=20) => 0xffbe + u32::from(n - 1),
+        Space => 0x20,
+        Tab => 0xff09,
+        Enter => 0xff0d,
+        Escape => 0xff1b,
+        _ => return None,
+    };
+    let m = spec.modifiers;
+    // Shift | Control | Mod1 (Alt) | Mod4 (Super).
+    let modifiers = u32::from(m.shift)
+        | (u32::from(m.cmd_or_ctrl) << 2)
+        | (u32::from(m.alt) << 3)
+        | (u32::from(m.super_key) << 6);
+    Some(Encoded {
+        id: spec.id,
+        modifiers,
+        key,
+    })
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn x11_keycode(first: u8, width: u8, table: &[u32], symbol: u32) -> Option<u8> {
+    let width = usize::from(width);
+    if first == 0 || width == 0 || !table.len().is_multiple_of(width) || symbol == 0 {
+        return None;
+    }
+    // Prefer the primary level to a duplicate in another group. Some
+    // layouts expose digits only at shifted levels or only uppercase Latin.
+    let upper = u8::try_from(symbol)
+        .ok()
+        .filter(u8::is_ascii_lowercase)
+        .map(|c| u32::from(c.to_ascii_uppercase()));
+    let matches = |&sym: &u32| sym == symbol || Some(sym) == upper;
+    let mut rows = table.chunks_exact(width);
+    let index = rows
+        .clone()
+        .position(|row| matches(&row[0]))
+        .or_else(|| rows.position(|row| row.iter().any(matches)))?;
+    first.checked_add(index.try_into().ok()?)
+}
+
+pub(crate) fn encode(
     specs: &[HotkeySpec],
     convert: fn(HotkeySpec) -> Option<Encoded>,
 ) -> io::Result<Vec<Encoded>> {
@@ -154,6 +200,8 @@ pub struct HotkeyHandle {
     group: std::ptr::NonNull<std::ffi::c_void>,
     #[cfg(windows)]
     _thread: crate::windows::events::MessageThread,
+    #[cfg(target_os = "linux")]
+    _thread: crate::linux::events::EventThread,
 }
 
 #[cfg(target_os = "macos")]
@@ -210,8 +258,9 @@ pub fn register_hotkeys(
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = (specs, notify);
-        Err(io::ErrorKind::Unsupported.into())
+        Ok(HotkeyHandle {
+            _thread: crate::linux::hotkey::register(specs, notify)?,
+        })
     }
 }
 
@@ -255,9 +304,57 @@ mod tests {
     }
 
     #[test]
+    fn x11_keysyms_and_modifiers_cover_the_supported_chords() {
+        let modifiers = Modifiers {
+            cmd_or_ctrl: true,
+            alt: true,
+            shift: true,
+            super_key: true,
+        };
+        let check = |key, symbol| {
+            let spec = HotkeyAction::ClipboardHistory.spec(modifiers, key);
+            let encoded = x11_encode(spec).unwrap();
+            assert_eq!(
+                (encoded.id, encoded.modifiers, encoded.key),
+                (3, 0x4d, symbol)
+            );
+        };
+        for c in 'A'..='Z' {
+            check(Letter(c), c.to_ascii_lowercase() as u32);
+        }
+        for n in 0..=9 {
+            check(Digit(n), u32::from(b'0' + n));
+        }
+        for n in 1..=20 {
+            check(Function(n), 0xffbd + u32::from(n));
+        }
+        for (key, symbol) in [
+            (Space, 32),
+            (Tab, 0xff09),
+            (Enter, 0xff0d),
+            (Escape, 0xff1b),
+        ] {
+            check(key, symbol);
+        }
+    }
+
+    #[test]
+    fn x11_layout_prefers_primary_levels_and_never_grabs_any_key() {
+        let table = [0, 0x61, 0x26, 0x31, 0x61, 0x41, 0x42, 0];
+        assert_eq!(x11_keycode(8, 2, &table, 0x61), Some(10));
+        assert_eq!(x11_keycode(8, 2, &table, 0x31), Some(9));
+        assert_eq!(x11_keycode(8, 2, &table, 0x62), Some(11));
+        assert_eq!(x11_keycode(8, 2, &table, 0xffd1), None);
+        assert_eq!(x11_keycode(8, 2, &table, 0), None);
+        for (first, width) in [(0, 2), (8, 0), (8, 3), (255, 2)] {
+            assert_eq!(x11_keycode(first, width, &table, 0x61), None);
+        }
+    }
+
+    #[test]
     fn reject_invalid_and_ambiguous_registrations() {
         let spec = HotkeyAction::CaptureRegion.spec(Modifiers::default(), Letter('X'));
-        for convert in [carbon, win32] {
+        for convert in [carbon, win32, x11_encode] {
             for key in [Letter('图'), Digit(10), Function(0), Function(21)] {
                 assert!(encode(&[HotkeySpec { key, ..spec }], convert).is_err());
             }

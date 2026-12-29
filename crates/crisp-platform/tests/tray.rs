@@ -1,5 +1,7 @@
+#[cfg(not(windows))]
 use crisp_platform::{TrayController, TraySpec};
 
+#[cfg(not(windows))]
 #[test]
 fn headless_threads_cannot_open_a_tray() {
     std::thread::spawn(|| {

@@ -27,9 +27,9 @@ pub enum TrayAction {
     Quit,
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 impl TrayAction {
-    fn from_tag(tag: i32) -> Option<Self> {
+    pub(crate) fn from_tag(tag: i32) -> Option<Self> {
         Some(match tag {
             1 => Self::CaptureRegion,
             2 => Self::CaptureFullDisplay,
@@ -54,11 +54,26 @@ pub struct TrayEvent {
     pub state: TrayMenuState,
 }
 
+#[cfg(any(windows, test))]
+impl TrayMenuState {
+    pub(crate) fn requested(mut self, action: TrayAction) -> TrayEvent {
+        if action == TrayAction::TogglePause {
+            self.history_paused = !self.history_paused;
+        }
+        TrayEvent {
+            action,
+            state: self,
+        }
+    }
+}
+
 /// Owns the native status item on the main thread. Dropping the controller
 /// removes the item, releases the callback and invalidates pending commands.
 #[must_use]
 pub struct TrayController {
     handle: TrayHandle,
+    #[cfg(windows)]
+    native: Rc<crate::windows::tray::Window>,
     _main_thread: PhantomData<Rc<()>>,
 }
 
@@ -68,6 +83,8 @@ pub struct TrayController {
 pub struct TrayHandle {
     #[cfg(target_os = "macos")]
     generation: u64,
+    #[cfg(windows)]
+    generation: usize,
 }
 
 #[cfg(target_os = "macos")]
@@ -131,7 +148,18 @@ impl TrayController {
                 _main_thread: PhantomData,
             })
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        {
+            let native = crate::windows::tray::Window::new(spec.initial_state, on_open, notify)?;
+            Ok(Self {
+                handle: TrayHandle {
+                    generation: native.generation,
+                },
+                native,
+                _main_thread: PhantomData,
+            })
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             let _ = (spec, on_open, notify);
             Err(io::ErrorKind::Unsupported.into())
@@ -150,7 +178,11 @@ impl TrayController {
             unsafe { crisp_tray_run() };
             Ok(())
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        {
+            self.native.run()
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             Err(io::ErrorKind::Unsupported.into())
         }
@@ -174,7 +206,9 @@ impl TrayHandle {
         unsafe {
             crisp_tray_update(self.generation, state.history_paused, state.history_count)
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        crate::windows::tray::post(self.generation, Some(state));
+        #[cfg(not(any(target_os = "macos", windows)))]
         let _ = state;
     }
 
@@ -184,6 +218,8 @@ impl TrayHandle {
         unsafe {
             crisp_tray_stop(self.generation)
         }
+        #[cfg(windows)]
+        crate::windows::tray::post(self.generation, None);
     }
 }
 
@@ -198,6 +234,20 @@ pub fn start_tray_loop(
 #[cfg(test)]
 mod tests {
     use super::TrayAction::{self, *};
+
+    #[test]
+    fn pause_requests_do_not_change_confirmed_menu_state() {
+        let state = super::TrayMenuState {
+            history_paused: false,
+            history_count: u64::MAX,
+        };
+        let requested = state.requested(TogglePause).state;
+        assert!(requested.history_paused);
+        assert_eq!(requested.history_count, u64::MAX);
+        assert_eq!(state.requested(TogglePause).state, requested);
+        assert_eq!(state.requested(OpenHistory).state, state);
+        assert_eq!(requested.requested(TogglePause).state, state);
+    }
 
     #[test]
     fn native_menu_tags_map_to_distinct_actions() {
