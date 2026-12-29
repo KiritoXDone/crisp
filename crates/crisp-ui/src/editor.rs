@@ -72,6 +72,7 @@ enum Gesture {
     Select {
         drag: Drag,
         click: Option<RectI32>,
+        previous: Option<RectI32>,
         start: PointI32,
     },
     Draw(Stroke),
@@ -454,9 +455,8 @@ impl EditorOverlay {
                     self.intent != CaptureIntent::QuickTranslate || c.source != Detection::Display
                 })
                 .map(|c| c.bounds);
-            let r = self
-                .selection()
-                .filter(|_| self.candidate().is_none())
+            let previous = self.selection().filter(|_| self.candidate().is_none());
+            let r = previous
                 .map(|r| self.rect(r))
                 .unwrap_or(Rect::new(0., 0., 0., 0.));
             let drag = Drag::begin(r, self.local(p));
@@ -465,6 +465,7 @@ impl EditorOverlay {
                 .drag_to(self.physical(drag.endpoint(self.local(p))));
             self.gesture = Some(Gesture::Select {
                 drag,
+                previous,
                 click,
                 start: p,
             });
@@ -490,7 +491,9 @@ impl EditorOverlay {
             return;
         };
         match &mut gesture {
-            Gesture::Select { drag, click, start } => {
+            Gesture::Select {
+                drag, click, start, ..
+            } => {
                 if p != *start {
                     *click = None;
                 }
@@ -531,6 +534,34 @@ impl EditorOverlay {
             }
         }
         self.gesture = Some(gesture);
+    }
+
+    fn cancel_gesture(&mut self) {
+        self.filter_preview = None;
+        match self.gesture.take() {
+            Some(Gesture::Select { previous, .. }) => {
+                self.session.end_drag();
+                if let Some(previous) = previous {
+                    self.lock(previous);
+                }
+            }
+            Some(Gesture::Draw(stroke)) => match self.tool {
+                Tool::FreehandPen | Tool::Highlighter => {
+                    let pad = f32::from(self.style.stroke_width) * 1.5 + 2.;
+                    let mut previous = stroke.start;
+                    for sample in stroke.samples {
+                        self.segment_damage(previous, sample.position, pad);
+                        previous = sample.position;
+                    }
+                }
+                Tool::Mosaic | Tool::GaussianBlur | Tool::RedactBox => {
+                    self.dirty
+                        .push(self.rect(inclusive(stroke.start, stroke.end)));
+                }
+                _ => self.preview_damage(stroke.start, stroke.end),
+            },
+            None => {}
+        }
     }
 
     pub fn pointer_up(&mut self, p: PointI32) -> Result<(), doc::Error> {

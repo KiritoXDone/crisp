@@ -409,6 +409,7 @@ impl Context {
     pub fn set_window_focused(&mut self, focused: bool) {
         self.window_focused = focused;
         if !focused {
+            (self.input.alt, self.input.shift, self.input.command) = (false, false, false);
             self.cancel_pointer();
         }
     }

@@ -385,3 +385,41 @@ fn editing_focus_requires_a_gesture_and_ocr_copy_requires_a_command() {
         Some("Hello")
     );
 }
+
+#[test]
+fn focus_loss_cancels_preview_samples_and_selection_drag() {
+    let mut view = editor(solid(900, 520), UiThemeDto::Light);
+    view.select_monitor();
+    let crop = view.selection();
+    let mut ctx = Context::new(daylight());
+    let mut screen = Offscreen::new(900., 520., 1.).unwrap();
+    for tool in [
+        Tool::FreehandPen,
+        Tool::GaussianBlur,
+        Tool::RedactBox,
+        Tool::Select,
+    ] {
+        view.set_tool(tool);
+        ctx.set_window_focused(true);
+        ctx.input.pointer = Some((180., 110.));
+        ctx.frame(&mut screen, &mut view);
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        ctx.frame(&mut screen, &mut view);
+        ctx.input.pointer = Some((250., 170.));
+        ctx.frame(&mut screen, &mut view);
+        ctx.input.drag_samples.push((300., 200.));
+        (ctx.input.alt, ctx.input.shift, ctx.input.command) = (true, true, true);
+        ctx.set_window_focused(false);
+        assert!(ctx.input.cancel && ctx.input.drag_samples.is_empty());
+        assert!(!ctx.input.alt && !ctx.input.shift && !ctx.input.command);
+        ctx.frame(&mut screen, &mut view);
+        assert_eq!(view.selection(), crop);
+        assert!(view.document().layers().is_empty());
+        assert_eq!(screen.snapshot().pixels[140 * 900 + 215], 0xffee7733);
+    }
+    view.set_tool(Tool::Rect);
+    view.pointer_down(p(80, 90));
+    view.pointer_up(p(200, 180)).unwrap();
+    assert_eq!(view.document().layers().len(), 1);
+}

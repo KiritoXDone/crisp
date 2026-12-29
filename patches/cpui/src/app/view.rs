@@ -1497,12 +1497,13 @@ impl View {
                 #[cfg(target_os = "macos")]
                 let focused = self.window().map_or(focused, |window| window.has_focus());
                 if !focused {
+                    self.modifiers = ModifiersState::empty();
                     self.release_tool_keyboard();
                 }
                 self.attention.focus(focused);
                 // Screens may have changed unannounced, as on Wayland, while it was in the back.
                 self.ctx.monitors.take();
-                if focused != self.ctx.window_focused {
+                if !focused || focused != self.ctx.window_focused {
                     // Losing it drops a press or drag the window may never see the end of.
                     self.ctx.set_window_focused(focused);
                     self.redraw();

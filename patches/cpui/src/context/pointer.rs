@@ -436,7 +436,7 @@ impl Context {
     /// Forgets the pointer as it leaves the window. A press, or the drag it began, holds it past
     /// the edge, where the system keeps sending its moves: its last point stays, so that drag
     /// selection and edge autoscroll go on until the release, and nothing out there is hovered.
-    pub(crate) fn pointer_left(&mut self) {
+    pub fn pointer_left(&mut self) {
         if self.input.down || self.input.middle_down || self.drag.is_some() || self.moves_window {
             self.pointer_outside = true;
         } else {
@@ -446,6 +446,9 @@ impl Context {
 
     /// Drops a press and what it began: a window that loses focus may never see the release.
     pub(crate) fn cancel_pointer(&mut self) {
+        self.input.cancel |= self.input.down || self.input.pressed || self.active.is_some()
+            || self.input.middle_down || self.input.middle_pressed || self.middle_active.is_some();
+        self.input.drag_samples.clear();
         self.input.down = false;
         self.input.pressed = false;
         self.input.released = false;

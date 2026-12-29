@@ -305,6 +305,13 @@ impl EditorOverlay {
         if self.exporting {
             return Ok(());
         }
+        if input.cancel {
+            if ui.window_focused() && self.intent == CaptureIntent::QuickTranslate {
+                self.outcome = Some(EditorOutcome::Cancel);
+            }
+            self.cancel_gesture();
+            return Ok(());
+        }
         if input.secondary || input.keys.contains(&Key::Escape) {
             if self.more {
                 self.more = false;
@@ -330,10 +337,6 @@ impl EditorOverlay {
             && ui.shortcut_pressed(Shortcut::new('c').alt())
         {
             self.toggle_translate();
-            return Ok(());
-        }
-        if self.intent == CaptureIntent::QuickTranslate && input.cancel {
-            self.outcome = Some(EditorOutcome::Cancel);
             return Ok(());
         }
         if self.gesture.is_none()
@@ -402,7 +405,7 @@ impl EditorOverlay {
                 self.pointer_move(p);
             }
         }
-        if input.released || input.cancel {
+        if input.released {
             self.pointer_up(self.pointer)?;
         }
         Ok(())
