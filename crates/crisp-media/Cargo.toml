@@ -31,7 +31,7 @@ objc2-av-foundation = { version = "0.3.2", optional = true, default-features = f
     "block2", "objc2-core-media", "objc2-core-video",
 ] }
 objc2-core-foundation = { version = "0.3.2", optional = true, default-features = false, features = ["CFDictionary", "CFString"] }
-objc2-core-media = { version = "0.3.2", optional = true, default-features = false, features = ["CMTime", "CMFormatDescription"] }
+objc2-core-media = { version = "0.3.2", optional = true, default-features = false, features = ["CMTime", "CMFormatDescription", "CMBlockBuffer", "objc2-core-audio-types"] }
 objc2-core-video = { version = "0.3.2", optional = true, default-features = false, features = ["CVPixelBuffer", "CVPixelBufferPool", "CVReturn"] }
 objc2-foundation = { version = "0.3.2", optional = true, default-features = false, features = ["std", "NSURL", "NSValue", "NSDictionary", "objc2-core-foundation"] }
 objc2-video-toolbox = { version = "0.3.2", optional = true, default-features = false, features = ["VTCompressionProperties", "VTVideoEncoderList", "objc2-core-media"] }

@@ -14,11 +14,16 @@ use objc2::{
 };
 use objc2_av_foundation::{
     AVAssetWriter, AVAssetWriterInput, AVAssetWriterInputPixelBufferAdaptor as Adaptor,
-    AVAssetWriterStatus, AVFileTypeMPEG4, AVMediaTypeVideo, AVVideoCodecKey, AVVideoCodecTypeH264,
-    AVVideoCodecTypeHEVC, AVVideoEncoderSpecificationKey, AVVideoHeightKey, AVVideoWidthKey,
+    AVAssetWriterStatus, AVFileTypeMPEG4, AVMediaTypeAudio, AVMediaTypeVideo, AVVideoCodecKey,
+    AVVideoCodecTypeH264, AVVideoCodecTypeHEVC, AVVideoEncoderSpecificationKey, AVVideoHeightKey,
+    AVVideoWidthKey,
 };
 use objc2_core_foundation::{CFDictionary, CFRetained};
-use objc2_core_media::{CMTime, kCMVideoCodecType_H264, kCMVideoCodecType_HEVC};
+use objc2_core_media::{
+    CMAudioFormatDescription, CMAudioFormatDescriptionCreate,
+    CMAudioSampleBufferCreateReadyWithPacketDescriptions, CMBlockBuffer, CMSampleBuffer, CMTime,
+    kCMVideoCodecType_H264, kCMVideoCodecType_HEVC,
+};
 use objc2_core_video::{
     CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow,
     CVPixelBufferGetDataSize, CVPixelBufferGetHeight, CVPixelBufferGetPixelFormatType,
@@ -32,7 +37,7 @@ use objc2_video_toolbox::{
     kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
 };
 
-use crate::{Error, ExportOptions, HardwareVideoEncoder, Result, Timeline};
+use crate::{AudioFormat, AudioSamples, Error, HardwareVideoEncoder, Result};
 
 type Settings = NSDictionary<NSString, AnyObject>;
 
@@ -81,7 +86,9 @@ fn pixel_buffer(
     pool: &CVPixelBufferPool,
     size: SizeU32,
     bgra: &[u8],
+    source_stride: u32,
 ) -> Result<CFRetained<CVPixelBuffer>> {
+    crate::validate_frame(size.width, size.height, source_stride, bgra.len())?;
     let mut raw = ptr::null_mut();
     // SAFETY: The out pointer is valid and a successful create transfers a +1 reference.
     let buffer = unsafe {
@@ -100,7 +107,6 @@ fn pixel_buffer(
         || stride
             .checked_mul(height)
             .is_none_or(|n| n > CVPixelBufferGetDataSize(&buffer))
-        || bgra.len() != row * height
     {
         return Err(Error::Geometry);
     }
@@ -113,7 +119,7 @@ fn pixel_buffer(
         }
         let dst = CVPixelBufferGetBaseAddress(&buffer).cast::<u8>();
         if !dst.is_null() {
-            for (y, line) in bgra.chunks_exact(row).enumerate() {
+            for (y, line) in bgra.chunks(source_stride as usize).take(height).enumerate() {
                 ptr::copy_nonoverlapping(line.as_ptr(), dst.add(y * stride), row);
             }
         }
@@ -124,122 +130,338 @@ fn pixel_buffer(
     Ok(buffer)
 }
 
-pub(super) fn encode(
-    clip: &mut Timeline<'_>,
-    path: &Path,
-    codec: HardwareVideoEncoder,
-    options: ExportOptions<'_>,
-) -> Result<()> {
-    let size = clip.size();
-    let duration = i64::try_from(clip.duration_ms()).map_err(|_| Error::FormatLimit)?;
-    autoreleasepool(|_| {
-        let url =
-            NSURL::from_file_path(path).ok_or_else(|| Error::Video("invalid file path".into()))?;
-        let width = NSNumber::new_u32(size.width);
-        let height = NSNumber::new_u32(size.height);
-        // SAFETY: Framework constants are checked for nil. The dictionaries
-        // contain the required video keys with their documented object types.
-        // Add a single fresh input and adaptor before starting the session.
-        let (writer, input, adaptor) = unsafe {
-            let video = AVMediaTypeVideo.ok_or(Error::Unsupported)?;
-            let encoder = match codec {
-                HardwareVideoEncoder::H264 => AVVideoCodecTypeH264,
-                HardwareVideoEncoder::Hevc => AVVideoCodecTypeHEVC,
-            }
-            .ok_or(Error::Unsupported)?;
+// AVFoundation's generated AVAudioSettings module does not expose these
+// AVFAudio constants. They are exported on all supported macOS versions.
+#[link(name = "AVFAudio", kind = "framework")]
+unsafe extern "C" {
+    static AVFormatIDKey: &'static NSString;
+    static AVSampleRateKey: &'static NSString;
+    static AVNumberOfChannelsKey: &'static NSString;
+}
+
+struct AudioInput {
+    input: Retained<AVAssetWriterInput>,
+    format: AudioFormat,
+    description: CFRetained<CMAudioFormatDescription>,
+}
+
+impl AudioInput {
+    fn new(writer: &AVAssetWriter, format: AudioFormat, live: bool) -> Result<Self> {
+        let channels = u32::from(format.channels);
+        let rate = format.sample_rate;
+        // SAFETY: All keys are immutable framework strings, the writer hasn't
+        // started yet, and mono/stereo AAC needs no explicit channel layout.
+        let input = unsafe {
+            let media = AVMediaTypeAudio.ok_or(Error::Unsupported)?;
             let settings = Settings::from_slices(
+                &[AVFormatIDKey, AVSampleRateKey, AVNumberOfChannelsKey],
                 &[
-                    AVVideoCodecKey.ok_or(Error::Unsupported)?,
-                    AVVideoWidthKey.ok_or(Error::Unsupported)?,
-                    AVVideoHeightKey.ok_or(Error::Unsupported)?,
-                    AVVideoEncoderSpecificationKey.ok_or(Error::Unsupported)?,
-                ],
-                &[encoder, &width, &height, &hardware_only()],
-            );
-            let attrs = Settings::from_slices::<NSString>(
-                &[
-                    kCVPixelBufferPixelFormatTypeKey.as_ref(),
-                    kCVPixelBufferWidthKey.as_ref(),
-                    kCVPixelBufferHeightKey.as_ref(),
-                ],
-                &[
-                    &NSNumber::new_u32(kCVPixelFormatType_32BGRA),
-                    &width,
-                    &height,
+                    &NSNumber::new_u32(u32::from_be_bytes(*b"aac ")), // kAudioFormatMPEG4AAC
+                    &NSNumber::new_u32(rate),
+                    &NSNumber::new_u32(channels),
                 ],
             );
-            let writer = AVAssetWriter::assetWriterWithURL_fileType_error(
-                &url,
-                AVFileTypeMPEG4.ok_or(Error::Unsupported)?,
-            )
-            .map_err(|e| Error::Video(e.to_string()))?;
-            if !writer.canApplyOutputSettings_forMediaType(Some(&settings), video) {
+            if !writer.canApplyOutputSettings_forMediaType(Some(&settings), media) {
                 return Err(Error::Unsupported);
             }
             let input = AVAssetWriterInput::assetWriterInputWithMediaType_outputSettings(
-                video,
+                media,
                 Some(&settings),
             );
-            let adaptor = Adaptor::assetWriterInputPixelBufferAdaptorWithAssetWriterInput_sourcePixelBufferAttributes(&input, Some(&attrs));
             if !writer.canAddInput(&input) {
                 return Err(Error::Unsupported);
             }
-            writer.setMovieTimeScale(1000);
-            input.setMediaTimeScale(1000);
+            input.setExpectsMediaDataInRealTime(live);
             writer.addInput(&input);
-            if !writer.startWriting() {
-                return Err(failure(&writer));
-            }
-            writer.startSessionAtSourceTime(CMTime::new(0, 1000));
-            (writer, input, adaptor)
+            input
         };
-        let result = clip.for_each(|mut frame| {
-            options.render(&mut frame, size)?;
-            autoreleasepool(|_| {
-                // SAFETY: A single producer submits increasing, in-range
-                // timestamps to the active writer while the input is ready.
-                unsafe {
-                    let start = Instant::now();
-                    while !input.isReadyForMoreMediaData() {
-                        if writer.status() != AVAssetWriterStatus::Writing {
-                            return Err(failure(&writer));
-                        }
-                        if start.elapsed() > Duration::from_secs(30) {
-                            return Err(Error::Video("encoder stalled".into()));
-                        }
-                        std::thread::sleep(Duration::from_millis(1));
-                    }
-                    let pool = adaptor.pixelBufferPool().ok_or_else(|| failure(&writer))?;
-                    let buffer = pixel_buffer(&pool, size, frame.bgra)?;
-                    let time = CMTime::new(frame.timestamp_ms as i64, 1000);
-                    if !adaptor.appendPixelBuffer_withPresentationTime(&buffer, time) {
-                        return Err(failure(&writer));
-                    }
-                    Ok(())
-                }
-            })
-        });
-        let (tx, rx) = mpsc::channel();
-        let completed = RcBlock::new(move || {
-            let _ = tx.send(());
-        });
-        // SAFETY: No append is in flight. The completion block owns only a
-        // sendable channel, and the writer is retained until completion.
-        unsafe {
-            if let Err(error) = result {
-                writer.cancelWriting();
-                return Err(error);
-            }
-            writer.endSessionAtSourceTime(CMTime::new(duration, 1000));
-            input.markAsFinished();
-            writer.finishWritingWithCompletionHandler(&completed);
+        // CoreAudioTypes' AudioStreamBasicDescription (not re-exported by CoreMedia).
+        #[repr(C)]
+        struct PcmDescription {
+            sample_rate: f64,
+            format_id: u32,
+            flags: u32,
+            bytes_per_packet: u32,
+            frames_per_packet: u32,
+            bytes_per_frame: u32,
+            channels: u32,
+            bits_per_channel: u32,
+            reserved: u32,
         }
-        drop(completed);
-        rx.recv().map_err(|_| failure(&writer))?;
-        // SAFETY: The completion handler has signaled the writer's terminal state.
-        if unsafe { writer.status() } != AVAssetWriterStatus::Completed {
-            return Err(failure(&writer));
+        let pcm = PcmDescription {
+            sample_rate: f64::from(rate),
+            format_id: u32::from_be_bytes(*b"lpcm"),
+            flags: (1 << 2) | (1 << 3), // Signed integer, packed
+            bytes_per_packet: channels * 2,
+            frames_per_packet: 1,
+            bytes_per_frame: channels * 2,
+            channels,
+            bits_per_channel: 16,
+            reserved: 0,
+        };
+        // SAFETY: The repr(C) fields match the ASBD layout. CoreMedia copies
+        // the PCM description and transfers a +1 reference on success.
+        let description = unsafe {
+            let mut raw = ptr::null();
+            let status = CMAudioFormatDescriptionCreate(
+                None,
+                NonNull::from(&pcm).cast(),
+                0,
+                ptr::null(),
+                0,
+                ptr::null(),
+                None,
+                NonNull::from(&mut raw),
+            );
+            if status != 0 {
+                return Err(Error::Unsupported);
+            }
+            CFRetained::from_raw(NonNull::new(raw.cast_mut()).ok_or(Error::Unsupported)?)
+        };
+        Ok(Self {
+            input,
+            format,
+            description,
+        })
+    }
+
+    fn buffer(&self, samples: AudioSamples<'_>) -> Result<CFRetained<CMSampleBuffer>> {
+        let bytes = std::mem::size_of_val(samples.interleaved);
+        let frames = samples.interleaved.len() / usize::from(self.format.channels);
+        let mut block = ptr::null_mut();
+        let mut raw = ptr::null_mut();
+        // SAFETY: CoreMedia owns the block and copies exactly the validated
+        // PCM slice before it can escape. Constant-size PCM needs no packet
+        // descriptions. Both Create calls transfer a +1 reference on success.
+        unsafe {
+            let time = CMTime::new(samples.start_frame as i64, self.format.sample_rate as i32);
+            let status = CMBlockBuffer::create_with_memory_block(
+                None,
+                ptr::null_mut(),
+                bytes,
+                None,
+                ptr::null(),
+                0,
+                bytes,
+                0,
+                NonNull::from(&mut block),
+            );
+            if status != 0 {
+                return Err(Error::Video(format!("audio allocation failed ({status})")));
+            }
+            let block = CFRetained::from_raw(NonNull::new(block).ok_or(Error::Geometry)?);
+            let status = CMBlockBuffer::replace_data_bytes(
+                NonNull::from(samples.interleaved).cast(),
+                &block,
+                0,
+                bytes,
+            );
+            if status != 0 {
+                return Err(Error::Video(format!("PCM copy failed ({status})")));
+            }
+            let status = CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+                None,
+                &block,
+                &self.description,
+                frames as isize,
+                time,
+                ptr::null(),
+                NonNull::from(&mut raw),
+            );
+            if status != 0 {
+                return Err(Error::Video(format!(
+                    "PCM sample creation failed ({status})"
+                )));
+            }
+            Ok(CFRetained::from_raw(
+                NonNull::new(raw).ok_or(Error::Geometry)?,
+            ))
+        }
+    }
+}
+
+pub(super) struct Stream {
+    writer: Retained<AVAssetWriter>,
+    video: Retained<AVAssetWriterInput>,
+    adaptor: Retained<Adaptor>,
+    size: SizeU32,
+    audio: Option<AudioInput>,
+}
+
+impl Stream {
+    pub(super) fn new(
+        path: &Path,
+        size: SizeU32,
+        codec: HardwareVideoEncoder,
+        audio: Option<AudioFormat>,
+        live: bool,
+    ) -> Result<Self> {
+        autoreleasepool(|_| {
+            let url = NSURL::from_file_path(path)
+                .ok_or_else(|| Error::Video("invalid file path".into()))?;
+            let width = NSNumber::new_u32(size.width);
+            let height = NSNumber::new_u32(size.height);
+            // SAFETY: Framework constants are checked for nil. The dictionaries
+            // contain the required video keys with their documented object types.
+            // Add a single fresh input and adaptor before starting the session.
+            unsafe {
+                let video = AVMediaTypeVideo.ok_or(Error::Unsupported)?;
+                let encoder = match codec {
+                    HardwareVideoEncoder::H264 => AVVideoCodecTypeH264,
+                    HardwareVideoEncoder::Hevc => AVVideoCodecTypeHEVC,
+                }
+                .ok_or(Error::Unsupported)?;
+                let settings = Settings::from_slices(
+                    &[
+                        AVVideoCodecKey.ok_or(Error::Unsupported)?,
+                        AVVideoWidthKey.ok_or(Error::Unsupported)?,
+                        AVVideoHeightKey.ok_or(Error::Unsupported)?,
+                        AVVideoEncoderSpecificationKey.ok_or(Error::Unsupported)?,
+                    ],
+                    &[encoder, &width, &height, &hardware_only()],
+                );
+                let attrs = Settings::from_slices::<NSString>(
+                    &[
+                        kCVPixelBufferPixelFormatTypeKey.as_ref(),
+                        kCVPixelBufferWidthKey.as_ref(),
+                        kCVPixelBufferHeightKey.as_ref(),
+                    ],
+                    &[
+                        &NSNumber::new_u32(kCVPixelFormatType_32BGRA),
+                        &width,
+                        &height,
+                    ],
+                );
+                let writer = AVAssetWriter::assetWriterWithURL_fileType_error(
+                    &url,
+                    AVFileTypeMPEG4.ok_or(Error::Unsupported)?,
+                )
+                .map_err(|e| Error::Video(e.to_string()))?;
+                if !writer.canApplyOutputSettings_forMediaType(Some(&settings), video) {
+                    return Err(Error::Unsupported);
+                }
+                let input = AVAssetWriterInput::assetWriterInputWithMediaType_outputSettings(
+                    video,
+                    Some(&settings),
+                );
+                let adaptor = Adaptor::assetWriterInputPixelBufferAdaptorWithAssetWriterInput_sourcePixelBufferAttributes(&input, Some(&attrs));
+                if !writer.canAddInput(&input) {
+                    return Err(Error::Unsupported);
+                }
+                writer.setMovieTimeScale(1000);
+                input.setMediaTimeScale(1000);
+                input.setExpectsMediaDataInRealTime(live);
+                writer.addInput(&input);
+                let audio = audio
+                    .map(|format| AudioInput::new(&writer, format, live))
+                    .transpose()?;
+                if !writer.startWriting() {
+                    return Err(failure(&writer));
+                }
+                writer.startSessionAtSourceTime(CMTime::new(0, 1000));
+                Ok(Self {
+                    writer,
+                    video: input,
+                    adaptor,
+                    size,
+                    audio,
+                })
+            }
+        })
+    }
+
+    fn wait_ready(&self, input: &AVAssetWriterInput) -> Result<()> {
+        let start = Instant::now();
+        // SAFETY: Both objects are retained throughout the synchronous wait.
+        unsafe {
+            while !input.isReadyForMoreMediaData() {
+                if self.writer.status() != AVAssetWriterStatus::Writing {
+                    return Err(failure(&self.writer));
+                }
+                if start.elapsed() > Duration::from_secs(30) {
+                    return Err(Error::Video("encoder stalled".into()));
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
         }
         Ok(())
-    })
+    }
+
+    pub(super) fn push_video(&mut self, time: i64, bgra: &[u8], stride: u32) -> Result<()> {
+        autoreleasepool(|_| {
+            self.wait_ready(&self.video)?;
+            // SAFETY: A single producer submits validated rows at increasing
+            // timestamps to the adaptor's own pixel buffer pool.
+            unsafe {
+                let pool = self
+                    .adaptor
+                    .pixelBufferPool()
+                    .ok_or_else(|| failure(&self.writer))?;
+                let buffer = pixel_buffer(&pool, self.size, bgra, stride)?;
+                if !self
+                    .adaptor
+                    .appendPixelBuffer_withPresentationTime(&buffer, CMTime::new(time, 1000))
+                {
+                    return Err(failure(&self.writer));
+                }
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn push_audio(&mut self, samples: AudioSamples<'_>) -> Result<()> {
+        autoreleasepool(|_| {
+            let audio = self.audio.as_ref().ok_or(Error::Unsupported)?;
+            self.wait_ready(&audio.input)?;
+            let buffer = audio.buffer(samples)?;
+            // SAFETY: A ready, retained sample matches this input's PCM format.
+            if !unsafe { audio.input.appendSampleBuffer(&buffer) } {
+                return Err(failure(&self.writer));
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn finish(self, end: i64) -> Result<()> {
+        autoreleasepool(|_| {
+            let (tx, rx) = mpsc::channel();
+            let completed = RcBlock::new(move || {
+                let _ = tx.send(());
+            });
+            // SAFETY: No append is in flight. The block owns only a sendable
+            // channel, and the writer is retained through completion.
+            unsafe {
+                if self.writer.status() != AVAssetWriterStatus::Writing {
+                    return Err(failure(&self.writer));
+                }
+                self.writer.endSessionAtSourceTime(CMTime::new(end, 1000));
+                self.video.markAsFinished();
+                if let Some(audio) = &self.audio {
+                    audio.input.markAsFinished();
+                }
+                self.writer.finishWritingWithCompletionHandler(&completed);
+            }
+            drop(completed);
+            rx.recv().map_err(|_| failure(&self.writer))?;
+            // SAFETY: Completion has signaled the writer's terminal state.
+            if unsafe { self.writer.status() } != AVAssetWriterStatus::Completed {
+                return Err(failure(&self.writer));
+            }
+            Ok(())
+        })
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        autoreleasepool(|_| {
+            // SAFETY: Exclusive access, no outstanding appends, cancel only
+            // while writing. A successfully finalized writer is left alone.
+            unsafe {
+                if self.writer.status() == AVAssetWriterStatus::Writing {
+                    self.writer.cancelWriting();
+                }
+            }
+        });
+    }
 }

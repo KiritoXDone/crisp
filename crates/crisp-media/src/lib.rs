@@ -1,7 +1,7 @@
 //! Recording primitives for the disposable media worker. Pixels are straight-alpha
 //! BGRA8 in physical coordinates. Timestamps are milliseconds on one recording clock.
 //!
-//! Enable `hardware-mp4` on macOS for video-only H.264/HEVC output. Call
+//! Enable `hardware-mp4` on macOS for streaming H.264/HEVC and optional AAC. Call
 //! [`HardwareVideoEncoder::availability`] before offering a codec. Without
 //! hardware support, GIF, APNG and lossless animated WebP remain available.
 //!
