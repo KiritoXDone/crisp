@@ -76,10 +76,14 @@ impl SideBySideTranslation {
     }
 }
 
-/// Providers must retain each private-use token (`\u{E000}0\u{E001}`, etc.)
-/// exactly once. Tokens may move with the surrounding translation.
+/// Providers must retain each placeholder (`\u{E000}0\u{E001}`, etc.)
+/// or its ASCII equivalent exactly once. Tokens may move with the translation.
 pub trait TranslationProvider {
     fn name(&self) -> &str;
+    /// Machine translation engines can discard private-use codepoints.
+    fn ascii_placeholders(&self) -> bool {
+        false
+    }
     fn translate(
         &self,
         text: &str,
@@ -186,7 +190,7 @@ impl TranslationProvider for OfflineGlossaryProvider {
 // never become independent tokens. Literal delimiters are protected too.
 static INLINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"``[^`\n]+``|`[^`\n]+`|",
+        r"\[\[CRISP_|``[^`\n]+``|`[^`\n]+`|",
         r#"(?:(?i:https?://|ftp://|www\.)|(?:[A-Za-z]:|\.{1,2}|~|\b[\w.-]+)?[/\\])"#,
         r#"[^\s<>"'`，。；！？、]+|"#,
         r#"--[a-zA-Z0-9][\w-]*(?:=[^\s,;]+)?|"#,
@@ -305,7 +309,20 @@ pub fn segment_paragraphs(spans: &[OcrSpan]) -> Vec<TextBlock> {
     blocks.into_iter().map(|(block, _)| block).collect()
 }
 
-fn mask(text: &str) -> (String, Vec<&str>) {
+#[cfg(target_os = "macos")]
+pub(crate) fn guess_language(text: &str) -> &'static str {
+    if text.chars().any(|c| ('\u{3040}'..='\u{30ff}').contains(&c)) {
+        "ja"
+    } else if text.chars().any(|c| ('\u{ac00}'..='\u{d7af}').contains(&c)) {
+        "ko"
+    } else if text.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)) {
+        "zh"
+    } else {
+        "en"
+    }
+}
+
+fn mask<'a>(text: &'a str, (open, close): (&str, &str)) -> (String, Vec<&'a str>) {
     let mut masked = String::new();
     let mut tokens = Vec::new();
     let mut cursor = 0;
@@ -314,7 +331,7 @@ fn mask(text: &str) -> (String, Vec<&str>) {
             .as_str()
             .trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']']);
         masked.push_str(&text[cursor..m.start()]);
-        write!(masked, "\u{e000}{}\u{e001}", tokens.len()).unwrap();
+        write!(masked, "{open}{}{close}", tokens.len()).unwrap();
         tokens.push(token);
         cursor = m.start() + token.len();
     }
@@ -324,7 +341,11 @@ fn mask(text: &str) -> (String, Vec<&str>) {
 
 // Expand only markers in the response, never recursively expand an original
 // token. Fail explicitly if a provider corrupts, loses or repeats a marker.
-fn restore(mut text: &str, mut tokens: Vec<&str>) -> io::Result<String> {
+fn restore(
+    mut text: &str,
+    mut tokens: Vec<&str>,
+    (open, close): (&str, &str),
+) -> io::Result<String> {
     let invalid = || {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -332,18 +353,21 @@ fn restore(mut text: &str, mut tokens: Vec<&str>) -> io::Result<String> {
         )
     };
     let mut output = String::new();
-    while let Some((prefix, tail)) = text.split_once('\u{e000}') {
-        let (number, suffix) = tail.split_once('\u{e001}').ok_or_else(invalid)?;
+    while let Some((prefix, tail)) = text.split_once(open) {
+        let (number, suffix) = tail.split_once(close).ok_or_else(invalid)?;
         let index: usize = number.parse().map_err(|_| invalid())?;
         let token = tokens.get_mut(index).ok_or_else(invalid)?;
-        if token.is_empty() || prefix.contains('\u{e001}') || number != index.to_string() {
+        if token.is_empty()
+            || (!close.is_ascii() && prefix.contains(close))
+            || number != index.to_string()
+        {
             return Err(invalid());
         }
         output.push_str(prefix);
         output.push_str(std::mem::take(token));
         text = suffix;
     }
-    if text.contains('\u{e001}') || tokens.iter().any(|token| !token.is_empty()) {
+    if (!close.is_ascii() && text.contains(close)) || tokens.iter().any(|token| !token.is_empty()) {
         return Err(invalid());
     }
     output.push_str(text);
@@ -365,10 +389,16 @@ pub fn translate_blocks(
             let translated = if preserved_code {
                 block.text.clone()
             } else {
-                let (masked, tokens) = mask(&block.text);
+                let markers = if provider.ascii_placeholders() {
+                    ("[[CRISP_", "]]")
+                } else {
+                    ("\u{e000}", "\u{e001}")
+                };
+                let (masked, tokens) = mask(&block.text, markers);
                 restore(
                     &provider.translate(&masked, source_lang, target_lang)?,
                     tokens,
+                    markers,
                 )?
             };
             Ok(TranslatedBlock {

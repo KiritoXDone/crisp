@@ -4,6 +4,7 @@
 #![deny(unsafe_code)]
 #![cfg_attr(not(target_os = "macos"), forbid(unsafe_code))]
 
+mod apple;
 mod layout;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
@@ -15,6 +16,7 @@ mod qr;
 mod table;
 pub mod translate;
 
+pub use apple::{AppleTranslationProvider, apple_translation_availability};
 pub use crisp_core::Availability;
 pub use math::{MathExpression, extract_math, render_latex_svg};
 pub use model::{BgraImageRef, OcrSpan, VisionCapabilities, capabilities};

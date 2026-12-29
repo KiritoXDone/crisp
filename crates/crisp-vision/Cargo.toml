@@ -17,3 +17,8 @@ postcard = { version = "1", default-features = false, features = ["use-std"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 memmap2 = "0.9"
+
+# The macOS Translation service needs a running main run loop, as in the worker.
+[[test]]
+name = "apple"
+harness = false
