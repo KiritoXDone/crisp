@@ -13,6 +13,7 @@ use std::{
     },
     process::{self, Child, Command},
     ptr::{null, null_mut},
+    sync::Arc,
     time::Duration,
 };
 use windows_sys::Win32::{
@@ -40,7 +41,7 @@ use windows_sys::Win32::{
         },
         Threading::{
             CreateEventW, GetCurrentProcess, INFINITE, OpenProcess, OpenProcessToken,
-            PROCESS_QUERY_LIMITED_INFORMATION,
+            PROCESS_DUP_HANDLE, PROCESS_QUERY_LIMITED_INFORMATION,
         },
     },
 };
@@ -103,7 +104,9 @@ fn endpoint() -> io::Result<String> {
 pub struct Channel {
     handle: OwnedHandle,
     timeout: Cell<Option<Duration>>,
-    pub(super) from_agent: bool,
+    pub(super) producer: Option<(u32, OwnedHandle)>,
+    pub(super) outgoing: Arc<super::PendingSections>,
+    pub(super) child_pid: Option<u32>,
 }
 
 impl Channel {
@@ -111,7 +114,9 @@ impl Channel {
         Self {
             handle,
             timeout: Cell::new(None),
-            from_agent: false,
+            producer: None,
+            outgoing: Arc::default(),
+            child_pid: None,
         }
     }
 
@@ -119,7 +124,13 @@ impl Channel {
         Ok(Self {
             handle: self.handle.try_clone()?,
             timeout: self.timeout.clone(),
-            from_agent: self.from_agent,
+            outgoing: self.outgoing.clone(),
+            child_pid: self.child_pid,
+            producer: self
+                .producer
+                .as_ref()
+                .map(|(pid, handle)| handle.try_clone().map(|h| (*pid, h)))
+                .transpose()?,
         })
     }
 
@@ -194,18 +205,27 @@ impl Channel {
             if GetNamedPipeServerProcessId(channel.handle.as_raw_handle(), &mut pid) == 0 {
                 return Err(io::Error::last_os_error());
             }
-            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if expected.is_some_and(|id| id != pid || id == process::id()) {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            let access = PROCESS_QUERY_LIMITED_INFORMATION
+                | if expected.is_some() {
+                    PROCESS_DUP_HANDLE
+                } else {
+                    0
+                };
+            let h = OpenProcess(access, 0, pid);
             if h.is_null() {
                 return Err(io::Error::last_os_error());
             }
             OwnedHandle::from_raw_handle(h)
         };
-        if expected.is_some_and(|id| id != pid)
-            || user_sid(server.as_raw_handle())? != current_sid()?
-        {
+        if user_sid(server.as_raw_handle())? != current_sid()? {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        channel.from_agent = expected.is_some();
+        // Pin the authenticated process object, even across PID reuse.
+        // Ordinary control connections never acquire duplication rights.
+        channel.producer = expected.map(|_| (pid, server));
         Ok(channel)
     }
 
@@ -341,7 +361,7 @@ pub fn connect() -> io::Result<Channel> {
 
 pub fn spawn_ui(command: &mut Command) -> io::Result<(Child, Channel)> {
     let name = format!(r"\\.\pipe\crisp-ui-{:016x}", nonce()?);
-    let pipe = Channel::server(&name, true)?;
+    let mut pipe = Channel::server(&name, true)?;
     let mut child = command
         .env("CRISP_UI_PIPE", &name)
         .env("CRISP_AGENT_PID", process::id().to_string())
@@ -363,6 +383,7 @@ pub fn spawn_ui(command: &mut Command) -> io::Result<(Child, Channel)> {
         let _ = child.wait();
         return Err(err);
     }
+    pipe.child_pid = Some(child.id());
     Ok((child, pipe))
 }
 

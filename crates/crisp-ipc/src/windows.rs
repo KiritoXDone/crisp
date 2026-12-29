@@ -5,10 +5,12 @@ pub use pipe::*;
 
 use crate::{SnapshotDesc, invalid};
 use std::{
+    collections::HashMap,
     io::{self, Read, Write},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     process::Child,
     ptr::{null, null_mut},
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 use windows_sys::Win32::{
     Foundation::{DuplicateHandle, INVALID_HANDLE_VALUE},
@@ -66,9 +68,12 @@ impl Drop for View {
     }
 }
 
+type PendingSections = Mutex<HashMap<usize, Arc<OwnedHandle>>>;
+
 pub struct Snapshot {
     desc: SnapshotDesc,
-    section: OwnedHandle,
+    section: Arc<OwnedHandle>,
+    sent: OnceLock<Weak<PendingSections>>,
 }
 
 impl Snapshot {
@@ -94,7 +99,11 @@ impl Snapshot {
         // SAFETY: This is the sole view of the new section. The exclusive
         // borrow cannot outlive the callback and the view unmaps before send.
         write(unsafe { std::slice::from_raw_parts_mut(view.0.Value.cast(), len) });
-        Ok(Self { desc, section })
+        Ok(Self {
+            desc,
+            section: Arc::new(section),
+            sent: OnceLock::new(),
+        })
     }
 
     pub(crate) fn duplicate(&self, generation: crisp_core::Generation) -> io::Result<Self> {
@@ -103,7 +112,8 @@ impl Snapshot {
                 generation,
                 ..self.desc
             },
-            section: self.section.try_clone()?,
+            section: Arc::new(self.section.try_clone()?),
+            sent: OnceLock::new(),
         })
     }
 
@@ -111,25 +121,29 @@ impl Snapshot {
         self.desc
     }
 
+    /// Keep even a standalone send alive until the channel closes. Managed
+    /// leases relinquish the extra channel reference at SnapshotMapped.
     pub fn send(&self, mut channel: &Channel, child: &Child) -> io::Result<()> {
-        let mut remote = null_mut();
-        // SAFETY: Both processes and the section are live. The duplicate is
-        // owned by the child. A failed send tears down that entire session.
-        if unsafe {
-            DuplicateHandle(
-                GetCurrentProcess(),
-                self.section.as_raw_handle(),
-                child.as_raw_handle(),
-                &mut remote,
-                SECTION_MAP_READ,
-                0,
-                0,
-            )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
+        if channel.child_pid != Some(child.id()) {
+            return Err(io::ErrorKind::PermissionDenied.into());
         }
-        channel.write_all(&(remote as usize as u64).to_le_bytes())
+        let raw = self.section.as_raw_handle() as usize;
+        self.sent.get_or_init(|| Arc::downgrade(&channel.outgoing));
+        channel
+            .outgoing
+            .lock()
+            .map_err(|_| invalid("invalid section queue"))?
+            .insert(raw, self.section.clone());
+        channel.write_all(&std::process::id().to_le_bytes())?;
+        channel.write_all(&(raw as u64).to_le_bytes())
+    }
+
+    pub(crate) fn mapped(&self) {
+        if let Some(pending) = self.sent.get().and_then(Weak::upgrade)
+            && let Ok(mut handles) = pending.lock()
+        {
+            handles.remove(&(self.section.as_raw_handle() as usize));
+        }
     }
 }
 
@@ -147,19 +161,41 @@ unsafe impl Sync for ReadOnlySnapshot {}
 impl ReadOnlySnapshot {
     pub fn receive(mut channel: &Channel, desc: &SnapshotDesc) -> io::Result<Self> {
         let len = desc.validate()?;
-        if !channel.from_agent {
+        let (peer_pid, producer) = channel
+            .producer
+            .as_ref()
+            .ok_or(io::ErrorKind::PermissionDenied)?;
+        let mut pid = [0; 4];
+        channel.read_exact(&mut pid)?;
+        if u32::from_le_bytes(pid) != *peer_pid {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let mut bytes = [0; 8];
         channel.read_exact(&mut bytes)?;
         let raw =
             usize::try_from(u64::from_le_bytes(bytes)).map_err(|_| invalid("handle overflow"))?;
-        if raw == 0 || raw == usize::MAX {
+        if raw == 0 || (raw as isize) < 0 {
             return Err(invalid("invalid section handle"));
         }
-        // SAFETY: Only the PID-checked agent pipe transfers ownership of a
-        // DuplicateHandle result in this process. CLI pipes cannot enter here.
-        let section = unsafe { OwnedHandle::from_raw_handle(raw as *mut _) };
+        let mut local = null_mut();
+        // SAFETY: The pinned pipe peer owns the source handle table. Windows
+        // validates the untrusted index there. Only the new, non-inheritable
+        // local handle returned on success is owned and closed by this process.
+        let section = unsafe {
+            if DuplicateHandle(
+                producer.as_raw_handle(),
+                raw as *mut _,
+                GetCurrentProcess(),
+                &mut local,
+                SECTION_MAP_READ,
+                0,
+                0,
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            OwnedHandle::from_raw_handle(local)
+        };
         let view = View::map(&section, FILE_MAP_READ)?;
         view.check_size(len)?;
         Ok(Self { view, len })

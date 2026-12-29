@@ -72,6 +72,8 @@ impl Leases {
         if lease.mapped {
             return Err(invalid("duplicate mapping"));
         }
+        #[cfg(windows)]
+        lease.snapshot.mapped();
         lease.mapped = true;
         Ok(())
     }
