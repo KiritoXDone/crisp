@@ -430,6 +430,35 @@ fn recording_and_scroll_capsules_send_one_stop_and_ink_remains_local() {
 }
 
 #[test]
+fn hidden_trim_is_ignored_and_unfocused_fields_do_not_reactivate() {
+    for start in ["invalid", "100"] {
+        let hud = Hud::new(&Message::RecordStatus {
+            active: true,
+            frames: 120,
+            duration_ms: 2000,
+            output_path: None,
+        })
+        .unwrap();
+        let mut s = Screen::new(704., 54., panel(hud, Hud::show));
+        s.click("Trim");
+        s.click("Start");
+        s.ctx.input.text.push_str(start);
+        s.frame();
+        s.ctx.set_window_focused(false);
+        assert!(!s.ctx.frame(&mut s.target, &mut s.app).focus_window);
+        s.click("Trim");
+        s.click("Stop");
+        assert_eq!(
+            s.app.messages,
+            [Message::RecordStop {
+                trim_start_ms: None,
+                trim_end_ms: None
+            }]
+        );
+    }
+}
+
+#[test]
 fn canvas_capsule_preserves_each_strokes_color() {
     let mut s = Screen::new(800., 480., DrawCanvas::default());
     s.click("2 Whiteboard");

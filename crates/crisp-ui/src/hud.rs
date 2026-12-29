@@ -231,6 +231,9 @@ impl Hud {
         if !stop {
             return None;
         }
+        if !self.trimming {
+            return self.stop_in(None, None, l);
+        }
         let parse = |v: &str| {
             (!v.trim().is_empty())
                 .then(|| v.trim().parse::<u64>())
