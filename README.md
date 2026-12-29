@@ -16,15 +16,17 @@ Running `crisp` alone starts the agent or activates the existing instance. The d
 
 ### macOS app and tray
 
-To run the app with a menu bar icon, stop any existing agent first. The bundle build uses an ad hoc signature by default.
+Double-click `Crisp.app` in Finder to start the agent with its menu bar icon and global shortcuts. Opening the app again brings up Clipboard History. To build and launch the app from a shell, use the following commands. The build uses an ad hoc signature by default.
 
 ```sh
 packaging/macos/build_app.sh
 codesign --verify --deep --strict target/release/Crisp.app
-open target/release/Crisp.app --args agent --tray
+open target/release/Crisp.app
 ```
 
-You can also run `crisp agent --tray` directly. The tray registers **Cmd+Option+A** for a region, **Cmd+Option+S** for the primary display and **Cmd+Option+V** for history. Use the menu if another app owns a shortcut. Live capture requires Screen Recording access for the running app in System Settings. Missing permission produces an error. The macOS integration uses ScreenCaptureKit, the native pasteboard and Apple Vision. Support for native services on Windows and Linux depends on the platform backend. The agent reports unavailable services.
+From the CLI, `crisp agent` and the unbundled `crisp` start headless. Use `crisp agent --tray` to opt into the menu bar. An existing headless agent can open history but stays headless. Run `crisp shutdown` before opening the app to switch modes. Setting `CRISP_RUNTIME_DIR` disables automatic tray startup even inside the bundle.
+
+The tray registers **Cmd+Option+A** for a region, **Cmd+Option+S** for the primary display and **Cmd+Option+V** for history. Use the menu if another app owns a shortcut. Live capture requires Screen Recording access for the running app in System Settings. Missing permission produces an error. The macOS integration uses ScreenCaptureKit, the native pasteboard and Apple Vision. Support for native services on Windows and Linux depends on the platform backend. The agent reports unavailable services.
 
 ### Data and isolation
 

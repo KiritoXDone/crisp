@@ -3,7 +3,7 @@
 typedef void (^TrayCallback)(int32_t, uint8_t, uint64_t);
 enum { Region = 1, FullDisplay, History, Pause, Quit };
 
-@interface CrispTray : NSObject <NSMenuDelegate>
+@interface CrispTray : NSObject <NSMenuDelegate, NSApplicationDelegate>
 @property(nonatomic, strong) NSStatusItem *item;
 @property(nonatomic, copy) TrayCallback notify;
 @property(nonatomic) uint64_t generation;
@@ -24,6 +24,12 @@ static void stopTray(void) {
 }
 
 @implementation CrispTray
+// Finder normally reopens a running bundle without invoking main again.
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible {
+    self.notify(History, self.paused, self.count);
+    return NO;
+}
+
 - (void)add:(NSString *)title tag:(NSInteger)tag {
     NSMenuItem *entry = [self.item.menu addItemWithTitle:title action:@selector(selected:)
                                           keyEquivalent:@""];
@@ -94,6 +100,7 @@ uint64_t crisp_tray_create(bool paused, uint64_t count, TrayCallback notify) {
         if (!item) return 0;
         static uint64_t next = 1;
         tray = [CrispTray new];
+        app.delegate = tray;
         tray.item = item;
         tray.notify = notify;
         tray.generation = next++;
@@ -130,6 +137,7 @@ void crisp_tray_run(void) {
 
 void crisp_tray_destroy(void) {
     @autoreleasepool {
+        if (NSApp.delegate == tray) NSApp.delegate = nil;
         tray.item.menu.delegate = nil;
         [NSStatusBar.systemStatusBar removeStatusItem:tray.item];
         tray = nil;

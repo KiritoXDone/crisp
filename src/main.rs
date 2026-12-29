@@ -68,13 +68,45 @@ fn config(value: Option<&str>) -> io::Result<LifecycleConfig> {
     Ok(config)
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn finder_args<'a>(mut args: &'a [&'a str]) -> &'a [&'a str] {
+    while let [arg, rest @ ..] = args
+        && arg.starts_with("-psn_")
+    {
+        args = rest;
+    }
+    args
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn bundle_launch(exe: &std::path::Path, isolated: bool) -> bool {
+    !isolated
+        && exe.ends_with("Contents/MacOS/crisp")
+        && exe.ancestors().nth(3).and_then(std::path::Path::extension) == Some("app".as_ref())
+}
+
+fn launch() -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    let tray = env::current_exe()
+        .is_ok_and(|exe| bundle_launch(&exe, env::var_os("CRISP_RUNTIME_DIR").is_some()));
+    #[cfg(not(target_os = "macos"))]
+    let tray = false;
+    match ControlListener::bind() {
+        Ok(listener) => agent::run(listener, if tray { &["--tray"] } else { &[] }),
+        Err(e) if e.kind() == io::ErrorKind::AddrInUse => cli::run(if tray {
+            Message::HistoryOpen
+        } else {
+            Message::Activate
+        }),
+        Err(e) => Err(e),
+    }
+}
+
 fn dispatch(args: &[&str]) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    let args = finder_args(args);
     match args {
-        [] => match ControlListener::bind() {
-            Ok(listener) => agent::run(listener, &[]),
-            Err(e) if e.kind() == io::ErrorKind::AddrInUse => cli::run(Message::Activate),
-            Err(e) => Err(e),
-        },
+        [] => launch(),
         ["agent", options @ ..] => agent::run(ControlListener::bind()?, options),
         ["ui"] => crisp_ui::run().map_err(|e| io::Error::other(e.to_string())),
         ["ui", "--interactive"] => crisp_ui::run_interactive_host().map_err(io::Error::other),
@@ -236,5 +268,40 @@ fn main() -> ExitCode {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn only_leading_finder_arguments_are_removed() {
+        assert!(finder_args(&[]).is_empty());
+        assert!(finder_args(&["-psn_0_12345"]).is_empty());
+        assert_eq!(
+            finder_args(&["-psn_0_1", "-psn_0_2", "agent", "--tray"]),
+            ["agent", "--tray"]
+        );
+        let query = ["clip", "search", "-psn_0_3"];
+        assert_eq!(finder_args(&query), query);
+        assert_eq!(finder_args(&["-psn"]), ["-psn"]);
+    }
+
+    #[test]
+    fn automatic_tray_requires_a_bundle_and_no_runtime_override() {
+        let exe = Path::new("/Applications/My Crisp.app/Contents/MacOS/crisp");
+        assert!(bundle_launch(exe, false));
+        assert!(!bundle_launch(exe, true));
+        for path in [
+            "/usr/local/bin/crisp",
+            "/tmp/Contents/MacOS/crisp",
+            "/tmp/Crisp.app/Contents/MacOS/helper",
+            "/tmp/Crisp.app/Resources/Contents/MacOS/crisp",
+            "/tmp/Crisp.app/Contents/bin/crisp",
+        ] {
+            assert!(!bundle_launch(Path::new(path), false), "{path}");
+        }
     }
 }
