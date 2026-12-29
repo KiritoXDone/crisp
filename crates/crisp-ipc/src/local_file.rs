@@ -146,3 +146,27 @@ pub fn verified_input_path(file: &File) -> io::Result<PathBuf> {
         Ok(path)
     }
 }
+
+#[cfg(unix)]
+pub fn create_private_at(dir: &File, name: &str) -> io::Result<File> {
+    use rustix::fs::{Mode, OFlags, openat};
+    if Path::new(name).file_name() != Some(name.as_ref()) {
+        return Err(denied());
+    }
+    Ok(openat(
+        dir,
+        name,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )?
+    .into())
+}
+
+#[cfg(unix)]
+pub fn publish_at(stage: &File, root: &File, name: &str) -> io::Result<()> {
+    use rustix::fs::{AtFlags, linkat};
+    if Path::new(name).file_name() != Some(name.as_ref()) {
+        return Err(denied());
+    }
+    Ok(linkat(stage, name, root, name, AtFlags::empty())?)
+}

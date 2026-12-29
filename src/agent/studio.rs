@@ -104,11 +104,30 @@ fn numbered_pngs(
     count: usize,
     write: impl FnOnce(&dyn Fn(usize) -> io::Result<std::fs::File>) -> io::Result<()>,
 ) -> io::Result<()> {
-    std::fs::create_dir_all(root)?;
-    if !root.symlink_metadata()?.is_dir() {
-        return Err(io::ErrorKind::InvalidInput.into());
+    use crisp_ipc::local_file::{identity, open_directory};
+    let mut dir = std::fs::DirBuilder::new();
+    let staging = tempfile::Builder::new();
+    #[cfg(unix)]
+    let mut staging = staging;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        dir.mode(0o700);
+        staging.permissions(std::fs::Permissions::from_mode(0o700));
     }
-    let stage = tempfile::tempdir_in(root)?;
+    dir.recursive(true).create(root)?;
+    let destination = open_directory(root)?;
+    let stage = staging.tempdir_in(root)?;
+    let staged = open_directory(stage.path())?;
+    let validate = || -> io::Result<()> {
+        if identity(&destination)? != identity(&open_directory(root)?)?
+            || identity(&staged)? != identity(&open_directory(stage.path())?)?
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(())
+    };
+    validate()?;
     let name = |i: usize| format!("{prefix}-{:04}.png", i + 1);
     for i in 0..count {
         match root.join(name(i)).symlink_metadata() {
@@ -117,8 +136,22 @@ fn numbered_pngs(
             Err(e) => return Err(e),
         }
     }
-    write(&|i| std::fs::File::create_new(stage.path().join(name(i))))?;
+    write(&|i| {
+        #[cfg(unix)]
+        {
+            crisp_ipc::local_file::create_private_at(&staged, &name(i))
+        }
+        #[cfg(windows)]
+        {
+            validate()?;
+            std::fs::File::create_new(stage.path().join(name(i)))
+        }
+    })?;
     for i in 0..count {
+        validate()?;
+        #[cfg(unix)]
+        crisp_ipc::local_file::publish_at(&staged, &destination, &name(i))?;
+        #[cfg(windows)]
         std::fs::hard_link(stage.path().join(name(i)), root.join(name(i)))?;
     }
     Ok(())
@@ -224,4 +257,26 @@ pub fn export(message: &Message) -> io::Result<Message> {
         pasted_path: None,
         message,
     }))
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn numbered_output_is_private_and_rejects_directory_links() -> io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, symlink};
+    let root = tempfile::tempdir()?;
+    let out = root.path().join("output");
+    numbered_pngs(&out, "batch", 1, |open| {
+        let stage = std::fs::read_dir(&out)?.next().unwrap()?;
+        assert_eq!(stage.metadata()?.mode() & 0o777, 0o700);
+        open(0)?;
+        Ok(())
+    })?;
+    assert_eq!(
+        std::fs::metadata(out.join("batch-0001.png"))?.mode() & 0o777,
+        0o600
+    );
+    let alias = root.path().join("link");
+    symlink(&out, &alias)?;
+    assert!(numbered_pngs(&alias, "test", 1, |_| unreachable!()).is_err());
+    Ok(())
 }
