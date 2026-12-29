@@ -62,6 +62,22 @@ fn windows_markers_restrict_only_their_own_channel() {
 }
 
 #[test]
+fn windows_exclusions_follow_case_insensitive_registration() {
+    for (name, history, sync) in [
+        ("excludeclipboardcontentfrommonitorprocessing", true, false),
+        ("CANINCLUDEINCLIPBOARDHISTORY", true, false),
+        ("CanUploadToCloudClipBoard", false, true),
+    ] {
+        let snapshot = ClipboardSnapshot {
+            native: vec![rep(Platform::Windows, 0, name, &[0; 4])],
+        };
+        let flags = snapshot.exclusion_flags();
+        assert_eq!((flags.exclude_history, flags.exclude_sync), (history, sync));
+        assert_eq!(snapshot.native[0].format, name);
+    }
+}
+
+#[test]
 fn strict_platform_names_malformed_dwords_and_conflicting_items() {
     let mut snapshot = ClipboardSnapshot {
         native: vec![

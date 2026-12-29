@@ -277,7 +277,12 @@ impl ClipboardBackend for WinClipboard {
             return Err(io::Error::last_os_error());
         }
         for (id, data) in staged {
-            data.publish(id)?;
+            if let Err(error) = data.publish(id) {
+                // SAFETY: We still have exclusive access. Discard any partial
+                // write so payloads cannot survive without their privacy markers.
+                unsafe { EmptyClipboard() };
+                return Err(error);
+            }
         }
         open.close()?;
         let seq = self.change_count()?;
