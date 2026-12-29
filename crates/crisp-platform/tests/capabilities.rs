@@ -54,13 +54,21 @@ fn advertised_services_match_the_native_backends() {
             }
             .capabilities()
         } else {
+            use x11rb::connection::RequestConnection as _;
             assert!(matches!(caps.screen_capture, Unsupported | Available));
-            crisp_platform::LinuxSession {
+            let mut expected = crisp_platform::LinuxSession {
                 x11: has_display,
                 x11_shm: caps.screen_capture == Available,
                 ..Default::default()
             }
-            .capabilities()
+            .capabilities();
+            if has_display {
+                let (conn, _) = x11rb::connect(None).unwrap();
+                if conn.extension_information("XFIXES").unwrap().is_none() {
+                    expected.clipboard_monitor = Unsupported;
+                }
+            }
+            expected
         }
     };
     assert_eq!(caps, expected);
@@ -114,6 +122,7 @@ fn x11_requires_live_outputs_and_shm_for_native_capture() {
     session.x11 = true;
     let mut expected = PlatformCapabilities {
         fullscreen_overlay: Available,
+        clipboard_monitor: Available,
         global_hotkeys: Available,
         smart_terminal_paste: Available,
         ..Default::default()

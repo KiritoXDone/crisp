@@ -242,12 +242,21 @@ impl Platform for Native {
         let Ok((conn, screen, displays)) = x11() else {
             return PlatformCapabilities::default();
         };
-        LinuxSession {
+        let mut caps = LinuxSession {
             x11: !displays.is_empty(),
             x11_shm: capture::supported(&conn, screen),
             ..Default::default()
         }
-        .capabilities()
+        .capabilities();
+        // The clipboard backend subscribes to XFixes selection notifications.
+        if !x11rb::protocol::xfixes::query_version(&conn, 2, 0).is_ok_and(|query| {
+            query
+                .reply()
+                .is_ok_and(|version| version.major_version >= 1)
+        }) {
+            caps.clipboard_monitor = Availability::Unsupported;
+        }
+        caps
     }
     fn displays(&self) -> io::Result<Vec<DisplayInfo>> {
         if is_wayland() {
