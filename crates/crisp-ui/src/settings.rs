@@ -145,6 +145,7 @@ impl SettingsView {
         Options::new("Crisp settings")
             .size(780, 580)
             .min_size(640, 460)
+            .integrated_title_bar(true)
             .centered()
     }
 
@@ -265,6 +266,7 @@ impl SettingsView {
         theme::apply_theme(ui, self.preferences.theme);
         let l = i18n::apply_language(ui, self.preferences.language);
         let palette = theme::palette_for(self.preferences.theme, ui.theme().is_dark());
+        let bar = ui.title_bar_insets();
         let mut message = None;
         ui.column().fill().gap(0).children(|ui| {
             ui.row().fill().gap(0).children(|ui| {
@@ -275,15 +277,21 @@ impl SettingsView {
                     .bg(palette.rail_bg)
                     .gap(2)
                     .px(8)
-                    .py(16)
+                    .pb(16)
                     .children(|ui| {
-                        theme::panel_header(
-                            ui,
-                            IconName::Settings,
-                            t(l, "设置", "Settings"),
-                            "",
-                            |_| {},
-                        );
+                        ui.column()
+                            .w_fill()
+                            .pt(bar.height.max(12.))
+                            .drag_window()
+                            .children(|ui| {
+                                theme::panel_header(
+                                    ui,
+                                    IconName::Settings,
+                                    t(l, "设置", "Settings"),
+                                    "",
+                                    |_| {},
+                                )
+                            });
                         for (section, icon) in SECTIONS {
                             let name = match section {
                                 SettingsSection::Appearance => t(l, "外观与语言", "Appearance"),
@@ -313,17 +321,33 @@ impl SettingsView {
                     message = Some(Message::TranslationStatus);
                 }
                 let section = self.section;
-                ui.key(section as u8, |ui| {
-                    ui.scroll().fill().p(18).gap(12).children(|ui| {
-                        ui.heading(title(l, section));
-                        match section {
-                            SettingsSection::Appearance => self.appearance(ui, l, &mut message),
-                            SettingsSection::Shortcuts => shortcuts(ui, l),
-                            SettingsSection::Translation => self.translation(ui, l, &mut message),
-                            SettingsSection::Rules => self.rules(ui, l, &mut message),
-                            SettingsSection::Sync => self.sync(ui, l, &mut message),
-                            SettingsSection::Permissions => self.permissions(ui, l),
-                        }
+                ui.column().fill().gap(0).children(|ui| {
+                    ui.row()
+                        .w_fill()
+                        .min_h(bar.height.max(52.))
+                        .pl(18)
+                        .pr(bar.right.max(18.))
+                        .items_center()
+                        .drag_window()
+                        .children(|ui| {
+                            ui.heading(title(l, section));
+                        });
+                    ui.key(section as u8, |ui| {
+                        ui.scroll()
+                            .fill()
+                            .px(18)
+                            .pb(18)
+                            .gap(12)
+                            .children(|ui| match section {
+                                SettingsSection::Appearance => self.appearance(ui, l, &mut message),
+                                SettingsSection::Shortcuts => shortcuts(ui, l),
+                                SettingsSection::Translation => {
+                                    self.translation(ui, l, &mut message)
+                                }
+                                SettingsSection::Rules => self.rules(ui, l, &mut message),
+                                SettingsSection::Sync => self.sync(ui, l, &mut message),
+                                SettingsSection::Permissions => self.permissions(ui, l),
+                            });
                     });
                 });
             });

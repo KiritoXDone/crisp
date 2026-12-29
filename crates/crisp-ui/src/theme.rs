@@ -159,6 +159,24 @@ pub fn apply_theme(ui: &mut Ui<'_>, theme: UiThemeDto) {
 }
 
 /// An empty subtitle collapses its row. The caller owns the trailing controls.
+pub(crate) fn window_header<R>(
+    ui: &mut Ui<'_>,
+    icon: IconName,
+    title: &str,
+    subtitle: &str,
+    trailing: impl FnOnce(&mut Ui<'_>) -> R,
+) -> R {
+    let bar = ui.title_bar_insets();
+    ui.row()
+        .w_fill()
+        .min_h(bar.height)
+        .pl(bar.left)
+        .pr(bar.right)
+        .items_center()
+        .drag_window()
+        .children(|ui| panel_header(ui, icon, title, subtitle, trailing))
+}
+
 pub fn panel_header<R>(
     ui: &mut Ui<'_>,
     icon: IconName,

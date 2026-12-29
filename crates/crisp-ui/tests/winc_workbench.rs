@@ -1192,6 +1192,33 @@ mod workbench {
     }
 
     #[test]
+    fn history_centers_search_in_the_draggable_title_row() {
+        assert!(HistoryView::options().integrated_title_bar);
+        for left in [0., 80.] {
+            let (_agent, app) = history();
+            let mut s = Screen::new(920., 600., app);
+            s.ctx
+                .set_title_bar_insets(cpui::TitleBarInsets::new(left, 0., 28.));
+            s.frame();
+            let (x, y) = s.point("Search clipboard, OCR text, or code…");
+            let (px, py) = s.point("Pause history");
+            assert!((x - 460.).abs() < 35. && px > 850.);
+            assert!((y - py).abs() < 2. && y < 28.);
+            for (point, drag) in [((x, y), false), ((px, py), false), ((400., 3.), true)] {
+                s.ctx.input.pointer = Some(point);
+                s.ctx.input.pressed = true;
+                s.ctx.input.down = true;
+                s.frame();
+                s.ctx.input.pointer = Some((point.0 + 5., point.1));
+                assert_eq!(s.ctx.frame(&mut s.target, &mut s.app).drag_window, drag);
+                s.ctx.input.down = false;
+                s.ctx.input.released = true;
+                s.frame();
+            }
+        }
+    }
+
+    #[test]
     fn status_and_header_toggle_monitor_and_escape_collapses_details() {
         let (agent, app) = history();
         let mut s = Screen::new(920., 600., app);
@@ -1568,4 +1595,30 @@ fn thumbnail_loader_rejects_non_files_oversized_edges_and_long_valid_png_prefixe
                 .all(|(_, node)| node.label() != Some("Image thumbnail"))
         );
     }
+}
+
+#[test]
+fn integrated_headers_reserve_native_controls_and_keep_a_draggable_strip() {
+    assert!(SettingsView::options().integrated_title_bar);
+    assert!(CollageView::options().integrated_title_bar);
+    let mut s = settings(620.);
+    s.ctx
+        .set_title_bar_insets(cpui::TitleBarInsets::new(80., 0., 36.));
+    s.frame();
+    assert!(s.point("Settings").1 > 36.);
+    assert!(
+        s.ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .any(|(_, n)| (n.label() == Some("Appearance & Language")
+                || n.value() == Some("Appearance & Language"))
+                && n.bounds().is_some_and(|b| b.y0 < 36. && b.x0 >= 184.))
+    );
+    s.ctx.input.pointer = Some((400., 8.));
+    s.ctx.input.pressed = true;
+    s.ctx.input.down = true;
+    s.frame();
+    s.ctx.input.pointer = Some((412., 8.));
+    assert!(s.ctx.frame(&mut s.target, &mut s.app).drag_window);
 }

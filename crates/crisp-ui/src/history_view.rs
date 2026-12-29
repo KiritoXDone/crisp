@@ -98,6 +98,7 @@ impl HistoryView {
         Options::new("Clipboard history")
             .size(920, 600)
             .min_size(760, 480)
+            .integrated_title_bar(true)
             .centered()
     }
 
@@ -470,12 +471,19 @@ impl HistoryView {
             self.query.clone()
         };
         let was_empty = query.is_empty();
+        let bar = ui.title_bar_insets();
+        let (left, right) = (bar.left.max(12.), bar.right.max(12.));
+        // Balance the native controls against the pause button, keeping the
+        // search field centered in the window even with asymmetric insets.
+        let side = left.max(right + 25.);
         let (search, pause) = ui
             .row()
             .w_fill()
-            .h(48)
+            .min_h(bar.height.max(44.))
             .items_center()
-            .px(10)
+            .pl(left)
+            .pr(right)
+            .drag_window()
             .gap(8)
             .children(|ui| {
                 let hint = if snippets {
@@ -488,7 +496,7 @@ impl HistoryView {
                     )
                 };
                 let colors = ui.theme();
-                ui.column().w(25).children(|_| {});
+                ui.column().w(side - left).children(|_| {});
                 let search = ui
                     .row()
                     .w_fill()
@@ -531,13 +539,15 @@ impl HistoryView {
                 };
                 (
                     search,
-                    icon_button(
-                        ui,
-                        icon,
-                        name,
-                        self.paused,
-                        self.action.is_some() || self.total.is_none(),
-                    ),
+                    ui.row().w(side - right).justify_end().children(|ui| {
+                        icon_button(
+                            ui,
+                            icon,
+                            name,
+                            self.paused,
+                            self.action.is_some() || self.total.is_none(),
+                        )
+                    }),
                 )
             });
         let shortened = query.len() > MAX_QUERY_BYTES;

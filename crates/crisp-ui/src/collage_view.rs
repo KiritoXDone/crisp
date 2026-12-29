@@ -92,6 +92,7 @@ impl CollageView {
         Options::new("Collage and split")
             .size(980, 650)
             .min_size(750, 480)
+            .integrated_title_bar(true)
             .centered()
     }
 
@@ -300,7 +301,7 @@ impl CollageView {
             }
         }
         ui.column().fill().gap(0).children(|ui| {
-            theme::panel_header(
+            theme::window_header(
                 ui,
                 IconName::SplitView,
                 t(l, "拼图工作室", "Collage Studio"),

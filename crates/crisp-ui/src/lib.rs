@@ -250,7 +250,7 @@ impl App for CrispApp {
         let palette = theme::palette_for(self.preferences.theme, ui.theme().is_dark());
         let compact = ui.window_size().1 < 350.;
         ui.column().fill().gap(0).children(|ui| {
-            theme::panel_header(ui, IconName::Layers, "Crisp", "", |ui| {
+            theme::window_header(ui, IconName::Layers, "Crisp", "", |ui| {
                 ui.badge(i18n::availability_label(l, access))
                     .icon(IconName::Monitor)
                     .when(access == Availability::Available, |b| b.success())
@@ -388,6 +388,7 @@ pub fn run() -> Result<(), cpui::Error> {
     let options = Options::new("Crisp")
         .size(780, 366)
         .min_size(620, 320)
+        .integrated_title_bar(true)
         .centered();
     cpui::run(options, CrispApp::new(Native.capabilities()))
 }
