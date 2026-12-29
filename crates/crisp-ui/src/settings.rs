@@ -7,7 +7,60 @@ use crisp_ipc::{
     SyncControlRequest as SyncRequest, SyncControlResponse as SyncReply, SyncPeerDto,
     UiPreferencesDto, UiThemeDto,
 };
-use std::time::Duration;
+use crisp_platform::{Native, PermissionPane, Platform, open_permission_settings};
+use std::{io, time::Duration};
+
+pub(crate) fn availability_label(availability: Availability) -> &'static str {
+    match availability {
+        Availability::Available => "Available",
+        Availability::NeedsPermission => "Needs permission",
+        Availability::NeedsUserGesture => "Needs a user gesture",
+        Availability::NeedsCompositorIntegration => "Needs compositor integration",
+        Availability::Unsupported => "Unsupported",
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ScreenPermission {
+    lost_focus: bool,
+    notice: Option<&'static str>,
+}
+
+impl ScreenPermission {
+    // Both views already have a fresh snapshot when opened. Recheck once when
+    // returning from System Settings, without polling on every frame.
+    pub(crate) fn refresh(&mut self, focused: bool, caps: &mut PlatformCapabilities) {
+        if focused && self.lost_focus {
+            *caps = Native.capabilities();
+            self.notice = None;
+        }
+        self.lost_focus = !focused;
+    }
+
+    pub(crate) fn show(&mut self, ui: &mut Ui<'_>, access: Availability, label: &str) {
+        if access != Availability::NeedsPermission {
+            return;
+        }
+        if ui.button(label).small().clicked() {
+            self.notice = Some(permission_notice(open_permission_settings(
+                PermissionPane::ScreenRecording,
+            )));
+        }
+        if let Some(notice) = self.notice {
+            ui.text(notice).muted().w_fill();
+        }
+    }
+}
+
+fn permission_notice(result: io::Result<()>) -> &'static str {
+    match result {
+        Ok(()) => "Enable Screen Recording for Crisp, then return here.",
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+            "Opening privacy settings is unsupported on this platform."
+        }
+        Err(_) => "Could not open System Settings. Check Screen Recording manually.",
+    }
+}
 
 pub(crate) fn appearance(theme: UiThemeDto) -> Appearance {
     match theme {
@@ -21,6 +74,7 @@ pub struct SettingsView {
     pub preferences: UiPreferencesDto,
     pub(crate) session_only: bool,
     pub capabilities: PlatformCapabilities,
+    permission: ScreenPermission,
     pub warm_idle: Duration,
     pub rules: Vec<ActionRuleDto>,
     pub status: Option<SyncReply>,
@@ -34,6 +88,7 @@ impl SettingsView {
             preferences: UiPreferencesDto::default(),
             session_only: false,
             capabilities,
+            permission: ScreenPermission::default(),
             warm_idle,
             rules: vec![],
             status: None,
@@ -103,6 +158,8 @@ impl SettingsView {
     }
 
     pub fn show(&mut self, ui: &mut Ui<'_>) -> Option<Message> {
+        self.permission
+            .refresh(ui.window_focused(), &mut self.capabilities);
         ui.set_appearance(appearance(self.preferences.theme));
         let mut message = None;
         ui.scroll().fill().p(20).gap(10).children(|ui| {
@@ -153,15 +210,14 @@ impl SettingsView {
             for (label, availability) in self.matrix() {
                 ui.row().w_fill().items_center().children(|ui| {
                     ui.text(label).w_fill();
-                    ui.badge(match availability {
-                        Availability::Available => "Available",
-                        Availability::NeedsPermission => "Needs permission",
-                        Availability::NeedsUserGesture => "Needs a user gesture",
-                        Availability::NeedsCompositorIntegration => "Needs compositor integration",
-                        Availability::Unsupported => "Unsupported",
-                    });
+                    ui.badge(availability_label(availability));
                 });
             }
+            self.permission.show(
+                ui,
+                self.capabilities.screen_capture,
+                "Open Privacy Settings",
+            );
             ui.text(format_args!(
                 "Warm idle · {} s after the last window closes",
                 self.warm_idle.as_secs_f32()
@@ -241,5 +297,54 @@ impl SettingsView {
             }
         });
         message
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cpui::{App, Context, Offscreen, Theme};
+
+    struct Panel(SettingsView);
+
+    impl App for Panel {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            assert!(self.0.show(ui).is_none());
+        }
+    }
+
+    #[test]
+    fn privacy_button_only_appears_for_missing_screen_permission() {
+        use Availability::*;
+        let mut screen = Offscreen::new(640., 960., 1.).unwrap();
+        for screen_capture in [
+            Available,
+            NeedsPermission,
+            NeedsUserGesture,
+            NeedsCompositorIntegration,
+            Unsupported,
+        ] {
+            let caps = PlatformCapabilities {
+                screen_capture,
+                ..Default::default()
+            };
+            let mut panel = Panel(SettingsView::new(caps, Duration::from_secs(25)));
+            let mut ctx = Context::new(Theme::light());
+            ctx.frame(&mut screen, &mut panel);
+            let button = ctx
+                .accessibility()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("Open Privacy Settings"));
+            assert_eq!(button, screen_capture == NeedsPermission);
+            assert_eq!(panel.0.capabilities, caps);
+            assert!(panel.0.permission.notice.is_none());
+        }
+    }
+
+    #[test]
+    fn unsupported_privacy_link_has_an_explicit_notice() {
+        let notice = permission_notice(Err(io::ErrorKind::Unsupported.into()));
+        assert!(notice.contains("unsupported"));
     }
 }

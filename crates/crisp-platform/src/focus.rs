@@ -5,7 +5,33 @@ use std::io;
 unsafe extern "C" {
     fn crisp_restore_focus(pid: i32) -> i32;
     fn crisp_ax_trusted() -> bool;
+    fn crisp_open_permission_settings(accessibility: bool) -> bool;
     fn crisp_send_paste(pid: i32) -> i32;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermissionPane {
+    ScreenRecording,
+    Accessibility,
+}
+
+/// Open the selected privacy pane only in response to an explicit user action.
+/// Success means the OS accepted the URL. Permission must still be checked separately.
+pub fn open_permission_settings(pane: PermissionPane) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: The adapter uses the flag to select between two fixed system URLs.
+        if unsafe { crisp_open_permission_settings(pane == PermissionPane::Accessibility) } {
+            Ok(())
+        } else {
+            Err(io::Error::other("Could not open System Settings"))
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pane;
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 /// Request activation of the last app explicitly observed by

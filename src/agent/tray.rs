@@ -10,10 +10,16 @@ fn action(event: TrayEvent) -> Message {
     match event.action {
         TrayAction::CaptureRegion => Message::CaptureWithMode(CaptureMode::Region),
         TrayAction::CaptureFullDisplay => Message::CaptureWithMode(CaptureMode::FullMonitor),
-        TrayAction::ClipboardHistory => Message::HistoryOpen,
-        TrayAction::ToggleHistory => {
+        TrayAction::RecallLastCapture => Message::CaptureRecall { offset: 0 },
+        TrayAction::QuickTranslate => Message::QuickTranslateCapture,
+        TrayAction::OpenDraw => Message::FullScreenDrawOpen,
+        TrayAction::OpenHistory => Message::HistoryOpen,
+        TrayAction::OpenShelf => Message::ShelfOpen,
+        TrayAction::OpenCollage => Message::CollageOpen(vec![]),
+        TrayAction::TogglePause => {
             Message::HistoryAction(HistoryActionDto::SetPaused(event.state.history_paused))
         }
+        TrayAction::OpenSettings => Message::SettingsOpen,
         TrayAction::Quit => Message::Shutdown,
     }
 }
@@ -22,10 +28,17 @@ pub(super) fn run(
     events: Sender,
     serve: impl FnOnce(TrayHandle) -> io::Result<()> + Send + 'static,
 ) -> io::Result<()> {
+    let refresh = events.clone();
     let menu = events.clone();
-    let tray = TrayController::new(Default::default(), move |event| {
-        let _ = menu.try_send(Event::Tray(action(event)));
-    })?;
+    let tray = TrayController::with_menu_open(
+        Default::default(),
+        move || {
+            let _ = refresh.try_send(Event::TrayOpened);
+        },
+        move |event| {
+            let _ = menu.try_send(Event::Tray(action(event)));
+        },
+    )?;
     let modifiers = Modifiers {
         cmd_or_ctrl: true,
         alt: true,
@@ -59,4 +72,51 @@ pub(super) fn run(
     worker
         .join()
         .map_err(|_| io::Error::other("coordinator stopped"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crisp_platform::TrayMenuState;
+
+    #[test]
+    fn menu_commands_match_their_cli_requests() {
+        use TrayAction::*;
+        for (item, message) in [
+            (CaptureRegion, Message::CaptureWithMode(CaptureMode::Region)),
+            (
+                CaptureFullDisplay,
+                Message::CaptureWithMode(CaptureMode::FullMonitor),
+            ),
+            (RecallLastCapture, Message::CaptureRecall { offset: 0 }),
+            (QuickTranslate, Message::QuickTranslateCapture),
+            (OpenDraw, Message::FullScreenDrawOpen),
+            (OpenHistory, Message::HistoryOpen),
+            (OpenShelf, Message::ShelfOpen),
+            (OpenCollage, Message::CollageOpen(vec![])),
+            (OpenSettings, Message::SettingsOpen),
+            (Quit, Message::Shutdown),
+        ] {
+            assert_eq!(
+                action(TrayEvent {
+                    action: item,
+                    state: Default::default()
+                }),
+                message
+            );
+        }
+        for history_paused in [false, true] {
+            let state = TrayMenuState {
+                history_paused,
+                history_count: 17,
+            };
+            assert_eq!(
+                action(TrayEvent {
+                    action: TogglePause,
+                    state
+                }),
+                Message::HistoryAction(HistoryActionDto::SetPaused(history_paused))
+            );
+        }
+    }
 }

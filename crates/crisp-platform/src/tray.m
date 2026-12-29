@@ -1,14 +1,17 @@
 #import <AppKit/AppKit.h>
 
 typedef void (^TrayCallback)(int32_t, uint8_t, uint64_t);
-enum { Region = 1, FullDisplay, History, Pause, Quit };
+// Keep the action tags in sync with TrayAction::from_tag. Zero requests
+// current state from the coordinator without blocking menu tracking.
+enum { Refresh, Region, FullDisplay, Recall, Translate, Draw, History, Shelf, Collage, Pause, Settings, Quit };
 
-@interface CrispTray : NSObject <NSMenuDelegate>
+@interface CrispTray : NSObject <NSMenuDelegate, NSApplicationDelegate>
 @property(nonatomic, strong) NSStatusItem *item;
 @property(nonatomic, copy) TrayCallback notify;
 @property(nonatomic) uint64_t generation;
 @property(nonatomic) uint64_t count;
 @property(nonatomic) bool paused;
+@property(nonatomic) bool tracking;
 @end
 
 // Accessed exclusively on the main thread. Cross-thread commands carry only
@@ -24,28 +27,55 @@ static void stopTray(void) {
 }
 
 @implementation CrispTray
-- (void)add:(NSString *)title tag:(NSInteger)tag {
+// Finder normally reopens a running bundle without invoking main again.
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible {
+    self.notify(History, self.paused, self.count);
+    return NO;
+}
+
+- (void)add:(NSString *)title tag:(NSInteger)tag key:(NSString *)key {
     NSMenuItem *entry = [self.item.menu addItemWithTitle:title action:@selector(selected:)
-                                          keyEquivalent:@""];
+                                          keyEquivalent:key];
+    if (key.length)
+        entry.keyEquivalentModifierMask = NSEventModifierFlagOption | NSEventModifierFlagCommand;
     entry.target = self;
     entry.tag = tag;
+}
+
+- (void)updateState {
+    NSMenu *menu = self.item.menu;
+    [menu itemWithTag:Pause].state = self.paused ? NSControlStateValueOn : NSControlStateValueOff;
+    [menu itemWithTag:History].title =
+        [NSString stringWithFormat:@"Clipboard History (%llu)", self.count];
 }
 
 // Defer menu item construction and formatting until the first click.
 - (void)menuNeedsUpdate:(NSMenu *)menu {
     if (!menu.numberOfItems) {
-        [self add:@"Capture Region" tag:Region];
-        [self add:@"Capture Full Display" tag:FullDisplay];
+        [self add:@"Capture Region" tag:Region key:@"a"];
+        [self add:@"Capture Full Display" tag:FullDisplay key:@"s"];
+        [self add:@"Recall Last Capture" tag:Recall key:@""];
+        [self add:@"Translate Screen Region" tag:Translate key:@""];
+        [self add:@"Whiteboard / Draw" tag:Draw key:@""];
         [menu addItem:NSMenuItem.separatorItem];
-        [self add:@"Clipboard History" tag:History];
-        [self add:@"Pause Clipboard History" tag:Pause];
+        [self add:@"Clipboard History" tag:History key:@"v"];
+        [self add:@"Top Staging Shelf" tag:Shelf key:@""];
+        [self add:@"Collage Studio" tag:Collage key:@""];
+        [self add:@"Pause Clipboard History" tag:Pause key:@""];
         [menu addItem:NSMenuItem.separatorItem];
-        [self add:@"Quit Crisp" tag:Quit];
+        [self add:@"Settings & Permissions..." tag:Settings key:@""];
+        [self add:@"Quit Crisp" tag:Quit key:@""];
     }
-    [menu itemWithTag:Pause].state = self.paused ? NSControlStateValueOn : NSControlStateValueOff;
-    [menu itemWithTag:History].title = self.count
-        ? [NSString stringWithFormat:@"Clipboard History (%llu)", self.count]
-        : @"Clipboard History";
+    [self updateState];
+}
+
+- (void)menuWillOpen:(NSMenu *)menu {
+    self.tracking = true;
+    self.notify(Refresh, self.paused, self.count);
+}
+
+- (void)menuDidClose:(NSMenu *)menu {
+    self.tracking = false;
 }
 
 - (void)selected:(NSMenuItem *)sender {
@@ -94,6 +124,7 @@ uint64_t crisp_tray_create(bool paused, uint64_t count, TrayCallback notify) {
         if (!item) return 0;
         static uint64_t next = 1;
         tray = [CrispTray new];
+        app.delegate = tray;
         tray.item = item;
         tray.notify = notify;
         tray.generation = next++;
@@ -113,6 +144,7 @@ void crisp_tray_update(uint64_t generation, bool paused, uint64_t count) {
         if (tray.generation != generation) return;
         tray.paused = paused;
         tray.count = count;
+        if (tray.tracking) [tray updateState];
     });
 }
 
@@ -130,6 +162,7 @@ void crisp_tray_run(void) {
 
 void crisp_tray_destroy(void) {
     @autoreleasepool {
+        if (NSApp.delegate == tray) NSApp.delegate = nil;
         tray.item.menu.delegate = nil;
         [NSStatusBar.systemStatusBar removeStatusItem:tray.item];
         tray = nil;

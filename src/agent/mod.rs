@@ -69,6 +69,7 @@ enum Event {
     ),
     #[cfg(target_os = "macos")]
     Foreground,
+    TrayOpened,
     Tray(Message),
     Pressure,
     ListenFailed(io::Error),
@@ -233,6 +234,25 @@ impl Agent {
         self.stop_ui(Some(reason));
     }
 
+    // Menu, hotkeys and one-shot clients share the same desktop operations.
+    fn desktop_request(&mut self, message: &Message) -> Message {
+        match message {
+            Message::HistoryAction(_) => self.history_request(message).unwrap_or_else(failure),
+            Message::HistoryOpen => self.open_history().unwrap_or_else(failure),
+            Message::CaptureRecall { offset } => self.recall(*offset).unwrap_or_else(failure),
+            Message::QuickTranslateCapture => self.quick_translate().unwrap_or_else(Message::Error),
+            Message::CaptureWithMode(mode) => {
+                self.capture_live(*mode).unwrap_or_else(Message::Error)
+            }
+            Message::ShelfOpen
+            | Message::FullScreenDrawOpen
+            | Message::FullScreenDrawClose
+            | Message::CollageOpen(_)
+            | Message::SettingsOpen => self.open_view(message).unwrap_or_else(failure),
+            _ => Message::Error(ErrorCode::InvalidRequest),
+        }
+    }
+
     fn request(&mut self, client: Client) -> bool {
         let message = &client.request.message;
         let shutdown = *message == Message::Shutdown;
@@ -288,7 +308,6 @@ impl Agent {
             Message::HistoryOrgRequest(_)
             | Message::SettingsRequest(_)
             | Message::ClipboardStatusRequest
-            | Message::HistoryAction(_)
             | Message::HistorySearch(_) => self.history_request(message).unwrap_or_else(failure),
             Message::PinWorkspaceRequest(request) => {
                 self.workspace(request).unwrap_or_else(failure)
@@ -296,11 +315,6 @@ impl Agent {
             Message::ShelfAdd(_) | Message::ShelfRemove(_) | Message::ShelfClear => {
                 self.shelf(message).unwrap_or_else(failure)
             }
-            Message::ShelfOpen
-            | Message::FullScreenDrawOpen
-            | Message::FullScreenDrawClose
-            | Message::CollageOpen(_)
-            | Message::SettingsOpen => self.open_view(message).unwrap_or_else(failure),
             Message::CollageExport { .. }
             | Message::ExportBatchPngs { .. }
             | Message::ExportPdfRequest { .. }
@@ -312,9 +326,6 @@ impl Agent {
             }
             #[cfg(not(feature = "sync"))]
             Message::SyncControlRequest(_) => Message::Error(ErrorCode::Unsupported),
-            Message::HistoryOpen => self.open_history().unwrap_or_else(failure),
-            Message::CaptureRecall { offset } => self.recall(*offset).unwrap_or_else(failure),
-            Message::QuickTranslateCapture => self.quick_translate().unwrap_or_else(Message::Error),
             Message::CaptureWithMode(ipc::CaptureMode::DelayedMs(ms)) => {
                 if self.delayed.is_some() {
                     Message::Error(ErrorCode::Busy)
@@ -323,9 +334,6 @@ impl Agent {
                         Some((Instant::now() + Duration::from_millis((*ms).into()), client));
                     return true;
                 }
-            }
-            Message::CaptureWithMode(mode) => {
-                self.capture_live(*mode).unwrap_or_else(Message::Error)
             }
             Message::ImportPng { path, action } => match self.import(path, action.clone()) {
                 Ok(()) => {
@@ -395,7 +403,7 @@ impl Agent {
                 return true;
             }
             Message::McpGrant { .. } | Message::Mcp => Message::Error(ErrorCode::PermissionDenied),
-            _ => Message::Error(ErrorCode::InvalidRequest),
+            _ => self.desktop_request(message),
         };
         client.reply(response);
         !shutdown
@@ -494,16 +502,24 @@ impl Agent {
                 }
                 #[cfg(target_os = "macos")]
                 Event::Foreground => refresh = Instant::now(),
-                Event::Tray(message) => {
-                    let reply = match message {
-                        Message::Shutdown => return Ok(()),
-                        Message::HistoryOpen => self.open_history().unwrap_or_else(failure),
-                        Message::CaptureWithMode(mode) => {
-                            self.capture_live(mode).unwrap_or_else(Message::Error)
+                Event::TrayOpened => {
+                    // Load persisted counts lazily, even before the first new copy.
+                    if let Some(tray) = self.tray {
+                        match self
+                            .history()
+                            .and_then(|db| db.count().map_err(io::Error::other))
+                        {
+                            Ok(history_count) => tray.update(crisp_platform::TrayMenuState {
+                                history_paused: self.paused,
+                                history_count,
+                            }),
+                            Err(e) => eprintln!("tray history count: {e}"),
                         }
-                        _ => self.history_request(&message).unwrap_or_else(failure),
-                    };
-                    if let Message::Error(code) = reply {
+                    }
+                }
+                Event::Tray(Message::Shutdown) => return Ok(()),
+                Event::Tray(message) => {
+                    if let Message::Error(code) = self.desktop_request(&message) {
                         eprintln!("tray action failed: {code:?}");
                     }
                 }
