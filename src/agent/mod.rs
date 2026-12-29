@@ -61,13 +61,11 @@ enum Event {
     Remote(SessionId, Box<crate::sync_data::Transfer>),
     Reply(SessionId, Frame),
     Disconnected(SessionId),
-    #[cfg(target_os = "macos")]
     Copied(
         u64,
         crisp_clipboard::ForegroundAppIdentity,
         crisp_clipboard::ClipboardSnapshot,
     ),
-    #[cfg(target_os = "macos")]
     Foreground,
     Tray(Message),
     Pressure,
@@ -483,7 +481,6 @@ impl Agent {
                         return Ok(());
                     }
                 }
-                #[cfg(target_os = "macos")]
                 Event::Copied(seq, source, snapshot) => {
                     if self.clipboard.as_mut().is_some_and(|b| b.external(seq))
                         && let Err(e) =
@@ -492,7 +489,6 @@ impl Agent {
                         eprintln!("history: {e}");
                     }
                 }
-                #[cfg(target_os = "macos")]
                 Event::Foreground => refresh = Instant::now(),
                 Event::Tray(message) => {
                     let reply = match message {

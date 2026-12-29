@@ -1,4 +1,6 @@
 //! Decode untrusted PNGs into bounded, page-backed straight BGRA8.
+#![forbid(unsafe_code)]
+
 use crisp_core::{PixelFormat, SizeU32};
 use memmap2::MmapMut;
 use std::{
@@ -119,6 +121,52 @@ impl Image {
         Ok(Self { size, pixels })
     }
 
+    #[cfg(any(windows, test))]
+    pub fn dibv5(&self) -> io::Result<crisp_clipboard::Bytes> {
+        self.bitmap(false)
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    pub fn bmp(&self) -> io::Result<crisp_clipboard::Bytes> {
+        self.bitmap(true)
+    }
+
+    // A BMP file adds a 14-byte file header to the same packed DIB. Negative
+    // height keeps rows top-down. Explicit masks preserve straight alpha.
+    #[cfg(any(windows, target_os = "linux", test))]
+    fn bitmap(&self, file: bool) -> io::Result<crisp_clipboard::Bytes> {
+        let len = self.pixels.len();
+        if self.size.is_empty()
+            || self.size.byte_len(PixelFormat::Bgra8) != Some(len)
+            || len > MAX_BYTES
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let start = if file { 14 } else { 0 };
+        let offset = start + 124;
+        let mut map = MmapMut::map_anon(offset + len)?;
+        if file {
+            map[..2].copy_from_slice(b"BM");
+            map[2..6].copy_from_slice(&((offset + len) as u32).to_le_bytes());
+            map[10..14].copy_from_slice(&(offset as u32).to_le_bytes());
+        }
+        let header = &mut map[start..offset];
+        header[..4].copy_from_slice(&124u32.to_le_bytes());
+        header[4..8].copy_from_slice(&self.size.width.to_le_bytes());
+        header[8..12].copy_from_slice(&(-(self.size.height as i32)).to_le_bytes());
+        header[12..16].copy_from_slice(&[1, 0, 32, 0]); // planes, bits per pixel
+        header[16..20].copy_from_slice(&3u32.to_le_bytes()); // BI_BITFIELDS
+        header[20..24].copy_from_slice(&(len as u32).to_le_bytes());
+        header[40..44].copy_from_slice(&0x00ff0000u32.to_le_bytes());
+        header[44..48].copy_from_slice(&0x0000ff00u32.to_le_bytes());
+        header[48..52].copy_from_slice(&0x000000ffu32.to_le_bytes());
+        header[52..56].copy_from_slice(&0xff000000u32.to_le_bytes());
+        header[56..60].copy_from_slice(&0x73524742u32.to_le_bytes()); // LCS_sRGB
+        header[108..112].copy_from_slice(&4u32.to_le_bytes()); // LCS_GM_IMAGES
+        map[offset..].copy_from_slice(&self.pixels);
+        Ok(crisp_clipboard::Bytes::from_owner(map.make_read_only()?))
+    }
+
     #[cfg(target_os = "macos")]
     pub fn tiff(&self) -> io::Result<crisp_clipboard::Bytes> {
         // Baseline little-endian TIFF. One uncompressed strip, unassociated alpha.
@@ -155,4 +203,45 @@ impl Image {
         }
         Ok(crisp_clipboard::Bytes::from_owner(map.make_read_only()?))
     }
+}
+
+#[test]
+fn native_bitmaps_preserve_top_down_bgra_and_alpha() -> io::Result<()> {
+    let mut image = Image {
+        size: SizeU32 {
+            width: 1,
+            height: 2,
+        },
+        pixels: MmapMut::map_anon(8)?,
+    };
+    image
+        .pixels
+        .copy_from_slice(&[3, 2, 1, 128, 31, 47, 255, 0]);
+    let dib = image.dibv5()?;
+    let bmp = image.bmp()?;
+    assert_eq!(&bmp[..2], b"BM");
+    assert_eq!(&bmp[2..6], &146u32.to_le_bytes());
+    assert_eq!(&bmp[6..10], &[0; 4]);
+    assert_eq!(&bmp[10..14], &138u32.to_le_bytes());
+    assert_eq!(&bmp[14..], &dib[..]);
+    let field = |i| u32::from_le_bytes(dib[i..i + 4].try_into().unwrap());
+    assert_eq!((field(0), field(4), field(8) as i32), (124, 1, -2));
+    assert_eq!(&dib[12..16], &[1, 0, 32, 0]);
+    assert_eq!((field(16), field(20)), (3, 8));
+    assert_eq!(field(56), 0x73524742);
+    assert_eq!(field(108), 4);
+    assert_eq!(&dib[124..], &image.pixels[..]);
+    for (pixel, offset) in [[1, 2, 3, 128], [255, 47, 31, 0]]
+        .into_iter()
+        .zip([124, 128])
+    {
+        let rgba = [40, 44, 48, 52].map(|i| {
+            let mask = field(i);
+            (field(offset) & mask) >> mask.trailing_zeros()
+        });
+        assert_eq!(rgba, pixel);
+    }
+    image.size.width = u32::MAX;
+    assert!(image.bmp().is_err());
+    Ok(())
 }
