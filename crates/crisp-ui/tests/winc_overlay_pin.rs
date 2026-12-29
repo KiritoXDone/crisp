@@ -1,10 +1,11 @@
 #![forbid(unsafe_code)]
 use cpui::{Context, Key, MappedOffscreen, Offscreen};
 use crisp_core::{Generation, PointI32};
-use crisp_ipc::{UiLanguageDto, UiPreferencesDto, UiThemeDto};
+use crisp_ipc::{PinOpenDto, UiLanguageDto, UiPreferencesDto, UiThemeDto};
 use crisp_ui::{
     editor::{EditorOutcome, EditorOverlay, TOOLS, Tool, Watermark},
     overlay::Overlay,
+    pin::{PinCommand, PinWindowState},
     theme::{daylight, night_flight},
 };
 use std::time::Instant;
@@ -233,4 +234,113 @@ fn five_k_editor_drag_has_no_full_redraws_after_warmup() {
         ms(119)
     );
     assert_eq!(view.full_draws(), 3);
+}
+
+fn pin() -> PinWindowState {
+    let source = solid(500, 300);
+    let desc = editor(source.clone(), UiThemeDto::Light).descriptor();
+    PinWindowState::from_overlay(
+        PinOpenDto {
+            pin_id: 77,
+            title: "Image".into(),
+            snapshot_desc: Some(desc),
+            text_snippet: None,
+            qr_payloads: vec![],
+        },
+        Some(source),
+    )
+    .unwrap()
+}
+
+#[test]
+fn pin_reveals_controls_without_moving_the_image_and_keeps_menus_open() {
+    let mut pin = pin();
+    let mut ctx = Context::new(night_flight());
+    ctx.set_locale(cpui::Locale::zh_cn());
+    let mut screen = Offscreen::new_transparent(502., 302., 1.).unwrap();
+    ctx.frame(&mut screen, &mut pin);
+    let idle = screen.snapshot().pixels.clone();
+    assert_eq!(idle[251], 0xff3a4254);
+    for y in 1..301 {
+        assert!(
+            idle[y * 502 + 1..y * 502 + 501]
+                .iter()
+                .all(|&p| p == 0xffee7733),
+            "row {y}"
+        );
+    }
+    ctx.input.pointer = Some((95., 75.));
+    ctx.frame(&mut screen, &mut pin);
+    assert_ne!(screen.snapshot().pixels[10 * 502 + 251], 0xffee7733);
+    assert_eq!(&screen.snapshot().pixels[60 * 502..], &idle[60 * 502..]);
+    ctx.input.pointer = None;
+    ctx.frame(&mut screen, &mut pin);
+    assert!(screen.snapshot().pixels == idle);
+    let cell = ctx.theme().control_height_sm;
+    let button_from_right =
+        |i: usize| 251. + 3. * (cell + 4.) + 26. - cell * 0.5 - i as f32 * (cell + 4.);
+    ctx.input.pointer = Some((200., 20.));
+    ctx.frame(&mut screen, &mut pin);
+    click(&mut ctx, button_from_right(2), 20.);
+    ctx.frame(&mut screen, &mut pin);
+    assert_eq!(pin.take_command(), Some(PinCommand::Reannotate));
+    click(&mut ctx, button_from_right(1), 20.);
+    ctx.frame(&mut screen, &mut pin);
+    ctx.input.pointer = None;
+    ctx.frame(&mut screen, &mut pin);
+    assert_ne!(screen.snapshot().pixels[10 * 502 + 251], 0xffee7733);
+    ctx.input.push_key(Key::Escape);
+    assert!(!ctx.frame(&mut screen, &mut pin).close_window);
+    ctx.frame(&mut screen, &mut pin);
+    assert!(screen.snapshot().pixels == idle);
+}
+
+#[test]
+fn pin_wheel_changes_zoom_or_opacity_and_preserves_bounds() {
+    let mut pin = pin();
+    let mut ctx = Context::new(daylight());
+    let mut screen = Offscreen::new_transparent(502., 302., 1.).unwrap();
+    ctx.input.pointer = Some((200., 120.));
+    ctx.frame(&mut screen, &mut pin);
+    for (alt, scroll, zoom, opacity) in [
+        (false, -240., 2., 1.),
+        (true, 125., 2., 0.75),
+        (true, 1000., 2., 0.25),
+        (true, -1000., 2., 1.),
+        (false, 240., 1., 1.),
+        (false, -2000., 4., 1.),
+        (false, 2000., 0.25, 1.),
+    ] {
+        ctx.input.alt = alt;
+        ctx.input.scroll = scroll;
+        ctx.frame(&mut screen, &mut pin);
+        assert_eq!((pin.zoom(), pin.opacity()), (zoom, opacity));
+    }
+    ctx.input.alt = false;
+    ctx.input.scroll = -1.;
+    ctx.frame(&mut screen, &mut pin);
+    assert!((0.25..0.26).contains(&pin.zoom()) && pin.zoom() > 0.25);
+}
+
+#[test]
+fn pin_surface_drags_the_window_away_from_ocr_text() {
+    let mut pin = pin();
+    pin.set_highlights(vec![crisp_ipc::OcrHighlightDto {
+        x: 0.2,
+        y: 0.4,
+        w: 0.2,
+        h: 0.2,
+        text: "Hello".into(),
+        confidence: 1.,
+    }]);
+    let mut ctx = Context::new(daylight());
+    let mut screen = Offscreen::new_transparent(502., 302., 1.).unwrap();
+    ctx.input.pointer = Some((360., 190.));
+    ctx.frame(&mut screen, &mut pin);
+    ctx.input.pressed = true;
+    ctx.input.down = true;
+    ctx.frame(&mut screen, &mut pin);
+    ctx.input.pointer = Some((400., 220.));
+    assert!(ctx.frame(&mut screen, &mut pin).drag_window);
+    assert!(pin.selected_text().is_empty());
 }

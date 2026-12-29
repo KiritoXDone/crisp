@@ -1,5 +1,6 @@
 //! Frameless, non-activating pins. The native surface and the source mapping
 //! have the same lifetime. Zoom never expands a pin into a full-size bitmap.
+mod controls;
 mod file;
 use crate::{
     editor::{EditorOverlay, PreparedCommit},
@@ -68,7 +69,9 @@ pub struct PinWindowState {
     preview: Preview,
     command: Option<PinCommand>,
     png: Option<PreparedCommit>,
-    workspace_open: bool,
+    panel_open: bool,
+    live_text: bool,
+    show_badges: bool,
     workspace: String,
     workspaces: Vec<String>,
     target: String,
@@ -152,7 +155,9 @@ impl PinWindowState {
             preview: Preview::Original,
             command: None,
             png: None,
-            workspace_open: false,
+            panel_open: false,
+            live_text: true,
+            show_badges: false,
             workspace: String::new(),
             workspaces: vec![],
             target: "en".into(),
@@ -205,8 +210,13 @@ impl PinWindowState {
     pub fn set_click_through(&mut self, on: bool) {
         self.click_through = on;
         self.restore_at = None;
+        if on {
+            self.panel_open = false;
+        }
     }
     pub fn set_highlights(&mut self, spans: Vec<OcrHighlightDto>) {
+        self.anchor = None;
+        self.live_text = true;
         self.selected.clear();
         self.translations.clear();
         self.preview = Preview::Original;
@@ -357,146 +367,25 @@ impl PinWindowState {
                 waker.wake();
             })?;
         self.scan = Some(rx);
-        self.notice = "Reading text…".into();
+        self.notice = crate::i18n::t(controls::locale(ui), "正在识别文字…", "Reading text…").into();
         Ok(())
     }
 
-    fn controls(&mut self, ui: &mut Ui<'_>) {
-        if let Some(rx) = &self.scan
-            && let Ok(reply) = rx.try_recv()
+    fn wheel(&mut self, ui: &Ui<'_>) -> Option<(f32, f32, f32)> {
+        let input = ui.input();
+        let (x, y) = ui.pointer()?;
+        if self.panel_open || input.touch_scroll || input.scroll == 0. || !input.scroll.is_finite()
         {
-            self.scan = None;
-            match reply {
-                Ok(Message::VisionResponse(result)) => {
-                    self.notice = format!("{} text regions", result.spans.len());
-                    self.set_highlights(result.spans);
-                    self.set_qrs(result.qrs);
-                }
-                _ => self.notice = "Text recognition unavailable".into(),
-            }
+            return None;
         }
-        if self.content.as_ref().and_then(PinContent::pixels).is_some() {
-            ui.row()
-                .w_fill()
-                .items_center()
-                .gap(4)
-                .px(6)
-                .h(36)
-                .bg_surface()
-                .children(|ui| {
-                    if ui
-                        .button("OCR")
-                        .small()
-                        .disabled(self.scan.is_some())
-                        .clicked()
-                        && let Err(e) = self.scan(ui)
-                    {
-                        self.notice = e.to_string();
-                    }
-                    if ui
-                        .button("Copy text")
-                        .small()
-                        .disabled(self.selected.is_empty())
-                        .clicked()
-                        || (!self.selected.is_empty()
-                            && !self.workspace_open
-                            && ui.shortcut_pressed(Shortcut::new('c')))
-                    {
-                        ui.copy_text(self.selected_text());
-                    }
-                    if ui.button("Edit").small().clicked() {
-                        self.request_reannotation();
-                    }
-                    if ui
-                        .button("Translate")
-                        .disabled(
-                            self.highlights.is_empty()
-                                || self.target.trim().is_empty()
-                                || self.target.chars().any(char::is_control),
-                        )
-                        .small()
-                        .clicked()
-                    {
-                        self.command = Some(PinCommand::Send(Message::TranslateRequest {
-                            spans: self.highlights.clone(),
-                            target_lang: self.target.clone(),
-                            side_by_side: self.preview == Preview::SideBySide,
-                        }));
-                    }
-                    if ui
-                        .button(match self.preview {
-                            Preview::Original => "Original",
-                            Preview::InPlace => "In place",
-                            Preview::SideBySide => "Compare",
-                        })
-                        .small()
-                        .disabled(self.translations.is_empty())
-                        .clicked()
-                    {
-                        self.set_preview(match self.preview {
-                            Preview::Original => Preview::InPlace,
-                            Preview::InPlace => Preview::SideBySide,
-                            Preview::SideBySide => Preview::Original,
-                        });
-                    }
-                });
+        let old = self.zoom;
+        if input.alt {
+            self.set_opacity(self.opacity - input.scroll / 500.);
+        } else {
+            // Logical pixel deltas retain sub-notch precision on trackpads.
+            self.set_zoom(self.zoom * (-input.scroll / 240.).exp2());
         }
-        if self.workspace_open {
-            ui.column()
-                .w_fill()
-                .gap(4)
-                .p(6)
-                .bg_surface()
-                .children(|ui| {
-                    ui.row().w_fill().gap(4).children(|ui| {
-                        ui.text_input(&mut self.workspace)
-                            .w_fill()
-                            .max_length(64)
-                            .placeholder("Workspace name");
-                        let name = self.workspace.trim().to_string();
-                        for (title, request) in [
-                            ("Save", PinWorkspaceRequest::Save(name.clone())),
-                            ("Restore", PinWorkspaceRequest::Restore(name.clone())),
-                            ("List", PinWorkspaceRequest::List),
-                        ] {
-                            if ui
-                                .button(title)
-                                .small()
-                                .disabled(name.is_empty() && title != "List")
-                                .clicked()
-                            {
-                                self.request_workspace(request);
-                            }
-                        }
-                    });
-                    if !self.workspaces.is_empty() {
-                        ui.scroll().w_fill().h(68).children(|ui| {
-                            for name in &self.workspaces {
-                                if ui.button(name).small().clicked() {
-                                    self.workspace.clone_from(name);
-                                }
-                            }
-                        });
-                    }
-                    ui.row().gap(6).items_center().children(|ui| {
-                        ui.text("Translate to").text_sm();
-                        ui.text_input(&mut self.target).w(90).max_length(12);
-                        ui.text("Cmd/Ctrl-drag PNG").text_sm().muted();
-                    });
-                });
-        }
-        if !self.notice.is_empty() {
-            ui.row()
-                .w_fill()
-                .bg_surface()
-                .items_center()
-                .children(|ui| {
-                    ui.text(&self.notice).text_sm().truncate().w_fill();
-                    if ui.button("×").small().clicked() {
-                        self.notice.clear();
-                    }
-                });
-        }
+        Some((x, y, self.zoom / old))
     }
 
     fn image_input(&mut self, ui: &mut Ui<'_>, area: &cpui::Response) {
@@ -522,10 +411,22 @@ impl PinWindowState {
             );
             if self.anchor.is_none()
                 && (ui.input().pressed || area.clicked())
-                && rect.contains(x, y)
                 && (area.pressed() || area.clicked())
             {
-                self.anchor = Some(p);
+                if self.live_text
+                    && rect.contains(x, y)
+                    && self
+                        .highlights
+                        .iter()
+                        .any(|span| highlight(rect, span).contains(x, y))
+                {
+                    self.anchor = Some(p);
+                } else if area.pressed() {
+                    ui.drag_window();
+                } else if !self.selected.is_empty() {
+                    self.selected.clear();
+                    self.revision += 1;
+                }
             }
             if let Some(anchor) = self.anchor {
                 self.select_text(anchor, p);
@@ -575,7 +476,7 @@ impl PinWindowState {
         if matches!(self.content, Some(PinContent::File(_))) {
             return opts.size(382, 146).centered().resizable(false);
         }
-        opts = opts.min_size(460, 240);
+        opts = opts.min_size(300, 160);
         if let Some(content) = &self.content
             && let Some((dims, _, _)) = content.pixels()
         {
@@ -586,8 +487,8 @@ impl PinWindowState {
                 scale = ratio.numerator.get() as f32 / ratio.denominator.get() as f32;
             }
             size = (
-                (dims.width as f32 * self.zoom / scale).clamp(460., 960.),
-                (dims.height as f32 * self.zoom / scale + 80.).clamp(240., 720.),
+                ((dims.width as f32 * self.zoom + 2.) / scale).clamp(300., 960.),
+                ((dims.height as f32 * self.zoom + 2.) / scale).clamp(160., 720.),
             );
         }
         opts.size(size.0, size.1).centered()
@@ -606,129 +507,103 @@ impl PinWindowState {
             file::card(ui, file, &mut self.notice);
             return;
         }
-        let mut close = ui.key_pressed(Key::Escape);
-        ui.column().fill().opacity(self.opacity).children(|ui| {
-            ui.row()
-                .w_fill()
-                .h(44)
-                .items_center()
-                .px(6)
-                .gap(4)
-                .bg_surface()
-                .drag_window()
-                .children(|ui| {
-                    ui.text(&self.title).truncate().w_fill().text_sm();
-                    if ui.button("−").small().tooltip("Zoom out").clicked() {
-                        self.set_zoom(self.zoom / 1.25);
-                    }
-                    if ui
-                        .button(format_args!("{:.0}%", self.zoom * 100.))
-                        .small()
-                        .tooltip("Actual size")
-                        .clicked()
-                    {
-                        self.set_zoom(1.);
-                    }
-                    if ui.button("+").small().tooltip("Zoom in").clicked() {
-                        self.set_zoom(self.zoom * 1.25);
-                    }
-                    if ui
-                        .button(format_args!("α {:.0}%", self.opacity * 100.))
-                        .small()
-                        .tooltip("Cycle opacity")
-                        .clicked()
-                    {
-                        self.set_opacity(if self.opacity <= 0.25 {
-                            1.
-                        } else {
-                            self.opacity - 0.25
-                        });
-                    }
-                    // A non-activating pin cannot receive another click once it
-                    // passes events through. Provide an automatic way back.
-                    if ui
-                        .button("Pass 15s")
-                        .small()
-                        .tooltip(
-                            "Click through for 15 seconds. Shift-click until Crisp is activated.",
-                        )
-                        .clicked()
-                    {
-                        let period = Duration::from_secs(15);
-                        self.set_click_through(true);
-                        if !ui.input().shift {
-                            self.restore_at = Some(Instant::now() + period);
-                            ui.request_repaint_after(period);
-                        }
-                    }
-                    if ui
-                        .button("More")
-                        .small()
-                        .tooltip("Workspaces and translation")
-                        .clicked()
-                    {
-                        self.workspace_open = !self.workspace_open;
-                        if self.workspace_open {
-                            ui.focus_window();
-                        }
-                    }
-                    close |= ui.button("×").small().tooltip("Close pin").clicked();
-                });
-            self.controls(ui);
-            if let Some(content) = &self.content {
-                match content {
-                    PinContent::Snippet(text) => {
-                        ui.scroll().fill().p(12).gap(8).bg_surface().children(|ui| {
-                            if let Some(hex) = text.trim().strip_prefix('#')
-                                && hex.len() == 6
-                                && let Ok(rgb) = u32::from_str_radix(hex, 16)
-                            {
-                                ui.row()
-                                    .w_fill()
-                                    .h(36)
-                                    .bg(Color::hex(rgb))
-                                    .rounded_md()
-                                    .children(|_| {});
-                            }
-                            ui.text(text)
+        let lang = controls::locale(ui);
+        self.poll_scan(lang);
+        let mut close = !self.panel_open && ui.key_pressed(Key::Escape);
+        if !self.panel_open && !self.selected.is_empty() && ui.shortcut_pressed(Shortcut::new('c'))
+        {
+            ui.copy_text(self.selected_text());
+        }
+        let (width, height) = ui.window_size();
+        let hovered = ui
+            .pointer()
+            .is_some_and(|(x, y)| Rect::new(0., 0., width, height).contains(x, y));
+        let wheel = self.wheel(ui);
+        let image = self.content.as_ref().and_then(PinContent::pixels).is_some();
+        let active = !self.click_through && (hovered || self.panel_open);
+        if active {
+            close |= self.controls(ui, lang, image);
+        }
+        if self.show_badges != active {
+            self.show_badges = active;
+            if !self.qrs.is_empty() || !self.highlights.is_empty() {
+                self.revision += 1;
+            }
+        }
+        let px = 1. / ui.scale_factor();
+        let border = ui.theme().border_strong;
+        ui.column()
+            .fill()
+            .opacity(self.opacity)
+            .border(px, border)
+            .p(px)
+            .drag_window()
+            .children(|ui| {
+                let Some(content) = &self.content else { return };
+                let (area, viewport) = match content {
+                    PinContent::Snippet(text) => ui
+                        .scroll()
+                        .fill()
+                        .bg_surface()
+                        .children_with_response(|ui| {
+                            ui.column()
                                 .w_fill()
-                                .mono()
-                                .selectable()
-                                .text_size(15. * self.zoom);
-                            ui.flow().w_fill().gap(4).children(|ui| {
-                                for qr in &self.qrs {
-                                    if ui.button(&qr.summary).small().clicked() {
-                                        ui.copy_text(&qr.raw);
+                                .p(12)
+                                .gap(8)
+                                .drag_window()
+                                .children_with_response(|ui| {
+                                    if let Some(hex) = text.trim().strip_prefix('#')
+                                        && hex.len() == 6
+                                        && let Ok(rgb) = u32::from_str_radix(hex, 16)
+                                    {
+                                        ui.row()
+                                            .w_fill()
+                                            .h(36)
+                                            .bg(Color::hex(rgb))
+                                            .rounded_md()
+                                            .children(|_| {});
                                     }
-                                }
-                            });
-                        })
-                    }
-                    PinContent::File(_) => {}
+                                    ui.text(text)
+                                        .w_fill()
+                                        .mono()
+                                        .selectable()
+                                        .text_size(15. * self.zoom);
+                                })
+                                .1
+                        }),
+                    PinContent::File(_) => return,
                     PinContent::Snapshot(_) | PinContent::Rendered(_) => {
                         let (size, _, _) = content.pixels().unwrap();
                         let factor = self.zoom / ui.scale_factor();
-                        ui.scroll().fill().both_axes().children(|ui| {
+                        let columns = if self.preview == Preview::SideBySide {
+                            2.
+                        } else {
+                            1.
+                        };
+                        ui.scroll().fill().both_axes().children_with_response(|ui| {
                             let area = ui
                                 .custom_area(
                                     tag,
-                                    size.width as f32
-                                        * factor
-                                        * if self.preview == Preview::SideBySide {
-                                            2.
-                                        } else {
-                                            1.
-                                        },
+                                    size.width as f32 * factor * columns,
                                     size.height as f32 * factor,
                                 )
                                 .revision(self.revision)
                                 .response();
                             self.image_input(ui, &area);
-                        });
+                            area
+                        })
+                    }
+                };
+                if let Some((x, y, ratio)) = wheel {
+                    // Override the scroll area's normal wheel motion. Zoom about
+                    // the source pixel under the pointer. Alt leaves it stationary.
+                    let prior = area.rect();
+                    ui.set_scroll_offset(&viewport, (y - prior.y) * ratio - y + px);
+                    if image {
+                        ui.set_scroll_offset_x(&viewport, (x - prior.x) * ratio - x + px);
                     }
                 }
-            }
-        });
+            });
         if tag != 0 && !close {
             let (x, y) = ui.window_position().unwrap_or_default();
             let (w, h) = ui.window_size();
@@ -775,17 +650,22 @@ impl PinWindowState {
             translated.x = rect.right();
             self.blit(frame, translated, size, stride, bytes);
         }
-        for (i, span) in self.highlights.iter().enumerate() {
-            let selected = self.selected.binary_search(&i).is_ok();
-            if selected || self.preview != Preview::InPlace {
-                frame.rect(
-                    highlight(rect, span),
-                    Color::hex(0x33afff).alpha(if selected { 0.55 } else { 0.12 }),
-                );
-            }
-        }
         if self.preview != Preview::Original {
             draw_translations(frame, translated, &self.translations);
+        }
+        if !self.show_badges {
+            return;
+        }
+        if self.live_text {
+            for (i, span) in self.highlights.iter().enumerate() {
+                let selected = self.selected.binary_search(&i).is_ok();
+                if selected || self.preview != Preview::InPlace {
+                    frame.rect(
+                        highlight(rect, span),
+                        Color::hex(0x33afff).alpha(if selected { 0.55 } else { 0.12 }),
+                    );
+                }
+            }
         }
         for qr in &self.qrs {
             let area = pill(rect, qr);

@@ -1,0 +1,354 @@
+//! Floating controls live outside the scroll viewport. Opening a menu must
+//! never change the coordinates used for OCR, comparison or dragging.
+use super::*;
+use crate::i18n::{Action, Locale, action_label, t};
+use cpui::{Align, IconName, Place, Response};
+
+pub(super) fn locale(ui: &Ui<'_>) -> Locale {
+    if ui.locale() == cpui::Locale::zh_cn() {
+        Locale::ZhCn
+    } else {
+        Locale::En
+    }
+}
+
+pub(super) fn button(ui: &mut Ui<'_>, icon: IconName, label: &str) -> Response {
+    ui.button(label)
+        .small()
+        .ghost()
+        .icon(icon)
+        .icon_only()
+        .tooltip(label)
+        .response()
+}
+
+impl PinWindowState {
+    pub(super) fn poll_scan(&mut self, lang: Locale) {
+        let Some(rx) = &self.scan else { return };
+        let reply = match rx.try_recv() {
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            result => result,
+        };
+        self.scan = None;
+        if let Ok(Ok(Message::VisionResponse(result))) = reply {
+            let count = result.spans.len();
+            self.notice = match lang {
+                Locale::En => format!("{count} text regions"),
+                Locale::ZhCn => format!("识别到 {count} 个文本区域"),
+            };
+            self.set_highlights(result.spans);
+            self.set_qrs(result.qrs);
+        } else {
+            self.notice = t(lang, "文字识别不可用", "Text recognition unavailable").into();
+        }
+    }
+
+    fn live_text(&mut self, ui: &mut Ui<'_>, lang: Locale) {
+        ui.row().w_fill().gap(6).children(|ui| {
+            if ui
+                .button(t(lang, "识别文字", "Run OCR"))
+                .small()
+                .disabled(self.scan.is_some())
+                .clicked()
+                && let Err(e) = self.scan(ui)
+            {
+                self.notice = e.to_string();
+            }
+            if ui
+                .button(t(lang, "复制所选文字", "Copy selected text"))
+                .small()
+                .disabled(self.selected.is_empty())
+                .clicked()
+            {
+                ui.copy_text(self.selected_text());
+                ui.close_popover();
+            }
+        });
+        if !self.highlights.is_empty()
+            && ui
+                .checkbox(
+                    &mut self.live_text,
+                    t(lang, "允许拖选图中文字", "Select text on the image"),
+                )
+                .changed()
+        {
+            self.anchor = None;
+            self.selected.clear();
+            self.revision += 1;
+        }
+        ui.row().items_center().w_fill().gap(6).children(|ui| {
+            ui.text(t(lang, "目标语言", "Target")).text_sm();
+            if ui
+                .text_input(&mut self.target)
+                .max_length(12)
+                .w_fill()
+                .response()
+                .focused()
+            {
+                ui.focus_window();
+            }
+            if ui
+                .button(action_label(lang, Action::Translate))
+                .primary()
+                .small()
+                .disabled(
+                    self.highlights.is_empty()
+                        || self.target.trim().is_empty()
+                        || self.target.chars().any(char::is_control),
+                )
+                .clicked()
+            {
+                self.command = Some(PinCommand::Send(Message::TranslateRequest {
+                    spans: self.highlights.clone(),
+                    target_lang: self.target.clone(),
+                    side_by_side: self.preview == Preview::SideBySide,
+                }));
+                ui.close_popover();
+            }
+        });
+        ui.text(t(
+            lang,
+            "拖选图中文字，按 ⌘/Ctrl+C 复制",
+            "Drag over text and press Cmd/Ctrl+C to copy",
+        ))
+        .text_sm()
+        .muted();
+    }
+
+    fn workspace_controls(&mut self, ui: &mut Ui<'_>, lang: Locale) {
+        ui.row().w_fill().gap(4).children(|ui| {
+            if ui
+                .text_input(&mut self.workspace)
+                .w_fill()
+                .max_length(64)
+                .placeholder(t(lang, "工作区名称", "Workspace name"))
+                .response()
+                .focused()
+            {
+                ui.focus_window();
+            }
+            if ui.button(t(lang, "列表", "List")).small().clicked() {
+                self.request_workspace(PinWorkspaceRequest::List);
+            }
+        });
+        ui.row()
+            .w_fill()
+            .gap(4)
+            .disabled(self.workspace.trim().is_empty())
+            .children(|ui| {
+                if ui
+                    .button(t(lang, "保存工作区", "Save workspace"))
+                    .small()
+                    .w_fill()
+                    .clicked()
+                {
+                    self.request_workspace(PinWorkspaceRequest::Save(self.workspace.trim().into()));
+                }
+                if ui
+                    .button(t(lang, "恢复", "Restore"))
+                    .small()
+                    .w_fill()
+                    .clicked()
+                {
+                    self.request_workspace(PinWorkspaceRequest::Restore(
+                        self.workspace.trim().into(),
+                    ));
+                }
+            });
+        for name in &self.workspaces {
+            if ui.button(name).small().ghost().w_fill().clicked() {
+                self.workspace.clone_from(name);
+            }
+        }
+    }
+
+    fn more_menu(&mut self, ui: &mut Ui<'_>, lang: Locale, image: bool) {
+        ui.row().w_fill().gap(8).items_center().children(|ui| {
+            ui.text(t(lang, "不透明度", "Opacity")).text_sm();
+            let mut opacity = self.opacity;
+            if ui.slider(&mut opacity, 0.25..=1.).w_fill().changed() {
+                self.set_opacity(opacity);
+            }
+            ui.text(format_args!("{:.0}%", self.opacity * 100.))
+                .text_sm()
+                .mono();
+        });
+        ui.row().w_fill().gap(4).children(|ui| {
+            for percent in [25, 50, 75, 100] {
+                let value = percent as f32 / 100.;
+                if ui
+                    .button(format_args!("{percent}%"))
+                    .small()
+                    .w_fill()
+                    .when(self.opacity == value, |b| b.primary())
+                    .clicked()
+                {
+                    self.set_opacity(value);
+                }
+            }
+        });
+        if ui
+            .button(t(lang, "鼠标穿透 15 秒", "Click through for 15s"))
+            .small()
+            .w_fill()
+            .tooltip(t(
+                lang,
+                "按住 Shift 点击，直到重新激活 Crisp",
+                "Shift-click to keep on until Crisp is activated",
+            ))
+            .clicked()
+        {
+            self.set_click_through(true);
+            if !ui.input().shift {
+                let period = Duration::from_secs(15);
+                self.restore_at = Some(Instant::now() + period);
+                ui.request_repaint_after(period);
+            }
+            ui.close_popover();
+        }
+        if image {
+            ui.row()
+                .w_fill()
+                .gap(4)
+                .disabled(self.translations.is_empty())
+                .children(|ui| {
+                    for (preview, label) in [
+                        (Preview::Original, t(lang, "原图", "Original")),
+                        (Preview::InPlace, t(lang, "译文", "In place")),
+                        (Preview::SideBySide, t(lang, "对照", "Compare")),
+                    ] {
+                        if ui
+                            .button(label)
+                            .small()
+                            .w_fill()
+                            .when(self.preview == preview, |b| b.primary())
+                            .clicked()
+                        {
+                            self.set_preview(preview);
+                            ui.close_popover();
+                        }
+                    }
+                });
+            ui.text(t(
+                lang,
+                "按住 ⌘/Ctrl 拖出 PNG",
+                "Cmd/Ctrl-drag to export PNG",
+            ))
+            .text_sm()
+            .muted();
+        }
+        self.workspace_controls(ui, lang);
+        if !self.qrs.is_empty() {
+            ui.text(t(lang, "二维码 · 点击复制", "QR codes · click to copy"))
+                .text_sm()
+                .muted();
+            for qr in &self.qrs {
+                if ui
+                    .button(&qr.summary)
+                    .icon(IconName::Copy)
+                    .small()
+                    .w_fill()
+                    .clicked()
+                {
+                    ui.copy_text(&qr.raw);
+                    ui.close_popover();
+                }
+            }
+        }
+    }
+
+    pub(super) fn controls(&mut self, ui: &mut Ui<'_>, lang: Locale, image: bool) -> bool {
+        let colors = ui.theme();
+        let (w, h) = ui.window_size();
+        let px = 1. / ui.scale_factor();
+        let buttons = if image { 6. } else { 4. };
+        let width = buttons * (colors.control_height_sm + 4.) + 52. + 8.;
+        let mut close = false;
+        ui.overlay(Place::At(((w - width) * 0.5).max(0.), 8.))
+            .children(|ui| {
+                ui.row()
+                    .items_center()
+                    .gap(4)
+                    .p(4)
+                    .bg(colors.surface)
+                    .border(px, colors.border_strong)
+                    .rounded(crate::theme::CAPSULE_RADIUS)
+                    .children(|ui| {
+                        if button(ui, IconName::Minus, t(lang, "缩小", "Zoom out")).clicked() {
+                            self.set_zoom(self.zoom / 1.25);
+                        }
+                        if ui
+                            .button(format_args!("{:.0}%", self.zoom * 100.))
+                            .w(52)
+                            .small()
+                            .ghost()
+                            .tooltip(t(lang, "恢复原始大小", "Reset to 100%"))
+                            .clicked()
+                        {
+                            self.set_zoom(1.);
+                        }
+                        if button(ui, IconName::Plus, t(lang, "放大", "Zoom in")).clicked() {
+                            self.set_zoom(self.zoom * 1.25);
+                        }
+                        let text = image.then(|| {
+                            button(
+                                ui,
+                                IconName::Type,
+                                t(lang, "识别、复制与翻译", "Live text and translation"),
+                            )
+                        });
+                        if image
+                            && button(ui, IconName::Edit, t(lang, "重新标注", "Edit annotations"))
+                                .clicked()
+                        {
+                            self.request_reannotation();
+                        }
+                        let more = button(ui, IconName::More, t(lang, "更多选项", "More options"));
+                        close =
+                            button(ui, IconName::Close, t(lang, "关闭贴图", "Close pin")).clicked();
+                        let mut open = false;
+                        if let Some(text) = text {
+                            if text.clicked()
+                                && !self.panel_open
+                                && self.scan.is_none()
+                                && self.highlights.is_empty()
+                                && let Err(e) = self.scan(ui)
+                            {
+                                self.notice = e.to_string();
+                            }
+                            open = ui
+                                .popover(&text)
+                                .align(Align::Center)
+                                .w(288)
+                                .children(|ui| self.live_text(ui, lang))
+                                .is_some();
+                        }
+                        open |= ui
+                            .popover(&more)
+                            .align(Align::End)
+                            .w(288)
+                            .children(|ui| self.more_menu(ui, lang, image))
+                            .is_some();
+                        self.panel_open = open && !self.click_through;
+                    });
+            });
+        if !self.notice.is_empty() && !self.panel_open {
+            ui.overlay(Place::At(8., (h - 44.).max(0.)))
+                .w((w - 16.).min(340.))
+                .bg_surface()
+                .rounded(crate::theme::CAPSULE_RADIUS)
+                .border(px, colors.border_strong)
+                .p(4)
+                .children(|ui| {
+                    ui.row().w_fill().items_center().gap(4).children(|ui| {
+                        ui.text(&self.notice).text_sm().truncate().w_fill();
+                        if button(ui, IconName::Close, action_label(lang, Action::Close)).clicked()
+                        {
+                            self.notice.clear();
+                        }
+                    });
+                });
+        }
+        close
+    }
+}
