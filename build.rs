@@ -1,12 +1,83 @@
 #![forbid(unsafe_code)]
 
+use std::{env, fs, path::PathBuf, process::Command};
+
 fn main() {
     // Native linker arguments from a dependency's build script do not
     // propagate to the final executable.
-    if cfg!(feature = "vision") && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+    if cfg!(feature = "vision") && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
         for framework in ["Translation", "NaturalLanguage", "_Translation_SwiftUI"] {
             println!("cargo:rustc-link-arg=-Wl,-weak_framework,{framework}");
         }
     }
+
+    if cfg!(target_os = "windows") && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        embed_windows_icon();
+    }
+}
+
+fn embed_windows_icon() {
+    for key in ["PATH", "WindowsSdkDir", "ProgramFiles(x86)"] {
+        println!("cargo:rerun-if-env-changed={key}");
+    }
+    let Some(rc) = find_rc() else {
+        if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+            panic!("Install the Windows SDK with the resource compiler (rc.exe)");
+        }
+        return;
+    };
+    println!("cargo:rerun-if-changed=packaging/windows/crisp.rc");
+    println!("cargo:rerun-if-changed=packaging/windows/crisp.ico");
+    let resource = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("crisp.res");
+    let status = Command::new(rc)
+        .args(["/nologo", "/fo"])
+        .arg(&resource)
+        .args(["/i", "packaging/windows", "packaging/windows/crisp.rc"])
+        .status()
+        .expect("failed to run rc.exe");
+    assert!(
+        status.success(),
+        "rc.exe failed to compile crisp.rc: {status}"
+    );
+    println!("cargo:rustc-link-arg-bin=crisp={}", resource.display());
+}
+
+fn find_rc() -> Option<PathBuf> {
+    if let Some(path) = env::var_os("PATH")
+        && let Some(rc) = env::split_paths(&path)
+            .map(|dir| dir.join("rc.exe"))
+            .find(|file| file.is_file())
+    {
+        return Some(rc);
+    }
+
+    // Outside a developer shell, prefer the selected SDK and compare kit versions numerically.
+    let sdk = env::var_os("WindowsSdkDir").map(PathBuf::from);
+    let kits =
+        env::var_os("ProgramFiles(x86)").map(|dir| PathBuf::from(dir).join("Windows Kits/10"));
+    [sdk, kits].into_iter().flatten().find_map(|root| {
+        let bin = root.join("bin");
+        fs::read_dir(&bin)
+            .ok()?
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let version = entry
+                    .file_name()
+                    .to_str()?
+                    .strip_prefix("10.")?
+                    .split('.')
+                    .map(str::parse::<u32>)
+                    .collect::<Result<Vec<_>, _>>()
+                    .ok()?;
+                let rc = entry.path().join("x64/rc.exe");
+                rc.is_file().then_some((version, rc))
+            })
+            .max()
+            .map(|(_, rc)| rc)
+            .or_else(|| {
+                let rc = bin.join("x64/rc.exe");
+                rc.is_file().then_some(rc)
+            })
+    })
 }

@@ -8,8 +8,9 @@ plutil -lint packaging/macos/Info.plist
 stage=$(mktemp -d "$out/.bundle.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 app="$stage/Crisp.app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 0644 packaging/macos/Info.plist "$app/Contents/Info.plist"
+install -m 0644 packaging/macos/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 install -m 0755 "$out/crisp" "$app/Contents/MacOS/crisp"
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --strict --verbose=2 "$app"

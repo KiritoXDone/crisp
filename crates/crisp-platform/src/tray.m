@@ -89,24 +89,22 @@ static void stopTray(void) {
 @end
 
 static NSImage *icon(void) {
-    NSImage *image = [NSImage imageWithSize:NSMakeSize(18, 18) flipped:NO
-        drawingHandler:^BOOL(NSRect frame) {
+    NSImage *image = [NSImage imageWithSize:NSMakeSize(18, 18) flipped:YES
+        drawingHandler:^BOOL(NSRect __unused frame) {
             [NSColor.blackColor setStroke];
             NSBezierPath *corners = [NSBezierPath bezierPath];
-            corners.lineWidth = 1.5;
+            corners.lineWidth = 1.75;
             corners.lineCapStyle = NSLineCapStyleRound;
             corners.lineJoinStyle = NSLineJoinStyleRound;
-            for (int x = -1; x <= 1; x += 2) {
-                for (int y = -1; y <= 1; y += 2) {
-                    NSPoint p = NSMakePoint(NSMidX(frame) + 7*x, NSMidY(frame) + 6*y);
-                    [corners moveToPoint:NSMakePoint(p.x - 4*x, p.y)];
-                    [corners lineToPoint:p];
-                    [corners lineToPoint:NSMakePoint(p.x, p.y - 4*y)];
-                }
-            }
+            [corners moveToPoint:NSMakePoint(4.5, 14.8)];
+            [corners appendBezierPathWithArcFromPoint:NSMakePoint(4.5, 4.5)
+                                              toPoint:NSMakePoint(14.8, 4.5) radius:2.1];
+            [corners lineToPoint:NSMakePoint(14.8, 4.5)];
+            [corners moveToPoint:NSMakePoint(13.5, 3.2)];
+            [corners appendBezierPathWithArcFromPoint:NSMakePoint(13.5, 13.5)
+                                              toPoint:NSMakePoint(3.2, 13.5) radius:2.1];
+            [corners lineToPoint:NSMakePoint(3.2, 13.5)];
             [corners stroke];
-            [NSColor.blackColor setFill];
-            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(6.5, 6.5, 5, 5)] fill];
             return YES;
         }];
     image.template = YES;
