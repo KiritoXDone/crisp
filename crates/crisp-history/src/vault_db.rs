@@ -51,7 +51,7 @@ impl VaultDb {
             }
         }
         let key = Arc::new(VaultKey::open_or_create(root, passphrase)?);
-        let disk = Connection::open(path)?;
+        let disk = crate::open_database(root, "history.vault")?;
         disk.execute_batch(
             "PRAGMA trusted_schema=OFF;
              PRAGMA journal_mode=WAL;
@@ -152,7 +152,7 @@ mod tests {
 
     #[test]
     fn failed_page_publication_discards_uncommitted_changes() -> Result<()> {
-        let dir = tempfile::tempdir()?;
+        let dir = crate::common::private_tempdir()?;
         let mut h = History::open_vault(dir.path(), "test vault")?;
         let id = h.insert(&NewEvent::new(0, Origin::Clipboard))?;
         h.vault.as_ref().unwrap().disk.execute_batch(

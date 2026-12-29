@@ -1,10 +1,12 @@
 #![forbid(unsafe_code)]
 
+mod common;
+
 use crisp_history::*;
 
 #[test]
 fn queue_repeats_shelf_deduplicates_and_both_preserve_order() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = common::private_tempdir()?;
     let mut h = History::open(dir.path())?;
     let a = h.insert(&NewEvent::new(1, Origin::Capture))?;
     let b = h.insert(&NewEvent::new(2, Origin::Pin))?;
@@ -51,7 +53,7 @@ fn pin(event_id: EventId) -> SavedPin {
 
 #[test]
 fn workspace_restore_is_ordered_atomic_and_obeys_lifetime() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = common::private_tempdir()?;
     let mut h = History::open(dir.path())?;
     let a = h.insert(&NewEvent::new(1, Origin::Pin))?;
     let b = h.insert(&NewEvent::new(2, Origin::Clipboard))?;
@@ -78,7 +80,7 @@ fn workspace_restore_is_ordered_atomic_and_obeys_lifetime() -> Result<()> {
 
 #[test]
 fn expired_references_are_hidden_before_pruning() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = common::private_tempdir()?;
     let mut h = History::open(dir.path())?;
     let ids = h.insert_batch(&[NewEvent::new(1, Origin::Pin), NewEvent::new(2, Origin::Pin)])?;
     for &id in &ids {
@@ -102,7 +104,7 @@ fn expired_references_are_hidden_before_pruning() -> Result<()> {
 
 #[test]
 fn settings_round_trip_and_sort_by_priority_then_id() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = common::private_tempdir()?;
     let mut h = History::open(dir.path())?;
     let mut rule = ActionRule {
         id: "b".into(),

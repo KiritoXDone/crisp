@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+mod common;
+
 use crisp_history::*;
 
 fn text(s: &str) -> NewEvent<'static> {
@@ -20,7 +22,7 @@ fn ids(h: &mut History, query: &str) -> Result<Vec<EventId>> {
 
 #[test]
 fn hybrid_terms_are_contiguous_and_literal() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = common::private_tempdir()?;
     let mut h = History::open(dir.path())?;
     let target = h.insert(&text(
         "微信截图OCR 解析 ScreenCaptureKit phys_footprint /Users/test.rs",
@@ -80,7 +82,7 @@ fn region(s: &str, x: f64) -> OcrSpan {
 
 #[test]
 fn ocr_only_matches_return_precise_regions_in_source_order() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = common::private_tempdir()?;
     let mut h = History::open(dir.path())?;
     let mut event = NewEvent::new(100, Origin::Capture);
     let first = region("微信截图", 0.125);
@@ -114,7 +116,7 @@ fn ocr_only_matches_return_precise_regions_in_source_order() -> Result<()> {
 
 #[test]
 fn reject_nonfinite_and_out_of_bounds_geometry_before_indexing() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = common::private_tempdir()?;
     let mut h = History::open(dir.path())?;
     let base = region("invisible", 0.);
     for span in [
@@ -147,7 +149,7 @@ fn reject_nonfinite_and_out_of_bounds_geometry_before_indexing() -> Result<()> {
 
 #[test]
 fn keysets_cover_exact_prefix_usage_recency_and_id_ties_once() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = common::private_tempdir()?;
     let mut h = History::open(dir.path())?;
     let exact = h.insert(&text("crisp"))?;
     let prefix = h.insert(&text("Crisp release"))?;
@@ -180,7 +182,7 @@ fn keysets_cover_exact_prefix_usage_recency_and_id_ties_once() -> Result<()> {
 #[test]
 fn cancellation_before_execution_does_not_poison_next_request() -> Result<()> {
     use std::sync::{Arc, atomic::AtomicBool};
-    let dir = tempfile::tempdir()?;
+    let dir = common::private_tempdir()?;
     let mut h = History::open(dir.path())?;
     let id = h.insert(&text("cancel"))?;
     let mut request = Search::new("can");
@@ -192,7 +194,7 @@ fn cancellation_before_execution_does_not_poison_next_request() -> Result<()> {
 
 #[test]
 fn browse_resumes_after_a_deleted_cursor_and_retention_spans_transactions() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = common::private_tempdir()?;
     let mut h = History::open(dir.path())?;
     let events = vec![text("old"); 100];
     let mut expected = h.insert_batch(&events)?;

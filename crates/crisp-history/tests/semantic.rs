@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+mod common;
+
 use crisp_history::*;
 use rusqlite::Connection;
 
@@ -14,7 +16,7 @@ fn event(body: &str) -> NewEvent<'static> {
 
 #[test]
 fn v1_is_upgraded_in_place_including_search_projections() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = common::private_tempdir()?;
     let path = dir.path().join("history.sqlite3");
     let db = Connection::open(&path)?;
     db.execute_batch(include_str!("../src/schema.sql"))?;
@@ -49,7 +51,7 @@ fn v1_is_upgraded_in_place_including_search_projections() -> Result<()> {
 
 #[test]
 fn typos_reordering_concepts_and_ocr_rank_above_unrelated_text() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = common::private_tempdir()?;
     let mut h = History::open(dir.path())?;
     let mut ocr = event("");
     ocr.derived[0].ocr.push(OcrSpan {
@@ -88,7 +90,7 @@ fn typos_reordering_concepts_and_ocr_rank_above_unrelated_text() -> Result<()> {
 
 #[test]
 fn vectors_follow_expiry_deletion_and_transaction_rollback() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = common::private_tempdir()?;
     let mut h = History::open(dir.path())?;
     let mut hidden = event("needle");
     hidden.expiry_ms = Some(1);

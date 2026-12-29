@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+mod common;
+
 use std::{fs, path::Path, sync::Arc};
 
 use crisp_history::*;
@@ -43,7 +45,7 @@ fn assert_no_cleartext(root: &Path, markers: &[&[u8]]) -> Result<()> {
 
 #[test]
 fn key_check_and_row_binding_reject_wrong_password_and_substitution() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = common::private_tempdir()?;
     let key = VaultKey::open_or_create(dir.path(), "sample high entropy key material")?;
     let secret = b"private payload 64b5";
     let sealed = key.seal_row("native", 17, secret)?;
@@ -63,7 +65,7 @@ fn key_check_and_row_binding_reject_wrong_password_and_substitution() -> Result<
 
 #[test]
 fn encrypted_blobs_authenticate_every_chunk_and_deduplicate() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = common::private_tempdir()?;
     let key = Arc::new(VaultKey::open_or_create(dir.path(), "test key")?);
     let store = EncryptedBlobStore::new(dir.path().join("blobs"), key)?;
     let secret = b"private capture 8938";
@@ -88,7 +90,7 @@ fn encrypted_blobs_authenticate_every_chunk_and_deduplicate() -> Result<()> {
 
 #[test]
 fn vault_covers_history_search_wal_originals_thumbnails_and_settings() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = common::private_tempdir()?;
     let root = dir.path();
     let password = "test-vault-passphrase-907";
     let mut h = History::open_vault(root, password)?;
@@ -209,7 +211,7 @@ fn vault_covers_history_search_wal_originals_thumbnails_and_settings() -> Result
 
 #[test]
 fn corrupt_database_is_rejected_and_plain_directories_are_never_converted() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = common::private_tempdir()?;
     let root = dir.path();
     let password = "fresh vault";
     drop(History::open_vault(root, password)?);
