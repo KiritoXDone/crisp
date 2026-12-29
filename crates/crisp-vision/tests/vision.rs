@@ -426,3 +426,26 @@ fn qr_actions_are_classified_without_running_them() {
         QrContent::Phone("+14155550100".into())
     );
 }
+
+#[test]
+fn encrypted_private_key_covers_all_ocr_spans_until_the_matching_footer() {
+    let spans = [
+        line("before"),
+        line("----- BEGIN  RSA PRIVATE  KEY -----"),
+        line("Proc-Type: 4,ENCRYPTED"),
+        line("DEK-Info: AES-256-CBC,0099AABB"),
+        line("YWJj ZGVm MTIz NDU2"),
+        line("-----END EC PRIVATE KEY-----"),
+        line("OCR ? damage"),
+        line("ZA=="),
+        line("-----END RSA PRIVATE KEY-----"),
+        line("after"),
+    ];
+    let hits = detect_pii(&spans);
+    assert_eq!(hits.len(), 8);
+    for (index, hit) in hits.iter().enumerate() {
+        assert_eq!(hit.kind, PiiKind::PrivateKey);
+        assert_eq!(hit.source_span_index, index + 1);
+        assert_eq!(hit.matched_value, spans[index + 1].text);
+    }
+}

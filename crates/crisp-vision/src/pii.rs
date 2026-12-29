@@ -52,10 +52,15 @@ static API_KEY: LazyLock<Regex> = LazyLock::new(|| {
 });
 static JWT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\beyJ[\w-]+\.eyJ[\w-]+\.[\w-]+").unwrap());
-static KEY_BEGIN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----").unwrap());
-static KEY_END: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----").unwrap());
+static KEY_MARKER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)-(?:\s*-){4}\s*(BEGIN|END)\s+",
+        r"((?:[A-Z0-9]+\s+)*PRIVATE\s+KEY)\s*-(?:\s*-){4}",
+    ))
+    .unwrap()
+});
+static KEY_HEADER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^(?:Proc-Type|DEK-Info)\s*:").unwrap());
 static EMAIL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b[\w%+-]+(?:\.[\w%+-]+)*@(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}\b").unwrap()
 });
@@ -112,35 +117,69 @@ struct Hit<'a> {
     label: Option<&'a str>,
 }
 
-fn private_key_range(text: &str, in_key: &mut bool) -> Option<Range<usize>> {
-    // A crop may omit the footer. Continue on encoded lines without treating
-    // all unrelated text below an unmatched header as part of a key.
-    let body = text.trim().trim_end_matches('=');
-    let encoded = body.len() >= 8
-        && body
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'\r' | b'\n'));
-    let continuing = *in_key && (encoded || KEY_END.is_match(text));
-    *in_key = false;
-    let start = if continuing {
-        0
-    } else {
-        KEY_BEGIN.find(text)?.start()
-    };
-    let end = KEY_END.find(&text[start..]);
-    *in_key = end.is_none();
-    Some(start..end.map_or(text.len(), |m| start + m.end()))
+// A crop can omit a footer. Limit that fallback to plausible key material,
+// without ending the search for a matching footer at the first OCR error.
+fn key_material(text: &str) -> bool {
+    let text = text.trim();
+    let body = text.trim_end_matches('=');
+    text.is_empty()
+        || KEY_HEADER.is_match(text)
+        || (body.len() >= 8 || text.ends_with('='))
+            && body
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'\r' | b'\n'))
 }
 
-fn find_hits<'a>(text: &'a str, in_key: &mut bool) -> Vec<Hit<'a>> {
-    let mut hits = Vec::new();
-    if let Some(bytes) = private_key_range(text, in_key) {
-        hits.push(Hit {
+fn private_key_ranges(spans: &[OcrSpan]) -> Vec<Vec<Range<usize>>> {
+    let mut ranges = vec![Vec::new(); spans.len()];
+    let mut open = None;
+    let mut cropped = false;
+    for (i, span) in spans.iter().enumerate() {
+        cropped = cropped && key_material(&span.text);
+        if cropped {
+            ranges[i].push(0..span.text.len());
+        }
+        for marker in KEY_MARKER.captures_iter(&span.text) {
+            let label = marker[2]
+                .split_whitespace()
+                .collect::<String>()
+                .to_ascii_uppercase();
+            let bounds = marker.get(0).unwrap().range();
+            if marker[1].eq_ignore_ascii_case("BEGIN") {
+                open = Some((label, i));
+                cropped = true;
+                ranges[i].push(bounds.start..span.text.len());
+            } else if let Some((expected, first)) = &open
+                && *expected == label
+            {
+                // A complete pair takes precedence over all payload heuristics.
+                if *first == i {
+                    ranges[i].last_mut().unwrap().end = bounds.end;
+                } else {
+                    for j in first + 1..i {
+                        if ranges[j].is_empty() {
+                            ranges[j].push(0..spans[j].text.len());
+                        }
+                    }
+                    ranges[i].push(0..bounds.end);
+                }
+                open = None;
+                cropped = false;
+            }
+        }
+    }
+    ranges
+}
+
+fn find_hits(text: &str, keys: Vec<Range<usize>>) -> Vec<Hit<'_>> {
+    let mut hits: Vec<_> = keys
+        .into_iter()
+        .map(|bytes| Hit {
             kind: PiiKind::PrivateKey,
             bytes,
             label: None,
-        });
-    }
+        })
+        .collect();
 
     for captures in ASSIGNMENT.captures_iter(text) {
         let Some(label) = captures.get(1) else {
@@ -210,9 +249,11 @@ fn find_hits<'a>(text: &'a str, in_key: &mut bool) -> Vec<Hit<'a>> {
 /// Spans should be supplied in reading order for multi-line PEM blocks.
 pub fn detect_pii(spans: &[OcrSpan]) -> Vec<PiiDetection> {
     let mut output = Vec::new();
-    let mut in_key = false;
-    for (index, span) in spans.iter().enumerate().filter(|(_, s)| s.is_usable()) {
-        let hits = find_hits(&span.text, &mut in_key);
+    for (index, (span, keys)) in spans.iter().zip(private_key_ranges(spans)).enumerate() {
+        if !span.is_usable() {
+            continue;
+        }
+        let hits = find_hits(&span.text, keys);
         if hits.is_empty() {
             continue;
         }
