@@ -384,6 +384,9 @@ impl DrawCanvas {
     pub(crate) fn show(&mut self, ui: &mut Ui<'_>, tag: u32) -> Option<Message> {
         let now = Instant::now();
         let request = self.tick(now);
+        if ui.input().pressed && !ui.input().cancel && !self.click_through() {
+            ui.focus_window();
+        }
         if ui.key_pressed(Key::Escape) {
             ui.close_window();
         }

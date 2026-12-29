@@ -388,7 +388,6 @@ impl EditorOverlay {
             }
             self.pointer_down(self.physical(start));
             if self.text.at.is_some() {
-                ui.focus_window();
                 return Ok(());
             }
         }
@@ -420,6 +419,13 @@ impl EditorOverlay {
             None if ui.locale() == cpui::Locale::zh_cn() => Locale::ZhCn,
             None => Locale::En,
         };
+        // A real press starts an edit. Selecting a monitor programmatically
+        // at startup and subsequent repaints must never acquire focus.
+        if self.exporting {
+            ui.release_keyboard();
+        } else if ui.input().pressed && !ui.input().cancel {
+            ui.focus_window();
+        }
         if let Err(error) = self.interact(ui) {
             self.notice = error.to_string();
         }

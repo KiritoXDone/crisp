@@ -252,6 +252,9 @@ impl<T> EventLoopBuilderExtWindows for EventLoopBuilder<T> {
 
 /// Additional methods on `Window` that are specific to Windows.
 pub trait WindowExtWindows {
+    /// Enable or release keyboard editing on a nonactivating tool window.
+    fn set_tool_keyboard(&self, editing: bool);
+
     /// Enables or disables mouse and keyboard input to the specified window.
     ///
     /// A window must be enabled before it can be activated.
@@ -359,6 +362,10 @@ pub trait WindowExtWindows {
 }
 
 impl WindowExtWindows for Window {
+    fn set_tool_keyboard(&self, editing: bool) {
+        self.window.set_tool_keyboard(editing)
+    }
+
     #[inline]
     fn set_enable(&self, enabled: bool) {
         self.window.set_enable(enabled)

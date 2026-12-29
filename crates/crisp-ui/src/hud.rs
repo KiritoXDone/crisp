@@ -279,7 +279,7 @@ impl Hud {
                     .aria_label(hint)
                     .placeholder(hint)
                     .response();
-                if field.focused() && !ui.window_focused() {
+                if field.press_started() {
                     ui.focus_window();
                 }
                 if field.changed() {
@@ -312,6 +312,9 @@ impl Hud {
             self.stopping,
         ) {
             self.trimming = !self.trimming;
+            if !self.trimming {
+                ui.release_keyboard();
+            }
         }
     }
 }

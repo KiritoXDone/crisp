@@ -93,6 +93,9 @@ use crate::window::{Window, WindowAttributes};
 
 /// Additional methods on [`Window`] that are specific to MacOS.
 pub trait WindowExtMacOS {
+    /// Enable or release keyboard editing on a nonactivating panel.
+    fn set_panel_keyboard(&self, editing: bool);
+
     /// Returns whether or not the window is in simple fullscreen mode.
     fn simple_fullscreen(&self) -> bool;
 
@@ -173,6 +176,10 @@ pub trait WindowExtMacOS {
 }
 
 impl WindowExtMacOS for Window {
+    fn set_panel_keyboard(&self, editing: bool) {
+        self.window.maybe_queue_on_main(move |w| w.set_panel_keyboard(editing))
+    }
+
     #[inline]
     fn simple_fullscreen(&self) -> bool {
         self.window.maybe_wait_on_main(|w| w.simple_fullscreen())

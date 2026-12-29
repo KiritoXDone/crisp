@@ -1013,6 +1013,32 @@ impl Window {
     }
 
     #[inline]
+    pub fn set_tool_keyboard(&self, editing: bool) {
+        let window = self.window;
+        let state = Arc::clone(&self.window_state);
+        self.thread_executor.execute_in_thread(move || {
+            let state = state.lock().unwrap();
+            if !state.window_flags().contains(WindowFlags::NONACTIVATING_TOOL) {
+                return;
+            }
+            WindowState::set_window_flags(state, window, |f| f.set(WindowFlags::TOOL_EDITING, editing));
+            // Rely on normal foreground permission from the user's gesture.
+            // Never simulate an Alt key to force activation for a panel.
+            // SAFETY: This is the owning window thread and its live HWND.
+            unsafe {
+                use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+                if editing {
+                    if SetForegroundWindow(window) != 0 {
+                        SetFocus(window);
+                    }
+                } else if GetFocus() == window {
+                    SetFocus(0);
+                }
+            }
+        });
+    }
+
+    #[inline]
     pub fn focus_window(&self) {
         let window_flags = self.window_state_lock().window_flags();
 

@@ -182,6 +182,7 @@ pub(super) struct View {
     applied_decorations: bool,
     /// Whether the pointer goes through the window, as last sent to it.
     click_through: bool,
+    tool_keyboard: bool,
     /// The edge of a window without decorations under the pointer, which a press resizes by.
     edge: Option<ResizeDirection>,
     dialog_open: Option<Arc<Id>>,
@@ -316,6 +317,7 @@ impl View {
             cursor: CursorIcon::Default,
             transparent: false,
             click_through: false,
+            tool_keyboard: false,
             edge: None,
             dialog_open: None,
             dialog_parent: Default::default(),
@@ -696,7 +698,14 @@ impl View {
         if let Some(maximized) = output.window_maximized.filter(|_| !MOBILE) {
             window.set_maximized(maximized);
         }
-        if output.focus_window {
+        if self.options.nonactivating {
+            if self.click_through || output.release_keyboard {
+                self.release_tool_keyboard();
+            } else if output.focus_window {
+                platform::tool_keyboard(&window, true);
+                self.tool_keyboard = true;
+            }
+        } else if output.focus_window {
             platform::focus_window(&window, None);
         }
         if let Some(wanted) = output.attention
@@ -840,8 +849,15 @@ impl View {
         platform::move_window(window, screens::position_at(monitors, primary, at), false);
     }
 
+    fn release_tool_keyboard(&mut self) {
+        if std::mem::take(&mut self.tool_keyboard) && let Some(window) = self.window() {
+            platform::tool_keyboard(window, false);
+        }
+    }
+
     /// Hides the window, which keeps its interface state and draws nothing until shown again.
     pub(super) fn hide(&mut self) {
+        self.release_tool_keyboard();
         self.visible = false;
         (self.held, self.focus_on_show) = (false, false);
         // Shown again where the pointer then is, with no press carried over.
@@ -1480,6 +1496,9 @@ impl View {
                 // `Focused(false)` and no `true` after it: ask the window instead.
                 #[cfg(target_os = "macos")]
                 let focused = self.window().map_or(focused, |window| window.has_focus());
+                if !focused {
+                    self.release_tool_keyboard();
+                }
                 self.attention.focus(focused);
                 // Screens may have changed unannounced, as on Wayland, while it was in the back.
                 self.ctx.monitors.take();

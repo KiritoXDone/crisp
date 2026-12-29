@@ -420,11 +420,13 @@ impl PinWindowState {
                         .iter()
                         .any(|span| highlight(rect, span).contains(x, y))
                 {
+                    ui.focus_window();
                     self.anchor = Some(p);
                 } else if area.pressed() {
                     ui.drag_window();
                 } else if !self.selected.is_empty() {
                     self.selected.clear();
+                    ui.release_keyboard();
                     self.revision += 1;
                 }
             }
@@ -510,7 +512,9 @@ impl PinWindowState {
         let lang = controls::locale(ui);
         self.poll_scan(lang);
         let mut close = !self.panel_open && ui.key_pressed(Key::Escape);
-        if !self.panel_open && !self.selected.is_empty() && ui.shortcut_pressed(Shortcut::new('c'))
+        if !self.panel_open
+            && !self.selected.is_empty()
+            && (ui.shortcut_pressed(Shortcut::command('c')) || ui.key_pressed(Key::Copy))
         {
             ui.copy_text(self.selected_text());
         }

@@ -678,6 +678,22 @@ impl Window {
     #[inline]
     pub fn focus_window(&self) {}
 
+    pub fn set_layer_keyboard(&self, editing: bool) -> bool {
+        use sctk::shell::wlr_layer::SurfaceKind;
+        let Role::Layer(layer) = &self.window else { return false };
+        // OnDemand was added in layer-shell v4. Sending it on older
+        // versions is a protocol error that disconnects the whole client.
+        if matches!(layer.kind(), SurfaceKind::Wlr(proxy) if proxy.version() >= 4) {
+            layer.set_keyboard_interactivity(if editing {
+                KeyboardInteractivity::OnDemand
+            } else {
+                KeyboardInteractivity::None
+            });
+            layer.wl_surface().commit();
+        }
+        true
+    }
+
     #[inline]
     pub fn surface(&self) -> &WlSurface {
         self.window.wl_surface()

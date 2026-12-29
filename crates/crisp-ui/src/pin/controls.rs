@@ -83,7 +83,7 @@ impl PinWindowState {
                 .max_length(12)
                 .w_fill()
                 .response()
-                .focused()
+                .press_started()
             {
                 ui.focus_window();
             }
@@ -123,7 +123,7 @@ impl PinWindowState {
                 .max_length(64)
                 .placeholder(t(lang, "工作区名称", "Workspace name"))
                 .response()
-                .focused()
+                .press_started()
             {
                 ui.focus_window();
             }
@@ -329,6 +329,9 @@ impl PinWindowState {
                             .w(288)
                             .children(|ui| self.more_menu(ui, lang, image))
                             .is_some();
+                        if self.panel_open && !open && self.selected.is_empty() {
+                            ui.release_keyboard();
+                        }
                         self.panel_open = open && !self.click_through;
                     });
             });

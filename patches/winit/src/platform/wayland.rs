@@ -25,7 +25,7 @@ pub use crate::window::Theme;
 
 /// Additional methods on [`ActiveEventLoop`] that are specific to Wayland.
 pub trait ActiveEventLoopExtWayland {
-    /// Whether the compositor advertised zwlr_layer_shell_v1.
+    /// Whether the compositor supports layers with on-demand keyboard focus.
     fn supports_layer_shell(&self) -> bool;
 
     /// True if the [`ActiveEventLoop`] uses Wayland.
@@ -36,7 +36,10 @@ impl ActiveEventLoopExtWayland for ActiveEventLoop {
     fn supports_layer_shell(&self) -> bool {
         match &self.p {
             crate::platform_impl::ActiveEventLoop::Wayland(target) => {
-                target.state.borrow().layer_shell.is_some()
+                let state = target.state.borrow();
+                state.layer_shell.is_some() && state.registry_state.globals().any(|global| {
+                    global.interface == "zwlr_layer_shell_v1" && global.version >= 4
+                })
             },
             #[cfg(x11_platform)]
             _ => false,
@@ -92,11 +95,23 @@ impl<T> EventLoopBuilderExtWayland for EventLoopBuilder<T> {
 ///
 /// [`Window`]: crate::window::Window
 pub trait WindowExtWayland {
+    /// Switch a layer surface between passive and on-demand keyboard input.
+    /// Returns false for ordinary XDG and X11 windows.
+    fn set_layer_keyboard(&self, editing: bool) -> bool;
+
     /// Returns `xdg_toplevel` of the window or [`None`] if the window is X11 window.
     fn xdg_toplevel(&self) -> Option<NonNull<c_void>>;
 }
 
 impl WindowExtWayland for Window {
+    fn set_layer_keyboard(&self, editing: bool) -> bool {
+        match &self.window {
+            #[cfg(x11_platform)]
+            crate::platform_impl::Window::X(_) => false,
+            crate::platform_impl::Window::Wayland(window) => window.set_layer_keyboard(editing),
+        }
+    }
+
     #[inline]
     fn xdg_toplevel(&self) -> Option<NonNull<c_void>> {
         #[allow(clippy::single_match)]

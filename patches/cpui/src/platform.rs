@@ -364,6 +364,23 @@ pub(crate) fn watch_desktop_text(window: &Window, changed: impl Fn() + Send + 's
     }
 }
 
+/// A gesture in a passive tool window scopes keyboard ownership to that
+/// window, without activating the entire accessory app or synthesizing keys.
+pub(crate) fn tool_keyboard(window: &Window, editing: bool) {
+    #[cfg(target_os = "macos")]
+    winit::platform::macos::WindowExtMacOS::set_panel_keyboard(window, editing);
+    #[cfg(windows)]
+    winit::platform::windows::WindowExtWindows::set_tool_keyboard(window, editing);
+    #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
+    {
+        use winit::platform::wayland::WindowExtWayland;
+        if !window.set_layer_keyboard(editing) && editing && !linux::is_wayland(window) {
+            window.focus_window();
+        }
+    }
+    let _ = (window, editing);
+}
+
 /// Brings `window` to the front with the keyboard, restoring it if minimized. Wayland lets a
 /// window take focus only from the user's own action, so there it asks for attention instead,
 /// unless the `token` the desktop gave that action says it is the user's.

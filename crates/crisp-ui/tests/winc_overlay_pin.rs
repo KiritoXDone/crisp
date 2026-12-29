@@ -344,3 +344,44 @@ fn pin_surface_drags_the_window_away_from_ocr_text() {
     assert!(ctx.frame(&mut screen, &mut pin).drag_window);
     assert!(pin.selected_text().is_empty());
 }
+
+#[test]
+fn editing_focus_requires_a_gesture_and_ocr_copy_requires_a_command() {
+    let mut view = editor(solid(500, 300), UiThemeDto::Light);
+    view.select_monitor();
+    let mut ctx = Context::new(daylight());
+    ctx.set_window_focused(false);
+    let mut screen = Offscreen::new_transparent(502., 302., 1.).unwrap();
+    assert!(!ctx.frame(&mut screen, &mut view).focus_window);
+    click(&mut ctx, 100., 90.);
+    assert!(ctx.frame(&mut screen, &mut view).focus_window);
+    assert!(!ctx.frame(&mut screen, &mut view).focus_window);
+    let mut pin = pin();
+    pin.set_highlights(vec![crisp_ipc::OcrHighlightDto {
+        x: 0.2,
+        y: 0.4,
+        w: 0.2,
+        h: 0.2,
+        text: "Hello".into(),
+        confidence: 1.,
+    }]);
+    let mut ctx = Context::new(daylight());
+    ctx.set_window_focused(false);
+    ctx.input.pointer = Some((125., 145.));
+    assert!(!ctx.frame(&mut screen, &mut pin).focus_window);
+    click(&mut ctx, 125., 145.);
+    assert!(ctx.frame(&mut screen, &mut pin).focus_window);
+    ctx.input.push_shortcut(cpui::Shortcut::new('c'));
+    let plain = ctx.frame(&mut screen, &mut pin);
+    assert!(plain.clipboard.is_none() && !plain.focus_window);
+    ctx.input.push_shortcut(cpui::Shortcut::command('c'));
+    assert_eq!(
+        ctx.frame(&mut screen, &mut pin).clipboard.as_deref(),
+        Some("Hello")
+    );
+    ctx.input.push_key(Key::Copy);
+    assert_eq!(
+        ctx.frame(&mut screen, &mut pin).clipboard.as_deref(),
+        Some("Hello")
+    );
+}

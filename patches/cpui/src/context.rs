@@ -335,6 +335,8 @@ pub struct FrameOutput {
     pub window_maximized: Option<bool>,
     /// Bring the window to the front.
     pub focus_window: bool,
+    /// End keyboard editing on a nonactivating tool.
+    pub release_keyboard: bool,
     /// Ask for attention, or with `Some(None)` stop. It repeats while the app keeps asking: apply
     /// it when it changes, and count a request as ended once the window is focused.
     pub attention: Option<Option<Attention>>,
@@ -531,6 +533,7 @@ pub struct Context {
     /// change.
     pub(crate) monitors: std::cell::OnceCell<(Vec<crate::window::Monitor>, Vec<Rect>)>,
     pub(crate) focus_window: bool,
+    pub(crate) release_keyboard: bool,
     pub(crate) attention: Option<Option<Attention>>,
     pub(crate) badge: Shown,
     pub(crate) drag_window: bool,
@@ -941,6 +944,7 @@ impl Context {
             native: None,
             monitors: std::cell::OnceCell::new(),
             focus_window: false,
+            release_keyboard: false,
             attention: None,
             badge: Shown::default(),
             drag_window: false,
@@ -1317,6 +1321,7 @@ impl Context {
             minimize_window: std::mem::take(&mut self.minimize_window),
             window_maximized: self.maximize_window.take(),
             focus_window: std::mem::take(&mut self.focus_window),
+            release_keyboard: std::mem::take(&mut self.release_keyboard),
             attention: self.attention.take(),
             badge: self.badge.take_change(),
             drag_window: std::mem::take(&mut self.drag_window),
