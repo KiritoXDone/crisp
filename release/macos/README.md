@@ -10,9 +10,14 @@ codesign --verify --deep --strict target/release/Crisp.app
 open target/release/Crisp.app
 ```
 
-The script builds the locked release with `--features sync`. Sync stays off
-until you enable it. For a local build without sync, run
-`CRISP_RELEASE_FEATURES="" release/macos/build_app.sh`.
+Official macOS bundles include `--features sync,hardware-mp4`. Sync stays
+off until you enable it. Hardware H.264 and HEVC MP4 encoding is available
+out of the box when the Mac supports the selected codec and frame size.
+
+Set `CRISP_RELEASE_FEATURES` to replace the feature list. For example,
+`CRISP_RELEASE_FEATURES=hardware-mp4 release/macos/build_app.sh` omits sync.
+Use `CRISP_RELEASE_FEATURES="" release/macos/build_app.sh` for Cargo's
+default features alone.
 
 [CI run 52474789247](https://github.com/KiritoXDone/crisp/actions/runs/52474789247)
 at `514823a` measured **5.85 MiB** for the stripped macOS arm64 executable

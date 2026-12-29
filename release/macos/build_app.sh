@@ -3,9 +3,9 @@ set -euo pipefail
 export PATH="$HOME/.cargo/bin:$PATH"
 cd "$(dirname "$0")/../.."
 out="$PWD/target/release"
-# Prebuilt release bundles ship opt-in LAN/Tailscale sync (disabled at runtime
-# until enabled). Override CRISP_RELEASE_FEATURES="" for a sync-free bundle.
-features=${CRISP_RELEASE_FEATURES-sync}
+# Official bundles include opt-in sync and hardware MP4. An explicitly
+# empty override keeps only Cargo's default features.
+features=${CRISP_RELEASE_FEATURES-sync,hardware-mp4}
 # Keep the array nonempty under set -u on macOS Bash 3.2.
 build_args=(-p crisp --locked --release)
 if [[ -n "$features" ]]; then
