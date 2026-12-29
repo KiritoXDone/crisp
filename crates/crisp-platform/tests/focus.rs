@@ -69,14 +69,29 @@ fn windows_requires_explicit_capture_and_exact_pid() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn unsupported_focus_services_are_explicit() {
+fn linux_only_restores_explicit_x11_targets_and_never_pastes() {
+    use crisp_platform::capture_focus_target;
+    use std::io::ErrorKind;
     assert_eq!(accessibility_availability(), Availability::Unsupported);
-    assert_eq!(
-        restore_focus(0).unwrap_err().kind(),
-        std::io::ErrorKind::Unsupported
-    );
     assert!(matches!(
         send_paste_keystroke(0),
         Err(CaptureError::Unavailable(Availability::Unsupported))
     ));
+    if ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
+        || std::env::var_os("DISPLAY").is_none_or(|v| v.is_empty())
+    {
+        assert_eq!(
+            capture_focus_target().unwrap_err().kind(),
+            ErrorKind::Unsupported
+        );
+        assert_eq!(restore_focus(0).unwrap_err().kind(), ErrorKind::Unsupported);
+    } else if let Ok(target) = capture_focus_target() {
+        if let Some(app) = target {
+            assert_ne!(app.pid, 0);
+            assert!(!app.bundle_id_or_exe.is_empty());
+        }
+        assert_eq!(restore_focus(0).unwrap_err().kind(), ErrorKind::NotFound);
+    }
 }

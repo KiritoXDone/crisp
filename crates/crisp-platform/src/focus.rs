@@ -45,9 +45,9 @@ pub fn capture_focus_target() -> io::Result<Option<crate::FrontmostApp>> {
     {
         crate::windows::capture_focus_target()
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(target_os = "linux")]
     {
-        Err(io::ErrorKind::Unsupported.into())
+        crate::linux::window::capture_focus_target()
     }
 }
 
@@ -75,10 +75,9 @@ pub fn restore_focus(pid: u32) -> io::Result<()> {
     {
         crate::windows::restore_focus(pid)
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(target_os = "linux")]
     {
-        let _ = pid;
-        Err(io::ErrorKind::Unsupported.into())
+        crate::linux::window::restore_focus(pid)
     }
 }
 
@@ -127,6 +126,7 @@ pub fn send_paste_keystroke(expected_pid: u32) -> Result<(), CaptureError> {
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
+        // X11 cannot reliably distinguish Ctrl+V from a terminal's Ctrl+Shift+V.
         let _ = expected_pid;
         Err(CaptureError::Unavailable(Availability::Unsupported))
     }
