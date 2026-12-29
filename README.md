@@ -26,7 +26,7 @@ open target/release/Crisp.app
 
 From the CLI, `crisp agent` and the unbundled `crisp` start headless. Use `crisp agent --tray` to opt into the menu bar. An existing headless agent can open history but stays headless. Run `crisp shutdown` before opening the app to switch modes. Setting `CRISP_RUNTIME_DIR` disables automatic tray startup even inside the bundle.
 
-The tray registers **Cmd+Option+A** for a region, **Cmd+Option+S** for the primary display and **Cmd+Option+V** for history. Use the menu if another app owns a shortcut. Live capture requires Screen Recording access for the running app in System Settings. Missing permission produces an error. The macOS integration uses ScreenCaptureKit, the native pasteboard and Apple Vision. Support for native services on Windows and Linux depends on the platform backend. The agent reports unavailable services.
+The tray registers **Cmd+Option+A** for a region, **Cmd+Option+S** for the primary display and **Cmd+Option+V** for history. Use the menu if another app owns a shortcut. For live capture, grant Screen Recording access to the running app. If access is missing, choose **Settings & Permissions...** in the menu bar and click **Open Privacy Settings**, or click **Grant Screen Recording...** in the launcher. Crisp rechecks access when you return. The macOS integration uses ScreenCaptureKit, the native pasteboard and Apple Vision. Support for native services on Windows and Linux depends on the platform backend. The agent reports unavailable services.
 
 ### Data and isolation
 
@@ -76,7 +76,7 @@ The editor offers regions and window selection, annotation layers, filters, crop
 
 `crisp ocr` returns JSON with recognized text and boxes, barcodes, sensitive fields and table extraction. It sends the PNG to the agent for processing in the offline vision worker and leaves history unchanged. The editor's OCR action records the sanitized capture with searchable text and boxes when history is enabled.
 
-`crisp ui` opens the standalone CPUI launcher. The agent starts `ui --interactive` for overlays, pins and history. Plain `crisp capture` runs a synthetic 5120 × 2880 BGRA8 transport probe with the headless `ui --managed` child. Neither internal child mode needs to be started manually.
+`crisp ui` opens the standalone CPUI launcher. It shows screen capture availability and offers region capture, recall, screen translation, whiteboard, history, shelf, collage and settings. If the agent is unavailable, start it and retry the action in the same launcher. The agent starts `ui --interactive` for overlays, pins and history. Plain `crisp capture` runs a synthetic 5120 × 2880 BGRA8 transport probe with the headless `ui --managed` child. Neither internal child mode needs to be started manually.
 
 ### Appearance and editor tools
 
