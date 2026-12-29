@@ -468,3 +468,39 @@ fn pin_wheel_keeps_modifiers_from_each_event() {
     ctx.frame(&mut screen, &mut pin);
     assert_eq!((pin.zoom(), pin.opacity()), (2., 0.5));
 }
+
+#[test]
+fn premultiplied_png_pin_scales_rgb_and_alpha_exactly_once() {
+    let mut d = crisp_ipc::probe::descriptor(Generation(8));
+    (d.width, d.height, d.stride, d.byte_len) = (4, 4, 20, 80);
+    let mut pixels = memmap2::MmapMut::map_anon(d.validate().unwrap()).unwrap();
+    for row in pixels.as_chunks_mut::<20>().0 {
+        for pixel in row[..16].as_chunks_mut::<4>().0 {
+            *pixel = [0, 0, 128, 128];
+        }
+    }
+    let source = Overlay::from_mapping(d, pixels.make_read_only().unwrap()).unwrap();
+    let mut pin = PinWindowState::from_overlay(
+        PinOpenDto {
+            pin_id: 1,
+            title: String::new(),
+            snapshot_desc: Some(d),
+            text_snippet: None,
+            qr_payloads: vec![],
+        },
+        Some(source),
+    )
+    .unwrap();
+    let mut ctx = Context::new(daylight());
+    let mut screen = Offscreen::new_transparent(320., 160., 1.).unwrap();
+    for (opacity, zoom, expected) in [
+        (1., 1., 0x80800000),
+        (0.5, 1., 0x40400000),
+        (0.5, 2., 0x40400000),
+    ] {
+        pin.set_opacity(opacity);
+        pin.set_zoom(zoom);
+        ctx.frame(&mut screen, &mut pin);
+        assert_eq!(screen.snapshot().pixels[3 * 320 + 3], expected);
+    }
+}

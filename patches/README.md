@@ -68,6 +68,8 @@ native accessibility adapters.
 
 `Frame::bgra_opaque` takes physical dimensions, byte stride and already opaque
 BGRA8. Clipping, pending glyphs and partial repaint apply before copying rows.
+For translucent pins, `Frame::bgra_premultiplied` uses source-over with
+inherited opacity applied once to color and alpha.
 Set `Options::color_space` before first paint and use `SurfaceColorSpace::ui_color`
 for sRGB controls. Samples from the source keep their encoding. Apple tags
 every new IOSurface with the corresponding named color space and retires the

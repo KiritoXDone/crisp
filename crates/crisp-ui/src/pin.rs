@@ -710,7 +710,7 @@ impl PinWindowState {
 
     fn blit(&self, frame: &mut Frame<'_>, rect: Rect, size: SizeU32, stride: usize, bytes: &[u8]) {
         if self.zoom == 1. {
-            frame.bgra_opaque(
+            frame.bgra_premultiplied(
                 (rect.x, rect.y),
                 size.width,
                 size.height,
@@ -748,7 +748,7 @@ impl PinWindowState {
                         let i = start + 4 * nearest(x + offset as u32, size.width, width);
                         pixel.copy_from_slice(&bytes[i..i + 4]);
                     }
-                    frame.bgra_opaque((left, top), count, 1, row.len(), &row, rect);
+                    frame.bgra_premultiplied((left, top), count, 1, row.len(), &row, rect);
                 }
             }
         }
