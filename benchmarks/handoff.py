@@ -49,7 +49,30 @@ def tree_memory(label, agent, expected):
 
 def descriptor_count(pid):
     entries = output("lsof", "-nP", "-p", str(pid), "-Ff").splitlines()
-    return sum(item.startswith("f") and item[1:].isdigit() for item in entries)
+    descriptors = {int(item[1:]) for item in entries
+                   if item.startswith("f") and item[1:].isdigit()}
+    if not descriptors:
+        raise RuntimeError(f"no numeric descriptors for PID {pid}")
+    return len(descriptors)
+
+
+def settled_descriptors(agent, ui):
+    # A just-finished CLI request can briefly leave an accepted socket open.
+    # Require consecutive equal samples, with a bounded settling period.
+    previous = None
+    for delay in (0, 0.05, 0.1, 0.2, 0.4):
+        time.sleep(delay)
+        current = (descriptor_count(agent), descriptor_count(ui))
+        if current == previous:
+            return current
+        previous = current
+    raise RuntimeError("agent/UI descriptor counts did not stabilize")
+
+
+def check_descriptors(first, final):
+    for process, before, after in zip(("agent", "UI"), first, final):
+        if after > before:
+            raise RuntimeError(f"{process} open FDs grew after stabilization: {before} -> {after}")
 
 
 def report(name, samples):
@@ -92,17 +115,19 @@ def measure(runs, cooldown):
                 status = request("capture")
                 if n == 1:
                     ui = status["ui_pid"]
-                    first_fds = (descriptor_count(proc.pid), descriptor_count(ui))
                 if (not ui or status["ui_pid"] != ui or status["leases"] or
                         status["mapped"] != n or status["released"] != n):
                     raise RuntimeError(status)
+                if n == 1:
+                    first_fds = settled_descriptors(proc.pid, ui)
                 mapped.append(status["handoff_ns"])
                 released.append(status["release_ns"])
             handoff = report("allocation to mapped", mapped)
             report("allocation to fully verified and released", released)
             print("final capture", status)
-            final_fds = (descriptor_count(proc.pid), descriptor_count(ui))
+            final_fds = settled_descriptors(proc.pid, ui)
             print(f"agent/UI open FDs after 1 and {runs} captures: {first_fds} -> {final_fds}")
+            check_descriptors(first_fds, final_fds)
             tree_memory("warm", proc.pid, {proc.pid, ui})
             if cooldown:
                 time.sleep(60)

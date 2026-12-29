@@ -331,7 +331,7 @@ On macOS this builds the locked default release, verifies the signed app and run
 
 Run `python3 -B -u benchmarks/handoff.py --runs 100 --cooldown` for the transport test alone. The macOS probe starts a private agent, includes the first capture, and reports the median and nearest-rank P95. The agent starts its clock just before shared-memory allocation, after initiating any UI spawn. `handoff_ns` ends on receipt of `SnapshotMapped` after descriptor, backing, generation and boundary pixel checks. `release_ns` also includes a full byte comparison, unmapping and receipt of `SnapshotReleased`. The CLI waits for release. These times exclude CLI startup, native screen acquisition and visible rendering.
 
-The probe sums process-tree `phys_footprint` from `footprint` and RSS from `ps`, checks `vmmap` summaries and counts open descriptors with `lsof`. The optional cooldown waits 60 seconds for the default idle policy to return to the agent alone.
+The probe sums process-tree `phys_footprint` from `footprint` and RSS from `ps`, checks `vmmap` summaries and counts open descriptors with `lsof`. The gate fails if the counts do not stabilize or if either process retains more open descriptors after the last capture than after the first. The optional cooldown waits 60 seconds for the default idle policy to return to the agent alone.
 
 ## License
 

@@ -42,6 +42,17 @@ def peak(text):
                                ("rss_bytes", "maximum resident set size")]}
 
 
+def descriptor_counts(handoff):
+    match = re.search(r"^agent/UI open FDs after 1 and 100 captures: "
+                      r"\((\d+), (\d+)\) -> \((\d+), (\d+)\)$", handoff, re.M)
+    if not match:
+        raise ValueError("missing agent/UI descriptor counts")
+    counts = tuple(map(int, match.groups()))
+    if min(counts) == 0:
+        raise ValueError("invalid agent/UI descriptor counts")
+    return {"first": counts[:2], "final": counts[2:]}
+
+
 def collect():
     if sys.platform != "darwin":
         raise SystemExit("The signed bundle and footprint probes require macOS.")
@@ -66,7 +77,7 @@ def collect():
     growth = tree["cooled"]["footprint_bytes"] - tree["cold"]["footprint_bytes"]
     mapped = extract(handoff, r"^allocation to mapped n=100 .*p95=([\d.]+)")
     released = extract(handoff, r"^allocation to fully verified and released n=100 .*p95=([\d.]+)")
-    fds = extract(handoff, r"^agent/UI open FDs after 1 and 100 captures: (.+)$", str)
+    fds = descriptor_counts(handoff)
     examples = RELEASE / "examples"
     frames = run(examples / "spike345")
     render = {k: extract(frames, rf"\b{k}=(\d+)", int) for k in
@@ -142,6 +153,9 @@ def report(data):
         row(description + " · footprint / RSS", memory(tree[label]), f"≤ {limit} MiB",
             tree[label]["footprint_bytes"] <= limit*MIB)
     row("Footprint growth", mib(data["growth_bytes"]), "≤ 4 MiB", data["growth_bytes"] <= 4*MIB)
+    first, final = data["descriptors"]["first"], data["descriptors"]["final"]
+    row("Agent/UI open FDs (capture 1 → 100)", f"{first} → {final}", "No growth per process",
+        all(after <= before for before, after in zip(first, final)))
     row("5K handoff P95", f"{data['handoff_p95_ms']:.6f} ms", "≤ 8 ms", data["handoff_p95_ms"] <= 8)
     row("5K verified release P95", f"{data['release_p95_ms']:.6f} ms")
     for hz, limit in [(60, 12), (120, 6)]:
@@ -173,7 +187,7 @@ def report(data):
         "", "The first three memory rows sum the entire live Crisp process tree using "
         "`footprint` (phys_footprint) and `ps` (RSS). Limits apply to footprint. "
         "The harness checks the expected PIDs, uses `vmmap` for corroboration and includes "
-        f"capture one. Agent/UI file descriptors after captures 1 and 100 were {data['descriptors']}.",
+        "capture one. File descriptor counts must stabilize before comparison.",
         "", "Handoff times cover allocation through read-only mapping and boundary checks on "
         "synthetic 5120 × 2880 BGRA. Release includes full byte verification. The offscreen "
         "render probe rotates three buffers and checks every pixel, including the three initial "
