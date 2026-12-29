@@ -498,8 +498,10 @@ impl View {
         {
             // Both the Wayland and the X11 name. X11 would take the executable's without one, so
             // Wayland takes it too.
-            use winit::platform::wayland::WindowAttributesExtWayland;
-            if let Some(output) = options.layer_overlay {
+            use winit::platform::wayland::{ActiveEventLoopExtWayland, WindowAttributesExtWayland};
+            if let Some(output) = options.layer_overlay
+                && event_loop.supports_layer_shell()
+            {
                 attributes = attributes.with_layer_overlay(output);
             }
             let executable = || {

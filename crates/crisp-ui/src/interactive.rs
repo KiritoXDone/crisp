@@ -1065,6 +1065,21 @@ impl Host {
 }
 
 impl App for Host {
+    fn window_open_failed(&mut self, window: Window, _: &cpui::Error) {
+        if let Some(editor) = self.editors.iter().find(|p| p.window() == window)
+            && !self.detached
+        {
+            // Error retires this agent request. The next update closes any
+            // siblings and releases their leases without a second close.
+            if let Err(error) =
+                self.send(editor.request, Message::Error(ipc::ErrorCode::Unsupported))
+            {
+                self.error.replace(Some(error));
+            }
+            self.detached = true;
+        }
+    }
+
     fn close_requested(&mut self, window: Window) -> bool {
         !self
             .editors
@@ -1364,6 +1379,35 @@ mod tests {
             )
             .unwrap();
             assert_eq!(host.pins[0].view.descriptor(), Some(desc(4)));
+        });
+    }
+
+    #[test]
+    fn failed_display_window_retires_the_whole_batch_once() {
+        let (mut host, peer) = host();
+        cpui::doctest::update(|app| {
+            host.receive(app, open(9, 2)).unwrap();
+            snapshot(&mut host, app, &peer, 9, 1);
+            snapshot(&mut host, app, &peer, 9, 2);
+            let error = cpui::Error::from(io::Error::other("output vanished"));
+            for i in 0..2 {
+                host.window_open_failed(host.editors[i].window(), &error);
+            }
+            assert_eq!(
+                Control::read(&peer).unwrap(),
+                frame(9, Message::Error(ipc::ErrorCode::Unsupported))
+            );
+            host.outcomes(app).unwrap();
+            for id in [2, 1] {
+                assert_eq!(
+                    Control::read(&peer).unwrap(),
+                    frame(9, Message::SnapshotReleased(desc(id).key()))
+                );
+            }
+            assert!(host.editors.is_empty() && host.leases.is_empty());
+            host.receive(app, open(10, 1)).unwrap();
+            snapshot(&mut host, app, &peer, 10, 3);
+            assert_eq!(host.editors[0].request, 10);
         });
     }
 

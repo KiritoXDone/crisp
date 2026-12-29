@@ -65,6 +65,10 @@ pub trait App: 'static {
         let _ = (tag, frame, rect);
     }
 
+    /// A requested secondary window failed to open. It is already absent
+    /// from the window list and an update will follow to allow cleanup.
+    fn window_open_failed(&mut self, _window: Window, _error: &Error) {}
+
     /// Called when the user closes a window; false keeps it open. Once it closes,
     /// [`update`](Self::update) runs, which by default quits after the last window.
     ///
@@ -707,8 +711,8 @@ impl Default for Options {
 }
 
 impl Options {
-    /// Request a layer-shell role on Wayland. Fails to open on compositors
-    /// without the protocol. Leaving this unset preserves ordinary xdg-shell.
+    /// Request a layer-shell role on a supporting Wayland compositor.
+    /// Otherwise use ordinary xdg-shell. A missing target output fails to open.
     pub fn layer_overlay(mut self, output: Option<u32>) -> Options {
         self.layer_overlay = Some(output);
         self
