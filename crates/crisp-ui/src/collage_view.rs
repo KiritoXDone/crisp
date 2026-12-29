@@ -1,7 +1,11 @@
 //! Only paths and layout metadata cross IPC. Decoded inputs and the composite
 //! use anonymous pages. Dropping the studio releases all of them at once.
-use crate::editor::PRESETS;
-use cpui::{FileDialog, Frame, Options, Rect, Sizing, Ui};
+use crate::{
+    editor::PRESETS,
+    i18n::{Locale, t},
+    icon_button, locale, theme,
+};
+use cpui::{FileDialog, Frame, IconName, Options, Rect, Sizing, Ui};
 use crisp_core::{ColorSpaceRef, EventId, PixelFormat, RectI32, SizeU32};
 use crisp_document::{
     Align, AnnotationDocument, BeautifyPreset, CollageLayout, CollageOptions, Image, Quality,
@@ -16,14 +20,14 @@ const LAYOUTS: [(CollageLayout, &str, &str); 4] = [
         CollageLayout::HorizontalStrip {
             align: Align::Center,
         },
-        "Row",
+        "Horizontal",
         "h",
     ),
     (
         CollageLayout::VerticalStrip {
             align: Align::Center,
         },
-        "Column",
+        "Vertical",
         "v",
     ),
     (
@@ -274,7 +278,8 @@ impl CollageView {
         }
     }
 
-    pub(crate) fn show(&mut self, ui: &mut Ui<'_>, tag: u32) -> Option<Message> {
+    pub fn show(&mut self, ui: &mut Ui<'_>, tag: u32) -> Option<Message> {
+        let l = locale(ui);
         for path in ui
             .dropped_files()
             .iter()
@@ -289,159 +294,208 @@ impl CollageView {
             match self.export_request(path.to_str().unwrap_or_default().into()) {
                 Ok(message) => {
                     request = Some(message);
-                    self.notice = "Export requested".into();
+                    self.notice = t(l, "已请求导出", "Export requested").into();
                 }
                 Err(err) => self.notice = err.to_string(),
             }
         }
-        ui.column().fill().p(14).gap(10).children(|ui| {
-            ui.flow().w_fill().gap(5).children(|ui| {
-                if ui.button("Add PNGs…").small().clicked() {
-                    ui.show_file_dialog("add", FileDialog::open_files().filter("PNG", &["png"]));
-                }
-                for (layout, title, _) in LAYOUTS {
+        ui.column().fill().gap(0).children(|ui| {
+            theme::panel_header(
+                ui,
+                IconName::SplitView,
+                t(l, "拼图工作室", "Collage Studio"),
+                "",
+                |ui| {
                     if ui
-                        .button(title)
+                        .button(t(l, "添加 PNG…", "Add PNGs…"))
+                        .icon(IconName::Plus)
                         .small()
-                        .when(self.split.is_none() && self.layout == layout, |b| {
-                            b.primary()
-                        })
                         .clicked()
                     {
+                        ui.show_file_dialog(
+                            "add",
+                            FileDialog::open_files().filter("PNG", &["png"]),
+                        );
+                    }
+                    if ui
+                        .button(t(l, "导出…", "Export…"))
+                        .icon(IconName::Download)
+                        .primary()
+                        .small()
+                        .disabled(self.preview.is_none())
+                        .clicked()
+                    {
+                        let dialog = if self.split.is_some() {
+                            FileDialog::open_folder()
+                        } else {
+                            FileDialog::save_file()
+                                .file_name("Collage.png")
+                                .filter("PNG", &["png"])
+                        };
+                        ui.show_file_dialog("export", dialog);
+                    }
+                },
+            );
+            ui.column().fill().px(16).pb(16).gap(12).children(|ui| {
+                let mut mode = self.split.is_none().then_some(self.layout);
+                if ui
+                    .segmented(&mut mode)
+                    .aria_label(t(l, "布局", "Layout"))
+                    .w_fill()
+                    .children(|group| {
+                        for ((layout, en, _), zh) in
+                            LAYOUTS.into_iter().zip(["横向", "纵向", "网格", "拼贴"])
+                        {
+                            group.item(Some(layout), t(l, zh, en));
+                        }
+                        group
+                            .item(None, t(l, "拆分首图", "Split first"))
+                            .icon(IconName::Scissors);
+                    })
+                {
+                    if let Some(layout) = mode {
                         self.layout = layout;
                         self.split = None;
-                        self.dirty = true;
+                    } else {
+                        self.split = Some((2, false));
                     }
-                }
-                if ui
-                    .button("Split first")
-                    .small()
-                    .when(self.split.is_some(), |b| b.primary())
-                    .clicked()
-                {
-                    self.split = Some((2, false));
                     self.dirty = true;
                 }
-                if ui
-                    .button("Export…")
-                    .primary()
-                    .small()
-                    .disabled(self.preview.is_none())
-                    .clicked()
-                {
-                    let dialog = if self.split.is_some() {
-                        FileDialog::open_folder()
-                    } else {
-                        FileDialog::save_file()
-                            .file_name("Collage.png")
-                            .filter("PNG", &["png"])
-                    };
-                    ui.show_file_dialog("export", dialog);
-                }
-            });
-            if let Some((slices, vertical)) = &mut self.split {
-                ui.row().gap(6).items_center().children(|ui| {
-                    if ui.button("−").small().clicked() {
-                        *slices = slices.saturating_sub(1).max(2);
-                        self.dirty = true;
-                    }
-                    ui.text(format_args!("{} slices", slices));
-                    if ui.button("+").small().clicked() {
-                        *slices = (*slices + 1).min(256);
-                        self.dirty = true;
-                    }
-                    if ui
-                        .button(if *vertical {
-                            "Vertical cuts"
-                        } else {
-                            "Horizontal cuts"
-                        })
-                        .small()
-                        .clicked()
-                    {
-                        *vertical = !*vertical;
-                        self.dirty = true;
-                    }
-                });
-            } else {
-                ui.flow().w_fill().gap(5).children(|ui| {
-                    for (label, value) in [
-                        ("Gap", &mut self.gap),
-                        ("Padding", &mut self.padding),
-                        ("Radius", &mut self.radius),
-                    ] {
-                        if ui
-                            .button(format_args!("{label} {value}px"))
-                            .small()
-                            .clicked()
-                        {
-                            *value = (*value + 8) % 56;
-                            self.dirty = true;
-                        }
-                    }
-                    if ui
-                        .button("Transparent")
-                        .small()
-                        .when(self.backdrop.is_none(), |b| b.primary())
-                        .clicked()
-                    {
-                        self.backdrop = None;
-                        self.dirty = true;
-                    }
-                    for (preset, label) in PRESETS {
-                        if ui
-                            .button(label)
-                            .small()
-                            .when(self.backdrop == Some(preset), |b| b.primary())
-                            .clicked()
-                        {
-                            self.backdrop = Some(preset);
-                            self.dirty = true;
-                        }
-                    }
-                });
-            }
-            ui.row().fill().gap(10).children(|ui| {
-                let mut remove = None;
-                ui.scroll().w(220).h_fill().gap(6).children(|ui| {
-                    ui.text(format_args!("{} images", self.sources.len()))
-                        .font_semibold();
-                    for (i, s) in self.sources.iter().enumerate() {
-                        let size = s.image.bounds().size;
-                        ui.row().w_fill().gap(4).items_center().children(|ui| {
-                            ui.text(format_args!("{} · {} × {}", i + 1, size.width, size.height))
-                                .w_fill()
-                                .text_sm();
-                            if ui.button("×").small().clicked() {
-                                remove = Some(i);
+                ui.row().fill().gap(12).children(|ui| {
+                    ui.scroll()
+                        .w(240)
+                        .h_fill()
+                        .p(12)
+                        .gap(10)
+                        .bg_surface()
+                        .bordered()
+                        .rounded_lg()
+                        .children(|ui| {
+                            self.controls(ui, l);
+                            ui.separator();
+                            ui.text(format_args!(
+                                "{} · {}",
+                                t(l, "图像", "Images"),
+                                self.sources.len()
+                            ))
+                            .font_semibold();
+                            let mut remove = None;
+                            for (i, s) in self.sources.iter().enumerate() {
+                                let size = s.image.bounds().size;
+                                ui.row().w_fill().gap(4).items_center().children(|ui| {
+                                    ui.text(format_args!(
+                                        "{} · {} × {}",
+                                        i + 1,
+                                        size.width,
+                                        size.height
+                                    ))
+                                    .w_fill()
+                                    .text_sm();
+                                    if icon_button(
+                                        ui,
+                                        IconName::Close,
+                                        t(l, "移除图像", "Remove image"),
+                                        false,
+                                        false,
+                                    ) {
+                                        remove = Some(i);
+                                    }
+                                });
+                                if s.thumbnail {
+                                    ui.text(t(l, "缩略图分辨率", "Thumbnail resolution"))
+                                        .text_sm()
+                                        .muted();
+                                }
+                            }
+                            if let Some(i) = remove {
+                                self.sources.remove(i);
+                                self.dirty = true;
                             }
                         });
-                        if s.thumbnail {
-                            ui.text("Thumbnail resolution").text_sm().muted();
-                        }
+                    if self.dirty
+                        && let Err(err) = self.rebuild()
+                    {
+                        self.notice = err.to_string();
                     }
+                    ui.column()
+                        .fill()
+                        .bordered()
+                        .bg_surface()
+                        .rounded_lg()
+                        .p(14)
+                        .justify_center()
+                        .items_center()
+                        .gap(10)
+                        .children(|ui| {
+                            if self.preview.is_some() {
+                                ui.custom_area(tag, Sizing::FILL, Sizing::FILL)
+                                    .revision(self.revision);
+                            } else {
+                                let accent = ui.theme().accent;
+                                ui.icon(IconName::Image).size(32).text_color(accent);
+                                ui.text(t(
+                                    l,
+                                    "拖入 PNG 或点击添加",
+                                    "Drop PNGs here or choose Add PNGs",
+                                ))
+                                .muted();
+                            }
+                        });
                 });
-                if let Some(i) = remove {
-                    self.sources.remove(i);
-                    self.dirty = true;
-                }
-                if self.dirty
-                    && let Err(err) = self.rebuild()
-                {
-                    self.notice = err.to_string();
-                }
-                if self.preview.is_some() {
-                    ui.custom_area(tag, Sizing::FILL, Sizing::FILL)
-                        .revision(self.revision);
-                } else {
-                    ui.text("Drop PNGs here or choose Add PNGs").muted();
+                if !self.notice.is_empty() {
+                    ui.text(&self.notice).w_fill().text_sm();
                 }
             });
-            if !self.notice.is_empty() {
-                ui.text(&self.notice).w_fill().text_sm();
-            }
         });
         request
+    }
+
+    fn controls(&mut self, ui: &mut Ui<'_>, l: Locale) {
+        if let Some((slices, vertical)) = &mut self.split {
+            let name = t(l, "切片数", "Slices");
+            ui.text(format_args!("{name} · {slices}")).font_semibold();
+            self.dirty |= ui.slider(slices, 2..=256).aria_label(name).changed();
+            self.dirty |= ui
+                .switch(vertical, t(l, "纵向切分", "Vertical cuts"))
+                .changed();
+            return;
+        }
+        for (label, value) in [
+            (t(l, "间距", "Gap"), &mut self.gap),
+            (t(l, "边距", "Padding"), &mut self.padding),
+            (t(l, "圆角", "Corner radius"), &mut self.radius),
+        ] {
+            ui.row().w_fill().items_center().children(|ui| {
+                ui.text(label).font_semibold().w_fill();
+                ui.text(format_args!("{value} px")).text_sm().muted();
+            });
+            self.dirty |= ui
+                .slider(value, 0..=96)
+                .min_h(22)
+                .aria_label(label)
+                .changed();
+        }
+        ui.separator();
+        ui.text(t(l, "背景", "Background")).font_semibold();
+        ui.flow().w_fill().gap(4).children(|ui| {
+            let presets = PRESETS
+                .into_iter()
+                .zip(["日落", "海洋", "岩灰", "翡翠", "纯白", "暗黑"])
+                .map(|((preset, en), zh)| (Some(preset), t(l, zh, en)));
+            for (preset, label) in
+                std::iter::once((None, t(l, "透明", "Transparent"))).chain(presets)
+            {
+                if ui
+                    .button(label)
+                    .small()
+                    .when(self.backdrop == preset, |b| b.primary())
+                    .clicked()
+                {
+                    self.backdrop = preset;
+                    self.dirty = true;
+                }
+            }
+        });
     }
 }
 

@@ -6,7 +6,9 @@ use crisp_ipc::{
     HistoryActionDto as Action, HistoryHitDto, HistoryOriginDto, Message, SettingsRequest,
     SyncControlRequest, TranslationSettingsDto, UiLanguageDto as Language, UiThemeDto as Preset,
 };
-use crisp_ui::{CrispApp, i18n, settings::SettingsView, shelf::Shelf, theme};
+use crisp_ui::{
+    CrispApp, collage_view::CollageView, i18n, settings::SettingsView, shelf::Shelf, theme,
+};
 use std::time::Duration;
 
 fn hit(id: u64, text: &str, image: bool) -> HistoryHitDto {
@@ -317,6 +319,40 @@ fn launch_cards_are_visible_in_two_sections_with_a_permission_action() {
         assert!(a.1 < b.1 && b.1 < 396.);
         assert!((a.0 - b.0).abs() < 1.);
     }
+}
+
+#[test]
+fn collage_sliders_accept_single_pixel_changes_and_switch_layout() {
+    let mut s = Screen::new(
+        980.,
+        650.,
+        panel(CollageView::default(), |view, ui| view.show(ui, 0)),
+    );
+    for label in ["Gap", "Padding", "Corner radius"] {
+        let point = s.point(label);
+        s.ctx.input.pointer = Some(point);
+        s.ctx.input.pressed = true;
+        s.ctx.input.down = true;
+        s.frame();
+        s.ctx.input.down = false;
+        s.ctx.input.released = true;
+        s.frame();
+        s.ctx.input.push_key(cpui::Key::Right);
+        s.frame();
+    }
+    let view = &s.app.view;
+    assert_eq!([view.gap, view.padding, view.radius], [49; 3]);
+    s.click("Bento");
+    assert_eq!(
+        s.app.view.layout,
+        crisp_document::CollageLayout::BentoHeroLeft
+    );
+    s.click("Split first");
+    assert_eq!(s.app.view.split, Some((2, false)));
+    s.click("Vertical cuts");
+    assert_eq!(s.app.view.split, Some((2, true)));
+    s.click("Horizontal");
+    assert!(s.app.view.split.is_none());
 }
 
 #[test]
