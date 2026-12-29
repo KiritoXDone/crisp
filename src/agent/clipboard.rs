@@ -151,9 +151,13 @@ impl Clipboard {
     // Do not import our own projections or the generation that was current
     // when monitoring resumed, even if its read completed after the action.
     pub fn checkpoint(&self, paused: bool) -> io::Result<()> {
-        self.ignored
-            .store(self.board.change_count()?, Ordering::Release);
-        self.paused.store(paused, Ordering::Release);
+        if paused {
+            self.paused.store(true, Ordering::Release);
+        } else {
+            self.ignored
+                .store(self.board.change_count()?, Ordering::Release);
+            self.paused.store(false, Ordering::Release);
+        }
         Ok(())
     }
 

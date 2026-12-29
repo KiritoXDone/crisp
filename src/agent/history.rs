@@ -341,8 +341,12 @@ impl Agent {
             Action::SetPaused(paused) => {
                 if self.paused != paused
                     && let Some(clipboard) = &self.clipboard
+                    && let Err(e) = clipboard.checkpoint(paused)
                 {
-                    clipboard.checkpoint(paused)?;
+                    // A failed resume stays paused. Confirm the actual
+                    // coordinator state back to the optimistic tray.
+                    self.changed();
+                    return Err(e);
                 }
                 self.paused = paused;
             }

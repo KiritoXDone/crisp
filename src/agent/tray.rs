@@ -4,7 +4,7 @@ use crisp_platform::{
     HotkeyAction, HotkeyKey, Modifiers, TrayAction, TrayController, TrayEvent, TrayHandle,
     register_hotkeys,
 };
-use std::{io, thread};
+use std::{io, sync::mpsc, thread};
 
 fn action(event: TrayEvent) -> Message {
     match event.action {
@@ -24,8 +24,20 @@ fn action(event: TrayEvent) -> Message {
     }
 }
 
+fn dispatch(events: &Sender, controls: &mpsc::Sender<Message>, event: TrayEvent) {
+    if matches!(event.action, TrayAction::TogglePause | TrayAction::Quit) {
+        // Queue before waking. A full event queue already guarantees a wake.
+        if controls.send(action(event)).is_ok() {
+            let _ = events.try_send(Event::TrayWake);
+        }
+    } else {
+        let _ = events.try_send(Event::Tray(action(event)));
+    }
+}
+
 pub(super) fn run(
     events: Sender,
+    controls: mpsc::Sender<Message>,
     serve: impl FnOnce(TrayHandle) -> io::Result<()> + Send + 'static,
 ) -> io::Result<()> {
     let refresh = events.clone();
@@ -36,7 +48,7 @@ pub(super) fn run(
             let _ = refresh.try_send(Event::TrayOpened);
         },
         move |event| {
-            let _ = menu.try_send(Event::Tray(action(event)));
+            dispatch(&menu, &controls, event);
         },
     )?;
     let modifiers = Modifiers {
@@ -78,6 +90,32 @@ pub(super) fn run(
 mod tests {
     use super::*;
     use crisp_platform::TrayMenuState;
+
+    #[test]
+    fn controls_survive_a_saturated_event_queue() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        tx.send(Event::Foreground).unwrap();
+        let (control, pending) = mpsc::channel();
+        for action in [TrayAction::TogglePause, TrayAction::Quit] {
+            dispatch(
+                &tx,
+                &control,
+                TrayEvent {
+                    action,
+                    state: TrayMenuState {
+                        history_paused: true,
+                        history_count: 0,
+                    },
+                },
+            );
+        }
+        assert!(matches!(rx.try_recv(), Ok(Event::Foreground)));
+        assert_eq!(
+            pending.try_recv().unwrap(),
+            Message::HistoryAction(HistoryActionDto::SetPaused(true))
+        );
+        assert_eq!(pending.try_recv().unwrap(), Message::Shutdown);
+    }
 
     #[test]
     fn menu_commands_match_their_cli_requests() {

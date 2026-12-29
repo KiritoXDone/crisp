@@ -68,6 +68,7 @@ enum Event {
     ),
     Foreground,
     TrayOpened,
+    TrayWake,
     Tray(Message),
     Pressure,
     ListenFailed(io::Error),
@@ -466,9 +467,23 @@ impl Agent {
         Ok(())
     }
 
-    fn serve(&mut self, receiver: mpsc::Receiver<Event>) -> io::Result<()> {
+    fn serve(
+        &mut self,
+        receiver: mpsc::Receiver<Event>,
+        controls: mpsc::Receiver<Message>,
+    ) -> io::Result<()> {
         let mut refresh = Instant::now();
         loop {
+            match controls.try_recv() {
+                Ok(Message::Shutdown) => return Ok(()),
+                Ok(message) => {
+                    if let Message::Error(code) = self.desktop_request(&message) {
+                        eprintln!("tray control failed: {code:?}");
+                    }
+                    continue;
+                }
+                Err(_) => {}
+            }
             if let Some(board) = &mut self.clipboard
                 && Instant::now() >= refresh
             {
@@ -546,7 +561,7 @@ impl Agent {
                         }
                     }
                 }
-                Event::Tray(Message::Shutdown) => return Ok(()),
+                Event::TrayWake => {}
                 Event::Tray(message) => {
                     if let Message::Error(code) = self.desktop_request(&message) {
                         eprintln!("tray action failed: {code:?}");
@@ -678,6 +693,7 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
     let config = crate::config(idle)?;
     let (events, receiver) = mpsc::sync_channel(32);
     let menu = events.clone();
+    let (controls, pending) = mpsc::channel();
     let serve = move |tray| {
         let clipboard = if monitor {
             match Clipboard::start(&data, events.clone()) {
@@ -708,12 +724,12 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
             clipboard,
             ..Agent::new(config, events, data)
         };
-        let result = agent.serve(receiver);
+        let result = agent.serve(receiver, pending);
         agent.stop_all(Message::Shutdown);
         result
     };
     if with_tray {
-        tray::run(menu, move |handle| serve(Some(handle)))
+        tray::run(menu, controls, move |handle| serve(Some(handle)))
     } else {
         serve(None)
     }
