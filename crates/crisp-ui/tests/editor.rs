@@ -57,6 +57,93 @@ fn gesture(e: &mut EditorOverlay, tool: Tool, a: PointI32, b: PointI32) {
 }
 
 #[test]
+fn shift_updates_a_stationary_crop_and_only_constrains_corner_handles() {
+    let mut e = editor();
+    let mut ctx = Context::new(Theme::dark());
+    let mut screen = cpui::Offscreen::new(320., 240., 1.).unwrap();
+    ctx.input.pointer = Some((70., 55.));
+    ctx.input.down = true;
+    ctx.input.pressed = true;
+    ctx.frame(&mut screen, &mut e);
+    ctx.input.pointer = Some((170., 89.));
+    ctx.frame(&mut screen, &mut e);
+    let square = rect(-30, 15, 101, 101);
+    let free = rect(-30, 15, 101, 35);
+    assert_eq!(e.selection(), Some(free));
+    for shift in [true, false, true] {
+        ctx.input.shift = shift;
+        ctx.frame(&mut screen, &mut e);
+        assert_eq!(e.selection(), Some(if shift { square } else { free }));
+    }
+    ctx.input.down = false;
+    ctx.input.released = true;
+    ctx.frame(&mut screen, &mut e);
+    assert_eq!(e.selection(), Some(square));
+
+    // Top-left handle. Available height limits the 1:1 crop.
+    ctx.input.drag_samples.push((70., 55.));
+    ctx.input.pointer = Some((0., 26.));
+    ctx.input.pressed = true;
+    ctx.input.released = true;
+    ctx.frame(&mut screen, &mut e);
+    assert_eq!(e.selection(), Some(rect(-85, -40, 156, 156)));
+    // The right edge keeps its height, even with Shift held.
+    ctx.input.drag_samples.push((171., 78.));
+    ctx.input.pointer = Some((181., 91.));
+    ctx.input.pressed = true;
+    ctx.input.released = true;
+    ctx.frame(&mut screen, &mut e);
+    assert_eq!(e.selection(), Some(rect(-85, -40, 166, 156)));
+}
+
+#[test]
+fn shift_constrains_shapes_and_clips_snapped_rays_on_a_signed_display() {
+    let mut e = editor();
+    e.select_monitor();
+    let mut ctx = Context::new(Theme::dark());
+    let mut screen = cpui::Offscreen::new(320., 240., 1.).unwrap();
+    let mut draw = |tool, from, to| {
+        e.set_tool(tool);
+        ctx.input.shift = true;
+        ctx.input.drag_samples.push(from);
+        ctx.input.pointer = Some(to);
+        ctx.input.pressed = true;
+        ctx.input.released = true;
+        ctx.frame(&mut screen, &mut e);
+        e.document().layers().last().unwrap().clone()
+    };
+    for tool in [Tool::Rect, Tool::Ellipse, Tool::Spotlight] {
+        let layer = draw(tool, (170., 120.), (10., 85.));
+        assert_eq!(layer.bounds, rect(-50, -40, 121, 121));
+    }
+    for tool in [Tool::Line, Tool::Arrow, Tool::CurvedArrow] {
+        for (end, degrees) in [
+            ((250., 121.), 0.),
+            ((250., 146.), 15.),
+            ((250., 181.), 30.),
+            ((72., 42.), -135.),
+            ((125., 10.), -105.),
+            ((149., 230.), 90.),
+            ((319., 230.), 30.),
+        ] {
+            let layer = draw(tool, (150., 120.), end);
+            let (from, to) = match layer.primitive {
+                Primitive::Line { from, to }
+                | Primitive::Arrow { from, to }
+                | Primitive::CurvedArrow { from, to, .. } => (from, to),
+                _ => panic!("wrong tool {tool:?}"),
+            };
+            assert_eq!(from, p(50, 80));
+            assert!(rect(-100, -40, 320, 240).contains(to));
+            let angle = f64::from(to.y - from.y)
+                .atan2(f64::from(to.x - from.x))
+                .to_degrees();
+            assert!((angle - degrees).abs() < 0.5, "{tool:?} {end:?} {angle}");
+        }
+    }
+}
+
+#[test]
 fn smart_hover_click_lock_eight_handles_and_nudge() {
     let mut e = editor();
     assert_eq!(e.hover(p(180, 170)).unwrap().source, Detection::Display);

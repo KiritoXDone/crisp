@@ -85,6 +85,10 @@ impl Drag {
         let dy = if self.axes.1 { p.1 - self.start.1 } else { 0. };
         (self.moving.0 + dx, self.moving.1 + dy)
     }
+
+    pub(crate) fn moves_both_axes(self) -> bool {
+        self.axes == (true, true)
+    }
 }
 
 #[derive(Clone)]

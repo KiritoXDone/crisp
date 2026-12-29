@@ -109,6 +109,7 @@ pub struct EditorOverlay {
     filter_preview: Option<AnnotationDocument>,
     pointer: PointI32,
     last_click: Option<(Instant, PointI32)>,
+    shift: bool,
     gesture: Option<Gesture>,
     tool: Tool,
     visible_tools: Vec<(Tool, &'static str)>,
@@ -194,6 +195,7 @@ impl EditorOverlay {
             tiles: VisibleTileCache::new(8 * 1024 * 1024).map_err(io::Error::other)?,
             pointer: bounds.origin,
             last_click: None,
+            shift: false,
             gesture: None,
             tool: Tool::Select,
             visible_tools: TOOLS.to_vec(),
@@ -329,6 +331,48 @@ impl EditorOverlay {
     fn local(&self, p: PointI32) -> (f32, f32) {
         let o = self.document.canvas().origin;
         ((p.x - o.x) as f32, (p.y - o.y) as f32)
+    }
+
+    // Both endpoints are inclusive. Limit the common extent before applying
+    // signs so neither clipping nor a negative monitor origin moves the anchor.
+    fn square(&self, start: PointI32, end: PointI32) -> PointI32 {
+        let canvas = self.document.canvas();
+        let hi = last(canvas);
+        let lo = canvas.origin;
+        let extent = start.x.abs_diff(end.x).max(start.y.abs_diff(end.y));
+        let left = end.x < start.x || start.x == hi.x;
+        let up = end.y < start.y || start.y == hi.y;
+        let side = extent
+            .min(start.x.abs_diff(if left { lo.x } else { hi.x }))
+            .min(start.y.abs_diff(if up { lo.y } else { hi.y })) as i32;
+        PointI32 {
+            x: start.x + if left { -side } else { side },
+            y: start.y + if up { -side } else { side },
+        }
+    }
+
+    fn snap_angle(&self, start: PointI32, end: PointI32) -> PointI32 {
+        let (dx, dy) = (f64::from(end.x - start.x), f64::from(end.y - start.y));
+        let step = std::f64::consts::PI / 12.;
+        let (sin, cos) = ((dy.atan2(dx) / step).round() * step).sin_cos();
+        let canvas = self.document.canvas();
+        let hi = last(canvas);
+        // Shorten along the snapped ray. Clamping x and y independently
+        // would bend the line at the display edge.
+        let mut length = dx.hypot(dy);
+        for (v, at, lo, hi) in [
+            (cos, start.x, canvas.origin.x, hi.x),
+            (sin, start.y, canvas.origin.y, hi.y),
+        ] {
+            if v.abs() > 1e-10 {
+                let limit = if v < 0. { lo } else { hi };
+                length = length.min(f64::from(at.abs_diff(limit)) / v.abs());
+            }
+        }
+        PointI32 {
+            x: start.x + (length * cos).round() as i32,
+            y: start.y + (length * sin).round() as i32,
+        }
     }
 
     fn physical(&self, (x, y): (f32, f32)) -> PointI32 {
@@ -540,10 +584,24 @@ impl EditorOverlay {
                         self.session.begin_drag(*start, None);
                     }
                 }
+                let end = self.physical(drag.endpoint(self.local(p)));
                 self.session
-                    .drag_to(self.physical(drag.endpoint(self.local(p))));
+                    .drag_to(if self.shift && drag.moves_both_axes() {
+                        self.square(self.physical(drag.fixed), end)
+                    } else {
+                        end
+                    });
             }
             Gesture::Draw(stroke) => {
+                let p = match self.tool {
+                    Tool::Rect | Tool::Ellipse | Tool::Spotlight if self.shift => {
+                        self.square(stroke.start, p)
+                    }
+                    Tool::Line | Tool::Arrow | Tool::CurvedArrow if self.shift => {
+                        self.snap_angle(stroke.start, p)
+                    }
+                    _ => p,
+                };
                 if matches!(self.tool, Tool::FreehandPen | Tool::Highlighter) {
                     let pad = f32::from(self.style.stroke_width) * 1.5 + 2.;
                     self.segment_damage(stroke.end, p, pad);

@@ -371,6 +371,8 @@ impl EditorOverlay {
             }
         }
         let physical = |(x, y): (f32, f32)| (x * scale, y * scale);
+        let shift_changed = self.shift != input.shift;
+        self.shift = input.shift;
         let cursor = input.pointer.map(physical);
         let mut samples = input.drag_samples.iter().copied().map(physical);
         if input.pressed
@@ -403,11 +405,13 @@ impl EditorOverlay {
                 self.pointer_move(self.physical(sample));
             }
         }
-        if let Some(cursor) = cursor {
-            let p = self.physical(cursor);
-            if self.pointer != p || self.selection().is_none() {
-                self.pointer_move(p);
-            }
+        let p = cursor.map_or(self.pointer, |cursor| self.physical(cursor));
+        if (cursor.is_some() && (self.pointer != p || self.selection().is_none()))
+            || (shift_changed
+                && self.gesture.is_some()
+                && !matches!(self.tool, Tool::FreehandPen | Tool::Highlighter))
+        {
+            self.pointer_move(p);
         }
         if input.released {
             self.pointer_up(self.pointer)?;
