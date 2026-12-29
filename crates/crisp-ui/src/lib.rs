@@ -99,14 +99,13 @@ impl CrispApp {
         &mut self,
         ui: &mut Ui<'_>,
         title: &str,
-        actions: [(&str, IconName, char, Message); 5],
+        actions: [(&str, IconName, Shortcut, Message); 5],
     ) {
         let compact = ui.window_size().1 < 350.;
         let accent = ui.theme().accent;
         ui.text(title).font_semibold();
         ui.grid_cols(5).w_fill().gap(8).children(|ui| {
-            for (label, icon, key, message) in actions {
-                let shortcut = Shortcut::command(key).alt();
+            for (label, icon, shortcut, message) in actions {
                 let busy = self.queued.is_some() || self.pending.is_some();
                 let capture = matches!(
                     message,
@@ -305,6 +304,9 @@ impl App for CrispApp {
                                 );
                             });
                     }
+                    // The agent owns Cmd/Ctrl+Alt+R and +L by default, even
+                    // with the launcher focused. Keep those actions aligned.
+                    let alt = |key| Shortcut::command(key).alt();
                     self.actions(
                         ui,
                         t(l, "截屏", "Capture"),
@@ -312,31 +314,31 @@ impl App for CrispApp {
                             (
                                 t(l, "区域截屏", "Capture Region"),
                                 IconName::Crop,
-                                'a',
+                                alt('a'),
                                 Message::CaptureWithMode(CaptureMode::Region),
                             ),
                             (
                                 t(l, "最近截屏", "Recall Last"),
                                 IconName::History,
-                                'r',
+                                Shortcut::command('r').shift(),
                                 Message::CaptureRecall { offset: 0 },
                             ),
                             (
                                 t(l, "屏幕翻译", "Translate Screen"),
                                 IconName::Type,
-                                't',
+                                alt('t'),
                                 Message::QuickTranslateCapture,
                             ),
                             (
                                 t(l, "滚动长截图", "Scroll Capture"),
                                 IconName::ListOrdered,
-                                'j',
+                                alt('l'),
                                 Message::CaptureSelectScroll,
                             ),
                             (
                                 t(l, "区域录屏", "Record Region"),
                                 IconName::Video,
-                                'b',
+                                alt('r'),
                                 Message::CaptureSelectRecord,
                             ),
                         ],
@@ -348,31 +350,31 @@ impl App for CrispApp {
                             (
                                 t(l, "剪贴板历史", "Clipboard History"),
                                 IconName::Clipboard,
-                                'v',
+                                alt('v'),
                                 Message::HistoryOpen,
                             ),
                             (
                                 t(l, "暂存架", "Staging Shelf"),
                                 IconName::Layers,
-                                'l',
+                                Shortcut::command('l').shift(),
                                 Message::ShelfOpen,
                             ),
                             (
                                 t(l, "拼图工作室", "Collage Studio"),
                                 IconName::SplitView,
-                                'g',
+                                alt('g'),
                                 Message::CollageOpen(vec![]),
                             ),
                             (
                                 t(l, "白板", "Whiteboard"),
                                 IconName::Brush,
-                                'w',
+                                alt('w'),
                                 Message::FullScreenDrawOpen,
                             ),
                             (
                                 t(l, "设置", "Settings"),
                                 IconName::Settings,
-                                ',',
+                                alt(','),
                                 Message::SettingsOpen,
                             ),
                         ],
@@ -513,9 +515,18 @@ mod tests {
         assert_eq!(ctx.locale(), cpui::Locale::zh_cn());
         assert_eq!(ctx.theme(), &theme::rice_paper());
         assert_eq!(app.status.1, "Agent connected");
-        ctx.input.push_shortcut(Shortcut::command('r').alt());
-        ctx.frame(&mut screen, &mut app);
-        assert_eq!(app.queued, Some(Message::CaptureRecall { offset: 0 }));
+        let r = Shortcut::command('r');
+        let l = Shortcut::command('l');
+        for (key, message) in [
+            (r.shift(), Message::CaptureRecall { offset: 0 }),
+            (l.shift(), Message::ShelfOpen),
+            (r.alt(), Message::CaptureSelectRecord),
+            (l.alt(), Message::CaptureSelectScroll),
+        ] {
+            ctx.input.push_shortcut(key);
+            ctx.frame(&mut screen, &mut app);
+            assert_eq!(app.queued.take(), Some(message));
+        }
     }
 
     #[test]

@@ -687,14 +687,17 @@ fn enabled_badge(ui: &mut Ui<'_>, l: Locale, on: bool) {
 }
 
 fn shortcuts(ui: &mut Ui<'_>, l: Locale) {
-    let global = |key| Shortcut::command(key).alt().to_string();
     for (title, rows) in [
         (
             t(l, "启动器与历史记录", "Launcher & history"),
             &[
                 (
                     t(l, "启动器 · 最近截屏", "Launcher · Recall last"),
-                    global('r'),
+                    Shortcut::command('r').shift().to_string(),
+                ),
+                (
+                    t(l, "启动器 · 暂存架", "Launcher · Staging shelf"),
+                    Shortcut::command('l').shift().to_string(),
                 ),
                 (t(l, "粘贴", "Paste"), "Enter".into()),
                 (t(l, "粘贴纯文本", "Paste plain text"), "Shift+Enter".into()),
