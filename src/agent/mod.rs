@@ -68,6 +68,7 @@ enum Event {
     ),
     Foreground,
     TrayOpened,
+    TrayWake,
     Tray(Message),
     Pressure,
     ListenFailed(io::Error),
@@ -75,7 +76,7 @@ enum Event {
 
 fn accept_loop(listener: ControlListener, events: Sender) {
     loop {
-        let mut channel = match listener.accept() {
+        let channel = match listener.accept() {
             Ok(channel) => channel,
             Err(err)
                 if matches!(
@@ -94,10 +95,11 @@ fn accept_loop(listener: ControlListener, events: Sender) {
                 return;
             }
         };
-        if crisp_ipc::set_timeout(&channel, Some(Duration::from_secs(1))).is_err() {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let Ok(request) = ipc::read_until(&channel, deadline) else {
             continue;
-        }
-        let Ok(request) = Frame::read(&mut channel) else {
+        };
+        if ipc::set_timeout(&channel, Some(Duration::from_secs(1))).is_err() {
             continue;
         };
         let client = Client { channel, request };
@@ -133,6 +135,7 @@ struct Agent {
     stats: Status,
     data: PathBuf,
     db: Option<crisp_history::History>,
+    maintenance: Option<thread::JoinHandle<Option<crisp_history::History>>>,
     vault: bool,
     image_rules_loaded: bool,
     clipboard: Option<Clipboard>,
@@ -150,6 +153,7 @@ impl Agent {
             events,
             data,
             db: None,
+            maintenance: None,
             vault: false,
             image_rules_loaded: false,
             paused: false,
@@ -251,6 +255,11 @@ impl Agent {
     }
 
     fn stop_all(&mut self, reason: Message) {
+        if reason == Message::Shutdown
+            && let Some(board) = &mut self.clipboard
+        {
+            board.revoke();
+        }
         if let Some((_, client)) = self.delayed.take() {
             client.reply(Message::Error(ErrorCode::Cancelled));
         }
@@ -300,6 +309,15 @@ impl Agent {
             Message::MemoryPressure | Message::Shutdown => {
                 self.stop_all(message.clone());
                 self.status()
+            }
+            Message::Activate if self.desktop.host.is_some() => {
+                match self.desktop.send(0, Message::Activate) {
+                    Ok(()) => self.status(),
+                    Err(_) => {
+                        self.stop_desktop(None);
+                        Message::Error(ErrorCode::UiDisconnected)
+                    }
+                }
             }
             Message::Activate => {
                 let config = self.config;
@@ -419,8 +437,10 @@ impl Agent {
                 return true;
             }
             Message::OcrFile(path) => {
-                let path = path.clone();
-                self.ocr_file(path.as_ref(), Box::new(move |_, reply| client.reply(reply)));
+                self.ocr_file(
+                    ipc::local_file::open_input(path.as_ref()),
+                    Box::new(move |_, reply| client.reply(reply)),
+                );
                 return true;
             }
             Message::Clip => Message::Error(ErrorCode::Unsupported),
@@ -463,9 +483,25 @@ impl Agent {
         Ok(())
     }
 
-    fn serve(&mut self, receiver: mpsc::Receiver<Event>) -> io::Result<()> {
+    fn serve(
+        &mut self,
+        receiver: mpsc::Receiver<Event>,
+        controls: mpsc::Receiver<Message>,
+    ) -> io::Result<()> {
         let mut refresh = Instant::now();
+        let interval = Duration::from_secs(60);
+        let mut maintenance = refresh + interval;
         loop {
+            match controls.try_recv() {
+                Ok(Message::Shutdown) => return Ok(()),
+                Ok(message) => {
+                    if let Message::Error(code) = self.desktop_request(&message) {
+                        eprintln!("tray control failed: {code:?}");
+                    }
+                    continue;
+                }
+                Err(_) => {}
+            }
             if let Some(board) = &mut self.clipboard
                 && Instant::now() >= refresh
             {
@@ -475,6 +511,10 @@ impl Agent {
                 refresh = Instant::now() + Duration::from_millis(100);
             }
             let now = Instant::now();
+            if now >= maintenance {
+                maintenance = now + interval;
+                self.maintain()?;
+            }
             if self.delayed.as_ref().is_some_and(|(due, _)| now >= *due) {
                 let (_, client) = self.delayed.take().unwrap();
                 client.reply(
@@ -493,7 +533,19 @@ impl Agent {
                 self.stop_vision(Some(Message::Shutdown));
                 continue;
             }
+            let mapping = self.desktop.deadline();
+            if mapping.is_some_and(|t| now >= t) {
+                self.stop_desktop(Some(Message::Shutdown));
+                continue;
+            }
+            let media_deadline = self.media.as_ref().and_then(|job| job.deadline);
+            if media_deadline.is_some_and(|t| now >= t) {
+                self.stop_media(None);
+                continue;
+            }
             let wake = [
+                mapping,
+                media_deadline,
                 timeout,
                 vision,
                 self.delayed.as_ref().map(|(t, _)| *t),
@@ -501,15 +553,11 @@ impl Agent {
             ]
             .into_iter()
             .flatten()
-            .min();
-            let event = if let Some(deadline) = wake {
-                match receiver.recv_timeout(deadline.saturating_duration_since(now)) {
-                    Ok(e) => e,
-                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(e) => return Err(io::Error::other(e)),
-                }
-            } else {
-                receiver.recv().map_err(io::Error::other)?
+            .fold(maintenance, Instant::min);
+            let event = match receiver.recv_timeout(wake.saturating_duration_since(now)) {
+                Ok(e) => e,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(e) => return Err(io::Error::other(e)),
             };
             let media = self.media.as_ref().map(|job| job.peer.session);
             let current = self.ui.as_ref().map(|ui| ui.session);
@@ -543,7 +591,7 @@ impl Agent {
                         }
                     }
                 }
-                Event::Tray(Message::Shutdown) => return Ok(()),
+                Event::TrayWake => {}
                 Event::Tray(message) => {
                     if let Message::Error(code) = self.desktop_request(&message) {
                         eprintln!("tray action failed: {code:?}");
@@ -624,7 +672,8 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
     let mut directory = None;
     let mut monitor = env::var("CRISP_NO_CLIPBOARD").as_deref() != Ok("1")
         && (env::var_os("CRISP_RUNTIME_DIR").is_none()
-            || env::var("CRISP_PASTEBOARD_NAME").is_ok_and(|v| !v.is_empty()));
+            || (cfg!(target_os = "macos")
+                && env::var("CRISP_PASTEBOARD_NAME").is_ok_and(|v| !v.is_empty())));
     while !args.is_empty() {
         match args {
             ["--vault", rest @ ..] => {
@@ -674,6 +723,7 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
     let config = crate::config(idle)?;
     let (events, receiver) = mpsc::sync_channel(32);
     let menu = events.clone();
+    let (controls, pending) = mpsc::channel();
     let serve = move |tray| {
         let clipboard = if monitor {
             match Clipboard::start(&data, events.clone()) {
@@ -704,12 +754,13 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
             clipboard,
             ..Agent::new(config, events, data)
         };
-        let result = agent.serve(receiver);
+        let result = agent.serve(receiver, pending);
         agent.stop_all(Message::Shutdown);
+        agent.finish_maintenance()?;
         result
     };
     if with_tray {
-        tray::run(menu, move |handle| serve(Some(handle)))
+        tray::run(menu, controls, move |handle| serve(Some(handle)))
     } else {
         serve(None)
     }

@@ -130,8 +130,10 @@ fn pair(
     loop {
         let verify = |id, sas: &str| {
             prompted = true;
+            let peer_id_hex = hex(id);
+            let challenge = crate::sync_data::challenge_id(frame, &peer_id_hex, sas);
             let prompt = Reply::SasPrompt {
-                peer_id_hex: hex(id),
+                peer_id_hex,
                 sas: sas.into(),
             };
             if frame
@@ -141,11 +143,17 @@ fn pair(
             {
                 return false;
             }
-            let Ok(Input::Command(next)) = rx.recv_timeout(Duration::from_secs(25)) else {
+            let due = Instant::now() + Duration::from_secs(25);
+            let Ok(Input::Command(next)) =
+                rx.recv_timeout(due.saturating_duration_since(Instant::now()))
+            else {
                 return false;
             };
             *frame = next;
-            confirmed = matches!(&frame.message,Message::SyncControlRequest(Request::ConfirmSas{address:target,accepted:true}) if target==address);
+            confirmed = Instant::now() < due
+                && matches!(&frame.message,
+                Message::SyncControlRequest(Request::ConfirmSas{address:token,accepted:true})
+                if token == &format!("{challenge:016x}"));
             confirmed
         };
         let result = if address == "listen" {
@@ -265,6 +273,27 @@ pub fn run() -> io::Result<()> {
                 }
             }
         })?;
+    // Only this thread accepts sockets, so explicit pairing never competes
+    // with a background accept. No inbound transfer owns an Arc<SyncNode>.
+    let (incoming, jobs) = mpsc::sync_channel::<sync::node::Incoming>(1);
+    let (completed, results) = mpsc::sync_channel(1);
+    thread::Builder::new()
+        .name("sync-receive".into())
+        .spawn(move || {
+            for connection in jobs {
+                let mut blobs = Blobs::default();
+                let result = connection.receive(&mut blobs).map(|(peer, item)| Transfer {
+                    peer: Some(peer),
+                    item,
+                    blobs,
+                });
+                if completed.send(result).is_err() {
+                    break;
+                }
+            }
+        })?;
+    let mut receiving = false;
+    let mut revoked = false;
     loop {
         match rx.recv_timeout(Duration::from_millis(40)) {
             Ok(Input::Command(mut frame)) => {
@@ -281,6 +310,9 @@ pub fn run() -> io::Result<()> {
                             .ok_or_else(exclusive)?
                             .forget(id)
                             .map_err(io::Error::other)?;
+                        // Discard any transfer authenticated against the old pins,
+                        // even if the same device is immediately paired again.
+                        revoked = receiving;
                         Ok(Reply::Ack("unpaired".into()))
                     }),
                     Request::SetEnabled(false) => {
@@ -299,19 +331,43 @@ pub fn run() -> io::Result<()> {
             Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        if node.peers().is_empty() {
-            continue;
-        }
-        let mut blobs = Blobs::default();
-        match node.receive(&mut blobs) {
-            Ok((peer, item)) => Transfer {
-                item,
-                blobs,
-                peer: Some(peer),
+        if receiving {
+            match results.try_recv() {
+                Ok(result) => {
+                    receiving = false;
+                    if !revoked {
+                        match result {
+                            Ok(transfer)
+                                if node
+                                    .peers()
+                                    .iter()
+                                    .any(|p| Some(p.device_id) == transfer.peer) =>
+                            {
+                                transfer.send(&channel, session)?
+                            }
+                            Ok(_) => {}
+                            Err(e) => eprintln!("sync receive: {e}"),
+                        }
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return Err(io::ErrorKind::BrokenPipe.into());
+                }
+                Err(mpsc::TryRecvError::Empty) => continue,
             }
-            .send(&channel, session)?,
-            Err(SyncError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => {}
-            Err(e) => eprintln!("sync receive: {e}"),
+        }
+        if !node.peers().is_empty() {
+            match node.accept_incoming() {
+                Ok(connection) => {
+                    incoming
+                        .try_send(connection)
+                        .map_err(|_| io::ErrorKind::BrokenPipe)?;
+                    receiving = true;
+                    revoked = false;
+                }
+                Err(SyncError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(e) => eprintln!("sync accept: {e}"),
+            }
         }
     }
 }

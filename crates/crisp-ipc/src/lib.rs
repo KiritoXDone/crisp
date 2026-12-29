@@ -1,6 +1,7 @@
 //! Control frames and immutable, process-scoped snapshot transfers.
 mod dto;
 mod lease;
+pub mod local_file;
 pub mod probe;
 mod protocol;
 #[cfg(unix)]
@@ -8,6 +9,36 @@ mod unix;
 mod validation;
 #[cfg(windows)]
 mod windows;
+
+/// Bound the complete frame, including every short read of a slow peer.
+pub fn read_until(channel: &Channel, deadline: std::time::Instant) -> std::io::Result<Frame> {
+    use std::{
+        io::{self, Read},
+        time::Instant,
+    };
+    struct Reader<'a>(&'a Channel, Instant);
+    impl Read for Reader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let remaining = self
+                .1
+                .checked_duration_since(Instant::now())
+                .filter(|d| !d.is_zero())
+                .ok_or(io::ErrorKind::TimedOut)?;
+            #[cfg(windows)]
+            let n = {
+                set_timeout(self.0, Some(remaining))?;
+                self.0.read(buf)?
+            };
+            #[cfg(unix)]
+            let n = unix::read_ready(self.0, buf, remaining)?;
+            if Instant::now() >= self.1 {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            Ok(n)
+        }
+    }
+    Frame::read(Reader(channel, deadline))
+}
 
 pub use dto::*;
 pub use lease::*;

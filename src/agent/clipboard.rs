@@ -4,8 +4,9 @@
 
 use super::Sender;
 use crisp_clipboard::{
-    Bytes, ClipboardBackend, ClipboardSnapshot, ForegroundAppIdentity, NativeRepresentation,
-    PasteOutcome, PathStyle, Platform, Screenshot, SmartPasteCoordinator, TempPngStore,
+    Bytes, ClipboardBackend, ClipboardSnapshot, ForegroundAppIdentity, MemoryClipboard,
+    NativeRepresentation, PasteRule, PathStyle, Platform, Screenshot, SmartPasteCoordinator,
+    TempPngStore,
 };
 use crisp_core::{Availability, ClipboardProjectionMode, SnapshotId};
 use crisp_platform::{FrontmostApp, Native, Platform as _};
@@ -39,7 +40,11 @@ pub fn identity(app: Option<FrontmostApp>) -> ForegroundAppIdentity {
 
 pub struct Clipboard {
     board: Board,
-    smart: SmartPasteCoordinator<Board>,
+    projection: Option<Projection>,
+    temp: std::path::PathBuf,
+    availability: Availability,
+    style: PathStyle,
+    rules: Vec<PasteRule>,
     ignored: Arc<AtomicU64>,
     pub last_app: Option<String>,
     paused: Arc<std::sync::atomic::AtomicBool>,
@@ -51,18 +56,18 @@ impl Clipboard {
         use super::Event;
         use std::{thread, time::Duration};
         #[cfg(target_os = "macos")]
-        let (board, projection, open_reader) = {
+        let (board, open_reader) = {
             let name = std::env::var("CRISP_PASTEBOARD_NAME").ok();
             let open = move || name.as_deref().map_or_else(Board::general, Board::named);
-            (open(), open(), open)
+            (open(), open)
         };
         #[cfg(windows)]
-        let (board, projection, open_reader) = (Board, Board, || Board);
+        let (board, open_reader) = (Board, || Board);
         #[cfg(target_os = "linux")]
-        let (board, projection, open_reader) = {
+        let (board, open_reader) = {
             // Every handle must observe the same XFixes generation counter.
             let owner = Board::new()?;
-            (owner.clone(), owner.clone(), move || owner)
+            (owner.clone(), move || owner)
         };
         let mut seen = board.change_count()?;
         let ignored = Arc::new(AtomicU64::new(seen));
@@ -92,16 +97,14 @@ impl Clipboard {
         } else {
             PathStyle::Native
         };
-        let smart = SmartPasteCoordinator::new(
-            projection,
-            TempPngStore::new(data.join("tmp-pngs"))?,
-            availability,
-            style,
-        );
+        let temp = data.join("tmp-pngs");
+        TempPngStore::new(&temp)?;
         thread::Builder::new()
             .name("pasteboard".into())
             .spawn(move || {
                 let reader = open_reader();
+                let mut retry = None;
+                let mut delay = 80;
                 loop {
                     thread::sleep(Duration::from_millis(80));
                     // Do not keep an X11 selection alive after the agent drops its board.
@@ -112,22 +115,51 @@ impl Clipboard {
                         continue;
                     };
                     if current == seen {
+                        retry = None;
                         continue;
                     }
+                    if suspended.load(Ordering::Acquire)
+                        || current == ignored.load(Ordering::Acquire)
+                    {
+                        seen = current;
+                        retry = None;
+                        continue;
+                    }
+                    // A delayed provider must not change the recorded source or
+                    // turn a denied generation into an allowed one on retry.
+                    let source = match retry.take() {
+                        Some((seq, source, due)) if current == seq => {
+                            if std::time::Instant::now() < due {
+                                retry = Some((seq, source, due));
+                                continue;
+                            }
+                            source
+                        }
+                        _ => {
+                            delay = 80;
+                            identity(Native.frontmost().ok().flatten())
+                        }
+                    };
+                    if source.is_password_manager() {
+                        seen = current;
+                        continue;
+                    }
+                    let snapshot = match reader.read() {
+                        Ok(snapshot) if reader.change_count().ok() == Some(current) => snapshot,
+                        _ => {
+                            delay = (delay * 2).min(640);
+                            retry = Some((
+                                current,
+                                source,
+                                std::time::Instant::now() + Duration::from_millis(delay),
+                            ));
+                            continue;
+                        }
+                    };
                     seen = current;
                     if suspended.load(Ordering::Acquire)
                         || current == ignored.load(Ordering::Acquire)
                     {
-                        continue;
-                    }
-                    let source = identity(Native.frontmost().ok().flatten());
-                    if source.is_password_manager() {
-                        continue;
-                    }
-                    let Ok(snapshot) = reader.read() else {
-                        continue;
-                    };
-                    if reader.change_count().ok() != Some(current) {
                         continue;
                     }
                     if events
@@ -140,7 +172,11 @@ impl Clipboard {
             })?;
         Ok(Self {
             board,
-            smart,
+            projection: None,
+            temp,
+            availability,
+            style,
+            rules: Vec::new(),
             ignored,
             paused,
             last_app: None,
@@ -151,14 +187,18 @@ impl Clipboard {
     // Do not import our own projections or the generation that was current
     // when monitoring resumed, even if its read completed after the action.
     pub fn checkpoint(&self, paused: bool) -> io::Result<()> {
-        self.ignored
-            .store(self.board.change_count()?, Ordering::Release);
-        self.paused.store(paused, Ordering::Release);
+        if paused {
+            self.paused.store(true, Ordering::Release);
+        } else {
+            self.ignored
+                .store(self.board.change_count()?, Ordering::Release);
+            self.paused.store(false, Ordering::Release);
+        }
         Ok(())
     }
 
     pub fn external(&mut self, sequence: u64) -> bool {
-        let _ = self.smart.ownership();
+        let _ = self.verify();
         let ignored = self.ignored.load(Ordering::Acquire);
         if cfg!(windows) {
             // Win32's unsigned 32-bit sequence can wrap.
@@ -168,66 +208,106 @@ impl Clipboard {
         }
     }
 
-    pub fn materialize_owned(&mut self, png: &[u8]) -> io::Result<()> {
-        if let Some(token) = self.smart.ownership()?
-            && self.smart.matches_png(png)
+    fn verify(&mut self) -> io::Result<bool> {
+        if let Some(projection) = &self.projection
+            && self.board.change_count()? != projection.sequence
         {
-            self.smart.owned_image_path(token)?;
+            self.projection = None;
+            self.last_app = None;
+        }
+        Ok(self.projection.is_some())
+    }
+
+    pub fn materialize_owned(&mut self, png: &[u8]) -> io::Result<()> {
+        if self.verify()?
+            && self
+                .projection
+                .as_ref()
+                .is_some_and(|p| p.plan.matches_png(png))
+        {
+            self.path()?;
         }
         Ok(())
     }
 
     pub fn path(&mut self) -> io::Result<String> {
-        let token = self.smart.ownership()?.ok_or(io::ErrorKind::NotFound)?;
-        self.smart
+        self.verify()?;
+        let plan = &mut self
+            .projection
+            .as_mut()
+            .ok_or(io::ErrorKind::NotFound)?
+            .plan;
+        let token = plan.ownership()?.ok_or(io::ErrorKind::NotFound)?;
+        let path = plan
             .owned_image_path(token)?
+            .ok_or(io::ErrorKind::NotFound)?;
+        self.verify()?
+            .then_some(path)
             .ok_or(io::ErrorKind::NotFound.into())
     }
 
-    pub fn set_rules(&mut self, rules: Vec<crisp_clipboard::PasteRule>) -> io::Result<()> {
-        self.smart.set_paste_rules(rules);
-        self.last_app = None;
+    pub fn set_rules(&mut self, rules: Vec<PasteRule>) -> io::Result<()> {
+        self.rules = rules;
+        if let Some(p) = &mut self.projection {
+            p.plan.set_paste_rules(self.rules.clone());
+            p.target = None;
+        }
         self.refresh()
     }
 
     pub fn status(&mut self) -> io::Result<(bool, ClipboardProjectionMode)> {
-        Ok((
-            self.smart.ownership()?.is_some(),
-            if self.smart.projected_path()?.is_some() {
-                ClipboardProjectionMode::Terminal
-            } else {
-                ClipboardProjectionMode::ImageOnly
-            },
-        ))
+        let owned = self.verify()?;
+        let mode = if self.projection.as_ref().is_some_and(|p| p.path.is_some()) {
+            ClipboardProjectionMode::Terminal
+        } else {
+            ClipboardProjectionMode::ImageOnly
+        };
+        Ok((owned, mode))
     }
 
-    fn published(&self, outcome: PasteOutcome) -> io::Result<()> {
-        match outcome {
-            PasteOutcome::Published(token) => {
-                self.ignored.store(token.change_count, Ordering::Release)
-            }
-            PasteOutcome::NotOwned => return Err(io::Error::other("clipboard ownership changed")),
-            PasteOutcome::Unchanged => {}
-        }
-        Ok(())
-    }
-
-    pub(super) fn foreground(&mut self) -> ForegroundAppIdentity {
-        let app = Native.frontmost().ok().flatten();
-        self.last_app = app.as_ref().map(|a| a.bundle_id_or_exe.clone());
-        identity(app)
+    pub(super) fn foreground(&self) -> ForegroundAppIdentity {
+        identity(Native.frontmost().ok().flatten())
     }
 
     pub fn refresh(&mut self) -> io::Result<()> {
-        if self.smart.ownership()?.is_some() {
-            let last = self.last_app.take();
-            let id = self.foreground();
-            if last != self.last_app {
-                let outcome = self.smart.on_foreground_changed(&id)?;
-                self.published(outcome)?;
+        self.verify()?;
+        if let Some(p) = &mut self.projection {
+            let app = frontmost();
+            if p.target.as_ref() != Some(&target(&app)) {
+                p.plan.on_foreground_changed(&identity(app.clone()))?;
+                p.publish(&mut self.board, None, app, false, frontmost)?;
+                self.ignored.store(p.sequence, Ordering::Release);
+                self.last_app = p.target.as_ref().and_then(|(_, name)| name.clone());
             }
         }
         Ok(())
+    }
+
+    pub fn revoke(&mut self) {
+        for attempt in 0..3 {
+            let Some(p) = &mut self.projection else {
+                return;
+            };
+            if p.path.is_none() {
+                return;
+            }
+            if self.board.change_count().is_ok_and(|n| n != p.sequence) {
+                self.projection = None;
+                return;
+            }
+            let result = p
+                .plan
+                .explicit_paste_image()
+                .and_then(|_| p.publish(&mut self.board, None, None, false, frontmost));
+            match result {
+                Ok(()) => {
+                    self.ignored.store(p.sequence, Ordering::Release);
+                    return;
+                }
+                Err(e) if attempt == 2 => eprintln!("clipboard revocation: {e}"),
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(30)),
+            }
+        }
     }
 
     pub fn copy_image(
@@ -237,24 +317,43 @@ impl Clipboard {
         image: &crate::image::Image,
         path: bool,
     ) -> io::Result<Option<String>> {
-        let shot = Screenshot {
-            id,
-            png,
-            #[cfg(target_os = "macos")]
-            native_image: image.tiff()?,
-            #[cfg(windows)]
-            native_image: image.dibv5()?,
-            #[cfg(target_os = "linux")]
-            native_image: image.bmp()?,
-        };
-        let app = self.foreground();
-        let outcome = self.smart.copy_screenshot(shot, &app)?;
-        self.published(outcome)?;
+        let sequence = self.board.change_count()?;
+        let staging = MemoryClipboard::new(self.board.platform());
+        let mut plan = SmartPasteCoordinator::new(
+            staging.clone(),
+            TempPngStore::new(&self.temp)?,
+            self.availability,
+            PathStyle::Native,
+        );
+        plan.set_paste_rules(self.rules.clone());
+        let app = frontmost();
+        // The staging board uses the same compact source for both image
+        // slots. Only publish() expands the OS-specific bitmap.
+        plan.copy_screenshot(
+            Screenshot {
+                id,
+                native_image: png.clone(),
+                png,
+            },
+            &identity(app.clone()),
+        )?;
         if path {
-            let outcome = self.smart.explicit_paste_path()?;
-            self.published(outcome)?;
+            plan.explicit_paste_path()?;
         }
-        Ok(self.smart.projected_path()?.map(str::to_owned))
+        let mut p = Projection {
+            sequence,
+            plan,
+            staging,
+            target: None,
+            path: None,
+            style: self.style,
+        };
+        p.publish(&mut self.board, Some(image), app, path, frontmost)?;
+        self.ignored.store(p.sequence, Ordering::Release);
+        self.last_app = p.target.as_ref().and_then(|(_, name)| name.clone());
+        let path = p.path.clone();
+        self.projection = Some(p);
+        Ok(path)
     }
 
     pub fn restore(&mut self, mut snapshot: ClipboardSnapshot, plain: bool) -> io::Result<()> {
@@ -264,9 +363,113 @@ impl Clipboard {
             .write(&snapshot, Some(self.board.change_count()?))?
             .ok_or_else(|| io::Error::other("clipboard ownership changed"))?;
         self.ignored.store(generation, Ordering::Release);
-        self.smart.ownership()?;
+        self.projection = None;
+        self.last_app = None;
         Ok(())
     }
+}
+
+type Target = (u32, Option<String>);
+fn target(app: &Option<FrontmostApp>) -> Target {
+    app.as_ref()
+        .map(|a| (a.pid, Some(a.bundle_id_or_exe.clone())))
+        .unwrap_or_default()
+}
+fn frontmost() -> Option<FrontmostApp> {
+    Native.frontmost().ok().flatten()
+}
+
+// Stage policy and path materialization separately from OS publication. A
+// failed write must not discard the last verified OS generation or its PNG.
+struct Projection {
+    plan: SmartPasteCoordinator<MemoryClipboard>,
+    staging: MemoryClipboard,
+    sequence: u64,
+    target: Option<Target>,
+    path: Option<String>,
+    style: PathStyle,
+}
+
+impl Projection {
+    fn publish(
+        &mut self,
+        board: &mut impl ClipboardBackend,
+        initial: Option<&crate::image::Image>,
+        app: Option<FrontmostApp>,
+        explicit: bool,
+        check: impl FnOnce() -> Option<FrontmostApp>,
+    ) -> io::Result<()> {
+        let mut next = self
+            .plan
+            .projected_path()?
+            .map(|path| self.style.render(path))
+            .transpose()?;
+        let mut confirmed = Some(target(&app));
+        if initial.is_some() || next != self.path {
+            let mut clip = self.staging.read()?;
+            let [png, native, ..] = clip.native.as_mut_slice() else {
+                return Err(io::ErrorKind::InvalidData.into());
+            };
+            let decoded;
+            let image = match initial {
+                Some(image) => image,
+                None => {
+                    decoded = crate::image::Image::decode(io::Cursor::new(&png.bytes))?;
+                    &decoded
+                }
+            };
+            #[cfg(target_os = "macos")]
+            let bitmap = image.tiff()?;
+            #[cfg(windows)]
+            let bitmap = image.dibv5()?;
+            #[cfg(target_os = "linux")]
+            let bitmap = image.bmp()?;
+            native.bytes = bitmap;
+            // An explicit Copy Path gesture works everywhere. Automatic
+            // publication requires the very same terminal at commit time.
+            if !explicit && next.is_some() && target(&check()) != target(&app) {
+                self.plan.explicit_paste_image()?;
+                clip.native.truncate(2);
+                next = None;
+                confirmed = None;
+            }
+            if let Some(path) = &next {
+                let text = clip.native.get_mut(2).ok_or(io::ErrorKind::InvalidData)?;
+                *text = NativeRepresentation::plain_text(board.platform(), path);
+            }
+            self.sequence = board
+                .write(&clip, Some(self.sequence))?
+                .ok_or_else(|| io::Error::other("clipboard ownership changed"))?;
+            self.path = next;
+        }
+        self.target = confirmed;
+        Ok(())
+    }
+}
+
+pub(super) fn replace_text(snapshot: &mut ClipboardSnapshot, platform: Platform, text: &str) {
+    snapshot.native.retain(|rep| match rep.platform {
+        Platform::Windows => [
+            "CanUploadToCloudClipboard",
+            "CanIncludeInClipboardHistory",
+            "ExcludeClipboardContentFromMonitorProcessing",
+        ]
+        .iter()
+        .any(|name| rep.format.eq_ignore_ascii_case(name)),
+        Platform::MacOs => matches!(
+            rep.format.as_str(),
+            "org.nspasteboard.ConcealedType"
+                | "org.nspasteboard.TransientType"
+                | "org.nspasteboard.AutoGeneratedType"
+        ),
+        _ => false,
+    });
+    for marker in &mut snapshot.native {
+        marker.item_index = 0;
+    }
+    snapshot
+        .native
+        .insert(0, NativeRepresentation::plain_text(platform, text));
 }
 
 fn prepare_restore(
@@ -278,11 +481,9 @@ fn prepare_restore(
         let text = snapshot
             .plain_text(&[])?
             .ok_or_else(|| io::Error::other("no plain text"))?;
-        snapshot.native = vec![NativeRepresentation::plain_text(platform, &text)];
+        replace_text(snapshot, platform, &text);
     } else if platform != Platform::MacOs {
-        // The history loader currently reconstructs every native item with
-        // a MacOs tag. Preserve local format names and adapt the portable
-        // UTIs produced by text rules, pins and sync.
+        // Adapt portable UTIs from pins and older history entries.
         for rep in &mut snapshot.native {
             if rep.platform == platform {
                 continue;
@@ -340,5 +541,137 @@ fn restore_selects_native_text_and_preserves_local_formats() -> io::Result<()> {
         prepare_restore(&mut transformed, platform, false)?;
         assert_eq!(transformed, clip);
     }
+    Ok(())
+}
+
+#[test]
+fn text_transform_and_plain_restore_keep_private_markers() -> io::Result<()> {
+    let platform = Platform::Windows;
+    let mut clip = ClipboardSnapshot {
+        native: vec![
+            NativeRepresentation::plain_text(platform, "hello"),
+            NativeRepresentation::new(
+                platform,
+                0,
+                "CanUploadToCloudClipboard",
+                Bytes::from_static(&[0; 4]),
+            ),
+            NativeRepresentation::new(
+                platform,
+                0,
+                "ExcludeClipboardContentFromMonitorProcessing",
+                Bytes::from_static(&[1, 0, 0, 0]),
+            ),
+        ],
+    };
+    let flags = clip.exclusion_flags();
+    assert!(flags.exclude_sync && flags.exclude_history);
+    replace_text(&mut clip, platform, "HELLO");
+    assert_eq!(flags, clip.exclusion_flags());
+    prepare_restore(&mut clip, platform, true)?;
+    assert_eq!(flags, clip.exclusion_flags());
+    assert_eq!(clip.plain_text(&[])?.as_deref(), Some("HELLO"));
+    Ok(())
+}
+
+#[test]
+fn projection_rechecks_focus_and_retries_without_adopting_new_owners() -> io::Result<()> {
+    struct Flaky {
+        board: MemoryClipboard,
+        fail: bool,
+    }
+    impl ClipboardBackend for Flaky {
+        fn platform(&self) -> Platform {
+            self.board.platform()
+        }
+        fn read(&self) -> io::Result<ClipboardSnapshot> {
+            self.board.read()
+        }
+        fn change_count(&self) -> io::Result<u64> {
+            self.board.change_count()
+        }
+        fn write(
+            &mut self,
+            snapshot: &ClipboardSnapshot,
+            expected: Option<u64>,
+        ) -> io::Result<Option<u64>> {
+            if std::mem::take(&mut self.fail) {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            self.board.write(snapshot, expected)
+        }
+    }
+    let tmp = tempfile::tempdir()?;
+    let mut board = Flaky {
+        board: MemoryClipboard::new(Platform::MacOs),
+        fail: false,
+    };
+    let staging = MemoryClipboard::new(board.platform());
+    let mut plan = SmartPasteCoordinator::new(
+        staging.clone(),
+        TempPngStore::new(tmp.path())?,
+        Availability::Available,
+        PathStyle::Native,
+    );
+    let terminal = Some(FrontmostApp {
+        pid: 1,
+        bundle_id_or_exe: "com.apple.Terminal".into(),
+        title: String::new(),
+    });
+    let image = crate::image::Image {
+        size: crisp_core::SizeU32 {
+            width: 1,
+            height: 1,
+        },
+        pixels: memmap2::MmapMut::map_anon(4)?,
+    };
+    let png = Bytes::from(image.thumbnail()?);
+    plan.copy_screenshot(
+        Screenshot {
+            id: SnapshotId(7),
+            png: png.clone(),
+            native_image: png.clone(),
+        },
+        &ForegroundAppIdentity {
+            bundle_id: Some("com.apple.Terminal".into()),
+            ..Default::default()
+        },
+    )?;
+    let mut p = Projection {
+        plan,
+        staging,
+        sequence: 0,
+        path: None,
+        target: None,
+        style: PathStyle::Native,
+    };
+    p.publish(&mut board, Some(&image), terminal.clone(), false, || None)?;
+    assert!(board.read()?.plain_text(&[])?.is_none());
+    assert!(
+        p.staging
+            .read()?
+            .native
+            .iter()
+            .all(|item| item.bytes == png)
+    );
+    p.plan.explicit_paste_path()?;
+    p.publish(&mut board, None, terminal.clone(), false, || {
+        terminal.clone()
+    })?;
+    assert!(board.read()?.plain_text(&[])?.is_some());
+    p.plan.explicit_paste_image()?;
+    board.fail = true;
+    assert!(p.publish(&mut board, None, None, false, || None).is_err());
+    assert_eq!(p.target, Some(target(&terminal)));
+    assert!(p.path.is_some());
+    p.publish(&mut board, None, None, false, || None)?;
+    assert!(board.read()?.plain_text(&[])?.is_none());
+    board.write(&ClipboardSnapshot::default(), None)?;
+    p.plan.explicit_paste_path()?;
+    assert!(
+        p.publish(&mut board, None, terminal.clone(), false, || terminal)
+            .is_err()
+    );
+    assert!(board.read()?.native.is_empty());
     Ok(())
 }

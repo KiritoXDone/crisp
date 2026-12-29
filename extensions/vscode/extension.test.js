@@ -39,6 +39,7 @@ function setup(execute, binaryPath) {
     showErrorMessage: (message) => errors.push(message),
     onDidChangeWindowState: event("window"),
     onDidChangeActiveTerminal: event("terminal"),
+    onDidCloseTerminal: event("close"),
     onDidChangeActiveTextEditor: event("editor"),
   };
   const context = { subscriptions: [] };
@@ -138,6 +139,9 @@ test("focus changes and overlapping requests invalidate pending replies", async 
     ({ events }) => events.editor(),
     ({ events }) => events.terminal(),
     ({ events }) => events.window(),
+    ({ events }) => events.close(),
+    ({ window }) => { window.activeTerminal.exitStatus = { code: 0 }; },
+    ({ window }) => { window.state.active = false; },
   ]) {
     const host = setup(async () => result);
     const pending = host.paste(binding.args);
@@ -258,4 +262,31 @@ test("registered adapters retain focus and naming guards and never fall back on 
   assert.deepEqual(host.sent, [[png, false]]);
   assert.deepEqual(host.contexts, [["setContext", "crisp.pathProvider", true],
     ["setContext", "crisp.pathProvider", false]]);
+});
+
+test("Windows validates the exact native file before returning its WSL rendering", async () => {
+  const native = "C:\\Users\\李\\Crisp\\shot.png";
+  const path = "/mnt/c/Users/李/Crisp/shot.png";
+  const inspected = [];
+  let response = { path, native_path: native };
+  let link = false;
+  const provider = new CliPathProvider("crisp", async () => ({ stdout: JSON.stringify(response) }),
+    "win32", async (file) => {
+      inspected.push(file);
+      return { isFile: () => true, isSymbolicLink: () => link };
+    });
+  assert.equal(await provider.providePath(), path);
+  assert.deepEqual(inspected, [native]);
+  link = true;
+  assert.equal(await provider.providePath(), undefined);
+  link = false;
+  for (response of [
+    { path }, { path, native_path: null }, { path, native_path: "\\\\server\\share\\shot.png" },
+    { path, native_path: "C:\\..\\shot.png" }, { path: path + "\n", native_path: native },
+    { path: "/mnt/d/Users/李/Crisp/shot.png", native_path: native },
+    { path: "/mnt/c/other.png", native_path: native },
+  ]) {
+    assert.equal(await provider.providePath(), undefined);
+  }
+  assert.deepEqual(inspected, [native, native]);
 });

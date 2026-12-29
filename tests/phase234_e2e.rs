@@ -949,13 +949,32 @@ fn paired_loopback_sync_requires_two_confirmations_and_suppresses_echoes() {
     assert_eq!(other["SasPrompt"]["sas"], sas);
     let peer = &other["SasPrompt"]["peer_id_hex"];
     assert_eq!(*peer, b_status["Status"]["device_id_hex"]);
+    let local_token = other["SasPrompt"]["challenge_id"].as_str().unwrap();
+    let remote_token = prompt["SasPrompt"]["challenge_id"].as_str().unwrap();
+    assert_ne!(local_token, remote_token);
+    for invalid in ["listen", remote_token] {
+        assert!(
+            !a.command(&["sync", "confirm", invalid, "yes"])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
     let confirm = a
-        .command(&["sync", "confirm", "listen", "yes"])
+        .command(&["sync", "confirm", local_token, "yes"])
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    b.run(&["sync", "confirm", addr, "yes"]);
+    b.run(&["sync", "confirm", remote_token, "yes"]);
     assert!(confirm.wait_with_output().unwrap().status.success());
+    assert!(
+        !a.command(&["sync", "confirm", local_token, "yes"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
     assert_eq!(a.json(&["sync", "peers"])["Peers"][0]["paired"], true);
     assert_eq!(b.json(&["sync", "status"])["Status"]["paired_count"], 1);
     a.copy("private", true);
@@ -984,9 +1003,73 @@ fn paired_loopback_sync_requires_two_confirmations_and_suppresses_echoes() {
     assert!(image.plain_text(&[]).unwrap().is_none());
     assert!(image.native.iter().any(|n| n.format == "public.png"));
     assert_eq!(b.json(&["clip", "list"])["hits"][0]["origin"], "Remote");
+    // Leave a TCP handshake stalled across both a status and a trust change.
+    let _stalled = std::net::TcpStream::connect(addr).unwrap();
+    thread::sleep(Duration::from_millis(150));
+    let start = std::time::Instant::now();
+    assert_eq!(a.json(&["sync", "status"])["Status"]["paired_count"], 1);
     a.run(&["sync", "unpair", peer.as_str().unwrap()]);
+    assert!(start.elapsed() < Duration::from_secs(4));
     assert_eq!(a.json(&["sync", "status"])["Status"]["paired_count"], 0);
     a.run(&["sync", "disable"]);
     b.run(&["sync", "disable"]);
     assert_eq!(a.json(&["sync", "status"])["Status"]["enabled"], false);
+}
+
+#[test]
+fn idle_fifo_never_blocks_import_or_pin() {
+    let agent = Agent::start();
+    let fifo = agent.dir.path().join("input.png");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let path = fifo.to_str().unwrap();
+    for args in [
+        &["pin", path][..],
+        &["capture", "--file", path, "--action", "save"][..],
+    ] {
+        let mut request = agent.command(args).spawn().unwrap();
+        let start = Instant::now();
+        while request.try_wait().unwrap().is_none() {
+            if start.elapsed() > Duration::from_secs(3) {
+                let _ = request.kill();
+                let _ = request.wait();
+                panic!("coordinator blocked on FIFO");
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!request.wait().unwrap().success());
+        agent.run(&["ping"]);
+    }
+}
+
+#[test]
+fn clean_shutdown_revokes_owned_image_path() {
+    let mut agent = Agent::start();
+    let path = agent.dir.path().join("source.png");
+    png(&path);
+    agent.run(&[
+        "capture",
+        "--file",
+        path.to_str().unwrap(),
+        "--action",
+        "path",
+    ]);
+    assert!(
+        agent
+            .board
+            .read()
+            .unwrap()
+            .plain_text(&[])
+            .unwrap()
+            .is_some()
+    );
+    agent.restart(&[]);
+    let clip = agent.board.read().unwrap();
+    assert!(clip.plain_text(&[]).unwrap().is_none());
+    assert!(clip.native.iter().any(|rep| rep.format == "public.png"));
 }

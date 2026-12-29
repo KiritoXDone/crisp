@@ -12,6 +12,10 @@ use std::{
 };
 
 pub fn call(message: Message) -> io::Result<Message> {
+    Ok(call_frame(message)?.message)
+}
+
+fn call_frame(message: Message) -> io::Result<Frame> {
     // A concurrent default launch can hold the singleton lock a moment
     // before its socket becomes connectable.
     let deadline = Instant::now() + Duration::from_secs(1);
@@ -36,24 +40,38 @@ pub fn call(message: Message) -> io::Result<Message> {
         }
         _ => Duration::ZERO,
     };
-    ipc::set_timeout(&stream, Some(Duration::from_secs(60) + delay))?;
-    if matches!(
+    let timeout = if matches!(
         message,
-        Message::ExportMedia { .. } | Message::RecordStop { .. } | Message::ScrollCaptureStop
+        Message::ExportMedia { .. }
+            | Message::ExportApng { .. }
+            | Message::RecordStop { .. }
+            | Message::ScrollCaptureStop
     ) {
-        ipc::set_timeout(&stream, None)?;
-    }
+        Duration::from_secs(310)
+    } else {
+        Duration::from_secs(60) + delay
+    };
+    ipc::set_timeout(&stream, Some(timeout))?;
     let request = Frame {
         request_id: 1,
         session_id: SessionId(0),
         message,
     };
     request.write(&mut stream)?;
-    let response = Frame::read(&mut stream)?;
-    if response.request_id != request.request_id || response.session_id != request.session_id {
+    let response = ipc::read_until(&stream, Instant::now() + timeout)?;
+    let prompt = matches!(
+        request.message,
+        Message::SyncControlRequest(ipc::SyncControlRequest::Pair { .. })
+    ) && matches!(
+        response.message,
+        Message::SyncControlResponse(ipc::SyncControlResponse::SasPrompt { .. })
+    );
+    if response.request_id != request.request_id
+        || (response.session_id != request.session_id) != prompt
+    {
         return Err(io::Error::other("mismatched control response"));
     }
-    Ok(response.message)
+    Ok(response)
 }
 
 pub fn absolute(path: &str) -> io::Result<String> {
@@ -179,6 +197,30 @@ pub fn lines(text: &str) -> io::Result<Vec<ipc::OcrHighlightDto>> {
         .collect())
 }
 
+fn path_json(native: &str, wsl: bool) -> io::Result<serde_json::Value> {
+    if wsl {
+        let path = crisp_clipboard::PathStyle::Wsl.render(native)?;
+        let native_path = native.strip_prefix(r"\\?\").unwrap_or(native);
+        Ok(serde_json::json!({"path":path,"native_path":native_path}))
+    } else {
+        Ok(serde_json::json!({"path":native}))
+    }
+}
+
+#[test]
+fn bridge_paths_are_two_renderings_of_one_local_file() {
+    let native = r"C:\Users\李\shot.png";
+    assert_eq!(
+        path_json(native, true).unwrap(),
+        serde_json::json!({"path":"/mnt/c/Users/李/shot.png","native_path":native})
+    );
+    assert_eq!(
+        path_json(native, false).unwrap(),
+        serde_json::json!({"path":native})
+    );
+    assert!(path_json(r"\\server\share\shot.png", true).is_err());
+}
+
 pub fn run(message: Message) -> io::Result<()> {
     let recall = matches!(message, Message::CaptureRecall { .. });
     let live = matches!(
@@ -194,7 +236,8 @@ pub fn run(message: Message) -> io::Result<()> {
             ..
         }
     );
-    match call(message)? {
+    let response = call_frame(message)?;
+    match response.message {
         Message::TranslationInfo(info) => println!("{info}"),
         Message::TranslationError(error) => return Err(io::Error::other(error)),
         Message::TranslateResponse { blocks, markdown } => println!(
@@ -229,9 +272,22 @@ pub fn run(message: Message) -> io::Result<()> {
             "{}",
             serde_json::json!({"frames":frames,"duration_ms":duration_ms,"active":active,"output_path":output_path})
         ),
-        Message::OwnedImagePath(path) => println!("{}", serde_json::json!({"path":path})),
+        Message::OwnedImagePath(path) => println!(
+            "{}",
+            path_json(
+                &path,
+                cfg!(windows) && std::env::var("CRISP_WSL_PATHS").as_deref() == Ok("1")
+            )?
+        ),
         Message::ShelfState(s) => println!("{}", serde_json::to_string(&s)?),
         Message::PinWorkspaceResponse(s) => println!("{}", serde_json::to_string(&s)?),
+        Message::SyncControlResponse(ipc::SyncControlResponse::SasPrompt { peer_id_hex, sas }) => {
+            println!(
+                "{}",
+                serde_json::json!({"SasPrompt":{"peer_id_hex":peer_id_hex,"sas":sas,
+                "challenge_id":format!("{:016x}",response.session_id.0)}})
+            );
+        }
         Message::SyncControlResponse(s) => println!("{}", serde_json::to_string(&s)?),
         Message::SettingsResponse(s) => println!("{}", serde_json::to_string(&s)?),
         Message::UiPreferencesState(s) => println!("{}", serde_json::to_string(&s)?),

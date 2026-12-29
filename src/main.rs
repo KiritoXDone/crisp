@@ -29,7 +29,7 @@ const USAGE: &str = "Usage: crisp [COMMAND]
   clip queue [enqueue ID|pop|clear|status] | clip semantic QUERY [--limit N]
   clip transform ID KIND | clip timeline|formats ID
   clip rules [set ID TRIGGER PATTERN ACTION [off]|remove ID]
-  sync status|peers|enable|disable|pair ADDR|accept|confirm ADDR yes|no|unpair ID
+  sync status|peers|enable|disable|pair ADDR|accept|confirm CHALLENGE_ID yes|no|unpair ID
   settings | shelf [add ID|remove ID|clear] | draw [close]
   prefs [--theme system|light|dark] [--cards|--list] [--hide-tool NAME]
   collage [h|v|horizontal|vertical|grid|bento OUTPUT.png INPUT.png ...]
@@ -177,10 +177,15 @@ fn dispatch(args: &[&str]) -> io::Result<()> {
                 ["accept"] => Pair {
                     address: "listen".into(),
                 },
-                ["confirm", address, answer @ ("yes" | "no")] => ConfirmSas {
-                    address: (*address).into(),
-                    accepted: *answer == "yes",
-                },
+                ["confirm", challenge, answer @ ("yes" | "no")]
+                    if challenge.len() == 16
+                        && challenge.bytes().all(|b| b.is_ascii_hexdigit()) =>
+                {
+                    ConfirmSas {
+                        address: challenge.to_ascii_lowercase(),
+                        accepted: *answer == "yes",
+                    }
+                }
                 ["unpair", id] => Unpair((*id).into()),
                 _ => return Err(io::Error::other(USAGE)),
             }))

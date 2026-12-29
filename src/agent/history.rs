@@ -1,7 +1,7 @@
 //! One lazy SQLite writer. Only bounded previews, cursors and OCR matches cross IPC.
 use super::{Agent, clipboard::Clipboard};
 use crisp_clipboard::{
-    Bytes, ClipboardSnapshot, ForegroundAppIdentity, NativeRepresentation, Platform,
+    Bytes, ClipboardSnapshot, ForegroundAppIdentity, NativeRepresentation, Platform, Transfer,
 };
 use crisp_core::{EventId, PrivacyPolicy, SnapshotId};
 use crisp_history::{self as db, History, Origin};
@@ -76,6 +76,55 @@ fn hit(
             .collect(),
     }
 }
+fn native_tags(platform: &str, transfer: &str) -> io::Result<(Platform, Transfer)> {
+    let invalid = || io::Error::from(io::ErrorKind::InvalidData);
+    let platform = match platform {
+        "Windows" => Platform::Windows,
+        "MacOs" => Platform::MacOs,
+        "X11" => Platform::X11,
+        "Wayland" => Platform::Wayland,
+        _ => return Err(invalid()),
+    };
+    let transfer = match transfer {
+        "Immediate" => Transfer::Immediate,
+        "Promised" => Transfer::Promised,
+        "Stream" => Transfer::Stream,
+        value => Transfer::VirtualFile {
+            descriptor_index: value
+                .strip_prefix("VirtualFile { descriptor_index: ")
+                .and_then(|s| s.strip_suffix(" }"))
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(invalid)?,
+        },
+    };
+    Ok((platform, transfer))
+}
+
+#[test]
+fn stored_tags_roundtrip() {
+    for platform in [
+        Platform::MacOs,
+        Platform::Windows,
+        Platform::X11,
+        Platform::Wayland,
+    ] {
+        for transfer in [
+            Transfer::Immediate,
+            Transfer::Promised,
+            Transfer::Stream,
+            Transfer::VirtualFile {
+                descriptor_index: 37,
+            },
+        ] {
+            assert_eq!(
+                native_tags(&format!("{platform:?}"), &format!("{transfer:?}")).unwrap(),
+                (platform, transfer)
+            );
+        }
+    }
+    assert!(native_tags("unknown", "Immediate").is_err());
+}
+
 impl Agent {
     pub(super) fn hits(
         &mut self,
@@ -92,7 +141,72 @@ impl Agent {
         Ok(hits)
     }
 
+    pub(super) fn finish_maintenance(&mut self) -> io::Result<()> {
+        if let Some(worker) = self.maintenance.take() {
+            self.db = worker
+                .join()
+                .map_err(|_| io::Error::other("maintenance worker stopped"))?;
+        }
+        // A lost vault writer must never fall through to History::open.
+        if self.vault && self.db.is_none() {
+            return Err(io::Error::other("vault unavailable after maintenance"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn maintain(&mut self) -> io::Result<()> {
+        if self
+            .maintenance
+            .as_ref()
+            .is_some_and(|work| !work.is_finished())
+        {
+            return Ok(());
+        }
+        self.finish_maintenance()?;
+        // History::prune commits 128 rows at a time and includes orphan GC.
+        // Move the sole writer to one bounded background job so GC cannot
+        // stall foreground projection, shutdown requests or child watchdogs.
+        let data = self.data.clone();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Option<History>>(1);
+        let worker = std::thread::Builder::new()
+            .name("maintenance".into())
+            .spawn(move || {
+                let mut db = rx.recv().ok()?;
+                let temp = data.join("tmp-pngs");
+                if temp.is_dir()
+                    && let Err(e) = crisp_clipboard::TempPngStore::new(temp)
+                {
+                    // Constructing the store calls prune_expired with the current time.
+                    eprintln!("temporary image cleanup: {e}");
+                }
+                let cold = db.is_none();
+                if cold && data.join("history.sqlite3").is_file() {
+                    match History::open(&data) {
+                        Ok(history) => db = Some(history),
+                        Err(e) => eprintln!("history maintenance: {e}"),
+                    }
+                }
+                if let Some(history) = &mut db
+                    && let Err(e) = history.prune(now(), None)
+                {
+                    eprintln!("history cleanup: {e}");
+                }
+                if cold { None } else { db }
+            });
+        match worker {
+            Ok(worker) => {
+                self.maintenance = Some(worker);
+                if let Err(e) = tx.send(self.db.take()) {
+                    self.db = e.0;
+                }
+            }
+            Err(e) => eprintln!("cannot schedule maintenance: {e}"),
+        }
+        Ok(())
+    }
+
     pub(super) fn history(&mut self) -> io::Result<&mut History> {
+        self.finish_maintenance()?;
         if self.db.is_none() {
             self.db = Some(History::open(&self.data).map_err(io::Error::other)?);
         }
@@ -132,7 +246,14 @@ impl Agent {
         snapshot: &ClipboardSnapshot,
         spans: &[ipc::OcrHighlightDto],
     ) -> io::Result<Option<EventId>> {
-        self.store(origin, source, snapshot, spans, PrivacyPolicy::default())
+        self.store(
+            origin,
+            source,
+            snapshot,
+            spans,
+            PrivacyPolicy::default(),
+            None,
+        )
     }
 
     // Only a monitored copy or a successfully published capture can leave this
@@ -143,13 +264,33 @@ impl Agent {
         source: &ForegroundAppIdentity,
         snapshot: &ClipboardSnapshot,
     ) -> io::Result<Option<EventId>> {
+        self.store(origin, source, snapshot, &[], self.copy_policy(), None)
+    }
+
+    fn copy_policy(&self) -> PrivacyPolicy {
         let policy = PrivacyPolicy::default();
         #[cfg(feature = "sync")]
         let policy = PrivacyPolicy {
             allow_sync: self.sync.enabled,
             ..policy
         };
-        self.store(origin, source, snapshot, &[], policy)
+        policy
+    }
+
+    pub(super) fn record_capture(
+        &mut self,
+        source: &ForegroundAppIdentity,
+        snapshot: &ClipboardSnapshot,
+        spans: &[ipc::OcrHighlightDto],
+        parent: Option<EventId>,
+        copied: bool,
+    ) -> io::Result<Option<EventId>> {
+        let policy = if copied {
+            self.copy_policy()
+        } else {
+            PrivacyPolicy::default()
+        };
+        self.store(Origin::Capture, source, snapshot, spans, policy, parent)
     }
 
     fn store(
@@ -159,6 +300,7 @@ impl Agent {
         snapshot: &ClipboardSnapshot,
         spans: &[ipc::OcrHighlightDto],
         base: PrivacyPolicy,
+        parent: Option<EventId>,
     ) -> io::Result<Option<EventId>> {
         let policy = snapshot.privacy_policy(base, source);
         if self.paused || !policy.allow_history || snapshot.native.is_empty() {
@@ -168,6 +310,7 @@ impl Agent {
         }
         let mut event = db::NewEvent::new(now(), origin);
         event.privacy_policy = policy;
+        event.provenance_parent_id = parent;
         event.source_app.bundle_id.clone_from(&source.bundle_id);
         event.source_app.exe = (!source.executable.is_empty()).then(|| source.executable.clone());
         for item in &snapshot.native {
@@ -307,12 +450,14 @@ impl Agent {
                     Bytes::from_owner(db.read_blob(hash).map_err(io::Error::other)?)
                 }
             };
-            snapshot.native.push(NativeRepresentation::new(
-                Platform::MacOs,
-                item.item_order as usize,
-                item.format_name,
+            let (platform, transfer) = native_tags(&item.platform, &item.transfer_semantics)?;
+            snapshot.native.push(NativeRepresentation {
+                platform,
+                transfer,
+                item_index: item.item_order as usize,
+                format: item.format_name,
                 bytes,
-            ));
+            });
         }
         if !path && !plain {
             self.apply_paste_rules(&mut snapshot, &event.source_app, event.privacy_policy)?;
@@ -341,8 +486,12 @@ impl Agent {
             Action::SetPaused(paused) => {
                 if self.paused != paused
                     && let Some(clipboard) = &self.clipboard
+                    && let Err(e) = clipboard.checkpoint(paused)
                 {
-                    clipboard.checkpoint(paused)?;
+                    // A failed resume stays paused. Confirm the actual
+                    // coordinator state back to the optimistic tray.
+                    self.changed();
+                    return Err(e);
                 }
                 self.paused = paused;
             }
@@ -406,4 +555,80 @@ impl Agent {
             _ => Err(io::ErrorKind::InvalidInput.into()),
         }
     }
+}
+
+#[test]
+fn maintenance_prunes_expired_rows_and_idle_paths() -> io::Result<()> {
+    use std::fs;
+    let root = tempfile::tempdir()?;
+    let (events, _receiver) = std::sync::mpsc::sync_channel(2);
+    let mut agent = Agent::new(Default::default(), events, root.path().to_path_buf());
+    let mut event = db::NewEvent::new(1, Origin::Capture);
+    event.expiry_ms = Some(2);
+    agent.history()?.insert(&event).map_err(io::Error::other)?;
+    let store = crisp_clipboard::TempPngStore::new(root.path().join("tmp-pngs"))?;
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(true).create(store.directory())?;
+    let expired = store
+        .directory()
+        .join("crisp-0123456789abcdef0123456789abcdef.png");
+    let current = store
+        .directory()
+        .join("crisp-0123456789abcdef0123456789abcdee.png");
+    fs::File::create_new(&expired)?.set_modified(SystemTime::now() - crisp_clipboard::PNG_TTL)?;
+    fs::write(&current, b"current")?;
+    agent.maintain()?;
+    assert_eq!(agent.history()?.count().map_err(io::Error::other)?, 0);
+    assert!(!expired.exists());
+    assert!(current.exists());
+    Ok(())
+}
+
+#[test]
+fn missing_vault_writer_never_opens_plaintext_history() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (events, _receiver) = std::sync::mpsc::sync_channel(2);
+    let mut agent = Agent::new(Default::default(), events, root.path().to_path_buf());
+    agent.vault = true;
+    agent.maintenance = Some(std::thread::spawn(|| None));
+    assert!(agent.history().is_err());
+    assert!(agent.history().is_err());
+    assert!(!root.path().join("history.sqlite3").exists());
+    Ok(())
+}
+
+#[test]
+fn recalled_edits_and_ocr_keep_their_capture_parent() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (events, _receiver) = std::sync::mpsc::sync_channel(2);
+    let mut agent = Agent::new(Default::default(), events, root.path().to_path_buf());
+    let source = ForegroundAppIdentity::default();
+    let clip = ClipboardSnapshot {
+        native: vec![NativeRepresentation::plain_text(Platform::MacOs, "test")],
+    };
+    let parent = agent
+        .record_capture(&source, &clip, &[], None, false)?
+        .unwrap();
+    let spans = [ipc::OcrHighlightDto {
+        text: "test".into(),
+        x: 0.,
+        y: 0.,
+        w: 1.,
+        h: 1.,
+        confidence: 1.,
+    }];
+    for (text, copied) in [(&[][..], true), (&spans[..], false)] {
+        let id = agent
+            .record_capture(&source, &clip, text, Some(parent), copied)?
+            .unwrap();
+        let event = agent.history()?.get(id).map_err(io::Error::other)?.unwrap();
+        assert_eq!(event.provenance_parent_id, Some(parent));
+        assert_eq!(event.derived[0].ocr.len(), text.len());
+    }
+    Ok(())
 }

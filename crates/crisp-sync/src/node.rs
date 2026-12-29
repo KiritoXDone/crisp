@@ -2,8 +2,8 @@
 
 use std::io::{self, Read};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::Mutex;
-use std::time::Instant;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::storage::validate_name;
 use crate::transfer::Offer;
@@ -20,7 +20,7 @@ pub struct SyncNode {
     listener: TcpListener,
     state: SyncStateDir,
     policy: SyncTransferPolicy,
-    echoes: Mutex<EchoFilter>,
+    echoes: Arc<Mutex<EchoFilter>>,
 }
 
 impl SyncNode {
@@ -39,7 +39,7 @@ impl SyncNode {
             listener: TcpListener::bind(address)?,
             state,
             policy,
-            echoes: Mutex::default(),
+            echoes: Arc::default(),
         })
     }
 
@@ -168,15 +168,24 @@ impl SyncNode {
     /// and namespace event IDs by the authenticated device. Record the echo
     /// before returning the verified item to the local clipboard publisher.
     pub fn receive(&self, sink: &mut impl BlobSink) -> Result<(DeviceId, ClipboardSyncItem)> {
+        self.accept_incoming()?.receive(sink)
+    }
+
+    /// Accept just the socket. The listener and writer lock stay with the
+    /// control thread. Recheck current pins before publishing the result.
+    pub fn accept_incoming(&self) -> Result<Incoming> {
         let (stream, _) = self.accept()?;
-        let mut session =
-            SyncSession::accept_pinned(stream, self.state.identity(), &self.state.trust_store())?;
-        let item = session.receive_item(sink)?.ok_or(SyncError::Closed)?;
-        self.echoes
-            .lock()
-            .map_err(|_| SyncError::InvalidState)?
-            .record_received(&item, Instant::now());
-        Ok((session.peer_id(), item))
+        let deadline = Instant::now()
+            .checked_add(self.policy.io_timeout.min(self.policy.connect_timeout))
+            .ok_or(SyncError::InvalidState)?;
+        Ok(Incoming {
+            stream,
+            deadline,
+            transfer_timeout: self.policy.io_timeout,
+            identity: self.state.identity.clone(),
+            trust: self.state.trust_store(),
+            echoes: self.echoes.clone(),
+        })
     }
 
     fn connect(&self, address: SocketAddr) -> Result<TcpStream> {
@@ -197,5 +206,36 @@ impl SyncNode {
     fn configure(&self, stream: &TcpStream) -> io::Result<()> {
         stream.set_read_timeout(Some(self.policy.io_timeout))?;
         stream.set_write_timeout(Some(self.policy.io_timeout))
+    }
+}
+
+/// One accepted connection. No mutable node state is borrowed during socket I/O.
+pub struct Incoming {
+    stream: TcpStream,
+    deadline: Instant,
+    transfer_timeout: Duration,
+    identity: Arc<crate::DeviceIdentity>,
+    trust: crate::TrustStore,
+    echoes: Arc<Mutex<EchoFilter>>,
+}
+
+impl Incoming {
+    pub fn receive(self, sink: &mut impl BlobSink) -> Result<(DeviceId, ClipboardSyncItem)> {
+        let mut session =
+            SyncSession::accept_pinned(self.stream, &self.identity, &self.trust, self.deadline)?;
+        let deadline = Instant::now()
+            .checked_add(self.transfer_timeout)
+            .ok_or(SyncError::InvalidState)?;
+        session
+            .channel
+            .as_mut()
+            .ok_or(SyncError::Closed)?
+            .set_deadline(deadline);
+        let item = session.receive_item(sink)?.ok_or(SyncError::Closed)?;
+        self.echoes
+            .lock()
+            .map_err(|_| SyncError::InvalidState)?
+            .record_received(&item, Instant::now());
+        Ok((session.peer_id(), item))
     }
 }

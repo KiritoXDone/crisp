@@ -27,10 +27,7 @@ pub struct Image {
 
 impl Image {
     pub fn open(path: &std::path::Path) -> io::Result<Self> {
-        if !path.metadata()?.is_file() {
-            return Err(io::Error::other("expected PNG file"));
-        }
-        Self::decode(io::BufReader::new(File::open(path)?))
+        Self::decode(io::BufReader::new(crisp_ipc::local_file::open_input(path)?))
     }
 
     /// Sample only the final PNG. Never copy source metadata into previews.

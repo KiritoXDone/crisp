@@ -2,8 +2,62 @@
 //! A tool call is authorized by its method before parsing arguments or doing I/O.
 use super::{Agent, Client, failure};
 use crisp_ipc::{self as ipc, CaptureMode, ErrorCode, McpCapability as Cap, Message};
+use ipc::local_file::{identity, open_directory, open_input, verified_input_path};
 use serde_json::Value;
-use std::path::Path;
+use std::{fs::File, io, path::Path};
+
+fn ocr_input(path: &str, data: &Path, exports: Option<&Path>) -> io::Result<File> {
+    let denied = || io::Error::from(io::ErrorKind::PermissionDenied);
+    // Reject UNC, device namespaces and traversal before even resolving roots.
+    if !Path::new(path).is_absolute()
+        || matches!(path.as_bytes(), [b'/' | b'\\', b'/' | b'\\', ..])
+        || path.split(['/', '\\']).any(|part| part == "..")
+    {
+        return Err(denied());
+    }
+    let path = Path::new(path);
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        if !matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
+            || path.components().any(
+                |c| matches!(c, Component::Normal(name) if name.to_string_lossy().contains(':')),
+            )
+        {
+            return Err(denied());
+        }
+        // Do not traverse a junction to a different drive or remote share.
+        for dir in path
+            .ancestors()
+            .skip(1)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+        {
+            open_directory(dir)?;
+        }
+    }
+    let protected = std::iter::once(data)
+        .chain(exports)
+        .map(|root| identity(&open_directory(&root.canonicalize()?)?))
+        .collect::<io::Result<Vec<_>>>()?;
+    let file = open_input(path)?;
+    let actual = verified_input_path(&file)?;
+    if !actual.is_absolute() {
+        return Err(denied());
+    }
+    // Compare directory identities, including aliases on case-insensitive
+    // volumes. Failure to inspect any ancestor denies the request.
+    for parent in actual.ancestors().skip(1) {
+        if protected.contains(&identity(&open_directory(parent)?)?) {
+            return Err(denied());
+        }
+    }
+    if verified_input_path(&file)? != actual {
+        return Err(denied());
+    }
+    Ok(file)
+}
 
 #[derive(Default)]
 pub(super) struct Grants {
@@ -129,28 +183,17 @@ impl Agent {
                 if !args.is_empty() || !Path::new(&path).is_absolute() {
                     return client.reply(invalid);
                 }
-                // OCR is not an alternate interface to the history blob store.
-                let Ok(canonical) = Path::new(&path).canonicalize() else {
-                    return client.reply(invalid);
-                };
-                if canonical.starts_with(
-                    self.data
-                        .canonicalize()
-                        .unwrap_or_else(|_| self.data.clone()),
-                ) || self
+                let exports = self
                     .desktop
                     .host
                     .as_ref()
                     .and_then(|p| p.exports.as_ref())
-                    .is_some_and(|root| match root.path().canonicalize() {
-                        Ok(root) => canonical.starts_with(root),
-                        Err(_) => true,
-                    })
-                {
+                    .map(|root| root.path());
+                let Ok(file) = ocr_input(&path, &self.data, exports) else {
                     return client.reply(Message::Error(ErrorCode::PermissionDenied));
-                }
+                };
                 self.ocr_file(
-                    &canonical,
+                    Ok(file),
                     Box::new(move |agent, message| {
                         let reply = if agent.grants.ocr {
                             wrap(message)
@@ -190,4 +233,45 @@ mod tests {
             );
         }
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn ocr_uses_the_authorized_object_only() -> io::Result<()> {
+    use std::{fs, io::Read, os::unix::fs::symlink};
+    let root = tempfile::tempdir()?;
+    let data = root.path().join("data");
+    let exports = root.path().join("exports");
+    fs::create_dir(&data)?;
+    fs::create_dir(&exports)?;
+    let input = root.path().join("input.png");
+    let protected = data.join("secret.png");
+    fs::write(&protected, b"private")?;
+    let open = |path: &Path| ocr_input(path.to_str().unwrap(), &data, Some(&exports));
+    for bad in [r"\\host\file.png", "//host/a.png", "/tmp/../x.png"] {
+        assert_eq!(
+            open(Path::new(bad)).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+    }
+    assert!(open(&protected).is_err());
+    fs::hard_link(&protected, &input)?;
+    assert!(open(&input).is_err());
+    fs::remove_file(&input)?;
+    symlink(&protected, &input)?;
+    assert!(open(&input).is_err());
+    fs::remove_file(&input)?;
+    fs::write(&input, b"user")?;
+    let mut authorized = open(&input)?;
+    fs::rename(&input, exports.join("moved.png"))?;
+    assert!(open(&exports.join("moved.png")).is_err());
+    symlink(&protected, &input)?;
+    let mut bytes = Vec::new();
+    authorized.read_to_end(&mut bytes)?;
+    assert_eq!(bytes, b"user");
+    fs::remove_file(&input)?;
+    fs::write(&input, b"user")?;
+    fs::remove_dir_all(&exports)?;
+    assert!(open(&input).is_err());
+    Ok(())
 }

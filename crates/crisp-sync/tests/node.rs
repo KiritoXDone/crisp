@@ -292,3 +292,35 @@ fn wildcard_and_public_node_binds_fail_before_opening_a_socket() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn slow_drip_cannot_extend_inbound_handshake() -> Result<()> {
+    use std::{io::Write, time::Instant};
+    let root = tempfile::tempdir()?;
+    let node = SyncNode::bind(
+        local(),
+        SyncStateDir::open(root.path())?,
+        SyncTransferPolicy {
+            connect_timeout: Duration::from_millis(120),
+            io_timeout: Duration::from_secs(2),
+            ..Default::default()
+        },
+    )?;
+    let mut client = TcpStream::connect(node.local_addr()?)?;
+    let incoming = node.accept_incoming()?;
+    let start = Instant::now();
+    let writer = thread::spawn(move || {
+        for b in 32u32.to_le_bytes().into_iter().chain([0; 32]) {
+            if client.write_all(&[b]).is_err() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(30));
+        }
+    });
+    assert!(
+        matches!(incoming.receive(&mut Sink::default()),Err(SyncError::Io(e)) if matches!(e.kind(),io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock))
+    );
+    assert!(start.elapsed() < Duration::from_millis(800));
+    writer.join().unwrap();
+    Ok(())
+}

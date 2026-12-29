@@ -109,6 +109,7 @@ impl Agent {
     // the first image projection. Later rule edits refresh the live owner.
     pub(super) fn image_clipboard(&mut self) -> io::Result<&mut super::Clipboard> {
         if !self.image_rules_loaded && self.clipboard.is_some() {
+            self.finish_maintenance()?;
             if self.db.is_some() || self.data.join("history.sqlite3").is_file() {
                 self.refresh_rules()?;
             }
@@ -198,12 +199,8 @@ impl Agent {
             && let Some(text) = snapshot.plain_text(&[])?
         {
             let value = clip::apply_transform(&text, step)?;
-            snapshot.native = vec![clip::NativeRepresentation::new(
-                clip::Platform::MacOs,
-                0,
-                "public.utf8-plain-text",
-                value.into(),
-            )];
+            let platform = snapshot.native[0].platform;
+            super::clipboard::replace_text(snapshot, platform, &value);
         }
         Ok(())
     }

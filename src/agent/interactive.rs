@@ -17,11 +17,13 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     thread,
+    time::Instant,
 };
 
 struct Overlay {
     id: u64,
     source: ForegroundAppIdentity,
+    parent: Option<crisp_core::EventId>,
     displays: Vec<SnapshotDesc>,
     consumed: bool,
     importer: Option<Client>,
@@ -31,7 +33,7 @@ enum OverlayIntent {
     Select,
     Draw(u64),
     Import(Action),
-    Recall(u16),
+    Recall(u16, crisp_core::EventId),
     QuickTranslate,
 }
 
@@ -44,9 +46,13 @@ pub(super) struct Desktop {
     file_pins: BTreeSet<u64>,
     pub(super) queue_next: Option<crisp_core::EventId>,
     pii_scan: Option<u64>,
+    awaiting_map: BTreeMap<crisp_core::Generation, Instant>,
 }
 
 impl Desktop {
+    pub(super) fn deadline(&self) -> Option<Instant> {
+        self.awaiting_map.values().copied().min()
+    }
     pub fn session(&self) -> Option<SessionId> {
         self.host.as_ref().map(|h| h.session)
     }
@@ -68,7 +74,7 @@ fn bounds(d: SnapshotDesc) -> RectI32 {
     }
 }
 
-fn consume(root: &Path, path: &Path) -> io::Result<Bytes> {
+fn read_export(root: &Path, path: &Path) -> io::Result<Bytes> {
     let denied = || io::Error::from(io::ErrorKind::PermissionDenied);
     let parent = path.parent().ok_or_else(denied)?;
     if parent.parent() != Some(root)
@@ -84,7 +90,7 @@ fn consume(root: &Path, path: &Path) -> io::Result<Bytes> {
     if !dir.is_dir() || !link.is_file() {
         return Err(denied());
     }
-    let file = fs::File::open(path)?;
+    let file = ipc::local_file::open_input(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -99,9 +105,7 @@ fn consume(root: &Path, path: &Path) -> io::Result<Bytes> {
             return Err(denied());
         }
     }
-    let png = crate::image::read(file)?;
-    fs::remove_file(path)?;
-    Ok(png)
+    crate::image::read(file)
 }
 
 impl Agent {
@@ -230,11 +234,15 @@ impl Agent {
             None => Message::PinOpen(dto),
         };
         peer.send(id, message)?;
-        if let Some(image) = snapshot
-            && let Err(e) = peer.snapshot(image)
-        {
-            self.stop_desktop(Some(Message::Shutdown));
-            return Err(e);
+        if let Some(image) = snapshot {
+            let generation = image.desc().generation;
+            if let Err(e) = peer.snapshot(image) {
+                self.stop_desktop(Some(Message::Shutdown));
+                return Err(e);
+            }
+            self.desktop
+                .awaiting_map
+                .insert(generation, Instant::now() + super::CAPTURE_TIMEOUT);
         }
         self.desktop.pins.insert(id, restored.or(pin));
         Ok(Message::PinOpened(id))
@@ -362,7 +370,7 @@ impl Agent {
             CaptureMode::FullMonitor,
             vec![],
             vec![frame],
-            OverlayIntent::Recall(offset),
+            OverlayIntent::Recall(offset, event),
         )?;
         Ok(self.status())
     }
@@ -398,6 +406,10 @@ impl Agent {
             OverlayIntent::Draw(id) => id,
             _ => self.next()?.0,
         };
+        let parent = match intent {
+            OverlayIntent::Recall(_, event) => Some(event),
+            _ => None,
+        };
         let displays = frames.iter().map(Snapshot::desc).collect::<Vec<_>>();
         let display_count = frames.len().try_into().map_err(io::Error::other)?;
         let peer = self.interactive()?;
@@ -411,7 +423,7 @@ impl Agent {
                 },
             )?;
             match intent {
-                OverlayIntent::Recall(offset) => {
+                OverlayIntent::Recall(offset, _) => {
                     peer.send(id, Message::CaptureRecall { offset })?
                 }
                 OverlayIntent::QuickTranslate => peer.send(id, Message::QuickTranslateCapture)?,
@@ -429,9 +441,15 @@ impl Agent {
             self.stop_desktop(Some(Message::Shutdown));
             return Err(e);
         }
+        for desc in &displays {
+            self.desktop
+                .awaiting_map
+                .insert(desc.generation, Instant::now() + super::CAPTURE_TIMEOUT);
+        }
         self.desktop.overlay = Some(Overlay {
             id,
             source,
+            parent,
             displays,
             consumed: false,
             importer: None,
@@ -439,8 +457,25 @@ impl Agent {
         Ok(())
     }
 
-    fn finish_commit(&self, session: SessionId, id: u64, client: Option<Client>, reply: Message) {
+    fn finish_commit(
+        &mut self,
+        session: SessionId,
+        id: u64,
+        client: Option<Client>,
+        reply: Message,
+        path: Option<String>,
+    ) {
         if self.desktop.session() == Some(session) {
+            if matches!(reply, Message::OverlayResult(_)) {
+                if let Some(path) = path
+                    && let Err(e) = fs::remove_file(path)
+                    && e.kind() != io::ErrorKind::NotFound
+                {
+                    eprintln!("export cleanup: {e}");
+                }
+            } else if let Some(overlay) = self.desktop.overlay.as_mut().filter(|o| o.id == id) {
+                overlay.consumed = false;
+            }
             let _ = self.desktop.send(id, reply.clone());
         }
         if let Some(client) = client {
@@ -463,8 +498,14 @@ impl Agent {
         if bounds(*desc).intersection(dto.crop) != Some(dto.crop) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
+        let parent = overlay.parent;
         overlay.consumed = true;
-        let source = std::mem::take(&mut overlay.source);
+        let source = ForegroundAppIdentity {
+            bundle_id: overlay.source.bundle_id.clone(),
+            executable: overlay.source.executable.clone(),
+            ..Default::default()
+        };
+        let export = dto.sanitized_png_path;
         let client = overlay.importer.take();
         let copied = matches!(dto.action, Action::CopyImage | Action::CopyPath);
         let result = (|| -> io::Result<_> {
@@ -474,11 +515,8 @@ impl Agent {
                 .as_ref()
                 .and_then(|h| h.exports.as_ref())
                 .ok_or(io::ErrorKind::PermissionDenied)?;
-            let path = dto
-                .sanitized_png_path
-                .as_deref()
-                .ok_or(io::ErrorKind::InvalidInput)?;
-            let png = consume(root.path(), Path::new(path))?;
+            let path = export.as_deref().ok_or(io::ErrorKind::InvalidInput)?;
+            let png = read_export(root.path(), Path::new(path))?;
             if !crisp_document::is_flat_png(&png, dto.crop.size) {
                 return Err(io::Error::other("expected a metadata-free export"));
             }
@@ -531,7 +569,7 @@ impl Agent {
         let (mut result, png, ocr, pin) = match result {
             Ok(data) => data,
             Err(e) => {
-                self.finish_commit(session, id, client, failure(e));
+                self.finish_commit(session, id, client, failure(e), export);
                 return Ok(());
             }
         };
@@ -557,12 +595,7 @@ impl Agent {
                     let message = match reply {
                         Message::VisionResponse(dto) => {
                             let saved = if persist {
-                                agent.record(
-                                    crisp_history::Origin::Capture,
-                                    &source,
-                                    &clipboard,
-                                    &dto.spans,
-                                )
+                                agent.record_capture(&source, &clipboard, &dto.spans, parent, false)
                             } else {
                                 Ok(None)
                             };
@@ -592,15 +625,11 @@ impl Agent {
                         }
                         other => other,
                     };
-                    agent.finish_commit(session, id, client, message);
+                    agent.finish_commit(session, id, client, message, export);
                 }),
             );
         } else {
-            let recorded = if copied {
-                self.record_copy(crisp_history::Origin::Capture, &source, &clipboard)
-            } else {
-                self.record(crisp_history::Origin::Capture, &source, &clipboard, &[])
-            };
+            let recorded = self.record_capture(&source, &clipboard, &[], parent, copied);
             let message = match recorded {
                 Ok(event) => {
                     result.event_id = event;
@@ -608,7 +637,7 @@ impl Agent {
                         match self.pin_event(None, Some(&image), event) {
                             Ok(Message::PinOpened(pin)) => result.message = format!("pin_id={pin}"),
                             Err(e) => {
-                                self.finish_commit(session, id, client, failure(e));
+                                self.finish_commit(session, id, client, failure(e), export);
                                 return Ok(());
                             }
                             _ => unreachable!(),
@@ -618,7 +647,7 @@ impl Agent {
                 }
                 Err(e) => failure(e),
             };
-            self.finish_commit(session, id, client, message);
+            self.finish_commit(session, id, client, message, export);
         }
         Ok(())
     }
@@ -638,6 +667,7 @@ impl Agent {
                 }
                 if matches!(frame.message, Message::SnapshotMapped(_)) {
                     leases.mapped(key)?;
+                    self.desktop.awaiting_map.remove(&key.generation);
                     self.stats.mapped += 1;
                 } else {
                     leases.release(key)?;
@@ -832,7 +862,7 @@ mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
     #[test]
-    fn consumption_rejects_foreign_paths_links_and_public_files() -> io::Result<()> {
+    fn export_read_rejects_foreign_paths_and_preserves_input_for_retry() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let child = tempfile::Builder::new()
             .prefix("crisp-")
@@ -840,18 +870,18 @@ mod tests {
             .tempdir_in(root.path())?;
         let outside = root.path().join("foreign.png");
         fs::write(&outside, b"original")?;
-        assert!(consume(root.path(), &outside).is_err());
+        assert!(read_export(root.path(), &outside).is_err());
         let path = child.path().join("private.png");
         symlink(&outside, &path)?;
-        assert!(consume(root.path(), &path).is_err());
+        assert!(read_export(root.path(), &path).is_err());
         assert_eq!(fs::read(&outside)?, b"original");
         fs::remove_file(&path)?;
         fs::write(&path, b"export")?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
-        assert!(consume(root.path(), &path).is_err());
+        assert!(read_export(root.path(), &path).is_err());
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-        assert_eq!(consume(root.path(), &path)?.as_ref(), b"export");
-        assert!(!path.exists());
+        assert_eq!(read_export(root.path(), &path)?.as_ref(), b"export");
+        assert_eq!(read_export(root.path(), &path)?.as_ref(), b"export");
         Ok(())
     }
 }

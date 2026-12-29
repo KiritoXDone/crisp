@@ -27,17 +27,36 @@ impl Target {
     }
 }
 
+struct Challenge {
+    id: u64,
+    request: u64,
+    deadline: Instant,
+}
+
 #[derive(Default)]
 pub(super) struct Supervisor {
     peer: Option<Peer>,
     pending: Option<(u64, Target, Request)>,
-    challenge: Option<(String, Instant)>,
+    challenge: Option<Challenge>,
     pub(super) enabled: bool,
     paired: bool,
     echoes: EchoFilter,
 }
 
 impl Supervisor {
+    fn approve(&mut self, token: &str) -> bool {
+        if self
+            .challenge
+            .as_ref()
+            .is_some_and(|c| c.deadline > Instant::now() && token == format!("{:016x}", c.id))
+        {
+            self.challenge = None;
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn session(&self) -> Option<SessionId> {
         self.peer.as_ref().map(|p| p.session)
     }
@@ -80,20 +99,14 @@ impl Agent {
             .sync
             .challenge
             .as_ref()
-            .is_some_and(|(_, due)| *due < Instant::now())
+            .is_some_and(|c| c.deadline <= Instant::now())
         {
             self.sync.challenge = None;
         }
         if let Request::ConfirmSas { address, .. } = &r {
-            if !self
-                .sync
-                .challenge
-                .as_ref()
-                .is_some_and(|(a, _)| a == address)
-            {
+            if !self.sync.approve(address) {
                 return target.send(self, Message::Error(ErrorCode::PermissionDenied));
             }
-            self.sync.challenge = None;
         } else if self.sync.challenge.is_some() {
             return target.send(self, Message::Error(ErrorCode::Busy));
         }
@@ -128,12 +141,19 @@ impl Agent {
                 .is_some_and(|(id, _, _)| *id == frame.request_id)
         {
             // Pairing may have timed out since the prompt.
-            if matches!(frame.message, Message::Error(_)) {
+            if matches!(frame.message, Message::Error(_))
+                && self.sync.session() == Some(frame.session_id)
+                && self
+                    .sync
+                    .challenge
+                    .as_ref()
+                    .is_some_and(|c| c.request == frame.request_id)
+            {
                 self.sync.challenge = None;
             }
             return;
         }
-        let (_, target, request) = self.sync.pending.take().unwrap();
+        let (_, mut target, request) = self.sync.pending.take().unwrap();
         match (&request, &frame.message) {
             (
                 _,
@@ -146,9 +166,21 @@ impl Agent {
                 self.sync.enabled = *enabled;
                 self.sync.paired = *paired_count > 0;
             }
-            (Request::Pair { address }, Message::SyncControlResponse(Reply::SasPrompt { .. })) => {
-                self.sync.challenge =
-                    Some((address.clone(), Instant::now() + Duration::from_secs(25)));
+            (
+                Request::Pair { .. },
+                Message::SyncControlResponse(Reply::SasPrompt { peer_id_hex, sas }),
+            ) => {
+                let id = crate::sync_data::challenge_id(&frame, peer_id_hex, sas);
+                self.sync.challenge = Some(Challenge {
+                    id,
+                    request: frame.request_id,
+                    deadline: Instant::now() + Duration::from_secs(25),
+                });
+                // A prompt establishes a one-shot CLI confirmation session.
+                // Keep the existing typed SasPrompt and UI session unchanged.
+                if let Target::Cli(client) = &mut target {
+                    client.request.session_id = SessionId(id);
+                }
             }
             (
                 Request::ConfirmSas { accepted: true, .. },
@@ -240,4 +272,49 @@ impl Agent {
         }
         Ok(())
     }
+}
+
+#[test]
+fn confirmation_only_consumes_the_displayed_challenge() {
+    let frame = Frame {
+        session_id: SessionId(123),
+        request_id: 1,
+        message: Message::Pong,
+    };
+    let prompt =
+        |frame: &Frame, peer: &str, sas: &str| crate::sync_data::challenge_id(frame, peer, sas);
+    let token = prompt(&frame, "A", "123456");
+    let mut state = Supervisor {
+        challenge: Some(Challenge {
+            id: token,
+            request: 1,
+            deadline: Instant::now() + Duration::from_secs(1),
+        }),
+        ..Default::default()
+    };
+    assert!(!state.approve("listen"));
+    for invalid in [
+        prompt(&frame, "B", "123456"),
+        prompt(&frame, "A", "654321"),
+        prompt(
+            &Frame {
+                request_id: 2,
+                ..frame.clone()
+            },
+            "A",
+            "123456",
+        ),
+        prompt(
+            &Frame {
+                session_id: SessionId(124),
+                ..frame.clone()
+            },
+            "A",
+            "123456",
+        ),
+    ] {
+        assert!(!state.approve(&format!("{invalid:016x}")));
+    }
+    assert!(state.approve(&format!("{token:016x}")));
+    assert!(!state.approve(&format!("{token:016x}")));
 }

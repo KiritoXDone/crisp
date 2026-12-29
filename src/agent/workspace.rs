@@ -14,7 +14,7 @@ impl Agent {
         path: Option<&str>,
     ) -> io::Result<Message> {
         let (format, bytes, image) = if let Some(path) = path {
-            let bytes = crate::image::read(std::fs::File::open(path)?)?;
+            let bytes = crate::image::read(ipc::local_file::open_input(path.as_ref())?)?;
             let image = Image::decode(io::Cursor::new(&bytes))?;
             ("public.png", bytes, Some(image))
         } else {
