@@ -2,8 +2,7 @@ cask "crisp" do
   arch arm: "arm64"
 
   version "0.1.0"
-  # Template. Replace the zero digest with the tarball hash from SHA256SUMS.txt.
-  sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+  sha256 "6bf61e26d460fc2f29a186325872b87f9b28347d0f6c4d547ce321d5be4a0012"
 
   url "https://github.com/KiritoXDone/crisp/releases/download/v#{version}/Crisp-macos-#{arch}.tar.gz"
   name "Crisp"

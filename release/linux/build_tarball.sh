@@ -13,22 +13,31 @@ esac
 
 # Use the distribution's SQLite with FTS5. Release builds already use
 # panic = "abort", so omit dead unwind tables and enable safe ICF (when
-# supported by the linker) plus packed relative relocations on x86_64 glibc
-# to stay well within the 8 MiB budget.
+# supported by the linker) plus packed relative relocations on glibc
+# to stay well within the 8 MiB budget on both x86_64 and aarch64.
 export LIBSQLITE3_SYS_USE_PKG_CONFIG=1
 export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-Cforce-unwind-tables=no"
 if [[ "$target" == x86_64-unknown-linux-gnu ]]; then
     # Keep constant-time single-backend crypto on x86_64 (matching ARM64)
     # instead of bundling duplicate AVX2/AVX-512 SIMD backends alongside SSE2/u64.
     export RUSTFLAGS="$RUSTFLAGS --cfg curve25519_dalek_backend=\"serial\" --cfg chacha20_force_sse2 --cfg poly1305_force_soft"
+fi
+if [[ "$target" == *-unknown-linux-gnu ]]; then
     probe=$(mktemp)
+    lld_args=()
     if rustc --crate-type bin --target "$target" -Clink-arg=-Wl,--icf=safe -o "$probe" - <<< 'fn main() {}' 2>/dev/null; then
-        export RUSTFLAGS="$RUSTFLAGS -Clink-arg=-Wl,--icf=safe"
-    elif command -v ld.lld >/dev/null; then
-        export RUSTFLAGS="$RUSTFLAGS -Clink-arg=-fuse-ld=lld -Clink-arg=-Wl,--icf=safe"
+        lld_args+=(-Clink-arg=-Wl,--icf=safe)
+    elif command -v ld.lld >/dev/null && rustc --crate-type bin --target "$target" -Clink-arg=-fuse-ld=lld -Clink-arg=-Wl,--icf=safe -o "$probe" - <<< 'fn main() {}' 2>/dev/null; then
+        lld_args+=(-Clink-arg=-fuse-ld=lld -Clink-arg=-Wl,--icf=safe)
+    fi
+    if (( ${#lld_args[@]} )); then
+        export RUSTFLAGS="$RUSTFLAGS ${lld_args[*]}"
+    fi
+    if rustc --crate-type bin --target "$target" "${lld_args[@]}" -Clink-arg=-Wl,-z,pack-relative-relocs -o "$probe" - <<< 'fn main() {}' 2>/dev/null; then
+        export RUSTFLAGS="$RUSTFLAGS -Clink-arg=-Wl,-z,pack-relative-relocs"
     fi
     rm -f "$probe"
-    export RUSTFLAGS="$RUSTFLAGS -Clink-arg=-Wl,-O2 -Clink-arg=-Wl,--hash-style=gnu -Clink-arg=-Wl,-z,pack-relative-relocs"
+    export RUSTFLAGS="$RUSTFLAGS -Clink-arg=-Wl,-O2 -Clink-arg=-Wl,--hash-style=gnu"
 fi
 features=${CRISP_RELEASE_FEATURES-sync}
 feature_args=()

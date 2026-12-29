@@ -167,7 +167,7 @@ crisp/
 
 ## 8. Current Maturity & Remaining GA Gates
 
-All Phase 0 spikes (1–7) and Phases 1–4 core features (through Wave 13) are implemented and passing 9/9 three-platform GitHub Actions CI (`macos-15`, `ubuntu-24.04`, `windows-latest`, all ≤ 8 MiB with `--features sync`).
+All Phase 0 spikes (1–7) and Phases 1–4 core features (through Wave 13) are implemented and verified across a five-target GitHub Actions CI matrix (`macos-15`, `ubuntu-24.04`, `ubuntu-24.04-arm`, `windows-latest`, `windows-11-arm`, all ≤ 8 MiB with `--features sync`).
 
 Remaining gates before promoting from `v0.1.0-rc.1` preview to `v0.1.0` GA:
 1. **Live Interactive Desktop Smoke Tests:** Verify TCC-authorized live ScreenCaptureKit 5K capture, P3 color fidelity (ΔE00 ≤ 2), multi-monitor/Spaces overlays, CJK IME editing, and smart terminal paste on real macOS, Windows, and Linux (X11 + Sway/Hyprland/KDE Wayland) graphical sessions.

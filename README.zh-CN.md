@@ -44,7 +44,9 @@ Crisp 是使用 Rust 与纯 CPU 即时渲染界面库 [CPUI](https://github.com/
 | --- | --- | ---: |
 | [macOS arm64](release/macos/README.md) | `Crisp-macos-arm64.tar.gz` | 5.85 MiB（临时签名后 5.87 MiB） |
 | [Windows x86_64](release/windows/README.md) | `crisp-windows-x86_64.zip` | 7.05 MiB |
+| [Windows arm64](release/windows/README.md) | `crisp-windows-arm64.zip` | ≤ 8 MiB（CI 门禁校验） |
 | [Linux x86_64](release/linux/README.md) | `crisp-linux-x86_64.tar.gz` | 7.82 MiB |
+| [Linux aarch64](release/linux/README.md) | `crisp-linux-aarch64.tar.gz` | ≤ 8 MiB（CI 门禁校验） |
 
 ### macOS 基准测试
 
@@ -89,7 +91,7 @@ Crisp 是使用 Rust 与纯 CPU 即时渲染界面库 [CPUI](https://github.com/
 | --- | --- | --- |
 | macOS | macOS 14+ 运行时（源码默认构建需 macOS 26+ SDK 与 Swift），Apple Silicon | 临时签名的 `Crisp.app`（`release/macos/build_app.sh`）、发布压缩包、Homebrew Cask 模板 |
 | Linux | x86_64 或 ARM64，glibc（Ubuntu 24.04+），X11 或 Wayland | 压缩包（`release/linux/build_tarball.sh`）、AppImage（`release/linux/build_appimage.sh`） |
-| Windows | Windows 10/11 x86_64，MSVC 工具链与 Windows SDK | 便携 ZIP（`release/windows/build_zip.ps1`）、Scoop 与 winget 清单模板 |
+| Windows | Windows 10/11 x86_64 或 ARM64，MSVC 工具链与 Windows SDK | 便携 ZIP（`release/windows/build_zip.ps1`）、Scoop 与 winget 清单模板 |
 
 各版变更见[更新日志](CHANGELOG.md)，发布归档和 `SHA256SUMS.txt` 见 [GitHub Releases](https://github.com/KiritoXDone/crisp/releases)。使用 Homebrew、Scoop 或 winget 模板安装前，请先替换其中的占位哈希值。
 

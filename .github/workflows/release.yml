@@ -72,14 +72,20 @@ jobs:
           pattern: package-*
           merge-multiple: true
           path: dist
-      - name: Generate checksums and publish all three packages
+      - name: Generate checksums and publish all five packages
         working-directory: dist
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          assets=(Crisp-macos-arm64.tar.gz crisp-linux-x86_64.tar.gz crisp-windows-x86_64.zip)
+          assets=(
+            Crisp-macos-arm64.tar.gz
+            crisp-linux-x86_64.tar.gz
+            crisp-linux-aarch64.tar.gz
+            crisp-windows-x86_64.zip
+            crisp-windows-arm64.zip
+          )
           sha256sum "${assets[@]}" > SHA256SUMS.txt
           flags=()
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then

@@ -10,9 +10,11 @@ release/linux/build_tarball.sh
 tar -tzf target/release/crisp-linux-x86_64.tar.gz
 ```
 
-The archive name follows the Rust target architecture. The script builds the
-locked release with `--features sync` and checks the stripped executable
-against the 8 MiB limit before staging it. Sync stays off until you enable it.
+The archive name follows the Rust target architecture
+(`crisp-linux-x86_64.tar.gz` or `crisp-linux-aarch64.tar.gz`). The script
+builds the locked release with `--features sync` and checks the stripped
+executable against the 8 MiB limit before staging it. Sync stays off until
+you enable it.
 [CI run 52474789247](https://github.com/KiritoXDone/crisp/actions/runs/52474789247)
 at `514823a` measured **7.82 MiB** for the Linux x86_64 executable. Live
 desktop smoke testing is ongoing.

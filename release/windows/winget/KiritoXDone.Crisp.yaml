@@ -1,5 +1,5 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.9.0.schema.json
-# Template. Replace the zero digest with the ZIP hash from SHA256SUMS.txt.
+# x64 hash matches published v0.1.0 SHA256SUMS.txt; arm64 ZIP is not yet published.
 PackageIdentifier: KiritoXDone.Crisp
 PackageVersion: 0.1.0
 PackageLocale: en-US
@@ -18,6 +18,9 @@ NestedInstallerFiles:
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/KiritoXDone/crisp/releases/download/v0.1.0/crisp-windows-x86_64.zip
+    InstallerSha256: 'BFB2388A64318788415AD85455CEF929CC0A66ED78B99DBF4967BD2388B00ABB'
+  - Architecture: arm64
+    InstallerUrl: https://github.com/KiritoXDone/crisp/releases/download/v0.1.0/crisp-windows-arm64.zip
     InstallerSha256: '0000000000000000000000000000000000000000000000000000000000000000'
 ManifestType: singleton
 ManifestVersion: 1.9.0

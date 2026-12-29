@@ -1,16 +1,18 @@
-# Windows x64 packages
+# Windows x64 & ARM64 packages
 
-Use PowerShell 7, Rust 1.89+ with the `x86_64-pc-windows-msvc` target and
-Visual Studio Build Tools with Desktop development with C++ and the Windows SDK.
-Run from the repository root.
+Use PowerShell 7, Rust 1.89+ with the `x86_64-pc-windows-msvc` or
+`aarch64-pc-windows-msvc` target and Visual Studio Build Tools with Desktop
+development with C++ and the Windows SDK. Run from the repository root.
 
 ```powershell
 pwsh -NoProfile -File release/windows/build_zip.ps1
-Get-FileHash target/release/crisp-windows-x86_64.zip -Algorithm SHA256
+Get-FileHash target/release/crisp-windows-*.zip -Algorithm SHA256
 ```
 
-The script builds the locked release with `--features sync`, embeds the
-application manifest in a staging copy and rejects executables over 8 MiB.
+The script detects the host Rust target (or honors `CARGO_BUILD_TARGET`),
+builds the locked release with `--features sync`, embeds the application
+manifest in a staging copy, rejects executables over 8 MiB, and writes
+`crisp-windows-x86_64.zip` or `crisp-windows-arm64.zip`.
 Sync stays off until you enable it.
 [CI run 52474789247](https://github.com/KiritoXDone/crisp/actions/runs/52474789247)
 at `514823a` measured **7.05 MiB** for the stripped Windows x86_64 executable

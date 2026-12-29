@@ -79,7 +79,10 @@ jobs:
           appstreamcli validate --no-net release/linux/io.github.kiritoxdone.Crisp.metainfo.xml
 
   check-and-test:
-    strategy: *platforms
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04, ubuntu-24.04-arm, windows-latest, windows-11-arm]
     runs-on: ${{ matrix.os }}
     steps:
       - *checkout
@@ -150,8 +153,12 @@ jobs:
             package: Crisp-macos-arm64.tar.gz
           - os: ubuntu-24.04
             package: crisp-linux-x86_64.tar.gz
+          - os: ubuntu-24.04-arm
+            package: crisp-linux-aarch64.tar.gz
           - os: windows-latest
             package: crisp-windows-x86_64.zip
+          - os: windows-11-arm
+            package: crisp-windows-arm64.zip
     runs-on: ${{ matrix.os }}
     steps:
       - *checkout
@@ -174,13 +181,13 @@ jobs:
           tar -xzf "target/release/${{ matrix.package }}" -C "$RUNNER_TEMP"
           codesign --verify --deep --strict "$RUNNER_TEMP/Crisp.app"
           "$RUNNER_TEMP/Crisp.app/Contents/MacOS/crisp" --help
-      - name: Build and check Linux x86_64 (8 MiB maximum)
+      - name: Build and check Linux (8 MiB maximum)
         if: runner.os == 'Linux'
         run: |
           release/linux/build_tarball.sh
           tar -xzf "target/release/${{ matrix.package }}" -C "$RUNNER_TEMP"
           "$RUNNER_TEMP/bin/crisp" --help
-      - name: Build and check Windows x86_64 (8 MiB maximum)
+      - name: Build and check Windows (8 MiB maximum)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |

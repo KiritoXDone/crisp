@@ -107,15 +107,23 @@ def check_manifests(packaging, version, core):
     winget_version = literal(winget, r"PackageVersion:[ \t]+", "winget PackageVersion", quoted=False)
     expect("winget PackageVersion", winget_version, version)
 
-    # Both Windows templates repeat the version in a literal download URL.
-    url = f"https://github.com/KiritoXDone/crisp/releases/download/v{version}/crisp-windows-x86_64.zip"
-    try:
-        scoop_url = scoop["architecture"]["64bit"]["url"]
-    except (KeyError, TypeError) as error:
-        raise ValueError("missing Scoop architecture.64bit.url") from error
-    expect("Scoop download URL", scoop_url, url)
-    installer = literal(winget, r"[ \t]*InstallerUrl:[ \t]+", "winget InstallerUrl", quoted=False)
-    expect("winget InstallerUrl", installer, url)
+    # Both Windows templates repeat the version in x86_64 and arm64 download URLs.
+    urls = {
+        "64bit": f"https://github.com/KiritoXDone/crisp/releases/download/v{version}/crisp-windows-x86_64.zip",
+        "arm64": f"https://github.com/KiritoXDone/crisp/releases/download/v{version}/crisp-windows-arm64.zip",
+    }
+    for arch, url in urls.items():
+        try:
+            scoop_url = scoop["architecture"][arch]["url"]
+        except (KeyError, TypeError) as error:
+            raise ValueError(f"missing Scoop architecture.{arch}.url") from error
+        expect(f"Scoop {arch} download URL", scoop_url, url)
+    installers = re.findall(r"^[ \t]*InstallerUrl:[ \t]+([^\s#]+)[ \t]*(?:#.*)?$", winget, re.MULTILINE)
+    installers = [
+        v[1:-1] if len(v) >= 2 and v[0] in "'\"" and v[-1] == v[0] else v
+        for v in installers
+    ]
+    expect("winget InstallerUrl list", sorted(installers), sorted(urls.values()))
 
     cask = (mac / "homebrew/crisp.rb").read_text(encoding="utf-8")
     cask_version = literal(cask, r"[ \t]*version[ \t]+", "Homebrew cask version")

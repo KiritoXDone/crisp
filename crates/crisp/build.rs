@@ -59,6 +59,11 @@ fn find_rc() -> Option<PathBuf> {
     }
 
     // Outside a developer shell, prefer the selected SDK and compare kit versions numerically.
+    let host_arches: &[&str] = if cfg!(target_arch = "aarch64") {
+        &["arm64", "x64", "x86"]
+    } else {
+        &["x64", "arm64", "x86"]
+    };
     let sdk = env::var_os("WindowsSdkDir").map(PathBuf::from);
     let kits =
         env::var_os("ProgramFiles(x86)").map(|dir| PathBuf::from(dir).join("Windows Kits/10"));
@@ -76,14 +81,19 @@ fn find_rc() -> Option<PathBuf> {
                     .map(str::parse::<u32>)
                     .collect::<Result<Vec<_>, _>>()
                     .ok()?;
-                let rc = entry.path().join("x64/rc.exe");
-                rc.is_file().then_some((version, rc))
+                let rc = host_arches
+                    .iter()
+                    .map(|arch| entry.path().join(arch).join("rc.exe"))
+                    .find(|file| file.is_file())?;
+                Some((version, rc))
             })
             .max()
             .map(|(_, rc)| rc)
             .or_else(|| {
-                let rc = bin.join("x64/rc.exe");
-                rc.is_file().then_some(rc)
+                host_arches
+                    .iter()
+                    .map(|arch| bin.join(arch).join("rc.exe"))
+                    .find(|file| file.is_file())
             })
     })
 }

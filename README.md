@@ -44,7 +44,9 @@ What **Crisp** stands for:
 | --- | --- | ---: |
 | [macOS arm64](release/macos/README.md) | `Crisp-macos-arm64.tar.gz` | 5.85 MiB (5.87 MiB ad hoc signed) |
 | [Windows x86_64](release/windows/README.md) | `crisp-windows-x86_64.zip` | 7.05 MiB |
+| [Windows arm64](release/windows/README.md) | `crisp-windows-arm64.zip` | ≤ 8 MiB (CI gated) |
 | [Linux x86_64](release/linux/README.md) | `crisp-linux-x86_64.tar.gz` | 7.82 MiB |
+| [Linux aarch64](release/linux/README.md) | `crisp-linux-aarch64.tar.gz` | ≤ 8 MiB (CI gated) |
 
 ### macOS benchmarks
 
@@ -89,7 +91,7 @@ The [benchmark report](docs/BENCHMARKS.md) also covers a Linux ARM64 VM. Windows
 | --- | --- | --- |
 | macOS | macOS 14+ runtime (macOS 26+ SDK & Swift for default source builds), Apple silicon | Ad hoc signed `Crisp.app` (`release/macos/build_app.sh`), release tarball, Homebrew Cask template |
 | Linux | x86_64 or ARM64, glibc (Ubuntu 24.04+), X11 or Wayland | Tarball (`release/linux/build_tarball.sh`), AppImage (`release/linux/build_appimage.sh`) |
-| Windows | Windows 10/11 x86_64, MSVC toolchain & Windows SDK | Portable ZIP (`release/windows/build_zip.ps1`), Scoop & winget templates |
+| Windows | Windows 10/11 x86_64 or ARM64, MSVC toolchain & Windows SDK | Portable ZIP (`release/windows/build_zip.ps1`), Scoop & winget templates |
 
 See the [changelog](CHANGELOG.md) for release notes and [GitHub Releases](https://github.com/KiritoXDone/crisp/releases) for published archives and `SHA256SUMS.txt`. Replace the placeholder hashes in the Homebrew, Scoop and winget templates before installing from them.
 

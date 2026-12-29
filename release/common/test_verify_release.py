@@ -41,10 +41,15 @@ class ReleaseTests(unittest.TestCase):
     def set_version(self, version):
         self.write("Cargo.toml", f'[workspace.package]\nversion = "{version}" # release\n'
                    '[package]\nversion = "9.9.9"\n')
-        url = f"https://github.com/KiritoXDone/crisp/releases/download/v{version}/crisp-windows-x86_64.zip"
-        self.write(self.scoop, json.dumps({"version": version, "architecture": {"64bit": {"url": url}}}))
+        url_x64 = f"https://github.com/KiritoXDone/crisp/releases/download/v{version}/crisp-windows-x86_64.zip"
+        url_arm64 = f"https://github.com/KiritoXDone/crisp/releases/download/v{version}/crisp-windows-arm64.zip"
+        self.write(self.scoop, json.dumps({
+            "version": version,
+            "architecture": {"64bit": {"url": url_x64}, "arm64": {"url": url_arm64}},
+        }))
         self.write(self.winget, f"PackageVersion: '{version}'\nManifestVersion: 1.9.0\n"
-                   f"Installers:\n  - Architecture: x64\n    InstallerUrl: {url}\n")
+                   f"Installers:\n  - Architecture: x64\n    InstallerUrl: {url_x64}\n"
+                   f"  - Architecture: arm64\n    InstallerUrl: {url_arm64}\n")
         self.write(self.cask, f'  version "{version}"\n')
         self.write("CHANGELOG.md", f"## [{version}] - Unreleased\n")
 
@@ -75,7 +80,8 @@ class ReleaseTests(unittest.TestCase):
             (self.manifest, '<assembly xmlns="urn:schemas-microsoft-com:asm.v1">'
              '<assemblyIdentity version="1.2.3.1"/></assembly>', "assemblyIdentity"),
             (self.scoop, '{"version":"1.2.4"}', "Scoop"),
-            (self.scoop, '{"version":"1.2.3","architecture":{"64bit":{"url":"old"}}}', "Scoop download"),
+            (self.scoop, '{"version":"1.2.3","architecture":{"64bit":{"url":"old"},"arm64":{"url":"old"}}}', "Scoop 64bit download"),
+            (self.scoop, '{"version":"1.2.3","architecture":{"64bit":{"url":"https://github.com/KiritoXDone/crisp/releases/download/v1.2.3/crisp-windows-x86_64.zip"},"arm64":{"url":"old"}}}', "Scoop arm64 download"),
             (self.winget, "PackageVersion: 1.2.4", "winget"),
             (self.winget, "PackageVersion: 1.2.3\n    InstallerUrl: old", "winget InstallerUrl"),
             (self.cask, 'version "1.2.4"', "Homebrew"),
