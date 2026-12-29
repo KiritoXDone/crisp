@@ -200,9 +200,10 @@ fn x11() -> io::Result<(RustConnection, usize, Vec<DisplayInfo>)> {
             scale: Rational::ONE, // XRandR exposes root pixels, not toolkit scaling.
             refresh_hz,
             color_space: ColorSpaceRef::Srgb,
-            is_primary: info.outputs.contains(&primary),
+            is_primary: primary != x11rb::NONE && info.outputs.contains(&primary),
         });
     }
+    crate::linux_session::ensure_x11_primary(&mut displays);
     Ok((conn, screen, displays))
 }
 
