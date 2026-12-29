@@ -80,6 +80,101 @@ impl sync::BlobSink for Blobs {
     }
 }
 
+fn portable(n: &NativeRepresentation) -> Option<(Format, Bytes)> {
+    let data = n.bytes.clone();
+    match n.format.as_str() {
+        "CF_UNICODETEXT" | "HTML Format" => {
+            // Reuse the clipboard parser for UTF-16 terminators, allocator
+            // padding and byte-based CF_HTML fragment offsets.
+            let item = ClipboardSnapshot {
+                native: vec![n.clone()],
+            }
+            .derive()
+            .pop()?;
+            if n.format == "CF_UNICODETEXT" {
+                Some((Format::PlainTextUtf8, item.plain_text?.into()))
+            } else {
+                Some((Format::HtmlUtf8, item.html_fragment?.into()))
+            }
+        }
+        "public.utf8-plain-text" | "text/plain" | "UTF8_STRING" | "text/plain;charset=utf-8" => {
+            Some((Format::PlainTextUtf8, data))
+        }
+        "public.html" | "text/html" => Some((Format::HtmlUtf8, data)),
+        "public.rtf" | "text/rtf" | "Rich Text Format" => Some((Format::Rtf, data)),
+        "public.png" | "image/png" | "PNG" if data.starts_with(b"\x89PNG\r\n\x1a\n") => {
+            let size = SizeU32 {
+                width: u32::from_be_bytes(data.get(16..20)?.try_into().ok()?),
+                height: u32::from_be_bytes(data.get(20..24)?.try_into().ok()?),
+            };
+            Some((
+                Format::Png {
+                    size,
+                    color_space: ColorSpaceRef::Srgb,
+                },
+                data,
+            ))
+        }
+        _ => None,
+    }
+}
+
+fn windows_html(fragment: &str) -> Bytes {
+    const BEFORE: &str = "<html><body><!--StartFragment-->";
+    const AFTER: &str = "<!--EndFragment--></body></html>";
+    let header = |start: usize| {
+        let first = start + BEFORE.len();
+        let last = first + fragment.len();
+        let end = last + AFTER.len();
+        format!(
+            "Version:1.0\r\nStartHTML:{start:010}\r\nEndHTML:{end:010}\r\nStartFragment:{first:010}\r\nEndFragment:{last:010}\r\n"
+        )
+    };
+    let header = header(header(0).len());
+    format!("{header}{BEFORE}{fragment}{AFTER}\0").into()
+}
+
+fn reconstruct(
+    platform: Platform,
+    format: Format,
+    data: &Bytes,
+) -> io::Result<NativeRepresentation> {
+    let names = |mac, windows, linux| match platform {
+        Platform::MacOs => mac,
+        Platform::Windows => windows,
+        _ => linux,
+    };
+    let (name, bytes) = match format {
+        Format::Png { size, .. } => {
+            if crate::image::Image::decode(io::Cursor::new(data))?.size != size {
+                return Err(invalid());
+            }
+            (names("public.png", "PNG", "image/png"), data.clone())
+        }
+        Format::PlainTextUtf8 => {
+            let text = std::str::from_utf8(data).map_err(io::Error::other)?;
+            if text.contains('\0') {
+                return Err(invalid());
+            }
+            return Ok(NativeRepresentation::plain_text(platform, text));
+        }
+        Format::HtmlUtf8 => {
+            let html = std::str::from_utf8(data).map_err(io::Error::other)?;
+            let bytes = if platform == Platform::Windows {
+                windows_html(html)
+            } else {
+                data.clone()
+            };
+            (names("public.html", "HTML Format", "text/html"), bytes)
+        }
+        Format::Rtf => (
+            names("public.rtf", "Rich Text Format", "text/rtf"),
+            data.clone(),
+        ),
+    };
+    Ok(NativeRepresentation::new(platform, 0, name, bytes))
+}
+
 impl Transfer {
     pub fn from_local(
         snapshot: &ClipboardSnapshot,
@@ -88,40 +183,40 @@ impl Transfer {
         timestamp_ms: i64,
         origin: sync::Origin,
     ) -> Option<Self> {
+        let flags = snapshot.exclusion_flags();
+        let policy = policy.restrict(flags);
         if !policy.allow_sync {
             return None;
         }
         let mut blobs = Blobs::default();
-        let mut representations = Vec::new();
+        let mut representations = Vec::<Representation>::new();
         for n in &snapshot.native {
-            let format = match n.format.as_str() {
-                "public.utf8-plain-text" | "text/plain" => Format::PlainTextUtf8,
-                "public.html" | "text/html" => Format::HtmlUtf8,
-                "public.rtf" | "text/rtf" => Format::Rtf,
-                "public.png" | "image/png" | "PNG" if n.bytes.starts_with(b"\x89PNG\r\n\x1a\n") => {
-                    let size = SizeU32 {
-                        width: u32::from_be_bytes(n.bytes.get(16..20)?.try_into().ok()?),
-                        height: u32::from_be_bytes(n.bytes.get(20..24)?.try_into().ok()?),
-                    };
-                    Format::Png {
-                        size,
-                        color_space: ColorSpaceRef::Srgb,
-                    }
-                }
-                _ => continue,
-            };
-            if n.bytes.len() as u64 > SyncTransferPolicy::default().max_auto_blob_bytes {
+            // Bound native conversion before allocating UTF-8 or parsing HTML.
+            if matches!(n.format.as_str(), "CF_UNICODETEXT" | "HTML Format")
+                && n.bytes.len() as u64 > SyncTransferPolicy::default().max_auto_blob_bytes * 2
+            {
                 return None;
             }
-            let blob = BlobRef::for_bytes(&n.bytes);
-            if blobs.data.insert(blob.hash, n.bytes.clone()).is_none() {
-                blobs.size += blob.byte_len;
+            let Some((format, data)) = portable(n) else {
+                continue;
+            };
+            let item_order = n.item_index.try_into().ok()?;
+            // X11 may advertise the same UTF-8 content under multiple targets.
+            if representations
+                .iter()
+                .any(|r| r.item_order == item_order && r.format == format)
+            {
+                continue;
+            }
+            let blob = BlobRef::for_bytes(&data);
+            if blobs.data.insert(blob.hash, data).is_none() {
+                blobs.size = blobs.size.checked_add(blob.byte_len)?;
             }
             if blobs.size > SyncTransferPolicy::default().max_auto_blob_bytes {
                 return None;
             }
             representations.push(Representation {
-                item_order: n.item_index.try_into().ok()?,
+                item_order,
                 format,
                 blob,
             });
@@ -132,7 +227,7 @@ impl Transfer {
             origin,
             provenance_parent_id: None,
             policy,
-            flags: snapshot.exclusion_flags(),
+            flags,
             representations,
         })
         .ok()?;
@@ -144,36 +239,71 @@ impl Transfer {
     }
 
     pub fn snapshot(&self) -> io::Result<ClipboardSnapshot> {
-        let mut native = Vec::new();
+        self.snapshot_for(if cfg!(windows) {
+            Platform::Windows
+        } else if cfg!(target_os = "macos") {
+            Platform::MacOs
+        } else {
+            Platform::X11
+        })
+    }
+
+    fn snapshot_for(&self, platform: Platform) -> io::Result<ClipboardSnapshot> {
+        let mut native = Vec::<NativeRepresentation>::new();
+        let mut unique = BTreeMap::new();
         let mut size = 0u64;
+        let mut converted = Vec::<(Format, BlobRef, NativeRepresentation)>::new();
         for rep in &self.item.representations {
-            size = size.checked_add(rep.blob.byte_len).ok_or_else(invalid)?;
-            if size > SyncTransferPolicy::default().max_auto_blob_bytes || rep.item_order > 255 {
+            let data = self.blobs.data.get(&rep.blob.hash).ok_or_else(invalid)?;
+            if data.len() as u64 != rep.blob.byte_len || rep.item_order > 255 {
                 return Err(invalid());
             }
-            let data = self.blobs.data.get(&rep.blob.hash).ok_or_else(invalid)?;
-            let format = match rep.format {
-                Format::Png { size, .. } => {
-                    if crate::image::Image::decode(io::Cursor::new(data))?.size != size {
-                        return Err(invalid());
-                    }
-                    "public.png"
+            if unique.insert(rep.blob.hash, ()).is_none() {
+                size = size.checked_add(rep.blob.byte_len).ok_or_else(invalid)?;
+                if size > SyncTransferPolicy::default().max_auto_blob_bytes {
+                    return Err(invalid());
                 }
-                Format::PlainTextUtf8 | Format::HtmlUtf8 => {
-                    std::str::from_utf8(data).map_err(io::Error::other)?;
-                    if rep.format == Format::HtmlUtf8 {
-                        "public.html"
-                    } else {
-                        "public.utf8-plain-text"
-                    }
+            }
+            // Reuse expanded UTF-16 and CF_HTML as well as the wire blob.
+            let mut entry = match converted
+                .iter()
+                .find(|(fmt, blob, _)| *fmt == rep.format && *blob == rep.blob)
+            {
+                Some((_, _, entry)) => entry.clone(),
+                None => {
+                    let entry = reconstruct(platform, rep.format, data)?;
+                    converted.push((rep.format, rep.blob, entry.clone()));
+                    entry
                 }
-                Format::Rtf => "public.rtf",
+            };
+            entry.item_index = rep.item_order as usize;
+            if native
+                .iter()
+                .any(|other| other.item_index == entry.item_index && other.format == entry.format)
+            {
+                continue;
+            }
+            if platform == Platform::X11 && rep.format == Format::PlainTextUtf8 {
+                native.push(NativeRepresentation {
+                    format: "UTF8_STRING".into(),
+                    ..entry.clone()
+                });
+            }
+            native.push(entry);
+        }
+        if !self.item.policy.restrict(self.item.flags).allow_history {
+            let marker = match platform {
+                Platform::Windows => "ExcludeClipboardContentFromMonitorProcessing",
+                Platform::MacOs => "org.nspasteboard.TransientType",
+                // The X11 backend cannot publish exclusion markers. Do not
+                // expose a sync-only item to other clipboard monitors.
+                Platform::X11 | Platform::Wayland => return Err(io::ErrorKind::Unsupported.into()),
             };
             native.push(NativeRepresentation::new(
-                Platform::MacOs,
-                rep.item_order as usize,
-                format,
-                data.clone(),
+                platform,
+                0,
+                marker,
+                Bytes::from_static(&[1, 0, 0, 0]),
             ));
         }
         Ok(ClipboardSnapshot { native })
@@ -218,5 +348,97 @@ impl Transfer {
             blobs.commit(blob, pending)?;
         }
         Ok(Self { item, blobs, peer })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn transfer(snapshot: &ClipboardSnapshot) -> Transfer {
+        Transfer::from_local(
+            snapshot,
+            PrivacyPolicy {
+                allow_history: true,
+                allow_sync: true,
+            },
+            EventId(1),
+            1,
+            sync::Origin::Clipboard,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn native_text_rich_text_and_exclusions_round_trip() -> io::Result<()> {
+        let mut snapshot = ClipboardSnapshot {
+            native: vec![
+                NativeRepresentation::plain_text(Platform::Windows, "截图📷"),
+                NativeRepresentation::new(
+                    Platform::Windows,
+                    0,
+                    "HTML Format",
+                    windows_html("<em>图📷</em>"),
+                ),
+                NativeRepresentation::new(
+                    Platform::Windows,
+                    0,
+                    "Rich Text Format",
+                    Bytes::from_static(br"{\rtf1 test}"),
+                ),
+            ],
+        };
+        for platform in [Platform::X11, Platform::MacOs, Platform::Windows] {
+            let data = transfer(&snapshot);
+            assert_eq!(data.item.representations.len(), 3);
+            snapshot = data.snapshot_for(platform)?;
+            let item = snapshot.derive().pop().unwrap();
+            assert_eq!(item.plain_text.as_deref(), Some("截图📷"));
+            assert_eq!(item.html_fragment.as_deref(), Some("<em>图📷</em>"));
+            assert_eq!(item.rtf.as_deref(), Some(br"{\rtf1 test}".as_slice()));
+        }
+        snapshot.native.push(NativeRepresentation::new(
+            Platform::Windows,
+            0,
+            "ExcludeClipboardContentFromMonitorProcessing",
+            Bytes::from_static(&[1, 0, 0, 0]),
+        ));
+        let data = transfer(&snapshot);
+        assert!(!data.item.policy.allow_history);
+        assert!(
+            data.snapshot_for(Platform::Windows)?
+                .exclusion_flags()
+                .exclude_history
+        );
+        assert!(
+            data.snapshot_for(Platform::MacOs)?
+                .exclusion_flags()
+                .transient
+        );
+        assert!(data.snapshot_for(Platform::X11).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn unique_budget_applies_to_the_whole_transfer() -> io::Result<()> {
+        let data = Bytes::from(vec![b'x'; 5 << 20]);
+        let snapshot = ClipboardSnapshot {
+            native: (0..2)
+                .map(|i| {
+                    NativeRepresentation::new(
+                        Platform::MacOs,
+                        i,
+                        "public.utf8-plain-text",
+                        data.clone(),
+                    )
+                })
+                .collect(),
+        };
+        let mut wire = transfer(&snapshot);
+        assert_eq!(wire.blobs.data.len(), 1);
+        assert_eq!(wire.snapshot_for(Platform::MacOs)?.native.len(), 2);
+        wire.item.representations[1].blob.byte_len += 1;
+        assert!(wire.snapshot_for(Platform::MacOs).is_err());
+        Ok(())
     }
 }
