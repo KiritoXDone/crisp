@@ -1,7 +1,9 @@
-//! The agent owns CLIPBOARD on one XFixes connection. A separate, short-lived
+//! Prefer Wayland data control, falling back to X11/XWayland when unavailable.
+//! On X11 the agent owns CLIPBOARD on one XFixes connection. A separate
 //! requestor keeps stalled or late INCR replies out of the owner event loop.
 #![forbid(unsafe_code)]
 
+pub use crate::wayland::WaylandClipboard;
 use crate::{
     Bytes, ClipboardBackend, ClipboardSnapshot, NativeRepresentation, Platform,
     linux_transfer::{Incoming, LIMIT, validate},
@@ -32,6 +34,56 @@ use x11rb::{
     rust_connection::RustConnection,
     wrapper::{ConnectionExt as _, GrabServer},
 };
+
+/// Choose once, so clones always share the same clipboard and sequence domain.
+#[derive(Clone)]
+pub enum LinuxClipboard {
+    Wayland(WaylandClipboard),
+    X11(X11Clipboard),
+}
+
+impl LinuxClipboard {
+    pub fn new() -> io::Result<Self> {
+        if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|name| !name.is_empty())
+            && let Ok(board) = WaylandClipboard::new()
+        {
+            return Ok(Self::Wayland(board));
+        }
+        X11Clipboard::new().map(Self::X11)
+    }
+
+    fn backend(&self) -> &dyn ClipboardBackend {
+        match self {
+            Self::Wayland(board) => board,
+            Self::X11(board) => board,
+        }
+    }
+}
+
+impl ClipboardBackend for LinuxClipboard {
+    fn platform(&self) -> Platform {
+        self.backend().platform()
+    }
+
+    fn change_count(&self) -> io::Result<u64> {
+        self.backend().change_count()
+    }
+
+    fn read(&self) -> io::Result<ClipboardSnapshot> {
+        self.backend().read()
+    }
+
+    fn write(
+        &mut self,
+        snapshot: &ClipboardSnapshot,
+        expected: Option<u64>,
+    ) -> io::Result<Option<u64>> {
+        match self {
+            Self::Wayland(board) => board.write(snapshot, expected),
+            Self::X11(board) => board.write(snapshot, expected),
+        }
+    }
+}
 
 x11rb::atom_manager! {
     Atoms: Cookies { CLIPBOARD, TARGETS, TIMESTAMP, INCR, CRISP_SELECTION, }
@@ -610,6 +662,11 @@ impl ClipboardBackend for X11Clipboard {
 fn no_display_is_unsupported() {
     if std::env::var_os("DISPLAY").is_none_or(|v| v.is_empty()) {
         assert!(matches!(X11Clipboard::new(), Err(e) if e.kind() == io::ErrorKind::Unsupported));
+        if std::env::var_os("WAYLAND_DISPLAY").is_none_or(|v| v.is_empty()) {
+            assert!(
+                matches!(LinuxClipboard::new(), Err(e) if e.kind() == io::ErrorKind::Unsupported)
+            );
+        }
     }
 }
 
@@ -617,6 +674,9 @@ fn no_display_is_unsupported() {
 #[ignore = "requires an isolated X server (e.g. xvfb-run) because it replaces CLIPBOARD"]
 fn roundtrip_x11_direct_incr_and_foreign_ownership() -> io::Result<()> {
     let mut owner = X11Clipboard::new()?;
+    if std::env::var_os("WAYLAND_DISPLAY").is_none_or(|v| v.is_empty()) {
+        assert_eq!(LinuxClipboard::new()?.platform(), Platform::X11);
+    }
     let mut peer = X11Clipboard::new()?;
     let initial = peer.change_count()?;
     let snapshot = ClipboardSnapshot {

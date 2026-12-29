@@ -50,6 +50,8 @@ mod x11_transfer;
 
 pub use backend::{ClipboardBackend, MemoryClipboard};
 pub use bytes::Bytes;
+#[cfg(target_os = "linux")]
+pub use linux::{LinuxClipboard, WaylandClipboard, X11Clipboard};
 pub use model::{
     ClipboardSnapshot, DerivedRepresentation, ForegroundAppIdentity, IdeFocus, ImageMetadata,
     NativeRepresentation, Platform, Transfer, payload,
