@@ -41,6 +41,10 @@ pub mod windows;
 pub mod linux;
 #[cfg(any(target_os = "linux", test))]
 mod linux_transfer;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+pub mod wayland;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod wayland_wire;
 #[cfg(any(target_os = "linux", test))]
 mod x11_transfer;
 
