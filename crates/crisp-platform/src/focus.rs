@@ -35,13 +35,17 @@ pub fn open_permission_settings(pane: PermissionPane) -> io::Result<()> {
 }
 
 /// Explicitly remember the current foreground launch for later activation
-/// or paste on macOS. An unsuccessful capture clears the saved target.
+/// or paste. An unsuccessful capture clears the saved target.
 pub fn capture_focus_target() -> io::Result<Option<crate::FrontmostApp>> {
     #[cfg(target_os = "macos")]
     {
         crate::macos::frontmost(true)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        crate::windows::capture_focus_target()
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         Err(io::ErrorKind::Unsupported.into())
     }
@@ -67,7 +71,11 @@ pub fn restore_focus(pid: u32) -> io::Result<()> {
             )),
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        crate::windows::restore_focus(pid)
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = pid;
         Err(io::ErrorKind::Unsupported.into())
@@ -85,7 +93,12 @@ pub fn accessibility_availability() -> Availability {
             Availability::NeedsPermission
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        // No separate accessibility prompt. SendInput still enforces integrity levels.
+        Availability::Available
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         Availability::Unsupported
     }
@@ -108,7 +121,11 @@ pub fn send_paste_keystroke(expected_pid: u32) -> Result<(), CaptureError> {
             _ => Err(io::Error::other("could not create paste events").into()),
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        crate::windows::send_paste_keystroke(expected_pid)
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = expected_pid;
         Err(CaptureError::Unavailable(Availability::Unsupported))

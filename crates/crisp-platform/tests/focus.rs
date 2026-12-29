@@ -29,6 +29,46 @@ fn probe_and_reject_unrelated_targets_without_posting_events() {
 
 #[cfg(not(target_os = "macos"))]
 #[test]
+fn privacy_panes_are_macos_only() {
+    use crisp_platform::{PermissionPane, open_permission_settings};
+    for pane in [
+        PermissionPane::Accessibility,
+        PermissionPane::ScreenRecording,
+    ] {
+        assert_eq!(
+            open_permission_settings(pane).unwrap_err().kind(),
+            std::io::ErrorKind::Unsupported
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_requires_explicit_capture_and_exact_pid() {
+    use crisp_platform::{Native, Platform, capture_focus_target};
+    assert_eq!(accessibility_availability(), Availability::Available);
+    let reject = |pid| {
+        assert_eq!(
+            restore_focus(pid).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert!(matches!(
+            send_paste_keystroke(pid),
+            Err(CaptureError::Unavailable(Availability::NeedsPermission))
+        ));
+    };
+    if let Some(app) = Native.frontmost().unwrap() {
+        reject(app.pid);
+    }
+    if let Ok(Some(target)) = capture_focus_target() {
+        assert_ne!(target.pid, 0);
+        assert!(!target.bundle_id_or_exe.is_empty());
+    }
+    reject(0);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn unsupported_focus_services_are_explicit() {
     assert_eq!(accessibility_availability(), Availability::Unsupported);
     assert_eq!(
