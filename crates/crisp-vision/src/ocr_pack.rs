@@ -53,22 +53,28 @@ fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid OCR pack or response")
 }
 
+// Never let a missing or relative OS data directory turn into an implicit
+// search for executable code under the current working directory.
+fn user_dir(key: &str) -> Option<PathBuf> {
+    env::var_os(key)
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+}
+
 fn data_dir() -> Option<PathBuf> {
     if let Some(dir) = env::var_os("CRISP_DATA_DIR") {
         return Some(dir.into());
     }
-    if let Some(dir) = env::var_os("CRISP_RUNTIME_DIR") {
+    if let Some(dir) = env::var_os("CRISP_RUNTIME_DIR").filter(|p| !p.is_empty()) {
         return Some(PathBuf::from(dir).join("data"));
     }
     #[cfg(target_os = "macos")]
-    let dir =
-        env::var_os("HOME").map(|s| PathBuf::from(s).join("Library/Application Support/Crisp"));
+    let dir = user_dir("HOME").map(|s| s.join("Library/Application Support/Crisp"));
     #[cfg(windows)]
-    let dir = env::var_os("LOCALAPPDATA").map(|s| PathBuf::from(s).join("Crisp"));
+    let dir = user_dir("LOCALAPPDATA").map(|s| s.join("Crisp"));
     #[cfg(not(any(windows, target_os = "macos")))]
-    let dir = env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|s| PathBuf::from(s).join(".local/share")))
+    let dir = user_dir("XDG_DATA_HOME")
+        .or_else(|| user_dir("HOME").map(|s| s.join(".local/share")))
         .map(|s| s.join("crisp"));
     dir
 }

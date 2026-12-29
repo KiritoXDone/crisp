@@ -320,6 +320,14 @@ fn main() {
     if env::current_exe().unwrap().file_stem().unwrap() == "helper" {
         return adapter();
     }
+    if env::var_os("CRISP_TEST_RELATIVE_HOME").is_some() {
+        assert_eq!(
+            OcrPackProvider::discover().unwrap_err().kind(),
+            ErrorKind::Unsupported
+        );
+        assert_eq!(crisp_vision::ocr_pack_availability(), Unsupported);
+        return;
+    }
     if let Some(expected) = env::var_os("CRISP_TEST_PACK_PATH") {
         assert_eq!(
             OcrPackProvider::discover().unwrap().pack_dir,
@@ -345,6 +353,17 @@ fn main() {
     let data = tempfile::tempdir().unwrap();
     let mut fixture = Fixture::new(data.path());
     fixture.pipeline();
+    let status = Command::new(env::current_exe().unwrap())
+        .env("CRISP_TEST_RELATIVE_HOME", "1")
+        .env_remove("CRISP_DATA_DIR")
+        .env_remove("CRISP_OCR_PACK_DIR")
+        .env("CRISP_RUNTIME_DIR", "")
+        .env("HOME", ".")
+        .env("LOCALAPPDATA", ".")
+        .env("XDG_DATA_HOME", "relative")
+        .status()
+        .unwrap();
+    assert!(status.success());
     for explicit in [false, true] {
         let mut command = Command::new(env::current_exe().unwrap());
         command
