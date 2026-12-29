@@ -45,13 +45,26 @@ and [Semantic Versioning](https://semver.org/).
   short authentication string (SAS). ChaCha20-Poly1305 protects transfers
   over multiple routes with LAN preferred, Tailscale failover and LAN recovery.
 
-### Interface preview
+### Interface and desktop polish
 
-- The streamlined Winc capture capsule keeps common tools visible. Use
-  Settings to show more tools or pin actions such as OCR and translation.
-- The floating Winc two-pane Clipboard History pairs search results with
-  the selected clip's preview. Inline text transforms run only on request.
-  The Top Staging Shelf shows image thumbnails for drag-out and collage.
+- **Streamlined Winc capture capsule.** Defaults to 8 core tools and 6 core
+  actions (14 controls with no `⋯` duplication). Settings lets users toggle
+  all 13 annotation tools and pin extended actions (Save, Copy path, OCR,
+  Translate, Beautify/Watermark, Detect PII) onto the primary bar.
+- **Floating Winc two-pane Clipboard History.** Pairs a visual-first feed
+  (date grouping, `46×34` thumbnails/swatches, unified scope pills + `Groups`
+  popover, zero `#id` noise) with a content-first right inspector (zero top
+  tabs, manual-only inline text transforms, inline tag/info drawers, adaptive
+  bottom actions, and a 25 px status bar).
+- **Top Staging Shelf thumbnails.** Renders bounded agent-provided image
+  thumbnails (including Windows/Linux `CF_DIB`/`CF_DIBV5`/`image/bmp`
+  clipboard copies outside Vault mode) for direct drag-out and Collage.
+- **Cross-platform desktop parity.** Native Windows focus restore, verified
+  paste-back (`SendInput Ctrl+V`), and default double-click tray startup;
+  Linux X11 `_NET_ACTIVE_WINDOW` focus restore, bounded `XTEST` auto-scroll
+  wheel injection, `XFixes` monitor reporting, and X11/Wayland
+  `x-kde-passwordManagerHint` sync exclusion publication; CLI `prefs` support
+  for all Winc themes and UI languages.
 
 ### Release measurements
 

@@ -64,11 +64,11 @@ The [benchmark report](benchmarks/REPORT.md) also covers a Linux ARM64 VM. Windo
 
 ## Features
 
-**[v0.1.0 interface preview](CHANGELOG.md#interface-preview)**
+**[v0.1.0 highlights](CHANGELOG.md#interface-and-desktop-polish)**
 
-- **Winc two-pane Clipboard History** puts search results next to the selected clip in a floating window. Inline text transforms run only when you choose one.
-- **Top Staging Shelf** shows image thumbnails so you can spot the right clip before dragging it out or opening Collage.
-- **Streamlined capture capsule** keeps common tools in reach. Use Settings to choose among 13 annotation tools and pin actions such as OCR or translation.
+- **Winc two-pane Clipboard History** pairs a visual-first feed (`46×34` thumbnails, date grouping, unified `Groups` popover) with a content-first preview card. Manual inline text transforms never auto-mutate stored clips.
+- **Top Staging Shelf** shows real image thumbnails (including `CF_DIB`/`DIBV5`/`BMP` clipboard images outside Vault mode) for direct drag-out or Collage.
+- **Streamlined capture capsule** defaults to 8 core tools + 6 core actions (zero `⋯` duplication), with Settings toggles for all 13 annotation tools and extended quick actions.
 
 | Area | Capabilities |
 | --- | --- |
