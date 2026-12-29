@@ -1,23 +1,21 @@
 //! Platform probes are read-only. Never infer a permission or a sync connection.
-use crate::editor::{TOOLS, Tool};
-use cpui::{Appearance, Options, Ui};
+pub(crate) use crate::theme::appearance;
+use crate::{
+    editor::{TOOLS, Tool},
+    i18n::{self, Locale, SettingsSection, t},
+};
+use cpui::{Options, Ui};
 use crisp_core::{Availability, PlatformCapabilities};
 use crisp_ipc::{
     ActionRuleDto, MAX_HIDDEN_TOOLS, Message, SettingsRequest, SettingsResponse,
     SyncControlRequest as SyncRequest, SyncControlResponse as SyncReply, SyncPeerDto,
-    UiPreferencesDto, UiThemeDto,
+    UiLanguageDto, UiPreferencesDto, UiThemeDto,
 };
 use crisp_platform::{Native, PermissionPane, Platform, open_permission_settings};
 use std::{io, time::Duration};
 
 pub(crate) fn availability_label(availability: Availability) -> &'static str {
-    match availability {
-        Availability::Available => "Available",
-        Availability::NeedsPermission => "Needs permission",
-        Availability::NeedsUserGesture => "Needs a user gesture",
-        Availability::NeedsCompositorIntegration => "Needs compositor integration",
-        Availability::Unsupported => "Unsupported",
-    }
+    i18n::availability_label(Locale::En, availability)
 }
 
 #[derive(Default)]
@@ -59,14 +57,6 @@ fn permission_notice(result: io::Result<()>) -> &'static str {
             "Opening privacy settings is unsupported on this platform."
         }
         Err(_) => "Could not open System Settings. Check Screen Recording manually.",
-    }
-}
-
-pub(crate) fn appearance(theme: UiThemeDto) -> Appearance {
-    match theme {
-        UiThemeDto::System => Appearance::System,
-        UiThemeDto::Light | UiThemeDto::RicePaper => Appearance::Light,
-        UiThemeDto::Dark | UiThemeDto::DistantHills => Appearance::Dark,
     }
 }
 
@@ -144,6 +134,11 @@ impl SettingsView {
         Message::UpdateUiPreferences(self.preferences.clone())
     }
 
+    pub fn set_language(&mut self, language: UiLanguageDto) -> Message {
+        self.preferences.language = language;
+        Message::UpdateUiPreferences(self.preferences.clone())
+    }
+
     pub fn toggle_tool(&mut self, tool: Tool) -> Option<Message> {
         if tool == Tool::Select {
             return None;
@@ -165,23 +160,26 @@ impl SettingsView {
     pub fn show(&mut self, ui: &mut Ui<'_>) -> Option<Message> {
         self.permission
             .refresh(ui.window_focused(), &mut self.capabilities);
-        ui.set_appearance(appearance(self.preferences.theme));
+        crate::theme::apply_theme(ui, self.preferences.theme);
+        let locale = i18n::apply_language(ui, self.preferences.language);
         let mut message = None;
         ui.scroll().fill().p(20).gap(10).children(|ui| {
-            ui.heading("Appearance");
+            ui.heading(i18n::section_name(locale, SettingsSection::Appearance));
             if self.session_only {
                 ui.text("This agent keeps appearance changes for the current UI session only.")
                     .muted()
                     .w_fill();
             }
             ui.flow().w_fill().gap(6).children(|ui| {
-                for (theme, label) in [
-                    (UiThemeDto::System, "System"),
-                    (UiThemeDto::Light, "Light"),
-                    (UiThemeDto::Dark, "Dark"),
+                for theme in [
+                    UiThemeDto::System,
+                    UiThemeDto::Light,
+                    UiThemeDto::Dark,
+                    UiThemeDto::RicePaper,
+                    UiThemeDto::DistantHills,
                 ] {
                     if ui
-                        .button(label)
+                        .button(i18n::theme_name(locale, theme))
                         .when(self.preferences.theme == theme, |b| b.primary())
                         .clicked()
                     {
@@ -189,21 +187,42 @@ impl SettingsView {
                     }
                 }
             });
+            ui.flow().w_fill().items_center().gap(6).children(|ui| {
+                ui.text(t(locale, "界面语言", "Language")).font_semibold();
+                for language in [
+                    UiLanguageDto::System,
+                    UiLanguageDto::ZhCn,
+                    UiLanguageDto::En,
+                ] {
+                    if ui
+                        .button(i18n::language_name(locale, language))
+                        .when(self.preferences.language == language, |b| b.primary())
+                        .clicked()
+                    {
+                        message = Some(self.set_language(language));
+                    }
+                }
+            });
             if ui
                 .checkbox(
                     &mut self.preferences.history_card_layout,
-                    "Show history as a card grid",
+                    t(
+                        locale,
+                        "以卡片网格显示历史记录",
+                        "Show history as a card grid",
+                    ),
                 )
                 .changed()
             {
                 message = Some(Message::UpdateUiPreferences(self.preferences.clone()));
             }
-            ui.text("Editor toolbar").font_semibold();
+            ui.text(t(locale, "编辑器工具栏", "Editor toolbar"))
+                .font_semibold();
             ui.flow().w_fill().gap(8).children(|ui| {
-                for (tool, label) in TOOLS {
+                for (tool, _) in TOOLS {
                     let mut visible = tool.visible(&self.preferences);
                     if ui
-                        .checkbox(&mut visible, label)
+                        .checkbox(&mut visible, i18n::tool_label(locale, tool))
                         .disabled(tool == Tool::Select)
                         .changed()
                     {
@@ -215,7 +234,7 @@ impl SettingsView {
             for (label, availability) in self.matrix() {
                 ui.row().w_fill().items_center().children(|ui| {
                     ui.text(label).w_fill();
-                    ui.badge(availability_label(availability));
+                    ui.badge(i18n::availability_label(locale, availability));
                 });
             }
             self.permission.show(
