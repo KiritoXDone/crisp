@@ -79,7 +79,7 @@ pub fn absolute(path: &str) -> io::Result<String> {
     Ok(std::path::absolute(path)?.to_string_lossy().into_owned())
 }
 
-pub fn preferences(mut args: &[&str]) -> io::Result<Message> {
+pub fn preferences(args: &[&str]) -> io::Result<Message> {
     if args.is_empty() {
         return Ok(Message::UiPreferencesRequest);
     }
@@ -92,6 +92,11 @@ pub fn preferences(mut args: &[&str]) -> io::Result<Message> {
         }
         _ => return Err(io::Error::other("unexpected preferences response")),
     };
+    apply_preferences(&mut prefs, args)?;
+    Ok(Message::UpdateUiPreferences(prefs))
+}
+
+fn apply_preferences(prefs: &mut ipc::UiPreferencesDto, mut args: &[&str]) -> io::Result<()> {
     while !args.is_empty() {
         args = match args {
             ["--theme", name, rest @ ..] => {
@@ -99,7 +104,22 @@ pub fn preferences(mut args: &[&str]) -> io::Result<Message> {
                     "system" => ipc::UiThemeDto::System,
                     "light" => ipc::UiThemeDto::Light,
                     "dark" => ipc::UiThemeDto::Dark,
-                    _ => return Err(io::Error::other("expected --theme system|light|dark")),
+                    "rice-paper" => ipc::UiThemeDto::RicePaper,
+                    "distant-hills" => ipc::UiThemeDto::DistantHills,
+                    _ => {
+                        return Err(io::Error::other(
+                            "expected --theme system|light|dark|rice-paper|distant-hills",
+                        ));
+                    }
+                };
+                rest
+            }
+            ["--lang", name, rest @ ..] => {
+                prefs.language = match *name {
+                    "system" => ipc::UiLanguageDto::System,
+                    "zh" => ipc::UiLanguageDto::ZhCn,
+                    "en" => ipc::UiLanguageDto::En,
+                    _ => return Err(io::Error::other("expected --lang system|zh|en")),
                 };
                 rest
             }
@@ -126,7 +146,66 @@ pub fn preferences(mut args: &[&str]) -> io::Result<Message> {
             _ => return Err(io::Error::other(crate::USAGE)),
         };
     }
-    Ok(Message::UpdateUiPreferences(prefs))
+    Ok(())
+}
+
+#[test]
+fn preferences_support_all_themes_and_languages_with_layout_and_tools() -> io::Result<()> {
+    use ipc::{UiLanguageDto as Lang, UiThemeDto as Theme};
+
+    assert_eq!(preferences(&[])?, Message::UiPreferencesRequest);
+    let mut prefs = ipc::UiPreferencesDto::default();
+    for (theme, expected) in [
+        ("light", Theme::Light),
+        ("dark", Theme::Dark),
+        ("rice-paper", Theme::RicePaper),
+        ("distant-hills", Theme::DistantHills),
+        ("system", Theme::System),
+    ] {
+        apply_preferences(&mut prefs, &["--theme", theme])?;
+        assert_eq!(prefs.theme, expected);
+    }
+    for (lang, expected) in [
+        ("zh", Lang::ZhCn),
+        ("en", Lang::En),
+        ("system", Lang::System),
+    ] {
+        apply_preferences(&mut prefs, &["--lang", lang])?;
+        assert_eq!(prefs.language, expected);
+    }
+    apply_preferences(
+        &mut prefs,
+        &["--lang", "zh", "--cards", "--hide-tool", "Pen"],
+    )?;
+    assert!(prefs.history_card_layout);
+    apply_preferences(
+        &mut prefs,
+        &["--theme", "rice-paper", "--list", "--hide-tool", "pen"],
+    )?;
+    assert!(!prefs.history_card_layout);
+    assert_eq!(prefs.hidden_tools, ["pen"]);
+    assert_eq!(
+        (prefs.theme, prefs.language),
+        (Theme::RicePaper, Lang::ZhCn)
+    );
+    Ok(())
+}
+
+#[test]
+fn preferences_reject_missing_or_unknown_values() {
+    for args in [
+        &["--theme"][..],
+        &["--theme", "neon"],
+        &["--lang"],
+        &["--lang", "fr"],
+        &["--hide-tool", "Select"],
+        &["--unknown"],
+    ] {
+        assert!(
+            apply_preferences(&mut Default::default(), args).is_err(),
+            "{args:?}"
+        );
+    }
 }
 
 pub fn translation(args: &[&str]) -> io::Result<Message> {

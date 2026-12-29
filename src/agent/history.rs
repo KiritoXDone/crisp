@@ -353,6 +353,12 @@ impl Agent {
                         .and_then(|i| i.thumbnail())
                         .ok()
                 })
+                .or_else(|| {
+                    snapshot
+                        .native
+                        .iter()
+                        .find_map(crate::image::bitmap_thumbnail)
+                })
         };
         event.derived[0].thumbnail = preview.as_deref();
         let actions = self.actions(source, snapshot, &mut event)?;
@@ -570,6 +576,66 @@ fn private_tempdir() -> io::Result<tempfile::TempDir> {
     {
         tempfile::tempdir()
     }
+}
+
+#[test]
+fn clipboard_bitmap_hits_have_png_thumbnails_only_outside_the_vault() -> io::Result<()> {
+    use crate::image::Image;
+
+    // Bottom-up 24-bit CF_DIB with one padding byte per row.
+    let mut dib = vec![0; 40];
+    dib[..16].copy_from_slice(&[40, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 1, 0, 24, 0]);
+    dib.extend_from_slice(&[4, 5, 6, 0, 1, 2, 3, 0]);
+    let mut image = Image {
+        size: crisp_core::SizeU32 {
+            width: 1,
+            height: 2,
+        },
+        pixels: memmap2::MmapMut::map_anon(8)?,
+    };
+    image.pixels.copy_from_slice(&[1, 2, 3, 128, 4, 5, 6, 255]);
+    for vault in [false, true] {
+        let root = private_tempdir()?;
+        let (events, _receiver) = std::sync::mpsc::sync_channel(2);
+        let mut agent = Agent::new(Default::default(), events, root.path().to_path_buf());
+        if vault {
+            agent.vault = true;
+            agent.db = Some(
+                History::open_vault(root.path().join("vault"), "test").map_err(io::Error::other)?,
+            );
+        }
+        for (platform, format, bytes, alpha) in [
+            (
+                Platform::Windows,
+                "CF_DIB",
+                Bytes::copy_from_slice(&dib),
+                255,
+            ),
+            (Platform::Windows, "CF_DIBV5", image.dibv5()?, 128),
+            (Platform::X11, "image/bmp", image.bmp()?, 128),
+        ] {
+            let snapshot = ClipboardSnapshot {
+                native: vec![NativeRepresentation::new(platform, 0, format, bytes)],
+            };
+            let id = agent
+                .record_copy(Origin::Clipboard, &Default::default(), &snapshot)?
+                .unwrap();
+            let hit = agent.hits([id])?.pop().unwrap();
+            assert!(hit.has_image);
+            if vault {
+                assert!(hit.thumbnail_path.is_none(), "{format}");
+            } else {
+                let preview = Image::open(hit.thumbnail_path.as_deref().unwrap().as_ref())?;
+                assert_eq!(preview.size, image.size);
+                assert_eq!(
+                    &preview.pixels[..],
+                    &[1, 2, 3, alpha, 4, 5, 6, 255],
+                    "{format}"
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 #[test]

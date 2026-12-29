@@ -33,7 +33,8 @@ const USAGE: &str = "Usage: crisp [COMMAND]
   sync route add|remove DEVICE_ID ADDR
   sync probe DEVICE_ID
   settings | shelf [add ID|remove ID|clear] | draw [close]
-  prefs [--theme system|light|dark] [--cards|--list] [--hide-tool NAME]
+  prefs [--theme system|light|dark|rice-paper|distant-hills] [--lang system|zh|en]
+        [--cards|--list] [--hide-tool NAME]
   collage [h|v|horizontal|vertical|grid|bento OUTPUT.png INPUT.png ...]
   pdf OUTPUT.pdf [--page fit|a4|letter] [--split-height N] INPUT.png ...
   batch-export OUTPUT_DIR [--scale-percent N | --max-dim N] INPUT.png ...
@@ -87,11 +88,18 @@ fn bundle_launch(exe: &std::path::Path, isolated: bool) -> bool {
         && exe.ancestors().nth(3).and_then(std::path::Path::extension) == Some("app".as_ref())
 }
 
+#[cfg(any(windows, test))]
+fn windows_tray(runtime_dir: Option<&std::ffi::OsStr>) -> bool {
+    runtime_dir.is_none()
+}
+
 fn launch() -> io::Result<()> {
     #[cfg(target_os = "macos")]
     let tray = env::current_exe()
         .is_ok_and(|exe| bundle_launch(&exe, env::var_os("CRISP_RUNTIME_DIR").is_some()));
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    let tray = windows_tray(env::var_os("CRISP_RUNTIME_DIR").as_deref());
+    #[cfg(not(any(target_os = "macos", windows)))]
     let tray = false;
     match ControlListener::bind() {
         Ok(listener) => agent::run(listener, if tray { &["--tray"] } else { &[] }),
@@ -303,6 +311,13 @@ mod tests {
         let query = ["clip", "search", "-psn_0_3"];
         assert_eq!(finder_args(&query), query);
         assert_eq!(finder_args(&["-psn"]), ["-psn"]);
+    }
+
+    #[test]
+    fn windows_launch_uses_the_tray_unless_runtime_is_overridden() {
+        assert!(windows_tray(None));
+        assert!(!windows_tray(Some(r"C:\isolated".as_ref())));
+        assert!(!windows_tray(Some("".as_ref())));
     }
 
     #[test]
