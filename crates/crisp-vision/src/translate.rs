@@ -254,15 +254,30 @@ pub fn segment_paragraphs(spans: &[OcrSpan]) -> Vec<TextBlock> {
     let mut fence = None;
     for line in lines {
         let b = line.bounds;
-        let marker = ["```", "~~~"]
-            .into_iter()
-            .find(|m| line.text.trim().starts_with(m));
-        let kind = if fence.is_some() || marker.is_some() {
-            if fence == marker {
-                fence = None;
-            } else if fence.is_none() {
-                fence = marker;
+        // An OCR span may itself contain several lines. Keep the entire
+        // span local if any part of it belongs to a fenced block.
+        let mut code = fence.is_some();
+        for part in line.text.lines() {
+            let trimmed = part.trim();
+            let Some(delimiter @ ('`' | '~')) = trimmed.chars().next() else {
+                continue;
+            };
+            let suffix = trimmed.trim_start_matches(delimiter);
+            let length = trimmed.len() - suffix.len();
+            match fence {
+                Some((opening, minimum))
+                    if delimiter == opening && length >= minimum && suffix.is_empty() =>
+                {
+                    fence = None;
+                }
+                None if length >= 3 => {
+                    fence = Some((delimiter, length));
+                    code = true;
+                }
+                _ => {}
             }
+        }
+        let kind = if code {
             BlockKind::Code
         } else {
             classify(&line.text, b.h >= 1.25 * body_height)

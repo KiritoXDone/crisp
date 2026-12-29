@@ -220,7 +220,7 @@ crisp translate --provider glossary en '截图'
 crisp translate --live
 ```
 
-Text and pin OCR produce structured blocks and Markdown. Code blocks stay local. Inline code, identifiers, paths and URLs are masked and restored after translation. A missing or duplicated placeholder fails the request. With `--live`, drag over text to preview a translation. OCR runs locally and the crop stays out of history. Live translation requires native capture and OCR support, plus Screen Recording access on macOS.
+Text and pin OCR produce structured blocks and Markdown. Fenced code stays local through the matching closing fence or the end of the input. Inline code, identifiers, paths and URLs are masked and restored after translation. A missing or duplicated placeholder fails the request. With `--live`, drag over text to preview a translation. OCR runs locally and the crop stays out of history. Live translation requires native capture and OCR support, plus Screen Recording access on macOS.
 
 **Offline by default.** `auto` tries installed Apple Translation languages on macOS 15+, then an installed Bergamot pair, then the bundled 12-entry English–Chinese glossary. The glossary copies unknown words unchanged. An explicit provider runs alone. Use `--provider apple` to check a specific pair. For `NeedsUserGesture`, download languages under System Settings → General → Language & Region → Translation Languages.
 
