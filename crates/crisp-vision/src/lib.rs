@@ -24,6 +24,18 @@ mod pii;
 mod qr;
 mod table;
 pub mod translate;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod windows;
+#[cfg(any(windows, test))]
+mod windows_abi;
+
+#[cfg(windows)]
+pub use windows::windows_ocr_availability;
+#[cfg(not(windows))]
+pub fn windows_ocr_availability() -> Availability {
+    Availability::Unsupported
+}
 
 pub use apple::{AppleTranslationProvider, apple_translation_availability};
 pub use bergamot::BergamotPackProvider;
@@ -45,7 +57,9 @@ pub use translate::{
 pub const NAME: &str = "vision";
 
 /// Recognize text locally in reading order. On macOS, only an explicit
-/// pack override takes priority over Apple Vision.
+/// pack override takes priority over Apple Vision. Windows tries the hinted
+/// languages, a matching pack, then the user profile. Windows words have
+/// confidence 0.0 because the native API does not expose a score.
 pub fn recognize_text(
     image: BgraImageRef<'_>,
     languages: &[&str],
@@ -60,7 +74,21 @@ pub fn recognize_text(
         }
         macos::recognize_text(image, languages)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        match windows::recognize_text(image, languages) {
+            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {}
+            result => return result,
+        }
+        // Prefer a pack matching explicit hints to an unrelated profile language.
+        match OcrPackProvider::discover().and_then(|p| p.recognize_text(image, languages)) {
+            Err(e) if !languages.is_empty() && e.kind() == std::io::ErrorKind::Unsupported => {
+                windows::recognize_text(image, &[])
+            }
+            result => result,
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     OcrPackProvider::discover()?.recognize_text(image, languages)
 }
 

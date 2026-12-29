@@ -97,7 +97,9 @@ pub fn capabilities() -> VisionCapabilities {
         let pack = crate::OcrPackProvider::discover()
             .and_then(|p| p.manifest())
             .ok();
-        let ocr = if pack.as_ref().is_some_and(|p| !p.languages.is_empty()) {
+        let ocr = if crate::windows_ocr_availability() == Available
+            || pack.as_ref().is_some_and(|p| !p.languages.is_empty())
+        {
             Available
         } else {
             Unsupported

@@ -344,7 +344,11 @@ fn capabilities_reflect_the_target_and_serde_roundtrips_results() {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        assert_eq!(caps.ocr, crisp_vision::ocr_pack_availability());
+        assert_eq!(
+            caps.ocr == Availability::Available,
+            crisp_vision::windows_ocr_availability() == Availability::Available
+                || crisp_vision::ocr_pack_availability() == Availability::Available
+        );
         let pack = crisp_vision::OcrPackProvider::discover().and_then(|p| p.manifest());
         assert_eq!(
             caps.barcode == Availability::Available,
