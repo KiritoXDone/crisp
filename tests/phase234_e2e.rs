@@ -35,12 +35,16 @@ impl Agent {
         Self::with_options(&[])
     }
     fn with_options(options: &[&str]) -> Self {
+        Self::configured(options, |_| {})
+    }
+    fn configured(options: &[&str], configure: impl FnOnce(&mut Command)) -> Self {
         let dir = tempfile::Builder::new()
             .permissions(std::fs::Permissions::from_mode(0o700))
             .tempdir_in("/tmp")
             .unwrap();
         let board = MacPasteboard::unique();
-        let child = Command::new(BIN)
+        let mut command = Command::new(BIN);
+        command
             .args(["agent", "--warm-idle-ms", "1800"])
             .args(options)
             .env("CRISP_VAULT_PASSPHRASE", "temporary test credential")
@@ -56,9 +60,9 @@ impl Agent {
             .env("CRISP_RUNTIME_DIR", dir.path())
             .env_remove("CRISP_DATA_DIR")
             .env_remove("CRISP_NO_CLIPBOARD")
-            .env("CRISP_PASTEBOARD_NAME", board.name())
-            .spawn()
-            .unwrap();
+            .env("CRISP_PASTEBOARD_NAME", board.name());
+        configure(&mut command);
+        let child = command.spawn().unwrap();
         let mut me = Self { child, board, dir };
         until(|| {
             assert!(me.child.try_wait().unwrap().is_none());
@@ -78,14 +82,15 @@ impl Agent {
     }
 
     fn restart(&mut self, options: &[&str]) {
+        self.restart_with(options, |_| {});
+    }
+    fn restart_with(&mut self, options: &[&str], configure: impl FnOnce(&mut Command)) {
         self.run(&["shutdown"]);
         assert!(self.child.wait().unwrap().success());
-        self.child = self
-            .command(&["agent"])
-            .args(options)
-            .env_remove("CRISP_NO_CLIPBOARD")
-            .spawn()
-            .unwrap();
+        let mut command = self.command(&["agent"]);
+        command.args(options).env_remove("CRISP_NO_CLIPBOARD");
+        configure(&mut command);
+        self.child = command.spawn().unwrap();
         until(|| {
             assert!(self.child.try_wait().unwrap().is_none());
             self.command(&["ping"]).output().unwrap().status.success()
@@ -1075,4 +1080,307 @@ fn clean_shutdown_revokes_owned_image_path() {
     let clip = agent.board.read().unwrap();
     assert!(clip.plain_text(&[]).unwrap().is_none());
     assert!(clip.native.iter().any(|rep| rep.format == "public.png"));
+}
+
+#[cfg(feature = "sync")]
+mod routes {
+    use super::*;
+    use std::{
+        net::{SocketAddr, TcpListener, UdpSocket},
+        process::Stdio,
+    };
+
+    fn configure(cmd: &mut Command, addrs: &str) {
+        cmd.env("CRISP_SYNC_BIND_ADDRS", addrs)
+            .env("CRISP_SYNC_LAN_TIMEOUT_MS", "450")
+            .env("CRISP_SYNC_LAN_RETRY_MS", "1800")
+            .env("CRISP_SYNC_DISCOVERY", "0")
+            .env("CRISP_SYNC_TAILSCALE", "0");
+    }
+
+    fn listeners(agent: &Agent) -> [String; 2] {
+        let status = agent.json(&["sync", "enable"]);
+        let list = &status["Status"]["listen_addrs"];
+        assert_eq!(list[0], status["Status"]["listen_addr"]);
+        serde_json::from_value(list.clone()).unwrap()
+    }
+
+    fn pair(a: &Agent, b: &Agent, addr: &str) -> String {
+        let accept = b
+            .command(&["sync", "accept"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let first = a.json(&["sync", "pair", addr]);
+        let accepted = accept.wait_with_output().unwrap();
+        assert!(accepted.status.success());
+        let second: Value = serde_json::from_slice(&accepted.stdout).unwrap();
+        let (first, second) = (&first["SasPrompt"], &second["SasPrompt"]);
+        let sas = first["sas"].as_str().unwrap();
+        assert_eq!(sas.len(), 6);
+        assert!(sas.bytes().all(|b| b.is_ascii_digit()));
+        assert_eq!(second["sas"], sas);
+        let confirm = b
+            .command(&[
+                "sync",
+                "confirm",
+                second["challenge_id"].as_str().unwrap(),
+                "yes",
+            ])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        a.run(&[
+            "sync",
+            "confirm",
+            first["challenge_id"].as_str().unwrap(),
+            "yes",
+        ]);
+        assert!(confirm.wait_with_output().unwrap().status.success());
+        let id = first["peer_id_hex"].as_str().unwrap();
+        assert_eq!(b.json(&["sync", "status"])["Status"]["device_id_hex"], id);
+        assert_eq!(
+            a.json(&["sync", "peers"])["Peers"][0]["routes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            b.json(&["sync", "peers"])["Peers"][0]["routes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        id.to_owned()
+    }
+
+    fn check_controls(a: &Agent, id: &str, primary: &str) {
+        let spare = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = spare.local_addr().unwrap().to_string();
+        a.run(&["sync", "route", "add", id, &addr]);
+        let peers = a.json(&["sync", "peers"]);
+        let routes = peers["Peers"][0]["routes"].as_array().unwrap();
+        assert_eq!(routes.len(), 3);
+        assert!(
+            routes
+                .iter()
+                .any(|r| r["address"] == addr && r["source"] == "Manual")
+        );
+        a.fails(&["sync", "route", "add", id, &addr]);
+        a.fails(&["sync", "route", "add", id, "8.8.8.8:80"]);
+        a.run(&["sync", "route", "remove", id, &addr]);
+        let probe = a.json(&["sync", "probe", id]);
+        let report = &probe["ProbeResult"];
+        assert_eq!(report["selected_address"], primary, "{report}");
+        assert_eq!(report["selected_via_tailscale"], false);
+        let routes = report["routes"].as_array().unwrap();
+        assert_eq!(routes.len(), 2);
+        assert!(
+            routes
+                .iter()
+                .all(|r| r["reachable"] == true && r["rtt_ms"].is_number())
+        );
+        assert_eq!(a.json(&["clip", "status"])["total_events"], 0);
+    }
+
+    fn exchange(a: &mut Agent, b: &mut Agent, text: &str, width: u32, addr: &str, tail: bool) {
+        let path = a.dir.path().join("routes.png");
+        png_size(&path, width, 11);
+        let png = std::fs::read(path).unwrap();
+        let html = format!("<b>{text}</b>");
+        let data = [
+            ("public.utf8-plain-text", text.as_bytes()),
+            ("public.html", html.as_bytes()),
+            ("public.png", png.as_slice()),
+        ];
+        let native = data
+            .iter()
+            .map(|(name, bytes)| {
+                NativeRepresentation::new(Platform::MacOs, 0, *name, Bytes::copy_from_slice(bytes))
+            })
+            .collect();
+        a.board
+            .write(&ClipboardSnapshot { native }, None)
+            .unwrap()
+            .unwrap();
+        until(|| {
+            let snapshot = b.board.read().unwrap();
+            data.iter().all(|(name, bytes)| {
+                snapshot
+                    .native
+                    .iter()
+                    .any(|r| r.format == *name && r.bytes.as_ref() == *bytes)
+            })
+        });
+        let peers = a.json(&["sync", "peers"]);
+        let peer = &peers["Peers"][0];
+        assert_eq!(peer["active_route"], addr, "{peers}");
+        assert_eq!(peer["address"], addr);
+        assert_eq!(peer["via_tailscale"], tail);
+        let active: Vec<_> = peer["routes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["active"] == true)
+            .collect();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0]["address"], addr);
+        assert_eq!(b.json(&["clip", "list"])["hits"][0]["origin"], "Remote");
+        eprintln!(
+            "verified {text} on {addr} with UTF-8, HTML and {} PNG bytes",
+            png.len()
+        );
+    }
+
+    #[test]
+    fn multi_listener_loopback_route_controls_and_failover() {
+        let new = || Agent::configured(&[], |cmd| configure(cmd, "127.0.0.1:0,[::1]:0"));
+        let (mut a, mut b) = (new(), new());
+        listeners(&a);
+        let [lan, backup] = listeners(&b);
+        let id = pair(&a, &b, &lan);
+        check_controls(&a, &id, &lan);
+        exchange(&mut a, &mut b, "IPv4", 5, &lan, false);
+        b.restart_with(&[], |cmd| configure(cmd, &backup));
+        b.run(&["sync", "enable"]);
+        exchange(&mut a, &mut b, "IPv6", 6, &backup, false);
+        a.run(&["sync", "route", "remove", &id, &lan]);
+        a.fails(&["sync", "route", "remove", &id, &backup]);
+    }
+
+    #[test]
+    fn real_local_lan_tailscale_failover_and_automatic_recovery() {
+        let ips = crisp_sync::discover_local_ips();
+        let find = |kind| {
+            ips.iter()
+                .find(|ip| ip.is_ipv4() && crisp_sync::classify_ip(**ip) == Some(kind))
+        };
+        let (Some(lan), Some(tail)) = (
+            find(crisp_sync::RouteKind::Lan),
+            find(crisp_sync::RouteKind::Tailscale),
+        ) else {
+            eprintln!("SKIP real dual-interface E2E requires local LAN and Tailscale IPv4");
+            return;
+        };
+        let both = format!("{tail}:0,{lan}:0");
+        let new = || Agent::configured(&[], |cmd| configure(cmd, &both));
+        let (mut a, mut b) = (new(), new());
+        let aa = listeners(&a);
+        let bb = listeners(&b);
+        for addrs in [&aa, &bb] {
+            assert_eq!(addrs[0].parse::<SocketAddr>().unwrap().ip(), *lan);
+            assert_eq!(addrs[1].parse::<SocketAddr>().unwrap().ip(), *tail);
+        }
+        let [primary, backup] = bb;
+        let id = pair(&a, &b, &primary);
+        check_controls(&a, &id, &primary);
+        eprintln!(
+            "dual-interface agents {aa:?} and [{primary}, {backup}] compared six SAS digits and selected LAN"
+        );
+        exchange(&mut a, &mut b, "real LAN", 7, &primary, false);
+        b.restart_with(&[], |cmd| configure(cmd, &backup));
+        let status = b.json(&["sync", "enable"]);
+        assert_eq!(
+            status["Status"]["listen_addrs"],
+            serde_json::json!([backup])
+        );
+        assert_eq!(status["Status"]["device_id_hex"], id);
+        exchange(&mut a, &mut b, "real Tailscale failover", 8, &backup, true);
+        let observer = TcpListener::bind(&primary).unwrap();
+        observer.set_nonblocking(true).unwrap();
+        exchange(&mut a, &mut b, "sticky Tailscale", 9, &backup, true);
+        assert_eq!(
+            observer.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        drop(observer);
+        b.restart_with(&[], |cmd| configure(cmd, &format!("{backup},{primary}")));
+        assert_eq!(listeners(&b), [primary.clone(), backup]);
+        thread::sleep(Duration::from_millis(1850));
+        // No probe or route edit between restoring B and A's next clipboard push.
+        exchange(
+            &mut a,
+            &mut b,
+            "automatic LAN recovery",
+            10,
+            &primary,
+            false,
+        );
+        assert_eq!(a.json(&["clip", "status"])["total_events"], 4);
+        assert_eq!(b.json(&["clip", "status"])["total_events"], 4);
+    }
+
+    #[test]
+    fn automatic_binding_uses_local_endpoints_with_a_restricted_path() {
+        let a = Agent::configured(&[], |cmd| {
+            cmd.env_remove("CRISP_SYNC_BIND")
+                .env_remove("CRISP_SYNC_TAILSCALE");
+        });
+        let ips = crisp_sync::discover_local_ips();
+        let status = a.json(&["sync", "enable"]);
+        let listeners: Vec<SocketAddr> =
+            serde_json::from_value(status["Status"]["listen_addrs"].clone()).unwrap();
+        if ips.is_empty() {
+            assert_eq!(listeners.len(), 1);
+            assert!(listeners[0].ip().is_loopback());
+        } else {
+            assert_eq!(listeners.iter().map(|a| a.ip()).collect::<Vec<_>>(), ips);
+        }
+        assert!(
+            listeners
+                .iter()
+                .all(|a| a.port() != 0 && crisp_sync::validate_bind_addr(*a).is_ok())
+        );
+        if crisp_sync::discover_tailscale_peers().availability
+            == crisp_core::Availability::Available
+            && std::path::Path::new("/Applications/Tailscale.app/Contents/MacOS/Tailscale")
+                .is_file()
+        {
+            assert_eq!(status["Status"]["tailscale_available"], true);
+        }
+        a.run(&["sync", "disable"]);
+    }
+
+    #[test]
+    fn disabled_sync_opens_no_tcp_or_udp_and_discovery_never_pairs() {
+        let tcp = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let udp = UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let a = Agent::configured(&[], |cmd| {
+            cmd.env("CRISP_SYNC_BIND", tcp.to_string())
+                .env("CRISP_SYNC_DISCOVERY", "1")
+                .env("CRISP_SYNC_DISCOVERY_ADDR", udp.to_string());
+        });
+        let free = || TcpListener::bind(tcp).is_ok() && UdpSocket::bind(udp).is_ok();
+        assert!(free());
+        assert_eq!(
+            a.json(&["sync", "status"])["Status"]["listen_addrs"],
+            serde_json::json!([])
+        );
+        assert!(free());
+        a.run(&["sync", "enable"]);
+        assert!(TcpListener::bind(tcp).is_err());
+        assert!(UdpSocket::bind(udp).is_err());
+        let beacon = crisp_sync::LanAnnouncement {
+            version: 1,
+            device_id: crisp_sync::DeviceId([8; 32]),
+            name: "Unverified".into(),
+            lan_addrs: vec!["127.0.0.1:41738".parse().unwrap()],
+        };
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.send_to(&beacon.encode().unwrap(), udp).unwrap();
+        until(|| a.json(&["sync", "peers"])["Peers"][0]["name"] == "Unverified");
+        assert_eq!(a.json(&["sync", "peers"])["Peers"][0]["paired"], false);
+        assert_eq!(a.json(&["sync", "status"])["Status"]["paired_count"], 0);
+        a.run(&["sync", "disable"]);
+        until(free);
+        assert_eq!(a.json(&["sync", "peers"])["Peers"], serde_json::json!([]));
+    }
 }
