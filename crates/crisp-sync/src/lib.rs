@@ -37,6 +37,7 @@
 //! ```
 #![forbid(unsafe_code)]
 
+pub mod discovery;
 pub mod echo;
 mod handshake;
 mod item;
@@ -47,6 +48,7 @@ pub mod tailscale;
 mod transfer;
 mod wire;
 
+pub use discovery::{LanAnnouncement, LanDiscovery, discover_local_ips};
 pub use echo::{EchoFilter, SyncTransferPolicy};
 pub use handshake::{DeviceId, DeviceIdentity, Role, TrustStore};
 pub use item::{
