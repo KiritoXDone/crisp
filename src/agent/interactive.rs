@@ -69,7 +69,7 @@ fn bounds(d: SnapshotDesc) -> RectI32 {
     }
 }
 
-fn consume(root: &Path, path: &Path) -> io::Result<Bytes> {
+fn read_export(root: &Path, path: &Path) -> io::Result<Bytes> {
     let denied = || io::Error::from(io::ErrorKind::PermissionDenied);
     let parent = path.parent().ok_or_else(denied)?;
     if parent.parent() != Some(root)
@@ -85,7 +85,7 @@ fn consume(root: &Path, path: &Path) -> io::Result<Bytes> {
     if !dir.is_dir() || !link.is_file() {
         return Err(denied());
     }
-    let file = fs::File::open(path)?;
+    let file = ipc::local_file::open_input(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -100,9 +100,7 @@ fn consume(root: &Path, path: &Path) -> io::Result<Bytes> {
             return Err(denied());
         }
     }
-    let png = crate::image::read(file)?;
-    fs::remove_file(path)?;
-    Ok(png)
+    crate::image::read(file)
 }
 
 impl Agent {
@@ -445,8 +443,25 @@ impl Agent {
         Ok(())
     }
 
-    fn finish_commit(&self, session: SessionId, id: u64, client: Option<Client>, reply: Message) {
+    fn finish_commit(
+        &mut self,
+        session: SessionId,
+        id: u64,
+        client: Option<Client>,
+        reply: Message,
+        path: Option<String>,
+    ) {
         if self.desktop.session() == Some(session) {
+            if matches!(reply, Message::OverlayResult(_)) {
+                if let Some(path) = path
+                    && let Err(e) = fs::remove_file(path)
+                    && e.kind() != io::ErrorKind::NotFound
+                {
+                    eprintln!("export cleanup: {e}");
+                }
+            } else if let Some(overlay) = self.desktop.overlay.as_mut().filter(|o| o.id == id) {
+                overlay.consumed = false;
+            }
             let _ = self.desktop.send(id, reply.clone());
         }
         if let Some(client) = client {
@@ -471,7 +486,12 @@ impl Agent {
         }
         let parent = overlay.parent;
         overlay.consumed = true;
-        let source = std::mem::take(&mut overlay.source);
+        let source = ForegroundAppIdentity {
+            bundle_id: overlay.source.bundle_id.clone(),
+            executable: overlay.source.executable.clone(),
+            ..Default::default()
+        };
+        let export = dto.sanitized_png_path;
         let client = overlay.importer.take();
         let copied = matches!(dto.action, Action::CopyImage | Action::CopyPath);
         let result = (|| -> io::Result<_> {
@@ -481,11 +501,8 @@ impl Agent {
                 .as_ref()
                 .and_then(|h| h.exports.as_ref())
                 .ok_or(io::ErrorKind::PermissionDenied)?;
-            let path = dto
-                .sanitized_png_path
-                .as_deref()
-                .ok_or(io::ErrorKind::InvalidInput)?;
-            let png = consume(root.path(), Path::new(path))?;
+            let path = export.as_deref().ok_or(io::ErrorKind::InvalidInput)?;
+            let png = read_export(root.path(), Path::new(path))?;
             if !crisp_document::is_flat_png(&png, dto.crop.size) {
                 return Err(io::Error::other("expected a metadata-free export"));
             }
@@ -538,7 +555,7 @@ impl Agent {
         let (mut result, png, ocr, pin) = match result {
             Ok(data) => data,
             Err(e) => {
-                self.finish_commit(session, id, client, failure(e));
+                self.finish_commit(session, id, client, failure(e), export);
                 return Ok(());
             }
         };
@@ -594,7 +611,7 @@ impl Agent {
                         }
                         other => other,
                     };
-                    agent.finish_commit(session, id, client, message);
+                    agent.finish_commit(session, id, client, message, export);
                 }),
             );
         } else {
@@ -606,7 +623,7 @@ impl Agent {
                         match self.pin_event(None, Some(&image), event) {
                             Ok(Message::PinOpened(pin)) => result.message = format!("pin_id={pin}"),
                             Err(e) => {
-                                self.finish_commit(session, id, client, failure(e));
+                                self.finish_commit(session, id, client, failure(e), export);
                                 return Ok(());
                             }
                             _ => unreachable!(),
@@ -616,7 +633,7 @@ impl Agent {
                 }
                 Err(e) => failure(e),
             };
-            self.finish_commit(session, id, client, message);
+            self.finish_commit(session, id, client, message, export);
         }
         Ok(())
     }
@@ -830,7 +847,7 @@ mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
     #[test]
-    fn consumption_rejects_foreign_paths_links_and_public_files() -> io::Result<()> {
+    fn export_read_rejects_foreign_paths_and_preserves_input_for_retry() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let child = tempfile::Builder::new()
             .prefix("crisp-")
@@ -838,18 +855,18 @@ mod tests {
             .tempdir_in(root.path())?;
         let outside = root.path().join("foreign.png");
         fs::write(&outside, b"original")?;
-        assert!(consume(root.path(), &outside).is_err());
+        assert!(read_export(root.path(), &outside).is_err());
         let path = child.path().join("private.png");
         symlink(&outside, &path)?;
-        assert!(consume(root.path(), &path).is_err());
+        assert!(read_export(root.path(), &path).is_err());
         assert_eq!(fs::read(&outside)?, b"original");
         fs::remove_file(&path)?;
         fs::write(&path, b"export")?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
-        assert!(consume(root.path(), &path).is_err());
+        assert!(read_export(root.path(), &path).is_err());
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-        assert_eq!(consume(root.path(), &path)?.as_ref(), b"export");
-        assert!(!path.exists());
+        assert_eq!(read_export(root.path(), &path)?.as_ref(), b"export");
+        assert_eq!(read_export(root.path(), &path)?.as_ref(), b"export");
         Ok(())
     }
 }
