@@ -153,16 +153,6 @@ impl Host {
         Ok(())
     }
 
-    fn retire_preview(&mut self, index: usize) -> Panel<TrimPreview> {
-        let panel = self.views.previews.remove(index);
-        if panel.view.seeking() {
-            // A reply already queued when this window closed still has a
-            // native handle. Drain and acknowledge it like a rejected overlay.
-            self.rejected.push((panel.request, 1));
-        }
-        panel
-    }
-
     pub(super) fn view_message(
         &mut self,
         app: &mut AppControl<'_>,
@@ -266,6 +256,12 @@ impl Host {
             Message::RecordPausedState { .. }
             | Message::RecordStatus { .. }
             | Message::ScrollCaptureStatus { .. } => {
+                let finished = matches!(message, Message::RecordStatus { active: false, .. });
+                if finished {
+                    // The ordered channel cannot deliver more frames after
+                    // completion. A stopped worker may have skipped a seek.
+                    self.rejected.retain(|&(id, _)| id != request);
+                }
                 if let Some(i) = self
                     .views
                     .previews
@@ -273,8 +269,8 @@ impl Host {
                     .position(|p| p.request == request)
                 {
                     // The worker also stops on preview expiry or cancellation.
-                    if matches!(message, Message::RecordStatus { active: false, .. }) {
-                        let panel = self.retire_preview(i);
+                    if finished {
+                        let panel = self.views.previews.remove(i);
                         app.close_window(panel.window());
                     }
                     return Ok(());
@@ -335,7 +331,11 @@ impl Host {
     pub(super) fn view_outcomes(&mut self, app: &mut AppControl<'_>) -> io::Result<()> {
         for i in (0..self.views.previews.len()).rev() {
             if !app.windows().contains(&self.views.previews[i].window()) {
-                let panel = self.retire_preview(i);
+                let panel = self.views.previews.remove(i);
+                if panel.view.seeking() {
+                    // Drain a native handle already queued at close.
+                    self.rejected.push((panel.request, 1));
+                }
                 if !panel.view.discarded && !panel.view.exporting {
                     self.send(panel.request, Message::RecordPreviewDiscard)?;
                 }

@@ -1452,7 +1452,11 @@ mod tests {
             host.receive(app, frame(7, Message::Error(ipc::ErrorCode::Unsupported)))
                 .unwrap();
             assert!(host.close_requested(window));
-            host.views.previews[0].view.exporting = true;
+            // A seek can be superseded by export before the worker sends it.
+            let view = &mut host.views.previews[0].view;
+            view.seek(1);
+            assert_eq!(view.next_seek(), Some(Message::RecordPreviewSeek(1)));
+            view.exporting = true;
             let finished = Message::RecordStatus {
                 active: false,
                 frames: 4,
