@@ -270,7 +270,7 @@ crisp media webp animation.webp 100 a.png b.png c.png
 crisp worker media apng standalone.png 100 a.png b.png
 ```
 
-Supply a new output path, positive frame duration in milliseconds and up to 4,096 equal-size PNGs. `media` asks the agent to launch a one-shot worker. Direct `worker media` accepts the same arguments without an agent. The LZ4 disk spool supports lossless timeline trimming before encoding. `--trim START_MS END_MS` selects frames starting at or after the start and before the exclusive end. The last frame can be shortened. Use `-` for either open endpoint. GIF uses palette colors and merges frames that round to the same centisecond. APNG and WebP support lossless image data.
+Supply a new output path, positive frame duration in milliseconds and up to 4,096 equal-size PNGs. `media` asks the agent to launch a one-shot worker. Direct `worker media` accepts the same arguments without an agent. The LZ4 disk spool supports lossless timeline trimming before encoding. `--trim START_MS END_MS` selects frames starting at or after the start and before the exclusive end. The last frame can be shortened. Use `-` for either open endpoint. GIF uses palette colors and merges frames that round to the same centisecond. APNG and WebP support lossless image data. WebP allows up to 8,388,608 pixels per frame and 16,384 pixels per side to bound encoder memory.
 
 Build with `cargo build --release --features hardware-mp4` for optional `h264` and `hevc` MP4 output. These video-only formats need a supported macOS hardware encoder and even frame dimensions. Unsupported codecs return an error. The formats accepted by `record start FORMAT OUTPUT FPS X Y WIDTH HEIGHT` match the file exporter.
 

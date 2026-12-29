@@ -280,3 +280,21 @@ fn gif_coalesces_sub_centisecond_frames_on_the_original_clock() {
         assert_eq!(duration, expected_cs);
     }
 }
+
+#[test]
+fn webp_rejects_oversize_frames_before_writing_or_rendering() {
+    let (w, h) = (4096, 2049);
+    let mut spool = FrameSpool::new(w, h).unwrap();
+    let pixels = memmap2::MmapMut::map_anon((w * h * 4) as usize).unwrap();
+    spool.push(0, &pixels, w * 4).unwrap();
+    let mut output = Cursor::new(Vec::new());
+    let options = ExportOptions {
+        cursor: Some(&|_| panic!("unexpected frame render")),
+        ..Default::default()
+    };
+    assert!(matches!(
+        export_webp(&mut spool.timeline().unwrap(), &mut output, options),
+        Err(Error::FormatLimit)
+    ));
+    assert!(output.into_inner().is_empty());
+}

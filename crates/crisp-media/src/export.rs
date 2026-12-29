@@ -179,7 +179,13 @@ pub fn export_apng(
     Ok(())
 }
 
-/// Lossless animated WebP. The destination must be seekable so RIFF and
+// image-webp 0.2.5 copies the entire RGBA input with data.to_vec() for
+// its lossless transforms and buffers a VP8L chunk. Limit the input copy
+// to 32 MiB (includes 3840 × 2160), independent of the RIFF size limit.
+const WEBP_MAX_PIXELS: u64 = 8 * 1024 * 1024;
+
+/// Lossless animated WebP, limited to 8,388,608 pixels per frame.
+/// The destination must be seekable so RIFF and
 /// ANMF sizes can be filled in without buffering the movie (RIFF limit 4 GiB).
 pub fn export_webp(
     clip: &mut Timeline<'_>,
@@ -187,7 +193,10 @@ pub fn export_webp(
     options: ExportOptions<'_>,
 ) -> Result<()> {
     let size = clip.size();
-    if size.width > 16384 || size.height > 16384 {
+    if size.width > 16384
+        || size.height > 16384
+        || u64::from(size.width) * u64::from(size.height) > WEBP_MAX_PIXELS
+    {
         return Err(Error::FormatLimit);
     }
     let start = output.stream_position()?;
@@ -210,7 +219,10 @@ pub fn export_webp(
         // prefix followed by a padded VP8L chunk. Overwrite that prefix
         // with the second half of our 24-byte ANMF header in place.
         output.write_all(&[0; 12])?;
-        image_webp::WebPEncoder::new(&mut output).encode(
+        // encode consumes this per-frame encoder, dropping both temporary
+        // buffers before backpatching ANMF or decoding the next frame.
+        let encoder = image_webp::WebPEncoder::new(&mut output);
+        encoder.encode(
             frame.bgra,
             size.width,
             size.height,
