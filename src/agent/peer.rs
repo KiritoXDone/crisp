@@ -96,8 +96,7 @@ impl Peer {
         if self.ready {
             return Ok(());
         }
-        ipc::set_timeout(&self.channel, Some(Duration::from_secs(1)))?;
-        let hello = Frame::read(&mut &self.channel)?;
+        let hello = ipc::read_until(&self.channel, Instant::now() + Duration::from_secs(1))?;
         if hello.session_id != SessionId(0)
             || hello.request_id != 0
             || hello.message != Message::Hello(self.child.id())

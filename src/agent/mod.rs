@@ -75,7 +75,7 @@ enum Event {
 
 fn accept_loop(listener: ControlListener, events: Sender) {
     loop {
-        let mut channel = match listener.accept() {
+        let channel = match listener.accept() {
             Ok(channel) => channel,
             Err(err)
                 if matches!(
@@ -94,10 +94,11 @@ fn accept_loop(listener: ControlListener, events: Sender) {
                 return;
             }
         };
-        if crisp_ipc::set_timeout(&channel, Some(Duration::from_secs(1))).is_err() {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let Ok(request) = ipc::read_until(&channel, deadline) else {
             continue;
-        }
-        let Ok(request) = Frame::read(&mut channel) else {
+        };
+        if ipc::set_timeout(&channel, Some(Duration::from_secs(1))).is_err() {
             continue;
         };
         let client = Client { channel, request };

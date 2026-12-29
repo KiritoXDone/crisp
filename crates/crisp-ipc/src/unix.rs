@@ -147,6 +147,28 @@ pub fn reply_reader(channel: &Channel) -> io::Result<Channel> {
     channel.try_clone()
 }
 
+// On Darwin setsockopt may fail once a one-shot writer has closed,
+// even with the complete response still buffered. Poll before each recv.
+pub(super) fn read_ready(
+    channel: &Channel,
+    buf: &mut [u8],
+    remaining: Duration,
+) -> io::Result<usize> {
+    let mut fd = libc::pollfd {
+        fd: channel.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let millis = remaining.as_millis().clamp(1, i32::MAX as u128) as i32;
+    // SAFETY: fd is a single initialized pollfd. The borrowed socket and
+    // writable result remain valid for the duration of poll.
+    match unsafe { libc::poll(&mut fd, 1, millis) } {
+        -1 => Err(io::Error::last_os_error()),
+        0 => Err(io::ErrorKind::TimedOut.into()),
+        _ => Ok(net::recv(channel, buf, RecvFlags::DONTWAIT)?.0),
+    }
+}
+
 pub fn set_timeout(channel: &Channel, timeout: Option<Duration>) -> io::Result<()> {
     let result = channel
         .set_read_timeout(timeout)
@@ -474,4 +496,25 @@ mod tests {
         assert!(ReadOnlySnapshot::receive(&b, &desc).is_err());
         Ok(())
     }
+}
+
+#[test]
+fn frame_deadline_survives_partial_reads() -> io::Result<()> {
+    use std::{io::Write, thread, time::Instant};
+    let (mut tx, rx) = Channel::pair()?;
+    let writer = thread::spawn(move || {
+        for _ in 0..20 {
+            if tx.write_all(&[1]).is_err() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    });
+    let start = Instant::now();
+    let result = crate::read_until(&rx, start + Duration::from_millis(80));
+    assert!(result.is_err());
+    assert!(start.elapsed() < Duration::from_millis(350));
+    drop(rx);
+    writer.join().unwrap();
+    Ok(())
 }
