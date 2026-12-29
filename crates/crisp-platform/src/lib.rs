@@ -31,7 +31,7 @@ pub use linux_session::LinuxSession;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::{HostStatus, host_status};
+pub use macos::{HostStatus, host_status, quartz_point};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(windows)]

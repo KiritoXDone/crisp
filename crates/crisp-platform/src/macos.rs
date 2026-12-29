@@ -90,19 +90,67 @@ fn quartz_displays() -> io::Result<Vec<Display>> {
     Ok(displays)
 }
 
-// Invert the same per-display origin rounding used by displays(). A point
-// in overlapping mixed-DPI bounds cannot safely identify a single target.
-pub(super) fn quartz_point(point: PointI32) -> io::Result<(f64, f64)> {
+// Keep Quartz point origins untouched. Build one shared physical desktop
+// axis per dimension, anchored at zero. Each logical interval needs enough
+// pixels for the densest screen covering it. Thus two disjoint screens stay
+// disjoint even when a Retina panel precedes a 1x panel.
+fn pixel_origins(displays: &[Display]) -> io::Result<Vec<PointI32>> {
+    let axis = |dimensions: fn(&Display) -> (i32, u32, u32)| -> io::Result<Vec<i32>> {
+        let mut edges = vec![0];
+        for (start, points, pixels) in displays.iter().map(dimensions) {
+            if points == 0 || pixels == 0 {
+                return Err(io::Error::other("invalid display dimensions"));
+            }
+            edges.push(start);
+            edges.push(
+                start
+                    .checked_add_unsigned(points)
+                    .ok_or_else(|| io::Error::other("display extent overflow"))?,
+            );
+        }
+        edges.sort_unstable();
+        edges.dedup();
+        let mut positions = vec![0i64];
+        for pair in edges.windows(2) {
+            let span = u64::from(pair[0].abs_diff(pair[1]));
+            let width = displays
+                .iter()
+                .map(dimensions)
+                .filter(|&(start, points, _)| start <= pair[0] && pair[0].abs_diff(start) < points)
+                .map(|(_, points, pixels)| (span * u64::from(pixels)).div_ceil(u64::from(points)))
+                .max()
+                .unwrap_or(span);
+            positions.push(positions.last().unwrap() + width as i64);
+        }
+        let position = |x| positions[edges.binary_search(&x).unwrap()];
+        displays
+            .iter()
+            .map(|d| {
+                i32::try_from(position(dimensions(d).0) - position(0))
+                    .map_err(|_| io::Error::other("display origin overflow"))
+            })
+            .collect()
+    };
+    let x = axis(|d| (d.x, d.points, d.width))?;
+    let y = axis(|d| (d.y, d.height_points, d.height))?;
+    Ok(x.into_iter()
+        .zip(y)
+        .map(|(x, y)| PointI32 { x, y })
+        .collect())
+}
+
+/// Convert a physical desktop pixel (including a snapshot's physical origin)
+/// to Quartz points. On mixed-density desktops only display-local offsets
+/// can be divided by the individual display scale.
+pub fn quartz_point(point: PointI32) -> io::Result<(f64, f64)> {
+    quartz_point_on(&quartz_displays()?, point)
+}
+
+fn quartz_point_on(displays: &[Display], point: PointI32) -> io::Result<(f64, f64)> {
     let mut result = None;
-    for d in quartz_displays()? {
-        let Some(scale) = Rational::new(d.width, d.points) else {
-            continue;
-        };
-        let (Some(x), Some(y)) = (scale.scale_floor(d.x), scale.scale_floor(d.y)) else {
-            continue;
-        };
-        let (dx, dy) = (point.x.abs_diff(x), point.y.abs_diff(y));
-        if point.x < x || point.y < y || dx >= d.width || dy >= d.height {
+    for (d, origin) in displays.iter().zip(pixel_origins(displays)?) {
+        let (dx, dy) = (point.x.abs_diff(origin.x), point.y.abs_diff(origin.y));
+        if point.x < origin.x || point.y < origin.y || dx >= d.width || dy >= d.height {
             continue;
         }
         if result.is_some() {
@@ -117,6 +165,43 @@ pub(super) fn quartz_point(point: PointI32) -> io::Result<(f64, f64)> {
         ));
     }
     result.ok_or_else(|| io::ErrorKind::InvalidInput.into())
+}
+
+#[test]
+fn quartz_uses_local_pixels_on_either_side_of_a_mixed_dpi_seam() -> io::Result<()> {
+    let retina = Display {
+        width: 2880,
+        height: 1800,
+        points: 1440,
+        height_points: 900,
+        ..Default::default()
+    };
+    let external = Display {
+        x: 1440,
+        width: 1920,
+        height: 1080,
+        points: 1920,
+        height_points: 1080,
+        ..Default::default()
+    };
+    let screens = [external, retina];
+    let at = |x| quartz_point_on(&screens, PointI32 { x, y: 500 });
+    assert_eq!(at(2000)?, (1000., 250.));
+    assert_eq!(at(2879)?, (1439.5, 250.));
+    assert_eq!(at(2880)?, (1440., 500.));
+    assert_eq!(at(4799)?, (3359., 500.));
+    assert!(at(4800).is_err());
+    let left = [Display { x: -1440, ..retina }, Display { x: 0, ..external }];
+    assert_eq!(
+        quartz_point_on(&left, PointI32 { x: -1, y: 4 })?,
+        (-0.5, 2.)
+    );
+    let right = [Display { x: 0, ..external }, Display { x: 1920, ..retina }];
+    assert_eq!(
+        quartz_point_on(&right, PointI32 { x: 2120, y: 4 })?,
+        (2020., 2.)
+    );
+    Ok(())
 }
 
 pub(super) fn frontmost(save_target: bool) -> io::Result<Option<FrontmostApp>> {
@@ -160,23 +245,18 @@ impl Platform for Native {
         }
     }
     fn displays(&self) -> io::Result<Vec<DisplayInfo>> {
-        quartz_displays()?
+        let displays = quartz_displays()?;
+        let origins = pixel_origins(&displays)?;
+        displays
             .into_iter()
-            .map(|d| {
+            .zip(origins)
+            .map(|(d, origin)| {
                 let scale = Rational::new(d.width, d.points)
                     .ok_or_else(|| io::Error::other("invalid display scale"))?;
-                let scale_point = |v| {
-                    scale
-                        .scale_floor(v)
-                        .ok_or_else(|| io::Error::other("display origin overflow"))
-                };
                 let info = DisplayInfo {
                     id: d.id.into(),
                     bounds: RectI32 {
-                        origin: PointI32 {
-                            x: scale_point(d.x)?,
-                            y: scale_point(d.y)?,
-                        },
+                        origin,
                         size: SizeU32 {
                             width: d.width,
                             height: d.height,

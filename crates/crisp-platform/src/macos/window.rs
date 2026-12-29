@@ -9,9 +9,10 @@ unsafe extern "C" {
 }
 
 pub(super) fn enumerate(displays: &[Display]) -> io::Result<Vec<WindowInfo>> {
+    let origins = pixel_origins(displays)?;
     let windows = RefCell::new(Vec::new());
     let visit = StackBlock::new(|id: u32, pid, owner, title, x, y, w, h| {
-        let Some(bounds) = physical_bounds(displays, x, y, w, h) else {
+        let Some(bounds) = physical_bounds(displays, &origins, x, y, w, h) else {
             return;
         };
         // SAFETY: Quartz's visitor supplies non-null UTF-8 strings for this call.
@@ -35,39 +36,46 @@ pub(super) fn enumerate(displays: &[Display]) -> io::Result<Vec<WindowInfo>> {
 
 // A spanning window has one bounding box. Use the screen with the greatest
 // logical overlap, retaining the full window and the descriptor's signed origin.
-fn physical_bounds(displays: &[Display], x: f64, y: f64, w: f64, h: f64) -> Option<RectI32> {
+fn physical_bounds(
+    displays: &[Display],
+    origins: &[PointI32],
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+) -> Option<RectI32> {
     let (right, bottom) = (x + w, y + h);
     if w <= 0. || h <= 0. || ![x, y, right, bottom].into_iter().all(f64::is_finite) {
         return None;
     }
     let mut best = None;
     let mut area = 0.;
-    for d in displays {
+    for (d, origin) in displays.iter().zip(origins) {
         let (left, top) = (f64::from(d.x), f64::from(d.y));
         let dx = right.min(left + f64::from(d.points)) - x.max(left);
         let dy = bottom.min(top + f64::from(d.height_points)) - y.max(top);
         if dx > 0. && dy > 0. && dx * dy > area {
             area = dx * dy;
-            best = Some(d);
+            best = Some((d, origin));
         }
     }
-    let d = best?;
-    let scale = Rational::new(d.width, d.points)?;
-    let pixel = |v: f64, origin: i32| {
-        Some(
-            f64::from(scale.scale_floor(origin)?)
-                + (v - f64::from(origin)) * f64::from(d.width) / f64::from(d.points),
-        )
+    let (d, origin) = best?;
+    let px = |v: f64| {
+        f64::from(origin.x) + (v - f64::from(d.x)) * f64::from(d.width) / f64::from(d.points)
+    };
+    let py = |v: f64| {
+        f64::from(origin.y)
+            + (v - f64::from(d.y)) * f64::from(d.height) / f64::from(d.height_points)
     };
     let edge = |v: f64| {
         (i32::MIN as f64..=i32::MAX as f64)
             .contains(&v)
             .then_some(v as i32)
     };
-    let x = edge(pixel(x, d.x)?.floor())?;
-    let y = edge(pixel(y, d.y)?.floor())?;
-    let right = edge(pixel(right, d.x)?.ceil())?;
-    let bottom = edge(pixel(bottom, d.y)?.ceil())?;
+    let x = edge(px(x).floor())?;
+    let y = edge(py(y).floor())?;
+    let right = edge(px(right).ceil())?;
+    let bottom = edge(py(bottom).ceil())?;
     (x < right && y < bottom).then(|| RectI32 {
         origin: PointI32 { x, y },
         size: SizeU32 {
@@ -85,6 +93,7 @@ fn mixed_dpi_matches_by_area_and_rounds_outward() {
             points: 100,
             height_points: 100,
             width: 100,
+            height: 100,
             ..Display::default()
         },
         Display {
@@ -93,17 +102,19 @@ fn mixed_dpi_matches_by_area_and_rounds_outward() {
             points: 100,
             height_points: 100,
             width: 200,
+            height: 200,
             ..Display::default()
         },
     ];
-    let bounds = physical_bounds(&screens, -75.25, -20., 80., 50.).unwrap();
+    let origins = pixel_origins(&screens).unwrap();
+    let bounds = physical_bounds(&screens, &origins, -75.25, -20., 80., 50.).unwrap();
     assert_eq!(bounds.origin, PointI32 { x: -151, y: -40 });
     assert_eq!(bounds.end().unwrap(), PointI32 { x: 10, y: 60 });
-    let bounds = physical_bounds(&screens, -5., 0., 80., 50.).unwrap();
+    let bounds = physical_bounds(&screens, &origins, -5., 0., 80., 50.).unwrap();
     assert_eq!(bounds.origin.x, -5);
     assert_eq!(bounds.size.width, 80);
     for width in [0., -1., f64::NAN, f64::INFINITY, 1e20] {
-        assert!(physical_bounds(&screens, 1., 1., width, 20.).is_none());
+        assert!(physical_bounds(&screens, &origins, 1., 1., width, 20.).is_none());
     }
-    assert!(physical_bounds(&screens, -200., 0., 10., 10.).is_none());
+    assert!(physical_bounds(&screens, &origins, -200., 0., 10., 10.).is_none());
 }
