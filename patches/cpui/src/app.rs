@@ -612,6 +612,8 @@ pub struct Options {
     pub size: (f32, f32),
     /// Position in logical pixels, `None` for the system default.
     pub position: Option<(f32, f32)>,
+    /// Native desktop pixel origin for display-aligned windows.
+    pub physical_position: Option<(i32, i32)>,
     /// Open in the middle of the screen, or of the parent. See [`Options::centered`].
     pub centered: bool,
     /// Minimum content size in logical pixels.
@@ -677,6 +679,7 @@ impl Default for Options {
             title: "CPUI".into(),
             size: (800.0, 600.0),
             position: None,
+            physical_position: None,
             centered: false,
             min_size: None,
             max_size: None,
@@ -795,8 +798,17 @@ impl Options {
     /// ```
     #[must_use]
     pub fn position(mut self, x: impl Length, y: impl Length) -> Options {
+        self.physical_position = None;
         self.position = Some((x.px(), y.px()));
         self.centered = false;
+        self
+    }
+
+    /// Places a window directly in native desktop pixels, bypassing logical monitor layout.
+    pub fn physical_position(mut self, x: i32, y: i32) -> Options {
+        self.position = None;
+        self.centered = false;
+        self.physical_position = Some((x, y));
         self
     }
 
@@ -817,6 +829,7 @@ impl Options {
     /// ```
     #[must_use]
     pub fn centered(mut self) -> Options {
+        self.physical_position = None;
         self.centered = true;
         self.position = None;
         self

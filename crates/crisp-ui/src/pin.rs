@@ -324,7 +324,7 @@ impl PinWindowState {
             _ => return Err(io::Error::other("no pinned image")),
         };
         let mut editor = EditorOverlay::from_overlay(source, vec![])?;
-        editor.select_monitor();
+        editor.edit_image();
         Ok(editor)
     }
 

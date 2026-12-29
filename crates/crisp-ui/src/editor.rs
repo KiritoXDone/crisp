@@ -99,6 +99,8 @@ pub struct EditorOverlay {
     translation: translate::Translation,
     pub beautify: BeautifyBar,
     source: Overlay,
+    image_editor: bool,
+    viewport: Rect,
     session: CaptureSession,
     windows: Vec<WindowCandidateDto>,
     document: AnnotationDocument,
@@ -180,6 +182,8 @@ impl EditorOverlay {
             intent: CaptureIntent::Standard,
             translation: Default::default(),
             beautify: BeautifyBar::default(),
+            image_editor: source.synthetic(),
+            viewport: source.bounds(),
             source,
             session,
             windows,
@@ -249,7 +253,7 @@ impl EditorOverlay {
                 self.notice = "Select a region to translate · Esc to close".into();
             }
             CaptureIntent::Recall { offset } => {
-                self.select_monitor();
+                self.edit_image();
                 self.notice = if offset == 0 {
                     "Latest capture · ready to edit".into()
                 } else {
@@ -259,16 +263,15 @@ impl EditorOverlay {
         }
     }
 
+    pub(crate) fn edit_image(&mut self) {
+        self.image_editor = true;
+        self.select_monitor();
+    }
+
     pub fn options(&self) -> Options {
-        let options = self
-            .source
-            .options()
-            .appearance(crate::settings::appearance(self.theme));
-        if matches!(self.intent, CaptureIntent::Recall { .. }) {
-            options.centered()
-        } else {
-            options
-        }
+        self.source
+            .window_options(self.image_editor, cfg!(windows))
+            .appearance(crate::settings::appearance(self.theme))
     }
     pub fn descriptor(&self) -> SnapshotDesc {
         self.source.desc()

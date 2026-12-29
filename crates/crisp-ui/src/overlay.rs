@@ -194,23 +194,36 @@ impl Overlay {
     }
 
     pub fn options(&self) -> Options {
+        self.window_options(self.synthetic(), cfg!(windows))
+    }
+
+    pub(crate) fn window_options(&self, image: bool, windows: bool) -> Options {
         let d = self.desc;
         let s = d.scale.numerator.get() as f32 / d.scale.denominator.get() as f32;
+        let (w, h) = (d.width as f32 / s, d.height as f32 / s);
         let mut opts = Options::new("Crisp Capture")
-            .position(
-                (d.physical_origin.x as f32 / s).round(),
-                (d.physical_origin.y as f32 / s).round(),
-            )
-            .size(d.width as f32 / s, d.height as f32 / s)
+            .size(w, h)
             .resizable(false)
             .decorations(false)
             .transparent(false)
             .always_on_top(true)
             .nonactivating();
         opts.color_space = self.space;
+        if image {
+            return opts
+                .size(w.max(744.), h.max(320.))
+                .min_size(744, 320)
+                .centered();
+        }
+        let o = d.physical_origin;
+        if windows {
+            return opts.physical_position(o.x, o.y);
+        }
+        opts = opts.position((o.x as f32 / s).round(), (o.y as f32 / s).round());
         #[cfg(target_os = "linux")]
-        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-            opts = opts.layer_overlay(Some(d.id.0 as u32));
+        if let Ok(output) = u32::try_from(d.id.0) {
+            // CPUI checks the actual event loop and compositor capability.
+            opts = opts.layer_overlay(Some(output));
         }
         opts
     }
@@ -565,6 +578,24 @@ impl App for Overlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn windows_secondary_origin_is_in_desktop_pixels_at_mixed_dpi() {
+        for (origin, width, scale) in [(0, 1920, 1), (1920, 3840, 2)] {
+            let mut d = crisp_ipc::probe::descriptor(Generation(1));
+            d.physical_origin.x = origin;
+            d.physical_origin.y = 0;
+            d.width = width;
+            d.height = 1;
+            d.stride = width * 4;
+            d.byte_len = d.stride.into();
+            d.scale = crisp_core::Rational::new(scale, 1).unwrap();
+            let opts = Overlay::fixture_for(d).unwrap().window_options(false, true);
+            assert_eq!(opts.size.0, 1920.);
+            assert_eq!(opts.physical_position, Some((origin, 0)));
+            assert_eq!(opts.position, None);
+        }
+    }
+
     #[test]
     fn handles_preserve_grab_offset_and_lock_the_opposite_edge() {
         let r = Rect::new(10., 20., 100., 80.);

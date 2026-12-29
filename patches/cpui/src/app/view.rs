@@ -462,7 +462,9 @@ impl View {
         if !MOBILE {
             let (w, h) = options.size;
             attributes = attributes.with_inner_size(LogicalSize::new(w, h));
-            if let Some((x, y)) = options.position {
+            if let Some((x, y)) = options.physical_position {
+                attributes = attributes.with_position(winit::dpi::PhysicalPosition::new(x, y));
+            } else if let Some((x, y)) = options.position {
                 let (monitors, primary) = (
                     event_loop.available_monitors(),
                     event_loop.primary_monitor(),

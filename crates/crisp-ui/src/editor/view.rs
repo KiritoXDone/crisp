@@ -69,7 +69,11 @@ fn segment_damage(strips: &mut Vec<Rect>, (x, y): (f32, f32), (u, v): (f32, f32)
 impl EditorOverlay {
     fn hud(&self, scale: f32) -> Hud {
         let selection = self.selection().unwrap_or_default();
-        let screen = scaled(self.source.bounds(), scale);
+        let screen = if self.image_editor {
+            self.viewport
+        } else {
+            scaled(self.source.bounds(), scale)
+        };
         let (x, y) = self.local(self.pointer);
         let (x, y) = (x / scale, y / scale);
         let translating = self.intent == CaptureIntent::QuickTranslate;
@@ -379,6 +383,9 @@ impl EditorOverlay {
                     return Ok(());
                 }
             }
+            if self.image_editor && !self.source.bounds().contains(start.0, start.1) {
+                return Ok(());
+            }
             self.pointer_down(self.physical(start));
             if self.text.at.is_some() {
                 ui.focus_window();
@@ -404,6 +411,8 @@ impl EditorOverlay {
 
     pub(crate) fn declare(&mut self, ui: &mut Ui<'_>, tag: u32) {
         let s = ui.scale_factor();
+        let (w, h) = ui.window_size();
+        self.viewport = Rect::new(0., 0., w, h);
         crate::theme::apply_theme(ui, self.theme);
         self.chrome = Chrome::new(self.theme, ui.theme(), self.source.space());
         self.locale = match self.language {
@@ -418,8 +427,7 @@ impl EditorOverlay {
             self.poll_translation(ui);
         }
         if self.style_options {
-            self.beautify
-                .show(ui, self.source.bounds().w / s, self.locale);
+            self.beautify.show(ui, self.viewport.w, self.locale);
             self.style_options = self.beautify.open;
         }
         if let Some(p) = self.text.at {
@@ -569,6 +577,10 @@ impl EditorOverlay {
     }
 
     pub(crate) fn draw(&mut self, frame: &mut Frame<'_>, rect: Rect) {
+        if self.image_editor {
+            let image = scaled(self.source.bounds(), frame.scale());
+            subtract(rect, image, |r| frame.rect(r, self.chrome.muted));
+        }
         self.source.background(frame, rect);
         if let Err(error) = self.draw_tiles(frame, rect) {
             frame.rect(rect, Color::hex(0x17191f));
