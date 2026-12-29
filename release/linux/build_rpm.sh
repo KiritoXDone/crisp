@@ -60,6 +60,7 @@ cat > "$spec" <<EOF
 %global debug_package %{nil}
 %global __strip /bin/true
 %global __os_install_post %{nil}
+%global _build_id_links none
 
 Name:           crisp
 Version:        ${rpm_version}
@@ -92,7 +93,7 @@ install -D -m 0644 "${extract}/README.md" "%{buildroot}/usr/share/doc/crisp/READ
 /usr/share/metainfo/io.github.kiritoxdone.Crisp.metainfo.xml
 EOF
 
-rpmbuild -bb --quiet --target "$arch" --define "_topdir $topdir" "$spec"
+rpmbuild -bb --quiet --target "$arch" --define "_topdir $topdir" "$spec" >&2
 built="$topdir/RPMS/$arch/crisp-${rpm_version}-${rpm_release}.${arch}.rpm"
 if [[ ! -f "$built" ]]; then
     echo "Expected built RPM at $built" >&2
