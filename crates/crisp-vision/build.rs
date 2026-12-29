@@ -52,8 +52,10 @@ fn main() {
     );
 
     println!("cargo:rerun-if-changed=src/vision.m");
+    println!("cargo:rerun-if-changed=src/http_macos.m");
     cc::Build::new()
         .file("src/vision.m")
+        .file("src/http_macos.m")
         .object(object)
         .flag("-fobjc-arc")
         .flag("-fobjc-arc-exceptions")

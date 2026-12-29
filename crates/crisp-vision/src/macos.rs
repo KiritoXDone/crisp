@@ -219,6 +219,53 @@ pub(crate) fn apple_translation(
     }
 }
 
+// SAFETY: Matches http_macos.m, which never lends pointers to the delegate.
+unsafe extern "C" {
+    fn crisp_translate_https(
+        url: *const c_char,
+        auth: *const c_char,
+        body: *const c_char,
+        timeout: f64,
+        output: *mut u8,
+        capacity: usize,
+        len: *mut usize,
+    ) -> i32;
+}
+
+pub(crate) fn https(
+    url: &str,
+    auth: Option<&str>,
+    body: &str,
+    timeout: std::time::Duration,
+) -> io::Result<(u16, Vec<u8>)> {
+    let url = CString::new(url)?;
+    let auth = auth.map(CString::new).transpose()?;
+    let body = CString::new(body)?;
+    let mut data = vec![0; crate::http_translate::LIMIT];
+    let mut len = 0;
+    // SAFETY: All input strings are NUL-terminated and kept alive for this call.
+    // Native code only copies a bounded response on synchronous completion.
+    let status = unsafe {
+        crisp_translate_https(
+            url.as_ptr(),
+            auth.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+            body.as_ptr(),
+            timeout.as_secs_f64(),
+            data.as_mut_ptr(),
+            data.len(),
+            &mut len,
+        )
+    };
+    match status {
+        100..=599 => {
+            data.truncate(len);
+            Ok((status as u16, data))
+        }
+        -2 => Err(io::ErrorKind::TimedOut.into()),
+        _ => Err(io::Error::other("translation HTTPS request failed")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

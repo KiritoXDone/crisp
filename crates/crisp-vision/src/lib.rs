@@ -2,11 +2,15 @@
 //! measured from its top-left corner. OCR runs locally. Translation sends
 //! masked text only to the provider explicitly supplied by the caller.
 #![deny(unsafe_code)]
-#![cfg_attr(not(target_os = "macos"), forbid(unsafe_code))]
+#![cfg_attr(not(any(target_os = "macos", windows)), forbid(unsafe_code))]
 
 mod apple;
 mod bergamot;
 mod child;
+pub mod http_translate;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod http_windows;
 mod layout;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
@@ -21,6 +25,7 @@ pub mod translate;
 pub use apple::{AppleTranslationProvider, apple_translation_availability};
 pub use bergamot::BergamotPackProvider;
 pub use crisp_core::Availability;
+pub use http_translate::{DeepLProvider, HttpTransport, OllamaProvider, OpenAiCompatProvider};
 pub use math::{MathExpression, extract_math, render_latex_svg};
 pub use model::{BgraImageRef, OcrSpan, VisionCapabilities, capabilities};
 pub use pii::{PiiDetection, PiiKind, detect_pii};
