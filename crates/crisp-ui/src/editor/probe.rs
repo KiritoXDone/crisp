@@ -5,7 +5,8 @@ use crisp_capture::DetectionId;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 
 pub type ElementProbe = Box<dyn Fn(PointI32, Duration) -> Vec<RectI32> + Send + Sync>;
-pub(super) const TIMEOUT: Duration = Duration::from_millis(60);
+pub(super) const TIMEOUT: Duration = Duration::from_millis(250);
+const PROBE_BUDGET: Duration = Duration::from_millis(60);
 const DEBOUNCE: Duration = Duration::from_millis(16);
 
 type Request = (DetectionId, PointI32, Instant);
@@ -40,7 +41,7 @@ impl EditorOverlay {
                     let Some(remaining) = TIMEOUT.checked_sub(started.elapsed()) else {
                         continue;
                     };
-                    let rects = probe(point, remaining);
+                    let rects = probe(point, remaining.min(PROBE_BUDGET));
                     if !rects.is_empty() && started.elapsed() <= TIMEOUT {
                         if tx.send((id, rects)).is_err() {
                             break;
