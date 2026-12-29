@@ -174,6 +174,11 @@ impl Response {
         self.released
     }
 
+    /// A primary mouse press started on this widget in this pass.
+    pub fn press_started(&self) -> bool {
+        self.press_started
+    }
+
     /// The primary button is held after a press on the widget, or a finger rests on it without
     /// scrolling or tapped it a moment ago.
     ///

@@ -781,7 +781,7 @@ fn pin_pointer_drag_then_copy_uses_zoomed_image_coordinates() {
     ctx.input.down = false;
     ctx.frame(&mut target, &mut pin);
     assert_eq!(pin.selected_text(), "Hello\n世界");
-    ctx.input.push_shortcut(cpui::Shortcut::new('c'));
+    ctx.input.push_shortcut(cpui::Shortcut::command('c'));
     assert_eq!(
         ctx.frame(&mut target, &mut pin).clipboard.as_deref(),
         Some("Hello\n世界")

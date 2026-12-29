@@ -69,7 +69,11 @@ fn segment_damage(strips: &mut Vec<Rect>, (x, y): (f32, f32), (u, v): (f32, f32)
 impl EditorOverlay {
     fn hud(&self, scale: f32) -> Hud {
         let selection = self.selection().unwrap_or_default();
-        let screen = scaled(self.source.bounds(), scale);
+        let screen = if self.image_editor {
+            self.viewport
+        } else {
+            scaled(self.source.bounds(), scale)
+        };
         let (x, y) = self.local(self.pointer);
         let (x, y) = (x / scale, y / scale);
         let translating = self.intent == CaptureIntent::QuickTranslate;
@@ -298,6 +302,16 @@ impl EditorOverlay {
     fn interact(&mut self, ui: &mut Ui<'_>) -> Result<(), doc::Error> {
         let scale = ui.scale_factor();
         let input = ui.input();
+        if self.exporting {
+            return Ok(());
+        }
+        if input.cancel {
+            if ui.window_focused() && self.intent == CaptureIntent::QuickTranslate {
+                self.outcome = Some(EditorOutcome::Cancel);
+            }
+            self.cancel_gesture();
+            return Ok(());
+        }
         if input.secondary || input.keys.contains(&Key::Escape) {
             if self.more {
                 self.more = false;
@@ -314,7 +328,7 @@ impl EditorOverlay {
         if self.style_options {
             return Ok(());
         }
-        if self.text.at.is_some() || self.exporting || self.translation.pending() {
+        if self.text.at.is_some() || self.translation.pending() {
             return Ok(());
         }
         if self.gesture.is_none()
@@ -323,10 +337,6 @@ impl EditorOverlay {
             && ui.shortcut_pressed(Shortcut::new('c').alt())
         {
             self.toggle_translate();
-            return Ok(());
-        }
-        if self.intent == CaptureIntent::QuickTranslate && input.cancel {
-            self.outcome = Some(EditorOutcome::Cancel);
             return Ok(());
         }
         if self.gesture.is_none()
@@ -376,9 +386,11 @@ impl EditorOverlay {
                     return Ok(());
                 }
             }
+            if self.image_editor && !self.source.bounds().contains(start.0, start.1) {
+                return Ok(());
+            }
             self.pointer_down(self.physical(start));
             if self.text.at.is_some() {
-                ui.focus_window();
                 return Ok(());
             }
         }
@@ -393,7 +405,7 @@ impl EditorOverlay {
                 self.pointer_move(p);
             }
         }
-        if input.released || input.cancel {
+        if input.released {
             self.pointer_up(self.pointer)?;
         }
         Ok(())
@@ -401,6 +413,8 @@ impl EditorOverlay {
 
     pub(crate) fn declare(&mut self, ui: &mut Ui<'_>, tag: u32) {
         let s = ui.scale_factor();
+        let (w, h) = ui.window_size();
+        self.viewport = Rect::new(0., 0., w, h);
         crate::theme::apply_theme(ui, self.theme);
         self.chrome = Chrome::new(self.theme, ui.theme(), self.source.space());
         self.locale = match self.language {
@@ -408,15 +422,28 @@ impl EditorOverlay {
             None if ui.locale() == cpui::Locale::zh_cn() => Locale::ZhCn,
             None => Locale::En,
         };
+        // A real press starts an edit. Selecting a monitor programmatically
+        // at startup and subsequent repaints must never acquire focus.
+        if self.exporting {
+            ui.release_keyboard();
+        } else if ui.input().pressed && !ui.input().cancel {
+            ui.focus_window();
+        }
         if let Err(error) = self.interact(ui) {
             self.notice = error.to_string();
         }
         if !matches!(self.outcome, Some(EditorOutcome::Cancel)) {
             self.poll_translation(ui);
         }
+        // Floating controls must not change the stable canvas node index.
+        let damage = self.damage(s);
+        ui.custom_area(tag, Sizing::FILL, Sizing::FILL)
+            .opaque()
+            .revision(self.descriptor().generation.0)
+            .damage(&damage)
+            .track_pointer();
         if self.style_options {
-            self.beautify
-                .show(ui, self.source.bounds().w / s, self.locale);
+            self.beautify.show(ui, self.viewport.w, self.locale);
             self.style_options = self.beautify.open;
         }
         if let Some(p) = self.text.at {
@@ -455,12 +482,6 @@ impl EditorOverlay {
                 ui.request_repaint();
             }
         }
-        let damage = self.damage(s);
-        ui.custom_area(tag, Sizing::FILL, Sizing::FILL)
-            .opaque()
-            .revision(self.descriptor().generation.0)
-            .damage(&damage)
-            .track_pointer();
         if !self.notice.is_empty() {
             ui.overlay(Place::At(12., 12.))
                 .p(10)
@@ -566,6 +587,10 @@ impl EditorOverlay {
     }
 
     pub(crate) fn draw(&mut self, frame: &mut Frame<'_>, rect: Rect) {
+        if self.image_editor {
+            let image = scaled(self.source.bounds(), frame.scale());
+            subtract(rect, image, |r| frame.rect(r, self.chrome.muted));
+        }
         self.source.background(frame, rect);
         if let Err(error) = self.draw_tiles(frame, rect) {
             frame.rect(rect, Color::hex(0x17191f));

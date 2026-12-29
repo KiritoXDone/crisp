@@ -83,7 +83,7 @@ impl PinWindowState {
                 .max_length(12)
                 .w_fill()
                 .response()
-                .focused()
+                .press_started()
             {
                 ui.focus_window();
             }
@@ -123,7 +123,7 @@ impl PinWindowState {
                 .max_length(64)
                 .placeholder(t(lang, "工作区名称", "Workspace name"))
                 .response()
-                .focused()
+                .press_started()
             {
                 ui.focus_window();
             }
@@ -193,17 +193,16 @@ impl PinWindowState {
             .w_fill()
             .tooltip(t(
                 lang,
-                "按住 Shift 点击，直到重新激活 Crisp",
-                "Shift-click to keep on until Crisp is activated",
+                "按住 Shift 点击可延长至 60 秒，激活 Crisp 可提前结束",
+                "Shift-click for 60s. Activate Crisp to end early",
             ))
             .clicked()
         {
             self.set_click_through(true);
-            if !ui.input().shift {
-                let period = Duration::from_secs(15);
-                self.restore_at = Some(Instant::now() + period);
-                ui.request_repaint_after(period);
+            if ui.input().shift {
+                self.restore_at = Some(Instant::now() + Duration::from_secs(60));
             }
+            ui.request_repaint();
             ui.close_popover();
         }
         if image {
@@ -329,6 +328,9 @@ impl PinWindowState {
                             .w(288)
                             .children(|ui| self.more_menu(ui, lang, image))
                             .is_some();
+                        if self.panel_open && !open && self.selected.is_empty() {
+                            ui.release_keyboard();
+                        }
                         self.panel_open = open && !self.click_through;
                     });
             });

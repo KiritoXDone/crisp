@@ -569,6 +569,11 @@ impl Ui<'_> {
         self.ctx.focus_window = true;
     }
 
+    /// Restore keyboard-passive behavior after editing in a nonactivating window.
+    pub fn release_keyboard(&mut self) {
+        self.ctx.release_keyboard = true;
+    }
+
     /// Asks for the user's attention without taking focus, for example while waiting for their
     /// approval. See [`Attention`] for what each system shows. The request ends when the window
     /// is focused or with [`Self::cancel_attention`].

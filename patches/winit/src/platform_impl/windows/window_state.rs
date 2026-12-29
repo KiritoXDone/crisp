@@ -124,6 +124,7 @@ bitflags! {
 
         const CLIP_CHILDREN = 1 << 22;
         const NONACTIVATING_TOOL = 1 << 23;
+        const TOOL_EDITING = 1 << 24;
 
         const EXCLUSIVE_FULLSCREEN_OR_MASK = WindowFlags::ALWAYS_ON_TOP.bits();
     }
@@ -272,7 +273,10 @@ impl WindowFlags {
             style |= WS_VISIBLE;
         }
         if self.contains(WindowFlags::NONACTIVATING_TOOL) {
-            style_ex |= WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+            style_ex |= WS_EX_TOOLWINDOW;
+            if !self.contains(WindowFlags::TOOL_EDITING) {
+                style_ex |= WS_EX_NOACTIVATE;
+            }
         } else if self.contains(WindowFlags::ON_TASKBAR) {
             style_ex |= WS_EX_APPWINDOW;
         }
@@ -559,5 +563,8 @@ fn tool_style_survives_updates() {
         let (_, ex) = flags.to_window_styles();
         assert_eq!(ex & mask, mask);
         assert_eq!(ex & WS_EX_APPWINDOW, 0);
+        flags.insert(WindowFlags::TOOL_EDITING);
+        assert_eq!(flags.to_window_styles().1 & mask, WS_EX_TOOLWINDOW);
+        flags.remove(WindowFlags::TOOL_EDITING);
     }
 }

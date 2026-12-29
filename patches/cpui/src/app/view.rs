@@ -182,6 +182,7 @@ pub(super) struct View {
     applied_decorations: bool,
     /// Whether the pointer goes through the window, as last sent to it.
     click_through: bool,
+    tool_keyboard: bool,
     /// The edge of a window without decorations under the pointer, which a press resizes by.
     edge: Option<ResizeDirection>,
     dialog_open: Option<Arc<Id>>,
@@ -316,6 +317,7 @@ impl View {
             cursor: CursorIcon::Default,
             transparent: false,
             click_through: false,
+            tool_keyboard: false,
             edge: None,
             dialog_open: None,
             dialog_parent: Default::default(),
@@ -462,7 +464,9 @@ impl View {
         if !MOBILE {
             let (w, h) = options.size;
             attributes = attributes.with_inner_size(LogicalSize::new(w, h));
-            if let Some((x, y)) = options.position {
+            if let Some((x, y)) = options.physical_position {
+                attributes = attributes.with_position(winit::dpi::PhysicalPosition::new(x, y));
+            } else if let Some((x, y)) = options.position {
                 let (monitors, primary) = (
                     event_loop.available_monitors(),
                     event_loop.primary_monitor(),
@@ -498,8 +502,10 @@ impl View {
         {
             // Both the Wayland and the X11 name. X11 would take the executable's without one, so
             // Wayland takes it too.
-            use winit::platform::wayland::WindowAttributesExtWayland;
-            if let Some(output) = options.layer_overlay {
+            use winit::platform::wayland::{ActiveEventLoopExtWayland, WindowAttributesExtWayland};
+            if let Some(output) = options.layer_overlay
+                && event_loop.supports_layer_shell()
+            {
                 attributes = attributes.with_layer_overlay(output);
             }
             let executable = || {
@@ -692,7 +698,14 @@ impl View {
         if let Some(maximized) = output.window_maximized.filter(|_| !MOBILE) {
             window.set_maximized(maximized);
         }
-        if output.focus_window {
+        if self.options.nonactivating {
+            if self.click_through || output.release_keyboard {
+                self.release_tool_keyboard();
+            } else if output.focus_window {
+                platform::tool_keyboard(&window, true);
+                self.tool_keyboard = true;
+            }
+        } else if output.focus_window {
             platform::focus_window(&window, None);
         }
         if let Some(wanted) = output.attention
@@ -836,8 +849,15 @@ impl View {
         platform::move_window(window, screens::position_at(monitors, primary, at), false);
     }
 
+    fn release_tool_keyboard(&mut self) {
+        if std::mem::take(&mut self.tool_keyboard) && let Some(window) = self.window() {
+            platform::tool_keyboard(window, false);
+        }
+    }
+
     /// Hides the window, which keeps its interface state and draws nothing until shown again.
     pub(super) fn hide(&mut self) {
+        self.release_tool_keyboard();
         self.visible = false;
         (self.held, self.focus_on_show) = (false, false);
         // Shown again where the pointer then is, with no press carried over.
@@ -1187,7 +1207,7 @@ impl View {
         input.scroll_ended |= motion.ended;
         if (x, y) != (0.0, 0.0) {
             input.scroll_x += x;
-            input.scroll += y;
+            input.push_wheel_y(y);
             input.scroll_at.get_or_insert(Instant::now());
         }
         if motion.zoom != 1.0
@@ -1263,7 +1283,7 @@ impl View {
             WindowEvent::CursorLeft { .. } => {
                 self.track_edge(None);
                 self.ctx.pointer_left();
-                if self.ctx.hover_changed() || self.ctx.is_dragging() {
+                if self.ctx.hover_changed() || self.ctx.is_dragging() || self.ctx.input.down {
                     self.redraw();
                 }
             }
@@ -1397,7 +1417,7 @@ impl View {
                 }
                 self.ctx.input.scroll_at.get_or_insert(now);
                 self.ctx.input.scroll_x += x;
-                self.ctx.input.scroll += y;
+                self.ctx.input.push_wheel_y(y);
                 self.ctx.input.scroll_notches |= matches!(
                     delta,
                     MouseScrollDelta::LineDelta(x, y) if platform::wheel_notches(x, y)
@@ -1476,10 +1496,14 @@ impl View {
                 // `Focused(false)` and no `true` after it: ask the window instead.
                 #[cfg(target_os = "macos")]
                 let focused = self.window().map_or(focused, |window| window.has_focus());
+                if !focused {
+                    self.modifiers = ModifiersState::empty();
+                    self.release_tool_keyboard();
+                }
                 self.attention.focus(focused);
                 // Screens may have changed unannounced, as on Wayland, while it was in the back.
                 self.ctx.monitors.take();
-                if focused != self.ctx.window_focused {
+                if !focused || focused != self.ctx.window_focused {
                     // Losing it drops a press or drag the window may never see the end of.
                     self.ctx.set_window_focused(focused);
                     self.redraw();

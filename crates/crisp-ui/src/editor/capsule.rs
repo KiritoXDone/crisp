@@ -286,14 +286,17 @@ impl EditorOverlay {
     }
 
     fn hit(&self, caps: Capsules, (x, y): (f32, f32)) -> Option<(Button, Rect)> {
-        if let Some(menu) = caps.menu {
+        if let Some(menu) = caps.menu
+            && menu.contains(x, y)
+        {
             return MENU
                 .into_iter()
                 .enumerate()
                 .map(|(i, button)| (button, Capsules::menu_row(menu, i)))
                 .find(|(_, r)| r.contains(x, y));
         }
-        for row in [Some(caps.primary), caps.secondary].into_iter().flatten() {
+        // Stop at the first painted surface, including its padding.
+        for row in [caps.secondary, Some(caps.primary)].into_iter().flatten() {
             if row.rect.contains(x, y) {
                 for i in 0..row.count {
                     let cell = row.cell(i);
@@ -301,6 +304,7 @@ impl EditorOverlay {
                         return Some((self.button(row == caps.primary, i), cell));
                     }
                 }
+                return None;
             }
         }
         None
@@ -486,5 +490,41 @@ impl EditorOverlay {
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn tiny_image_hits_the_visible_row_and_gets_room_for_the_menu() {
+        let mut d = crisp_ipc::probe::descriptor(crisp_core::Generation(1));
+        (d.width, d.height, d.stride, d.byte_len) = (320, 80, 1280, 102400);
+        let source = Overlay::fixture_for(d).unwrap();
+        let mut editor = EditorOverlay::from_overlay(source, vec![]).unwrap();
+        editor.set_capture_intent(CaptureIntent::Recall { offset: 0 });
+        editor.set_tool(Tool::Rect);
+        let screen = Rect::new(0., 0., 320., 80.);
+        let caps = editor.capsules(screen, screen);
+        let row = caps.secondary.unwrap();
+        let overlap = row.rect.intersect(caps.primary.rect);
+        let x = row.cell(1).x + 4.;
+        assert!(overlap.contains(x, overlap.y + 6.));
+        assert!(matches!(
+            editor.hit(caps, (x, overlap.y + 6.)),
+            Some((Swatch(_), _))
+        ));
+        assert!(editor.hit(caps, (x, overlap.y + 2.)).is_none());
+        let opts = editor.options();
+        assert!(opts.centered && opts.layer_overlay.is_none());
+        let viewport = Rect::new(0., 0., opts.size.0, opts.size.1);
+        let caps = editor.capsules(viewport, screen);
+        assert_eq!(
+            caps.secondary.unwrap().rect.intersect(caps.primary.rect).h,
+            0.
+        );
+        editor.more = true;
+        let caps = editor.capsules(viewport, screen);
+        assert_eq!(caps.menu.unwrap().intersect(caps.primary.rect).h, 0.);
     }
 }

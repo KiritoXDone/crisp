@@ -39,16 +39,23 @@ with NonactivatingPanel, CanJoinAllSpaces and FullScreenAuxiliary. Delegate and
 view retain the common NSWindow base. They share a monotonic window ID so a
 queued Destroyed event from a closed overlay cannot target a new pin at the
 same AppKit address. Win32 stores the policy in WindowFlags,
-regenerates NOACTIVATE and TOOLWINDOW and shows without activating.
+keeps TOOLWINDOW and shows with NOACTIVATE. Explicit editing gestures permit
+keyboard input until focus loss, hide, click-through or release. On macOS
+the panel becomes key without activating the accessory app. On Win32 the
+tool requests foreground permission directly without simulating keystrokes.
+Display windows can supply a native physical origin, avoiding the ambiguity
+of re-scaling a mixed-DPI desktop coordinate.
 The CPUI app error type accepts I/O failures so a host can propagate platform
 or transport errors through the existing run entry point.
 
 On Wayland check `ActiveEventLoopExtWayland::supports_layer_shell`.
 `Options::layer_overlay(output)` requests a separate SCTK layer role on an
 optional native output, never a second role on an xdg surface. It is anchored
-to all edges, ignores exclusive zones and takes no keyboard. SCTK acknowledges
-configure. Unsupported requests return a creation error. Omit this option
-for ordinary xdg windows (including a portal crop editor).
+to all edges and ignores exclusive zones. The keyboard starts at None and
+switches to OnDemand during editing. CPUI uses XDG when the compositor lacks
+layer-shell v4, and always for image editors. SCTK acknowledges configure.
+If an output disappears, the host receives window_open_failed and an update
+so it can retire the whole display batch and release its leases.
 
 On Linux, `patches/cpui/Cargo.toml` disables default `winit/wayland-csd-adwaita`
 (avoiding a duplicate `sctk-adwaita`/`ab_glyph` titlebar renderer on borderless
@@ -61,6 +68,8 @@ native accessibility adapters.
 
 `Frame::bgra_opaque` takes physical dimensions, byte stride and already opaque
 BGRA8. Clipping, pending glyphs and partial repaint apply before copying rows.
+For translucent pins, `Frame::bgra_premultiplied` uses source-over with
+inherited opacity applied once to color and alpha.
 Set `Options::color_space` before first paint and use `SurfaceColorSpace::ui_color`
 for sRGB controls. Samples from the source keep their encoding. Apple tags
 every new IOSurface with the corresponding named color space and retires the

@@ -765,6 +765,9 @@ pub struct Input {
     pub cancel: bool,
     /// Vertical scroll in logical pixels, positive downwards.
     pub scroll: f32,
+    // Keep the total for native scroll routing and separate deltas for
+    // canvases that bind a distinct action to Alt-wheel.
+    wheel_y: Option<(f32, f32)>,
     /// Horizontal scroll in logical pixels, positive rightwards.
     pub scroll_x: f32,
     /// The scroll comes from the notches of a mouse wheel, whole lines at a time, and eases over
@@ -1026,6 +1029,22 @@ impl Input {
         true
     }
 
+    /// Record a vertical wheel event with its current Alt/Option state.
+    pub fn push_wheel_y(&mut self, delta: f32) {
+        self.scroll += delta;
+        let (plain, alt) = self.wheel_y.get_or_insert((0., 0.));
+        if self.alt {
+            *alt += delta;
+        } else {
+            *plain += delta;
+        }
+    }
+
+    /// Vertical wheel totals (ordinary, Alt/Option), sampled at event time.
+    pub fn wheel_y(&self) -> (f32, f32) {
+        self.wheel_y.unwrap_or(if self.alt { (0., self.scroll) } else { (self.scroll, 0.) })
+    }
+
     /// Clears per-frame events. Keeps the pointer position, held state and preedit.
     pub(crate) fn end_frame(&mut self) {
         if self.held_focus.phase == FocusInputPhase::Replaying {
@@ -1039,6 +1058,7 @@ impl Input {
         self.secondary = false;
         (self.middle_pressed, self.middle_released) = (false, false);
         (self.back, self.forward) = (false, false);
+        self.wheel_y = None;
         (self.scroll, self.scroll_x, self.touch_scroll) = (0.0, 0.0, false);
         (
             self.scroll_notches,

@@ -1105,6 +1105,33 @@ impl Canvas<'_> {
         }
     }
 
+    /// Premultiplied source-over. Source RGB already includes source alpha.
+    pub(crate) fn bgra_premultiplied(
+        &mut self, area: IRect, stride: usize, data: &[u8], opacity: u32, clip: IRect,
+    ) {
+        let Some(v) = self.visible(area, clip) else { return };
+        let alpha = self.alpha;
+        for y in v.y0..v.y1 {
+            let start = (y - area.y0) as usize * stride + (v.x0 - area.x0) as usize * 4;
+            let src = &data[start..start + v.width() * 4];
+            for (dst, bytes) in self.row(y, v).iter_mut().zip(src.as_chunks::<4>().0) {
+                let src = u32::from_le_bytes(*bytes);
+                if src >> 24 == 255 && opacity == 255 {
+                    *dst = src;
+                    continue;
+                }
+                let keep = 255 - div255((src >> 24) * opacity);
+                let channel = |shift: u32| {
+                    let s = (src >> shift) & 255;
+                    let d = (*dst >> shift) & 255;
+                    (div255(s * opacity) + div255(d * keep)).min(255) << shift
+                };
+                let a = if alpha { channel(24) } else { 0xff00_0000 };
+                *dst = a | channel(16) | channel(8) | channel(0);
+            }
+        }
+    }
+
     /// [`Self::rgba`] with the canvas mode fixed, so that its loops do not branch on it.
     fn rgba_as<const ALPHA: bool>(&mut self, area: IRect, data: &[u8], opacity: u32, clip: IRect) {
         let Some(v) = self.visible(area, clip) else {

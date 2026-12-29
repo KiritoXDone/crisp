@@ -627,6 +627,12 @@ impl<'a> Ui<'a> {
         self.ctx.input.pointer
     }
 
+    /// Whether the pointer is inside. A captured drag can retain its last
+    /// coordinates outside the window without hovering anything.
+    pub fn pointer_inside(&self) -> bool {
+        !self.ctx.pointer_outside && self.ctx.input.pointer.is_some()
+    }
+
     /// Starts or stops timing frames, keeping the last 120 of them for
     /// [`frame_times`](Self::frame_times) and [`frame_trace`](Self::frame_trace). Off by default;
     /// turning it off forgets the frames kept. The clock is read only while frames are timed, so

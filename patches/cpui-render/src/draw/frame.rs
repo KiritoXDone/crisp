@@ -433,12 +433,32 @@ impl Frame<'_> {
         &mut self, (x, y): (f32, f32), width: u32, height: u32, stride: usize,
         pixels: &[u8], clip: Rect,
     ) {
-        let Some(row) = (width as usize).checked_mul(4) else { return };
-        let Some(last) = height.checked_sub(1) else { return };
+        if let Some((area, clip)) = self.bgra_area((x, y), width, height, stride, pixels, clip) {
+            self.canvas.bgra_opaque(area, stride, pixels, self.pixel_opacity(), clip);
+        }
+    }
+
+    /// Composite physical premultiplied BGRA8 rows over the current surface.
+    /// The inherited opacity scales both premultiplied channels and alpha.
+    pub fn bgra_premultiplied(
+        &mut self, origin: (f32, f32), width: u32, height: u32, stride: usize,
+        pixels: &[u8], clip: Rect,
+    ) {
+        if let Some((area, clip)) = self.bgra_area(origin, width, height, stride, pixels, clip) {
+            self.canvas.bgra_premultiplied(area, stride, pixels, self.pixel_opacity(), clip);
+        }
+    }
+
+    fn bgra_area(
+        &mut self, (x, y): (f32, f32), width: u32, height: u32, stride: usize,
+        pixels: &[u8], clip: Rect,
+    ) -> Option<(IRect, IRect)> {
+        let row = (width as usize).checked_mul(4)?;
+        let last = height.checked_sub(1)?;
         let len = (last as usize).checked_mul(stride).and_then(|n| n.checked_add(row));
         if row == 0 || stride < row || len.is_none_or(|n| n > pixels.len())
             || width > i32::MAX as u32 || height > i32::MAX as u32 {
-            return;
+            return None;
         }
         let area = IRect::new(
             pixel_round(x * self.scale).saturating_add(self.shift.0),
@@ -447,7 +467,7 @@ impl Frame<'_> {
         );
         let clip = self.clip(clip);
         self.settle(area.intersect(clip));
-        self.canvas.bgra_opaque(area, stride, pixels, self.pixel_opacity(), clip);
+        Some((area, clip))
     }
 
     /// Draws a non-premultiplied RGBA image scaled to `rect` (logical pixels), unfiltered.

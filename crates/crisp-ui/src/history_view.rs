@@ -145,9 +145,11 @@ impl HistoryView {
         .write(&self.writer)
     }
 
+    pub(crate) const UI_REQUEST: u64 = 1 << 63;
+
     pub(crate) fn next_id() -> u64 {
         // Never reuse an outstanding ID when history is closed and reopened.
-        static NEXT: AtomicU64 = AtomicU64::new(1 << 63);
+        static NEXT: AtomicU64 = AtomicU64::new(HistoryView::UI_REQUEST);
         NEXT.fetch_add(1, Ordering::Relaxed)
     }
 

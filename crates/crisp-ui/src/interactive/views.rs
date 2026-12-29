@@ -17,6 +17,9 @@ pub(super) struct Views {
     hud: Vec<Panel<Hud>>,
     pub(super) collages: Vec<Panel<CollageView>>,
     shelf: Option<Panel<Shelf>>,
+    // Only the latest UI open, mutation, or refresh may supply membership.
+    // The agent also sends unsolicited ShelfState for tray/CLI opens.
+    shelf_request: Option<u64>,
     settings: Option<Panel<SettingsView>>,
 }
 
@@ -97,8 +100,8 @@ impl Host {
                 + usize::from(
                     self.batch.is_some()
                         || self.encoding.is_some()
-                        || !self.imports.is_empty()
-                        || !self.exports.is_empty(),
+                        || self.import.is_some()
+                        || self.commit.is_some(),
                 ),
             pins: self.pins.len() + self.pending_pins.len(),
             history: self.history.is_some(),
@@ -110,6 +113,15 @@ impl Host {
         }
     }
 
+    pub(super) fn refresh_shelf(&mut self) -> io::Result<()> {
+        if self.views.shelf.is_some() {
+            let request = HistoryView::next_id();
+            self.views.shelf_request = Some(request);
+            self.send(request, Message::ShelfOpen)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn view_message(
         &mut self,
         app: &mut AppControl<'_>,
@@ -118,6 +130,13 @@ impl Host {
     ) -> io::Result<()> {
         match message {
             Message::ShelfOpen | Message::ShelfState(_) => {
+                if matches!(message, Message::ShelfState(_))
+                    && request & HistoryView::UI_REQUEST != 0
+                    && self.views.shelf_request != Some(request)
+                {
+                    return Ok(());
+                }
+                self.views.shelf_request = None;
                 if self.views.shelf.is_none() {
                     let screen = display_rect(&primary()?);
                     let inset = std::env::var("CRISP_NOTCH_INSET")
@@ -241,13 +260,18 @@ impl Host {
         self.views
             .collages
             .retain(|p| app.windows().contains(&p.window()));
-        closed(&mut self.views.shelf, app);
+        if closed(&mut self.views.shelf, app).is_some() {
+            self.views.shelf_request = None;
+        }
         closed(&mut self.views.settings, app);
         if let Some((request, message)) = self.open_view.take() {
             if matches!(message, Message::FullScreenDrawOpen) && self.views.draw.is_none() {
                 self.views.local_draw = true;
             }
-            if matches!(message, Message::PinOpenFile(_) | Message::ShelfOpen) {
+            if matches!(message, Message::ShelfOpen | Message::ShelfAdd(_)) {
+                self.views.shelf_request = Some(request);
+                self.send(request, message)?;
+            } else if matches!(message, Message::PinOpenFile(_)) {
                 self.send(request, message)?;
             } else {
                 self.view_message(app, request, message)?;
@@ -287,28 +311,43 @@ impl Host {
                 ui.waker().wake();
                 return None;
             }
-            return Some((p.request, message));
+            let request = HistoryView::next_id();
+            if matches!(message, Message::HistoryAction(_)) {
+                p.request = request;
+            } else {
+                self.views.shelf_request = Some(request);
+            }
+            return Some((request, message));
         }
         if let Some(p) = &mut self.views.settings
             && p.window() == window
         {
-            return p.view.show(ui).map(|m| (p.request, m));
+            let message = p.view.show(ui)?;
+            let id = if matches!(
+                message,
+                Message::TranslationStatus | Message::TranslationConfig(_)
+            ) {
+                p.view.translation_id()
+            } else {
+                p.request
+            };
+            return Some((id, message));
         }
         None
     }
 }
 
 impl Views {
-    pub(super) fn view_reply(&mut self, frame: &Control) -> bool {
+    pub(super) fn view_reply(&mut self, l: Locale, frame: &Control) -> bool {
         if let Some(p) = self
             .collages
             .iter_mut()
             .find(|p| p.request == frame.request_id)
         {
             p.view.notice = match &frame.message {
-                Message::Error(code) => format!("Export failed ({code:?})"),
+                Message::Error(code) => format!("{} ({code:?})", t(l, "导出失败", "Export failed")),
                 Message::OverlayResult(result) => result.message.clone(),
-                Message::Pong => "Export complete".into(),
+                Message::Pong => t(l, "导出完成", "Export complete").into(),
                 _ => return false,
             };
             return true;
@@ -319,32 +358,43 @@ impl Views {
                 && p.view.snapshot_pending
             {
                 p.view.snapshot_pending = false;
-                p.view.notice = format!("Snapshot failed ({code:?})");
+                p.view.notice = format!("{} ({code:?})", t(l, "截图失败", "Snapshot failed"));
                 return true;
             }
             if let Some(p) = self.hud.iter_mut().find(|p| p.request == frame.request_id) {
                 p.view.stopping = false;
-                p.view.notice = format!("Request failed ({code:?})");
+                p.view.notice = format!("{} ({code:?})", t(l, "请求失败", "Request failed"));
                 return true;
             }
         }
+        let shelf_error = self.shelf_request == Some(frame.request_id)
+            && matches!(frame.message, Message::Error(_));
+        if shelf_error {
+            self.shelf_request = None;
+        }
         if let Some(p) = &mut self.shelf
-            && p.request == frame.request_id
+            && (p.request == frame.request_id || shelf_error)
         {
             p.view.notice = match &frame.message {
                 Message::HistoryActionResult(r) => r.message.clone(),
-                Message::Error(code) => format!("Shelf action failed ({code:?})"),
+                Message::Error(code) => {
+                    format!("{} ({code:?})", t(l, "暂存操作失败", "Shelf action failed"))
+                }
                 _ => return false,
             };
             return true;
         }
         if let Some(p) = &mut self.settings
-            && p.request == frame.request_id
-            && matches!(
-                frame.message,
-                Message::TranslationInfo(_) | Message::TranslationError(_) | Message::Error(_)
-            )
+            && ((p.view.translation_request == Some(frame.request_id)
+                && matches!(
+                    frame.message,
+                    Message::TranslationInfo(_) | Message::TranslationError(_) | Message::Error(_)
+                ))
+                || (p.request == frame.request_id && matches!(frame.message, Message::Error(_))))
         {
+            if p.view.translation_request == Some(frame.request_id) {
+                p.view.translation_request = None;
+            }
             p.view.handle(frame.message.clone());
             return true;
         }
@@ -357,6 +407,53 @@ impl Views {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn shelf_refresh_is_bound_to_the_open_instance() {
+        let (ui, peer) = Channel::pair().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let mut host = Host::new(
+            ui,
+            SessionId(1),
+            Duration::ZERO,
+            Generations::default(),
+            None,
+        );
+        let panel = || Panel {
+            request: 4,
+            tag: 2,
+            view: Shelf::default(),
+        };
+        let reply = |request_id, message| Control {
+            request_id,
+            session_id: SessionId(1),
+            message,
+        };
+        cpui::doctest::update(|app| {
+            host.views.shelf = Some(panel());
+            host.receive(app, reply(0, Message::HistoryChanged))
+                .unwrap();
+            let refresh = Control::read(&peer).unwrap();
+            assert_eq!(refresh.message, Message::ShelfOpen);
+            let stale = reply(refresh.request_id, Message::ShelfState(vec![]));
+            host.view_outcomes(app).unwrap();
+            assert!(host.views.shelf.is_none());
+            host.receive(app, stale.clone()).unwrap();
+            assert!(host.views.shelf.is_none());
+            let mut fresh = panel();
+            fresh.view.notice = "current".into();
+            host.views.shelf = Some(fresh);
+            host.receive(app, stale).unwrap();
+            assert_eq!(host.views.shelf.as_ref().unwrap().view.notice, "current");
+            host.refresh_shelf().unwrap();
+            let latest = Control::read(&peer).unwrap();
+            assert_ne!(latest.request_id, refresh.request_id);
+            host.receive(app, reply(latest.request_id, Message::ShelfState(vec![])))
+                .unwrap();
+            assert!(host.views.shelf.unwrap().view.notice.is_empty());
+        });
+    }
 
     #[test]
     fn settings_replies_are_scoped_to_the_live_window() {
@@ -373,16 +470,43 @@ mod tests {
             session_id: SessionId(1),
             message,
         };
-        assert!(views.view_reply(&reply(17, Message::TranslationInfo("{}".into()))));
-        assert!(views.view_reply(&reply(
-            17,
-            Message::TranslationError("invalid provider".into())
-        )));
-        assert!(!views.view_reply(&reply(18, Message::TranslationError("pin".into()))));
-        assert!(views.view_reply(&reply(16, Message::TranslationInfo("stale".into()))));
+        let id = views.settings.as_mut().unwrap().view.translation_id();
+        assert!(views.view_reply(
+            Locale::En,
+            &reply(id, Message::TranslationInfo("{}".into()))
+        ));
+        let next = views.settings.as_mut().unwrap().view.translation_id();
+        assert_ne!(id, next);
+        assert!(views.view_reply(
+            Locale::En,
+            &reply(next, Message::TranslationError("invalid provider".into()))
+        ));
+        assert!(views.view_reply(
+            Locale::En,
+            &reply(id, Message::TranslationInfo("stale".into()))
+        ));
+        assert!(!views.view_reply(
+            Locale::En,
+            &reply(18, Message::TranslationError("pin".into()))
+        ));
+        assert!(views.view_reply(
+            Locale::En,
+            &reply(16, Message::TranslationInfo("stale".into()))
+        ));
+        let settings = &mut views.settings.as_mut().unwrap().view;
+        assert_eq!(settings.notice, "invalid provider");
+        let refresh = settings.translation_id();
+        settings.invalid_translation("local validation");
+        assert!(views.view_reply(
+            Locale::En,
+            &reply(refresh, Message::TranslationInfo("late".into()))
+        ));
         let settings = views.settings.take().unwrap().view;
         assert_eq!(settings.translation_info.as_deref(), Some("{}"));
-        assert_eq!(settings.notice, "invalid provider");
-        assert!(views.view_reply(&reply(17, Message::TranslationInfo("late".into()))));
+        assert_eq!(settings.notice, "local validation");
+        assert!(views.view_reply(
+            Locale::En,
+            &reply(17, Message::TranslationInfo("late".into()))
+        ));
     }
 }

@@ -72,6 +72,7 @@ enum Gesture {
     Select {
         drag: Drag,
         click: Option<RectI32>,
+        previous: Option<RectI32>,
         start: PointI32,
     },
     Draw(Stroke),
@@ -99,6 +100,8 @@ pub struct EditorOverlay {
     translation: translate::Translation,
     pub beautify: BeautifyBar,
     source: Overlay,
+    image_editor: bool,
+    viewport: Rect,
     session: CaptureSession,
     windows: Vec<WindowCandidateDto>,
     document: AnnotationDocument,
@@ -180,6 +183,8 @@ impl EditorOverlay {
             intent: CaptureIntent::Standard,
             translation: Default::default(),
             beautify: BeautifyBar::default(),
+            image_editor: source.synthetic(),
+            viewport: source.bounds(),
             source,
             session,
             windows,
@@ -210,6 +215,29 @@ impl EditorOverlay {
         Ok(editor)
     }
 
+    pub(crate) fn holds_lease(&self, desc: SnapshotDesc) -> bool {
+        self.descriptor() == desc && self.source.shared()
+    }
+
+    pub(crate) fn make_private(&mut self) -> io::Result<()> {
+        self.source.make_private()
+    }
+
+    pub(crate) fn saving(&mut self) {
+        self.exporting = true;
+        self.notice = i18n::t(self.locale, "正在导出…", "Exporting…").into();
+    }
+
+    pub(crate) fn export_failed(&mut self) {
+        self.exporting = false;
+        self.notice = i18n::t(
+            self.locale,
+            "导出失败，标注已保留。请重试保存或复制。",
+            "Export failed. Edits kept. Retry Save or Copy.",
+        )
+        .into();
+    }
+
     pub fn set_capture_intent(&mut self, intent: CaptureIntent) {
         if self.intent != intent {
             self.clear_translation();
@@ -223,29 +251,43 @@ impl EditorOverlay {
             CaptureIntent::Standard => {}
             CaptureIntent::QuickTranslate => {
                 self.set_tool(Tool::Select);
-                self.notice = "Select a region to translate · Esc to close".into();
+                self.notice = i18n::t(
+                    self.locale,
+                    "框选翻译区域 · 按 Esc 关闭",
+                    "Select a region to translate · Esc to close",
+                )
+                .into();
             }
             CaptureIntent::Recall { offset } => {
-                self.select_monitor();
+                self.edit_image();
                 self.notice = if offset == 0 {
-                    "Latest capture · ready to edit".into()
+                    i18n::t(
+                        self.locale,
+                        "最近一次截图 · 可编辑",
+                        "Latest capture · ready to edit",
+                    )
+                    .into()
                 } else {
-                    format!("Recent capture #{} · ready to edit", u32::from(offset) + 1)
+                    format!(
+                        "{} #{} · {}",
+                        i18n::t(self.locale, "最近截图", "Recent capture"),
+                        u32::from(offset) + 1,
+                        i18n::t(self.locale, "可编辑", "ready to edit")
+                    )
                 };
             }
         }
     }
 
+    pub(crate) fn edit_image(&mut self) {
+        self.image_editor = true;
+        self.select_monitor();
+    }
+
     pub fn options(&self) -> Options {
-        let options = self
-            .source
-            .options()
-            .appearance(crate::settings::appearance(self.theme));
-        if matches!(self.intent, CaptureIntent::Recall { .. }) {
-            options.centered()
-        } else {
-            options
-        }
+        self.source
+            .window_options(self.image_editor, cfg!(windows))
+            .appearance(crate::settings::appearance(self.theme))
     }
     pub fn descriptor(&self) -> SnapshotDesc {
         self.source.desc()
@@ -350,6 +392,7 @@ impl EditorOverlay {
     pub fn apply_preferences(&mut self, prefs: &UiPreferencesDto) {
         self.theme = prefs.theme;
         self.language = Some(prefs.language);
+        self.locale = i18n::resolve_locale(prefs.language);
         self.visible_tools.clear();
         self.visible_tools
             .extend(TOOLS.into_iter().filter(|&(tool, _)| tool.visible(prefs)));
@@ -427,9 +470,8 @@ impl EditorOverlay {
                     self.intent != CaptureIntent::QuickTranslate || c.source != Detection::Display
                 })
                 .map(|c| c.bounds);
-            let r = self
-                .selection()
-                .filter(|_| self.candidate().is_none())
+            let previous = self.selection().filter(|_| self.candidate().is_none());
+            let r = previous
                 .map(|r| self.rect(r))
                 .unwrap_or(Rect::new(0., 0., 0., 0.));
             let drag = Drag::begin(r, self.local(p));
@@ -438,6 +480,7 @@ impl EditorOverlay {
                 .drag_to(self.physical(drag.endpoint(self.local(p))));
             self.gesture = Some(Gesture::Select {
                 drag,
+                previous,
                 click,
                 start: p,
             });
@@ -463,7 +506,9 @@ impl EditorOverlay {
             return;
         };
         match &mut gesture {
-            Gesture::Select { drag, click, start } => {
+            Gesture::Select {
+                drag, click, start, ..
+            } => {
                 if p != *start {
                     *click = None;
                 }
@@ -504,6 +549,34 @@ impl EditorOverlay {
             }
         }
         self.gesture = Some(gesture);
+    }
+
+    fn cancel_gesture(&mut self) {
+        self.filter_preview = None;
+        match self.gesture.take() {
+            Some(Gesture::Select { previous, .. }) => {
+                self.session.end_drag();
+                if let Some(previous) = previous {
+                    self.lock(previous);
+                }
+            }
+            Some(Gesture::Draw(stroke)) => match self.tool {
+                Tool::FreehandPen | Tool::Highlighter => {
+                    let pad = f32::from(self.style.stroke_width) * 1.5 + 2.;
+                    let mut previous = stroke.start;
+                    for sample in stroke.samples {
+                        self.segment_damage(previous, sample.position, pad);
+                        previous = sample.position;
+                    }
+                }
+                Tool::Mosaic | Tool::GaussianBlur | Tool::RedactBox => {
+                    self.dirty
+                        .push(self.rect(inclusive(stroke.start, stroke.end)));
+                }
+                _ => self.preview_damage(stroke.start, stroke.end),
+            },
+            None => {}
+        }
     }
 
     pub fn pointer_up(&mut self, p: PointI32) -> Result<(), doc::Error> {

@@ -55,19 +55,21 @@ impl EditorOverlay {
             || self.selection() != Some(crop.dto.crop)
             || self.descriptor().id != crop.dto.display_id
         {
-            return Err(io::Error::other("Stale OCR crop"));
+            return Err(io::Error::other(i18n::t(
+                self.locale,
+                "文字识别区域已过期",
+                "Stale OCR crop",
+            )));
         }
-        let path = crop
-            .dto
-            .sanitized_png_path
-            .clone()
-            .ok_or_else(|| io::Error::other("Missing OCR crop"))?;
+        let path = crop.dto.sanitized_png_path.clone().ok_or_else(|| {
+            io::Error::other(i18n::t(self.locale, "缺少文字识别区域", "Missing OCR crop"))
+        })?;
         let reply = crate::client::request_async(Message::OcrFile(path), waker)?;
         self.translation.pending = Some(Pending {
             reply,
             crop: Some(crop),
         });
-        self.notice = "Reading selected text…".into();
+        self.notice = i18n::t(self.locale, "正在识别选中文字…", "Reading selected text…").into();
         Ok(())
     }
 
@@ -88,13 +90,18 @@ impl EditorOverlay {
         match reply {
             Ok(Message::VisionResponse(result)) if reading => {
                 if result.spans.is_empty() {
-                    self.notice = "No text found · select another region".into();
+                    self.notice = i18n::t(
+                        self.locale,
+                        "未识别到文字 · 请重新框选",
+                        "No text found · select another region",
+                    )
+                    .into();
                     return;
                 }
                 match crate::client::request_async(translation_request(result.spans), ui.waker()) {
                     Ok(reply) => {
                         self.translation.pending = Some(Pending { reply, crop: None });
-                        self.notice = "Translating…".into();
+                        self.notice = i18n::t(self.locale, "正在翻译…", "Translating…").into();
                     }
                     Err(e) => self.notice = e.to_string(),
                 }
@@ -104,9 +111,23 @@ impl EditorOverlay {
             }
             Ok(Message::TranslationError(error)) => self.notice = error,
             Ok(Message::Error(code)) => {
-                self.notice = format!("Quick translation unavailable ({code:?})")
+                self.notice = format!(
+                    "{} ({code:?})",
+                    i18n::t(
+                        self.locale,
+                        "快速翻译不可用",
+                        "Quick translation unavailable"
+                    )
+                )
             }
-            _ => self.notice = "Quick translation failed · select another region".into(),
+            _ => {
+                self.notice = i18n::t(
+                    self.locale,
+                    "快速翻译失败 · 请重新框选",
+                    "Quick translation failed · select another region",
+                )
+                .into()
+            }
         }
     }
 
@@ -120,9 +141,19 @@ impl EditorOverlay {
         };
         crate::pin::retain_translations(&mut blocks);
         self.notice = if blocks.is_empty() {
-            "No translated text · select another region".into()
+            i18n::t(
+                self.locale,
+                "未获取到译文 · 请重新框选",
+                "No translated text · select another region",
+            )
+            .into()
         } else {
-            "Translation · Alt+C to edit · Esc to close".into()
+            i18n::t(
+                self.locale,
+                "译文 · 按 Alt+C 编辑 · 按 Esc 关闭",
+                "Translation · Alt+C to edit · Esc to close",
+            )
+            .into()
         };
         self.translation.blocks = blocks;
         self.dirty.push(self.rect(selection));
@@ -206,7 +237,14 @@ fn quick_translation_exchanges_only_crop_path_then_ocr_text() {
     let map = memmap2::MmapMut::map_anon(desc.validate().unwrap()).unwrap();
     let overlay = Overlay::from_mapping(desc, map.make_read_only().unwrap()).unwrap();
     let mut view = EditorOverlay::from_overlay(overlay, vec![]).unwrap();
+    view.apply_preferences(&UiPreferencesDto {
+        language: crisp_ipc::UiLanguageDto::ZhCn,
+        ..Default::default()
+    });
+    view.set_capture_intent(CaptureIntent::Recall { offset: 2 });
+    assert_eq!(view.notice, "最近截图 #3 · 可编辑");
     view.set_capture_intent(CaptureIntent::QuickTranslate);
+    assert!(view.notice.contains("翻译区域"));
     view.select_monitor();
     let crop = view.export(CaptureCommitAction::RunOcr).unwrap();
     let (send, wake) = mpsc::channel();
@@ -222,5 +260,6 @@ fn quick_translation_exchanges_only_crop_path_then_ocr_text() {
         ctx.frame(&mut screen, &mut view);
     }
     assert_eq!(view.translation.blocks[0].translated, "hello");
+    assert!(view.notice.starts_with("译文"));
     agent.join().unwrap();
 }

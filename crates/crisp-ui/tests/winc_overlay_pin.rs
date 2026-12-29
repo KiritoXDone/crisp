@@ -344,3 +344,163 @@ fn pin_surface_drags_the_window_away_from_ocr_text() {
     assert!(ctx.frame(&mut screen, &mut pin).drag_window);
     assert!(pin.selected_text().is_empty());
 }
+
+#[test]
+fn editing_focus_requires_a_gesture_and_ocr_copy_requires_a_command() {
+    let mut view = editor(solid(500, 300), UiThemeDto::Light);
+    view.select_monitor();
+    let mut ctx = Context::new(daylight());
+    ctx.set_window_focused(false);
+    let mut screen = Offscreen::new_transparent(502., 302., 1.).unwrap();
+    assert!(!ctx.frame(&mut screen, &mut view).focus_window);
+    click(&mut ctx, 100., 90.);
+    assert!(ctx.frame(&mut screen, &mut view).focus_window);
+    assert!(!ctx.frame(&mut screen, &mut view).focus_window);
+    let mut pin = pin();
+    pin.set_highlights(vec![crisp_ipc::OcrHighlightDto {
+        x: 0.2,
+        y: 0.4,
+        w: 0.2,
+        h: 0.2,
+        text: "Hello".into(),
+        confidence: 1.,
+    }]);
+    let mut ctx = Context::new(daylight());
+    ctx.set_window_focused(false);
+    ctx.input.pointer = Some((125., 145.));
+    assert!(!ctx.frame(&mut screen, &mut pin).focus_window);
+    click(&mut ctx, 125., 145.);
+    assert!(ctx.frame(&mut screen, &mut pin).focus_window);
+    ctx.input.push_shortcut(cpui::Shortcut::new('c'));
+    let plain = ctx.frame(&mut screen, &mut pin);
+    assert!(plain.clipboard.is_none() && !plain.focus_window);
+    ctx.input.push_shortcut(cpui::Shortcut::command('c'));
+    assert_eq!(
+        ctx.frame(&mut screen, &mut pin).clipboard.as_deref(),
+        Some("Hello")
+    );
+    ctx.input.push_key(Key::Copy);
+    assert_eq!(
+        ctx.frame(&mut screen, &mut pin).clipboard.as_deref(),
+        Some("Hello")
+    );
+}
+
+#[test]
+fn focus_loss_cancels_preview_samples_and_selection_drag() {
+    let mut view = editor(solid(900, 520), UiThemeDto::Light);
+    view.select_monitor();
+    let crop = view.selection();
+    let mut ctx = Context::new(daylight());
+    let mut screen = Offscreen::new(900., 520., 1.).unwrap();
+    for tool in [
+        Tool::FreehandPen,
+        Tool::GaussianBlur,
+        Tool::RedactBox,
+        Tool::Select,
+    ] {
+        view.set_tool(tool);
+        ctx.set_window_focused(true);
+        ctx.input.pointer = Some((180., 110.));
+        ctx.frame(&mut screen, &mut view);
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        ctx.frame(&mut screen, &mut view);
+        ctx.input.pointer = Some((250., 170.));
+        ctx.frame(&mut screen, &mut view);
+        ctx.input.drag_samples.push((300., 200.));
+        (ctx.input.alt, ctx.input.shift, ctx.input.command) = (true, true, true);
+        ctx.set_window_focused(false);
+        assert!(ctx.input.cancel && ctx.input.drag_samples.is_empty());
+        assert!(!ctx.input.alt && !ctx.input.shift && !ctx.input.command);
+        ctx.frame(&mut screen, &mut view);
+        assert_eq!(view.selection(), crop);
+        assert!(view.document().layers().is_empty());
+        assert_eq!(screen.snapshot().pixels[140 * 900 + 215], 0xffee7733);
+    }
+    view.set_tool(Tool::Rect);
+    view.pointer_down(p(80, 90));
+    view.pointer_up(p(200, 180)).unwrap();
+    assert_eq!(view.document().layers().len(), 1);
+}
+
+#[test]
+fn captured_pointer_leaves_pin_hover_without_repainting_the_bitmap() {
+    let mut pin = pin();
+    pin.set_highlights(vec![crisp_ipc::OcrHighlightDto {
+        x: 0.2,
+        y: 0.4,
+        w: 0.2,
+        h: 0.2,
+        text: "Hello".into(),
+        confidence: 1.,
+    }]);
+    let mut ctx = Context::new(daylight());
+    let mut screen = Offscreen::new_transparent(502., 302., 1.).unwrap();
+    ctx.frame(&mut screen, &mut pin);
+    let idle = screen.snapshot().pixels[10 * 502 + 251];
+    ctx.input.pointer = Some((360., 190.));
+    ctx.frame(&mut screen, &mut pin);
+    assert_ne!(screen.snapshot().pixels[10 * 502 + 251], idle);
+    ctx.input.down = true;
+    ctx.pointer_left();
+    assert!(ctx.input.pointer.is_some());
+    let out = ctx.frame(&mut screen, &mut pin);
+    assert!(out.damaged < 502. * 302.);
+    assert_eq!(screen.snapshot().pixels[10 * 502 + 251], idle);
+}
+
+#[test]
+fn pin_wheel_keeps_modifiers_from_each_event() {
+    let mut pin = pin();
+    let mut screen = Offscreen::new_transparent(502., 302., 1.).unwrap();
+    let mut ctx = Context::new(daylight());
+    ctx.input.pointer = Some((360., 190.));
+    ctx.frame(&mut screen, &mut pin);
+    ctx.input.alt = true;
+    ctx.input.push_wheel_y(125.);
+    ctx.input.alt = false;
+    ctx.frame(&mut screen, &mut pin);
+    assert_eq!((pin.zoom(), pin.opacity()), (1., 0.75));
+    ctx.input.push_wheel_y(-240.);
+    ctx.input.alt = true;
+    ctx.input.push_wheel_y(125.);
+    ctx.frame(&mut screen, &mut pin);
+    assert_eq!((pin.zoom(), pin.opacity()), (2., 0.5));
+}
+
+#[test]
+fn premultiplied_png_pin_scales_rgb_and_alpha_exactly_once() {
+    let mut d = crisp_ipc::probe::descriptor(Generation(8));
+    (d.width, d.height, d.stride, d.byte_len) = (4, 4, 20, 80);
+    let mut pixels = memmap2::MmapMut::map_anon(d.validate().unwrap()).unwrap();
+    for row in pixels.as_chunks_mut::<20>().0 {
+        for pixel in row[..16].as_chunks_mut::<4>().0 {
+            *pixel = [0, 0, 128, 128];
+        }
+    }
+    let source = Overlay::from_mapping(d, pixels.make_read_only().unwrap()).unwrap();
+    let mut pin = PinWindowState::from_overlay(
+        PinOpenDto {
+            pin_id: 1,
+            title: String::new(),
+            snapshot_desc: Some(d),
+            text_snippet: None,
+            qr_payloads: vec![],
+        },
+        Some(source),
+    )
+    .unwrap();
+    let mut ctx = Context::new(daylight());
+    let mut screen = Offscreen::new_transparent(320., 160., 1.).unwrap();
+    for (opacity, zoom, expected) in [
+        (1., 1., 0x80800000),
+        (0.5, 1., 0x40400000),
+        (0.5, 2., 0x40400000),
+    ] {
+        pin.set_opacity(opacity);
+        pin.set_zoom(zoom);
+        ctx.frame(&mut screen, &mut pin);
+        assert_eq!(screen.snapshot().pixels[3 * 320 + 3], expected);
+    }
+}

@@ -141,7 +141,31 @@ fn between((x, y): Point, (u, v): Point) -> Rect {
     )
 }
 
+fn ripple_bounds((x, y): Point, (u, v): Point) -> Rect {
+    let r = (u - x).hypot(v - y).max(16.) + 3.;
+    Rect::new(x - r, y - r, 2. * r, 2. * r)
+}
+
 impl Mark {
+    fn damage(&self, dirty: &mut Vec<Rect>, revision: &mut u64) {
+        let first = self.points[0];
+        let last = *self.points.last().unwrap();
+        match self.tool {
+            // The dimming mask covers the whole canvas outside the hole.
+            InkTool::Spotlight => *revision += 1,
+            InkTool::ClickRipple => dirty.push(ripple_bounds(first, last)),
+            InkTool::Pen | InkTool::Highlighter => {
+                let (mut min, mut max) = (first, first);
+                for &(x, y) in &self.points {
+                    min = (min.0.min(x), min.1.min(y));
+                    max = (max.0.max(x), max.1.max(y));
+                }
+                dirty.push(between(min, max).inset(-17., -17.));
+            }
+            _ => dirty.push(between(first, last).inset(-18., -18.)),
+        }
+    }
+
     fn draw(&self, frame: &mut Frame<'_>, clip: Rect, now: Instant) {
         let alpha = self.expires.map_or(1., |end| {
             (end.saturating_duration_since(now).as_secs_f32() / 0.6).min(1.)
@@ -222,6 +246,7 @@ pub struct DrawCanvas {
     redo: Vec<Mark>,
     live: Option<Mark>,
     dirty: Vec<Rect>,
+    submitted: usize,
     revision: u64,
     pass_until: Option<Instant>,
     snapshot_at: Option<Instant>,
@@ -281,9 +306,15 @@ impl DrawCanvas {
     }
     pub fn set_click_through(&mut self, on: bool) {
         self.pass_until = on.then(|| Instant::now() + Duration::from_secs(15));
-        self.live = None;
-        self.revision += 1;
+        self.cancel_stroke();
     }
+
+    fn cancel_stroke(&mut self) {
+        if let Some(mark) = self.live.take() {
+            mark.damage(&mut self.dirty, &mut self.revision);
+        }
+    }
+
     pub fn begin(&mut self, point: Point) {
         if self.click_through() {
             return;
@@ -308,8 +339,11 @@ impl DrawCanvas {
                 }
             }
             _ => {
-                if matches!(live.tool, InkTool::Spotlight | InkTool::ClickRipple) {
+                if live.tool == InkTool::Spotlight {
                     self.revision += 1;
+                } else if live.tool == InkTool::ClickRipple {
+                    self.dirty.push(ripple_bounds(from, prev));
+                    self.dirty.push(ripple_bounds(from, point));
                 } else {
                     for p in [prev, point] {
                         self.dirty.push(between(from, p).inset(-18., -18.));
@@ -331,8 +365,8 @@ impl DrawCanvas {
     }
     pub fn undo(&mut self) {
         if let Some(mark) = self.marks.pop() {
+            mark.damage(&mut self.dirty, &mut self.revision);
             self.redo.push(mark);
-            self.revision += 1;
         }
     }
     pub fn redo(&mut self) {
@@ -340,8 +374,8 @@ impl DrawCanvas {
             if mark.expires.is_some() {
                 mark.expires = Some(Instant::now() + FADE);
             }
+            mark.damage(&mut self.dirty, &mut self.revision);
             self.marks.push(mark);
-            self.revision += 1;
         }
     }
     pub fn clear(&mut self) {
@@ -358,16 +392,13 @@ impl DrawCanvas {
         if self.pass_until.is_some_and(|at| at <= now) {
             self.set_click_through(false);
         }
-        let old = self.marks.len();
-        self.marks.retain(|m| m.expires.is_none_or(|end| end > now));
-        if self.marks.len() != old
-            || self.marks.iter().any(|m| {
-                m.expires
-                    .is_some_and(|end| end <= now + Duration::from_millis(600))
-            })
-        {
-            self.revision += 1;
-        }
+        self.marks.retain(|mark| {
+            let Some(end) = mark.expires else { return true };
+            if end <= now + Duration::from_millis(600) {
+                mark.damage(&mut self.dirty, &mut self.revision);
+            }
+            end > now
+        });
         if self.snapshot_pending && self.timeout.is_some_and(|end| now >= end) {
             self.snapshot_pending = false;
             self.notice = "Capture timed out".into();
@@ -384,6 +415,9 @@ impl DrawCanvas {
     pub(crate) fn show(&mut self, ui: &mut Ui<'_>, tag: u32) -> Option<Message> {
         let now = Instant::now();
         let request = self.tick(now);
+        if ui.input().pressed && !ui.input().cancel && !self.click_through() {
+            ui.focus_window();
+        }
         if ui.key_pressed(Key::Escape) {
             ui.close_window();
         }
@@ -425,17 +459,21 @@ impl DrawCanvas {
                     .max(Duration::from_millis(16)),
             );
         }
+        if ui.input().cancel {
+            self.cancel_stroke();
+        }
         let area = ui
             .custom_area(tag, Sizing::FILL, Sizing::FILL)
             .track_pointer()
             .revision(self.revision)
             .damage(&self.dirty)
             .response();
-        // Damage generated below is submitted on the next layout pass. A paint
-        // of the previous batch must not discard newly arrived pen samples.
-        self.dirty.clear();
+        // A settling layout pass replaces the previous damage list. Retain
+        // submitted bounds until paint, preserving samples appended below.
+        self.submitted = self.dirty.len();
         let input = ui.input();
-        if input.pressed
+        if !input.cancel
+            && input.pressed
             && (area.pressed() || area.clicked())
             && let Some(p) = input.drag_samples.first().copied().or(input.pointer)
         {
@@ -444,7 +482,6 @@ impl DrawCanvas {
         if self.live.is_some()
             && (input.pressed
                 || input.released
-                || input.cancel
                 || !input.drag_samples.is_empty()
                 || self.live.as_ref().and_then(|m| m.points.last()).copied() != input.pointer)
         {
@@ -454,10 +491,7 @@ impl DrawCanvas {
             if let Some(p) = input.pointer {
                 self.extend(p);
             }
-            if input.cancel {
-                self.live = None;
-                self.revision += 1;
-            } else if input.released {
+            if input.released {
                 self.end();
             }
             ui.request_repaint();
@@ -596,6 +630,7 @@ impl DrawCanvas {
 
     pub(crate) fn draw(&mut self, frame: &mut Frame<'_>, rect: Rect) {
         let now = Instant::now();
+        self.dirty.drain(..std::mem::take(&mut self.submitted));
         self.backdrop.draw(frame, rect);
         for mark in self.marks.iter().chain(self.live.iter()) {
             mark.draw(frame, rect, now);
@@ -610,5 +645,50 @@ impl App for DrawCanvas {
 
     fn paint(&mut self, _: u32, frame: &mut Frame<'_>, rect: Rect) {
         self.draw(frame, rect);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interrupted_stroke_and_fading_ripple_damage_only_the_old_mark() {
+        let mut canvas = DrawCanvas::default();
+        let mut ctx = cpui::Context::new(cpui::Theme::light());
+        let mut screen = cpui::Offscreen::new_transparent(800., 500., 1.).unwrap();
+        ctx.input.pointer = Some((100., 120.));
+        assert!(!ctx.frame(&mut screen, &mut canvas).focus_window);
+        let idle = screen.snapshot().pixels.clone();
+        ctx.input.down = true;
+        ctx.input.pressed = true;
+        assert!(ctx.frame(&mut screen, &mut canvas).focus_window);
+        ctx.input.pointer = Some((190., 200.));
+        ctx.frame(&mut screen, &mut canvas);
+        ctx.frame(&mut screen, &mut canvas);
+        assert_ne!(
+            idle[150 * 800 + 134],
+            screen.snapshot().pixels[150 * 800 + 134]
+        );
+        ctx.set_window_focused(false);
+        ctx.frame(&mut screen, &mut canvas);
+        ctx.frame(&mut screen, &mut canvas);
+        assert!(canvas.live.is_none());
+        assert_eq!(canvas.stroke_count(), 0);
+        assert!(idle[..300 * 800] == screen.snapshot().pixels[..300 * 800]);
+
+        canvas.tool = InkTool::ClickRipple;
+        canvas.fade = true;
+        canvas.begin((100., 120.));
+        canvas.extend((130., 160.));
+        canvas.end();
+        let expiry = canvas.marks[0].expires.unwrap();
+        for time in [expiry - Duration::from_millis(250), expiry] {
+            canvas.dirty.clear();
+            canvas.tick(time);
+            assert_eq!(canvas.revision, 0);
+            assert_eq!(canvas.dirty, [Rect::new(47., 67., 106., 106.)]);
+        }
+        assert_eq!(canvas.stroke_count(), 0);
     }
 }

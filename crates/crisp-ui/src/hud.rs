@@ -231,6 +231,9 @@ impl Hud {
         if !stop {
             return None;
         }
+        if !self.trimming {
+            return self.stop_in(None, None, l);
+        }
         let parse = |v: &str| {
             (!v.trim().is_empty())
                 .then(|| v.trim().parse::<u64>())
@@ -279,7 +282,7 @@ impl Hud {
                     .aria_label(hint)
                     .placeholder(hint)
                     .response();
-                if field.focused() && !ui.window_focused() {
+                if field.press_started() {
                     ui.focus_window();
                 }
                 if field.changed() {
@@ -312,6 +315,9 @@ impl Hud {
             self.stopping,
         ) {
             self.trimming = !self.trimming;
+            if !self.trimming {
+                ui.release_keyboard();
+            }
         }
     }
 }

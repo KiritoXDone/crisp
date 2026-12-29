@@ -81,6 +81,33 @@ impl Default for PlatformSpecificWindowAttributes {
     }
 }
 
+// A borderless NSPanel normally cannot become key. Permit it only after
+// an explicit editing gesture and revoke permission on focus loss.
+declare_class!(
+    #[derive(Debug)]
+    struct WinitPanel;
+
+    // SAFETY: This is a main-thread-only NSPanel subclass.
+    unsafe impl ClassType for WinitPanel {
+        #[inherits(NSWindow, objc2_app_kit::NSResponder, NSObject)]
+        type Super = NSPanel;
+        type Mutability = mutability::MainThreadOnly;
+        const NAME: &'static str = "WinitEditingPanel";
+    }
+
+    impl DeclaredClass for WinitPanel {
+        type Ivars = Cell<bool>;
+    }
+
+    // SAFETY: Matches the NSWindow selector and return type.
+    unsafe impl WinitPanel {
+        #[method(canBecomeKeyWindow)]
+        fn can_become_key_window(&self) -> bool {
+            self.ivars().get()
+        }
+    }
+);
+
 #[derive(Debug)]
 pub(crate) struct State {
     id: WindowId,
@@ -574,10 +601,14 @@ fn new_window(
         let window = if attrs.platform_specific.nonactivating_panel {
             // SAFETY: AppKit main thread, freshly allocated panel, valid content rect.
             let panel = unsafe {
-                let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
-                    mtm.alloc(), frame, masks | NSWindowStyleMask::NonactivatingPanel,
-                    NSBackingStoreType::NSBackingStoreBuffered, false,
-                );
+                let panel: Option<Retained<WinitPanel>> = msg_send_id![
+                    super(mtm.alloc().set_ivars(Cell::new(false))),
+                    initWithContentRect: frame,
+                    styleMask: masks | NSWindowStyleMask::NonactivatingPanel,
+                    backing: NSBackingStoreType::NSBackingStoreBuffered,
+                    defer: false,
+                ];
+                let panel = panel?;
                 // AppKit's closing animation holds the backing store and display
                 // link until the next refresh, which can stall on a sleeping screen.
                 panel.setAnimationBehavior(NSWindowAnimationBehavior::None);
@@ -589,7 +620,7 @@ fn new_window(
                 );
                 panel
             };
-            Retained::into_super(panel)
+            Retained::into_super(Retained::into_super(panel))
         } else {
             // SAFETY: WinitWindow has no ivars and delegates to NSWindow's initializer.
             let window: Option<Retained<WinitWindow>> = unsafe {
@@ -1760,6 +1791,23 @@ fn restore_and_release_display(monitor: &MonitorHandle) {
 }
 
 impl WindowExtMacOS for WindowDelegate {
+    fn set_panel_keyboard(&self, editing: bool) {
+        if !self.window().isKindOfClass(WinitPanel::class()) {
+            return;
+        }
+        // SAFETY: The dynamic class was checked above. The delegate owns
+        // this window and all access is confined to the AppKit thread.
+        let panel = unsafe { Retained::cast::<WinitPanel>(self.ivars().window.clone()) };
+        panel.ivars().set(editing);
+        if editing && panel.isVisible() {
+            panel.makeKeyAndOrderFront(None);
+            let _ = panel.makeFirstResponder(Some(&self.view()));
+        } else if !editing && panel.isKeyWindow() {
+            // SAFETY: This is the current key panel on AppKit's main thread.
+            unsafe { panel.resignKeyWindow() };
+        }
+    }
+
     #[inline]
     fn simple_fullscreen(&self) -> bool {
         self.ivars().is_simple_fullscreen.get()

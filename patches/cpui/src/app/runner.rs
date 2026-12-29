@@ -600,6 +600,8 @@ impl<A: App> Runner<A> {
             eprintln!("cpui: cannot open the window: {}", error.0);
             self.views.remove(index);
             self.sync_windows();
+            self.app.window_open_failed(key, &error);
+            self.waker.wake();
         }
         self.redraw_all();
     }

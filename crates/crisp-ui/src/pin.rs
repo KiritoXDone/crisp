@@ -72,6 +72,7 @@ pub struct PinWindowState {
     panel_open: bool,
     live_text: bool,
     show_badges: bool,
+    painted_badges: bool,
     workspace: String,
     workspaces: Vec<String>,
     target: String,
@@ -158,6 +159,7 @@ impl PinWindowState {
             panel_open: false,
             live_text: true,
             show_badges: false,
+            painted_badges: false,
             workspace: String::new(),
             workspaces: vec![],
             target: "en".into(),
@@ -209,7 +211,7 @@ impl PinWindowState {
     }
     pub fn set_click_through(&mut self, on: bool) {
         self.click_through = on;
-        self.restore_at = None;
+        self.restore_at = on.then(|| Instant::now() + Duration::from_secs(15));
         if on {
             self.panel_open = false;
         }
@@ -324,7 +326,7 @@ impl PinWindowState {
             _ => return Err(io::Error::other("no pinned image")),
         };
         let mut editor = EditorOverlay::from_overlay(source, vec![])?;
-        editor.select_monitor();
+        editor.edit_image();
         Ok(editor)
     }
 
@@ -374,16 +376,23 @@ impl PinWindowState {
     fn wheel(&mut self, ui: &Ui<'_>) -> Option<(f32, f32, f32)> {
         let input = ui.input();
         let (x, y) = ui.pointer()?;
-        if self.panel_open || input.touch_scroll || input.scroll == 0. || !input.scroll.is_finite()
+        let (zoom, opacity) = input.wheel_y();
+        if self.panel_open
+            || input.touch_scroll
+            || !ui.pointer_inside()
+            || (zoom == 0. && opacity == 0.)
+            || !zoom.is_finite()
+            || !opacity.is_finite()
         {
             return None;
         }
         let old = self.zoom;
-        if input.alt {
-            self.set_opacity(self.opacity - input.scroll / 500.);
-        } else {
+        if opacity != 0. {
+            self.set_opacity(self.opacity - opacity / 500.);
+        }
+        if zoom != 0. {
             // Logical pixel deltas retain sub-notch precision on trackpads.
-            self.set_zoom(self.zoom * (-input.scroll / 240.).exp2());
+            self.set_zoom(self.zoom * (-zoom / 240.).exp2());
         }
         Some((x, y, self.zoom / old))
     }
@@ -420,11 +429,13 @@ impl PinWindowState {
                         .iter()
                         .any(|span| highlight(rect, span).contains(x, y))
                 {
+                    ui.focus_window();
                     self.anchor = Some(p);
                 } else if area.pressed() {
                     ui.drag_window();
                 } else if !self.selected.is_empty() {
                     self.selected.clear();
+                    ui.release_keyboard();
                     self.revision += 1;
                 }
             }
@@ -455,9 +466,6 @@ impl PinWindowState {
         self.set_zoom(layout.zoom);
         self.set_opacity(layout.opacity);
         self.set_click_through(layout.click_through);
-        if layout.click_through {
-            self.restore_at = Some(Instant::now() + Duration::from_secs(15));
-        }
         let origin = layout.bounds.origin;
         let size = layout.bounds.size;
         self.options()
@@ -510,26 +518,21 @@ impl PinWindowState {
         let lang = controls::locale(ui);
         self.poll_scan(lang);
         let mut close = !self.panel_open && ui.key_pressed(Key::Escape);
-        if !self.panel_open && !self.selected.is_empty() && ui.shortcut_pressed(Shortcut::new('c'))
+        if !self.panel_open
+            && !self.selected.is_empty()
+            && (ui.shortcut_pressed(Shortcut::command('c')) || ui.key_pressed(Key::Copy))
         {
             ui.copy_text(self.selected_text());
         }
         let (width, height) = ui.window_size();
-        let hovered = ui
-            .pointer()
-            .is_some_and(|(x, y)| Rect::new(0., 0., width, height).contains(x, y));
+        let hovered = ui.pointer_inside()
+            && ui
+                .pointer()
+                .is_some_and(|(x, y)| Rect::new(0., 0., width, height).contains(x, y));
         let wheel = self.wheel(ui);
         let image = self.content.as_ref().and_then(PinContent::pixels).is_some();
         let active = !self.click_through && (hovered || self.panel_open);
-        if active {
-            close |= self.controls(ui, lang, image);
-        }
-        if self.show_badges != active {
-            self.show_badges = active;
-            if !self.qrs.is_empty() || !self.highlights.is_empty() {
-                self.revision += 1;
-            }
-        }
+        self.show_badges = active;
         let px = 1. / ui.scale_factor();
         let border = ui.theme().border_strong;
         ui.column()
@@ -580,6 +583,25 @@ impl PinWindowState {
                         } else {
                             1.
                         };
+                        // Hover changes the badges, not the bitmap. Keep
+                        // these bounds pending through settling layout passes.
+                        let mut dirty = Vec::new();
+                        if active != self.painted_badges {
+                            let rect = Rect::new(
+                                0.,
+                                0.,
+                                size.width as f32 * factor,
+                                size.height as f32 * factor,
+                            );
+                            if self.live_text {
+                                for span in &self.highlights {
+                                    dirty.push(highlight(rect, span).inset(-1., -1.));
+                                }
+                            }
+                            for qr in &self.qrs {
+                                dirty.push(pill(rect, qr).inset(-1., -1.));
+                            }
+                        }
                         ui.scroll().fill().both_axes().children_with_response(|ui| {
                             let area = ui
                                 .custom_area(
@@ -588,6 +610,7 @@ impl PinWindowState {
                                     size.height as f32 * factor,
                                 )
                                 .revision(self.revision)
+                                .damage(&dirty)
                                 .response();
                             self.image_input(ui, &area);
                             area
@@ -604,6 +627,10 @@ impl PinWindowState {
                     }
                 }
             });
+        // Keep the image node at the same index as the capsule appears.
+        if active {
+            close |= self.controls(ui, lang, image);
+        }
         if tag != 0 && !close {
             let (x, y) = ui.window_position().unwrap_or_default();
             let (w, h) = ui.window_size();
@@ -639,7 +666,8 @@ impl PinWindowState {
         }
     }
 
-    pub(crate) fn draw(&self, frame: &mut Frame<'_>, rect: Rect) {
+    pub(crate) fn draw(&mut self, frame: &mut Frame<'_>, rect: Rect) {
+        self.painted_badges = self.show_badges;
         let Some((size, stride, bytes)) = self.content.as_ref().and_then(PinContent::pixels) else {
             return;
         };
@@ -682,7 +710,7 @@ impl PinWindowState {
 
     fn blit(&self, frame: &mut Frame<'_>, rect: Rect, size: SizeU32, stride: usize, bytes: &[u8]) {
         if self.zoom == 1. {
-            frame.bgra_opaque(
+            frame.bgra_premultiplied(
                 (rect.x, rect.y),
                 size.width,
                 size.height,
@@ -720,7 +748,7 @@ impl PinWindowState {
                         let i = start + 4 * nearest(x + offset as u32, size.width, width);
                         pixel.copy_from_slice(&bytes[i..i + 4]);
                     }
-                    frame.bgra_opaque((left, top), count, 1, row.len(), &row, rect);
+                    frame.bgra_premultiplied((left, top), count, 1, row.len(), &row, rect);
                 }
             }
         }
@@ -858,4 +886,21 @@ impl App for PinWindowState {
     fn paint(&mut self, _: u32, frame: &mut Frame<'_>, rect: Rect) {
         self.draw(frame, rect);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn every_click_through_entry_has_a_deadline() {
+    let mut pin =
+        PinWindowState::with_content(1, String::new(), PinContent::Snippet("text".into()), vec![]);
+    pin.set_click_through(true);
+    assert!(
+        pin.restore_at
+            .is_some_and(|at| at <= Instant::now() + Duration::from_secs(15))
+    );
+    pin.restore_at = Some(Instant::now());
+    let mut ctx = cpui::Context::new(cpui::Theme::light());
+    let mut target = cpui::Offscreen::new(320., 160., 1.).unwrap();
+    assert_eq!(ctx.frame(&mut target, &mut pin).click_through, Some(false));
+    assert!(!pin.click_through());
 }
