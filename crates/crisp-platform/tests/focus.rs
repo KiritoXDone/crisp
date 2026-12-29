@@ -11,7 +11,11 @@ fn probe_and_reject_unrelated_targets_without_posting_events() {
         accessibility_availability(),
         Availability::Available | Availability::NeedsPermission
     ));
-    let _prior = Native.frontmost().unwrap();
+    // A passive foreground poll cannot authorize activation or paste.
+    if let Some(app) = Native.frontmost().unwrap() {
+        assert!(restore_focus(app.pid).is_err());
+    }
+    let _prior = crisp_platform::capture_focus_target().unwrap();
     // No unrelated app may be activated, even when it is a live process.
     assert!(restore_focus(std::process::id()).is_err());
     for wrong in [0, i32::MAX as u32, u32::MAX] {

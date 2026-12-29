@@ -22,6 +22,7 @@ unsafe extern "C" {
     fn crisp_preflight() -> i32;
     fn crisp_displays(out: *mut Display, capacity: u32) -> i32;
     fn crisp_frontmost(bundle: *mut i8, title: *mut i8, capacity: usize) -> i32;
+    fn crisp_capture_focus_target(bundle: *mut i8, title: *mut i8, capacity: usize) -> i32;
     fn crisp_capture(
         id: u32,
         width: u32,
@@ -118,6 +119,32 @@ pub(super) fn quartz_point(point: PointI32) -> io::Result<(f64, f64)> {
     result.ok_or_else(|| io::ErrorKind::InvalidInput.into())
 }
 
+pub(super) fn frontmost(save_target: bool) -> io::Result<Option<FrontmostApp>> {
+    let (mut identity, mut title) = ([0i8; 4096], [0i8; 4096]);
+    let read = if save_target {
+        crisp_capture_focus_target
+    } else {
+        crisp_frontmost
+    };
+    // SAFETY: Both buffers have the supplied capacity and are NUL-terminated on success.
+    unsafe {
+        let pid = read(identity.as_mut_ptr(), title.as_mut_ptr(), identity.len());
+        match pid {
+            0 => Ok(None),
+            ..0 => Err(io::Error::other("frontmost identity unavailable")),
+            _ => Ok(Some(FrontmostApp {
+                pid: pid as u32,
+                bundle_id_or_exe: CStr::from_ptr(identity.as_ptr())
+                    .to_string_lossy()
+                    .into_owned(),
+                title: CStr::from_ptr(title.as_ptr())
+                    .to_string_lossy()
+                    .into_owned(),
+            })),
+        }
+    }
+}
+
 impl Platform for Native {
     fn capabilities(&self) -> PlatformCapabilities {
         PlatformCapabilities {
@@ -173,24 +200,7 @@ impl Platform for Native {
         window::enumerate(&quartz_displays()?)
     }
     fn frontmost(&self) -> io::Result<Option<FrontmostApp>> {
-        let (mut identity, mut title) = ([0i8; 4096], [0i8; 4096]);
-        // SAFETY: Both buffers have the supplied capacity and are NUL-terminated on success.
-        unsafe {
-            let pid = crisp_frontmost(identity.as_mut_ptr(), title.as_mut_ptr(), identity.len());
-            match pid {
-                0 => Ok(None),
-                ..0 => Err(io::Error::other("frontmost identity unavailable")),
-                _ => Ok(Some(FrontmostApp {
-                    pid: pid as u32,
-                    bundle_id_or_exe: CStr::from_ptr(identity.as_ptr())
-                        .to_string_lossy()
-                        .into_owned(),
-                    title: CStr::from_ptr(title.as_ptr())
-                        .to_string_lossy()
-                        .into_owned(),
-                })),
-            }
-        }
+        frontmost(false)
     }
     fn capture(
         &self,
