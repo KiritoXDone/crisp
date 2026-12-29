@@ -11,7 +11,7 @@ const runFile = promisify(execFile);
 // traversal, network paths and drive-relative paths before touching the disk.
 async function checkedPng(path) {
   if (typeof path !== "string" || !isAbsolute(path) || !/\.png$/i.test(path)
-      || /[^\p{L}\p{M}\p{N} ._:/\\-]/u.test(path)) return undefined;
+      || /[^\p{L}\p{M}\p{N} ._:/\\~-]/u.test(path) || /(?:^|[\s/\\])~/.test(path)) return undefined;
   const local = process.platform === "win32" ? path.replaceAll("\\", "/") : path;
   if (process.platform === "win32" && !/^[A-Za-z]:\//.test(local)) return undefined;
   const suffix = process.platform === "win32" ? local.slice(2) : local;

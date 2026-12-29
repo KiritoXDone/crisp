@@ -181,6 +181,16 @@ test("provider accepts local files and rejects unsafe, missing and non-file path
   }
   response = { path: png, ok: true };
   assert.equal(await provider.providePath(), png);
+  const shortDir = join(dir, "RUNNER~1");
+  await mkdir(shortDir);
+  const shortPng = join(shortDir, filename);
+  await writeFile(shortPng, Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  response = { path: shortPng, ok: true };
+  assert.equal(await provider.providePath(), shortPng);
+  const tildePng = join(dir, "~leading.png");
+  await writeFile(tildePng, "");
+  response = { path: tildePng, ok: true };
+  assert.equal(await provider.providePath(), undefined);
 });
 
 test("all commands use the configured local executable and fixed arguments", async () => {

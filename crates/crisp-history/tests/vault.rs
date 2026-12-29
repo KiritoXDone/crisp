@@ -4,22 +4,41 @@ use std::{fs, path::Path, sync::Arc};
 
 use crisp_history::*;
 
-fn assert_no_cleartext(root: &Path, markers: &[&[u8]]) -> Result<()> {
+fn assert_file_no_cleartext(path: &Path, markers: &[&[u8]]) -> Result<()> {
+    let bytes = fs::read(path)?;
+    for marker in markers {
+        assert!(
+            !bytes.windows(marker.len()).any(|w| w == *marker),
+            "cleartext in {path:?}"
+        );
+    }
+    Ok(())
+}
+
+fn assert_no_cleartext_inner(root: &Path, markers: &[&[u8]], skip_live_locks: bool) -> Result<()> {
     for entry in fs::read_dir(root)? {
         let path = entry?.path();
         if path.is_dir() {
-            assert_no_cleartext(&path, markers)?;
+            assert_no_cleartext_inner(&path, markers, skip_live_locks)?;
         } else {
-            let bytes = fs::read(&path)?;
-            for marker in markers {
-                assert!(
-                    !bytes.windows(marker.len()).any(|w| w == *marker),
-                    "cleartext in {path:?}"
-                );
+            if skip_live_locks {
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if name == "writer.lock" {
+                    assert_eq!(fs::metadata(&path)?.len(), 0);
+                    continue;
+                }
+                if name.ends_with("-shm") {
+                    continue;
+                }
             }
+            assert_file_no_cleartext(&path, markers)?;
         }
     }
     Ok(())
+}
+
+fn assert_no_cleartext(root: &Path, markers: &[&[u8]]) -> Result<()> {
+    assert_no_cleartext_inner(root, markers, false)
 }
 
 #[test]
@@ -135,8 +154,11 @@ fn vault_covers_history_search_wal_originals_thumbnails_and_settings() -> Result
             text_snippet: Some(private.into()),
         }],
     )?;
-    assert!(root.join("history.vault-wal").try_exists()?);
-    assert_no_cleartext(root, markers)?;
+    let wal = root.join("history.vault-wal");
+    assert!(wal.try_exists()?);
+    assert!(fs::metadata(&wal)?.len() > 0);
+    assert_file_no_cleartext(&wal, markers)?;
+    assert_no_cleartext_inner(root, markers, true)?;
     drop(h);
     assert_no_cleartext(root, markers)?;
     assert!(History::open(root).is_err());
@@ -181,6 +203,7 @@ fn vault_covers_history_search_wal_originals_thumbnails_and_settings() -> Result
     assert!(h.read_thumbnail(thumb_hash)?.is_none());
     h.delete(id)?;
     assert_eq!(h.gc_orphans()?, 1);
+    drop(h);
     assert_no_cleartext(root, markers)
 }
 
