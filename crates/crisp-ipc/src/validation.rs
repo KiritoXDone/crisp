@@ -670,6 +670,11 @@ impl Message {
                     require(path(target), "invalid recording action path")?;
                 }
             }
+            Self::LiveRegionFrame(frame) => require(
+                (!frame.active || valid_rect(frame.region))
+                    && frame.countdown_secs <= MAX_COUNTDOWN_SECS,
+                "invalid live region frame",
+            )?,
             Self::TranslationConfig(options) => require(
                 options.provider.as_deref().is_none_or(|s| label(s, 32))
                     && options.endpoint.as_deref().is_none_or(|s| label(s, 4096))
@@ -778,6 +783,8 @@ impl Message {
             | Self::RecordPause
             | Self::RecordResume
             | Self::RecordPreviewDiscard
+            | Self::CaptureSelectScroll
+            | Self::CaptureSelectRecord
             | Self::SettingsOpen => {}
             _ => {}
         }

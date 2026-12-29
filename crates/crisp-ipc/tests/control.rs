@@ -1754,6 +1754,65 @@ fn reject_invalid_preview_trim_and_paths() {
     }
 }
 
+fn live_region() -> LiveRegionFrameDto {
+    LiveRegionFrameDto {
+        region: window().bounds,
+        kind: LiveRegionKind::Recording,
+        active: true,
+        paused: false,
+        countdown_secs: 10,
+    }
+}
+
+#[test]
+fn capture_selection_and_live_region_tags() {
+    golden(110, Message::CaptureSelectScroll, &[]);
+    golden(111, Message::CaptureSelectRecord, &[]);
+    golden(
+        112,
+        Message::LiveRegionFrame(live_region()),
+        &[1, 4, 3, 4, 1, 1, 0, 10],
+    );
+    golden(
+        112,
+        Message::LiveRegionFrame(LiveRegionFrameDto {
+            kind: LiveRegionKind::Scroll,
+            paused: true,
+            countdown_secs: 0,
+            ..live_region()
+        }),
+        &[1, 4, 3, 4, 0, 1, 1, 0],
+    );
+    golden(
+        112,
+        Message::LiveRegionFrame(LiveRegionFrameDto {
+            region: RectI32::default(),
+            active: false,
+            countdown_secs: 0,
+            ..live_region()
+        }),
+        &[0, 0, 0, 0, 1, 0, 0, 0],
+    );
+}
+
+#[test]
+fn reject_invalid_live_region_geometry_and_countdown() {
+    let bad = |dto| reject(112, dto, Message::LiveRegionFrame);
+    for region in invalid_recording_regions() {
+        bad(LiveRegionFrameDto {
+            region,
+            ..live_region()
+        });
+    }
+    for active in [true, false] {
+        bad(LiveRegionFrameDto {
+            active,
+            countdown_secs: 11,
+            ..live_region()
+        });
+    }
+}
+
 #[test]
 fn multi_route_controls_keep_existing_tags_and_validate_both_directions() {
     use SyncControlRequest::*;

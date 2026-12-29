@@ -422,6 +422,23 @@ pub struct RecordPreviewExportDto {
     pub output_path: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LiveRegionKind {
+    Scroll,
+    Recording,
+}
+
+/// Hollow viewfinder around a live capture. Inactive frames hide it and may
+/// omit the previous geometry by sending an empty region.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveRegionFrameDto {
+    pub region: RectI32,
+    pub kind: LiveRegionKind,
+    pub active: bool,
+    pub paused: bool,
+    pub countdown_secs: u8,
+}
+
 /// Coordinates follow the same normalized convention as OcrHighlightDto.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TranslatedBlockDto {

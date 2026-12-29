@@ -492,6 +492,12 @@ messages! {
     108 => RecordPreviewExport(RecordPreviewExportDto),
     /// Drop the spool and exit the media worker without exporting.
     109 => RecordPreviewDiscard,
+
+    /// Open the region selector for scrolling capture.
+    110 => CaptureSelectScroll,
+    /// Open the region selector for recording.
+    111 => CaptureSelectRecord,
+    112 => LiveRegionFrame(LiveRegionFrameDto),
 }
 
 #[derive(Debug, Clone, PartialEq)]
