@@ -279,12 +279,18 @@ fn picker_reference_primaries_neutrals_and_padded_bgra() {
     let red = [255, 0, 0];
     assert_eq!(ColorFormat::Hex.format(red), "#FF0000");
     assert_eq!(ColorFormat::Rgb.format(red), "rgb(255, 0, 0)");
+    assert_eq!(ColorFormat::Hsl.format(red), "hsl(0, 100%, 50%)");
+    assert_eq!(ColorFormat::Hsl.format([128; 3]), "hsl(0, 0%, 50.2%)");
+    assert_eq!(ColorFormat::Oklch.format([255; 3]), "oklch(100% 0 0)");
+    assert_eq!(ColorFormat::Oklch.format([0; 3]), "oklch(0% 0 0)");
+    assert_eq!(ColorFormat::Oklch.format(red), "oklch(62.8% 0.2577 29.2)");
     assert_eq!(hsl(red), [0., 100., 50.]);
     assert_eq!(hsl([0, 255, 0]), [120., 100., 50.]);
     assert_eq!(hsl([0, 0, 255]), [240., 100., 50.]);
     assert_eq!(hsl([255; 3]), [0., 0., 100.]);
     for (input, expected) in [
         (red, [0.627955, 0.257683, 29.2339]),
+        ([0, 255, 0], [0.866440, 0.294827, 142.4953]),
         ([0, 0, 255], [0.452014, 0.313214, 264.052]),
         ([255; 3], [1., 0., 0.]),
         ([0; 3], [0.; 3]),
@@ -430,6 +436,39 @@ fn partial_editor_draws_match_full_frames_through_three_buffers() {
 }
 
 #[test]
+fn tab_cycles_while_copy_preserves_the_readout_and_expires_cleanly() {
+    use std::time::{Duration, Instant};
+    let mut e = editor();
+    let mut ctx = Context::new(Theme::dark());
+    let mut screen = cpui::Offscreen::new(320., 240., 1.).unwrap();
+    ctx.input.pointer = Some((103., 42.));
+    let mut now = Instant::now();
+    for format in [
+        ColorFormat::Hex,
+        ColorFormat::Rgb,
+        ColorFormat::Hsl,
+        ColorFormat::Oklch,
+        ColorFormat::Hex,
+    ] {
+        ctx.input.time = Some(now);
+        ctx.frame(&mut screen, &mut e);
+        let expected = format.format([251, 34, 12]);
+        assert_eq!(e.picked_color(), expected);
+        let before = screen.snapshot().pixels.clone();
+        ctx.input.push_shortcut(Shortcut::new('c'));
+        let copied = ctx.frame(&mut screen, &mut e);
+        assert_eq!(copied.clipboard.as_deref(), Some(expected.as_str()));
+        assert_eq!(e.picked_color(), expected);
+        assert!(screen.snapshot().pixels != before);
+        now += Duration::from_secs(2);
+        ctx.input.time = Some(now);
+        ctx.frame(&mut screen, &mut e);
+        assert!(screen.snapshot().pixels == before);
+        ctx.input.push_key(cpui::Key::Tab);
+    }
+}
+
+#[test]
 fn cpui_composition_color_copy_and_action_bar_use_one_window() {
     use crisp_ui::editor::EditorOutcome;
     let mut e = editor();
@@ -442,7 +481,7 @@ fn cpui_composition_color_copy_and_action_bar_use_one_window() {
         ctx.frame(&mut screen, &mut e).clipboard.as_deref(),
         Some("#E8E7E6")
     );
-    assert!(e.picked_color().starts_with("rgb("));
+    assert_eq!(e.picked_color(), "#E8E7E6");
     e.set_tool(Tool::Text);
     ctx.input.pointer = Some((24., 28.));
     ctx.input.pressed = true;
@@ -456,7 +495,10 @@ fn cpui_composition_color_copy_and_action_bar_use_one_window() {
         output.focus_window
     );
     ctx.input.preedit = "截图".into();
-    ctx.frame(&mut screen, &mut e);
+    ctx.input.push_key(cpui::Key::Tab);
+    ctx.input.push_shortcut(Shortcut::new('c'));
+    assert!(ctx.frame(&mut screen, &mut e).clipboard.is_none());
+    assert_eq!(e.picked_color(), "#E8E7E6");
     assert!(e.text_buffer().is_empty());
     ctx.input.preedit.clear();
     ctx.input.text.push_str("截图");

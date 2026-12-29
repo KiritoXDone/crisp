@@ -122,6 +122,7 @@ pub struct EditorOverlay {
     text: TextEntry,
     style: Style,
     format: ColorFormat,
+    copied_until: Option<Duration>,
     started: Instant,
     dirty: Vec<Rect>,
     painted: Option<view::Hud>,
@@ -208,6 +209,7 @@ impl EditorOverlay {
             text: TextEntry::default(),
             style: Style::default(),
             format: ColorFormat::Hex,
+            copied_until: None,
             started: Instant::now(),
             dirty: vec![],
             painted: None,
@@ -500,6 +502,7 @@ impl EditorOverlay {
 
     pub fn cycle_color(&mut self) {
         self.format = self.format.next();
+        self.copied_until = None;
     }
 
     pub fn pointer_down(&mut self, p: PointI32) {

@@ -25,11 +25,17 @@ impl ColorFormat {
             Self::Rgb => format!("rgb({r}, {g}, {b})"),
             Self::Hsl => {
                 let [h, s, l] = hsl(rgb);
-                format!("hsl({h:.0} {s:.1}% {l:.1}%)")
+                let tenth = |v: f64| (v * 10.).round() / 10.;
+                format!("hsl({}, {}%, {}%)", h.round() % 360., tenth(s), tenth(l))
             }
             Self::Oklch => {
                 let [l, c, h] = oklch(rgb);
-                format!("oklch({:.2}% {c:.4} {h:.1})", l * 100.)
+                let percent = (l * 10000.).round() / 100.;
+                if c == 0. {
+                    format!("oklch({percent}% 0 0)")
+                } else {
+                    format!("oklch({percent}% {c:.4} {h:.1})")
+                }
             }
         }
     }

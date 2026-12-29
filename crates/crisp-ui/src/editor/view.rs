@@ -44,6 +44,7 @@ pub(super) struct Hud {
     pointer: PointI32,
     format: ColorFormat,
     loupe: Option<Rect>,
+    copied: Option<Rect>,
     badge: Option<Rect>,
     capsules: Option<Capsules>,
     hot: Option<Rect>,
@@ -131,6 +132,12 @@ impl EditorOverlay {
             pointer: self.pointer,
             format: self.format,
             loupe,
+            copied: self.copied_until.map(|_| {
+                let (x, y) = loupe.map_or(((screen.w - 132.).max(0.), 12.), |r| {
+                    (r.x + 44., r.y + 121.)
+                });
+                Rect::new(x, y, 120., 22.)
+            }),
             badge,
             capsules,
             hot,
@@ -202,6 +209,7 @@ impl EditorOverlay {
                 now.badge,
                 old.selection.size != now.selection.size,
             );
+            update(old.copied, now.copied, old.locale != now.locale);
             let primary = |h: Hud| h.capsules.map(|c| c.primary.rect);
             let secondary = |h: Hud| h.capsules.and_then(|c| c.secondary).map(|r| r.rect);
             let menu = |h: Hud| h.capsules.and_then(|c| c.menu);
@@ -364,11 +372,6 @@ impl EditorOverlay {
                     _ => {}
                 }
             }
-            if ui.shortcut_pressed(Shortcut::new('c')) || input.text.eq_ignore_ascii_case("c") {
-                ui.copy_text(self.picked_color());
-                self.cycle_color();
-                return Ok(());
-            }
         }
         let physical = |(x, y): (f32, f32)| (x * scale, y * scale);
         let shift_changed = self.shift != input.shift;
@@ -416,6 +419,15 @@ impl EditorOverlay {
         if input.released {
             self.pointer_up(self.pointer)?;
         }
+        if input.preedit.is_empty() && !input.alt && !input.command {
+            if input.keys.contains(&Key::Tab) {
+                self.cycle_color();
+            }
+            if ui.shortcut_pressed(Shortcut::new('c')) || input.text.eq_ignore_ascii_case("c") {
+                ui.copy_text(self.picked_color());
+                self.copied_until = Some(ui.elapsed() + Duration::from_millis(1100));
+            }
+        }
         Ok(())
     }
 
@@ -439,6 +451,14 @@ impl EditorOverlay {
         }
         if let Err(error) = self.interact(ui) {
             self.notice = error.to_string();
+        }
+        if let Some(until) = self.copied_until {
+            let left = until.saturating_sub(ui.elapsed());
+            if left.is_zero() {
+                self.copied_until = None;
+            } else {
+                ui.request_repaint_after(left);
+            }
         }
         if !matches!(self.outcome, Some(EditorOutcome::Cancel)) {
             self.poll_translation(ui);
@@ -637,6 +657,15 @@ impl EditorOverlay {
         }
         if let Some(caps) = hud.capsules {
             self.draw_capsules(frame, caps, hud.hot);
+        }
+        if let Some(r) = hud.copied {
+            frame.within_damage(r, |f| {
+                self.chrome.surface(f, r);
+                let text = i18n::color_copied(self.locale);
+                let font = Font::ui(12.);
+                let x = r.x + (r.w - f.measure(font, text)) * 0.5;
+                f.text(font, (x, r.y + 15.), text, self.chrome.ink, r);
+            });
         }
         self.dirty.clear();
         self.painted = Some(hud);
