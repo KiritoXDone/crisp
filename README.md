@@ -32,7 +32,7 @@ The tray registers **Cmd+Option+A** for a region, **Cmd+Option+S** for the prima
 
 - The data directory defaults to `~/Library/Application Support/Crisp` on macOS, `%LOCALAPPDATA%\Crisp` on Windows and `$XDG_DATA_HOME/crisp` or `~/.local/share/crisp` on Linux. Override it with `--data-dir PATH` or `CRISP_DATA_DIR`, in that order.
 - Use `crisp agent --no-clipboard` or `CRISP_NO_CLIPBOARD=1` to disable clipboard access. A normal macOS agent monitors the general pasteboard.
-- Set `CRISP_RUNTIME_DIR` for a separate private endpoint. On Unix, choose a short, user-owned directory with mode `0700`. On Windows this setting namespaces the local user-only named pipe. Unless overridden, data goes under `$CRISP_RUNTIME_DIR/data`. An isolated agent disables clipboard access unless you supply a private `CRISP_PASTEBOARD_NAME` on macOS.
+- Set `CRISP_RUNTIME_DIR` for a separate private endpoint. On Unix, choose a short, user-owned directory with mode `0700`. On Windows this setting namespaces the local user-only named pipe. Unless overridden, data goes under `$CRISP_RUNTIME_DIR/data`. Isolated agents disable clipboard access by default. Only macOS supports a private named pasteboard through `CRISP_PASTEBOARD_NAME`. Leave it unset on Windows and Linux, and use `--no-clipboard` to explicitly disable system clipboard access.
 
 ### Encrypted history
 
@@ -317,7 +317,7 @@ codesign --verify --deep --strict target/release/Crisp.app
 
 Cross-checks require the corresponding Rust targets and target C toolchains for bundled SQLite and BLAKE3. The macOS end-to-end suite uses a private runtime and named pasteboard, a generated vision fixture and an interactive PNG export. Run it in a graphical session with the Xcode command line tools installed.
 
-Windows and Linux cross-checks cover compilation. Native clipboard monitoring and restoration in the agent currently use macOS. The macOS integration tests also exercise the real extension provider when Node is installed. The sync test pairs two isolated loopback agents with separate pasteboards and no Tailscale executable.
+Windows and Linux cross-checks cover compilation. Native clipboard support depends on the platform backend. The macOS integration tests also exercise the real extension provider when Node is installed. The sync test pairs two isolated loopback agents with separate pasteboards and no Tailscale executable.
 
 Release tags must match the full Cargo workspace version, including any prerelease suffix. For `vX.Y.Z` and `vX.Y.Z-rc.1`, both macOS bundle version fields use `X.Y.Z` and the Windows assembly version uses `X.Y.Z.0`. Tags with a suffix publish as GitHub prereleases.
 
