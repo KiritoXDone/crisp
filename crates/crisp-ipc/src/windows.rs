@@ -138,6 +138,12 @@ pub struct ReadOnlySnapshot {
     len: usize,
 }
 
+// SAFETY: The mapped section was verified PAGE_READONLY, the producer dropped
+// its writable view before sending, and UnmapViewOfFile is safe from any thread.
+unsafe impl Send for ReadOnlySnapshot {}
+// SAFETY: Shared references only expose an immutable &[u8] slice of read-only memory.
+unsafe impl Sync for ReadOnlySnapshot {}
+
 impl ReadOnlySnapshot {
     pub fn receive(mut channel: &Channel, desc: &SnapshotDesc) -> io::Result<Self> {
         let len = desc.validate()?;
