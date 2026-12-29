@@ -647,6 +647,12 @@ fn roundtrip_x11_direct_incr_and_foreign_ownership() -> io::Result<()> {
                 "image/png",
                 Bytes::from(vec![0x8d; CHUNK * 19 + 3]),
             ),
+            NativeRepresentation::new(
+                Platform::X11,
+                0,
+                crate::privacy::KDE_HINT,
+                Bytes::from_static(b"secret"),
+            ),
         ],
     };
     let first = owner
@@ -657,7 +663,9 @@ fn roundtrip_x11_direct_incr_and_foreign_ownership() -> io::Result<()> {
         check_deadline(deadline)?;
         thread::sleep(Duration::from_millis(2));
     }
-    assert_eq!(peer.read()?, snapshot);
+    let read = peer.read()?;
+    assert!(read.exclusion_flags().concealed);
+    assert_eq!(read, snapshot);
     let text = ClipboardSnapshot {
         native: vec![NativeRepresentation::plain_text(Platform::X11, "剪贴板📷")],
     };

@@ -1,7 +1,10 @@
 //! Wire-independent X11 clipboard target filtering and INCR assembly.
 #![forbid(unsafe_code)]
 
-use crate::Bytes;
+use crate::{
+    Bytes,
+    privacy::{KDE_APP_HINT, KDE_HINT},
+};
 use memmap2::MmapMut;
 use std::{
     io,
@@ -71,7 +74,7 @@ fn outgoing_keeps_original_bytes_through_replacement_and_bounds_retention() {
     assert!(Outgoing::accept(&active, 5, 1, 2, &current).is_some());
 }
 
-pub const MIME: [&str; 7] = [
+pub const MIME: [&str; 9] = [
     "UTF8_STRING",
     "text/plain;charset=utf-8",
     "text/html",
@@ -79,6 +82,8 @@ pub const MIME: [&str; 7] = [
     "image/png",
     "image/bmp",
     "text/uri-list",
+    KDE_HINT,
+    KDE_APP_HINT,
 ];
 
 pub fn targets(atoms: &[u32; MIME.len()], offered: &[u8]) -> io::Result<Vec<(u32, &'static str)>> {
@@ -140,13 +145,14 @@ impl Incoming {
 
 #[test]
 fn offered_targets_keep_order_and_skip_duplicates_and_unknown_atoms() {
-    let atoms = [11, 12, 13, 14, 15, 16, 17];
-    let offered: Vec<_> = [15u32, 90, 12, 15, 11, 17, 13, 14, 16]
+    let atoms = [11, 12, 13, 14, 15, 16, 17, 18, 19];
+    let offered: Vec<_> = [15u32, 90, 12, 15, 11, 17, 13, 14, 16, 18, 19]
         .into_iter()
         .flat_map(u32::to_ne_bytes)
         .collect();
     let supported = targets(&atoms, &offered).unwrap();
-    assert_eq!(supported.len(), 7);
+    assert_eq!(supported.len(), MIME.len());
+    assert_eq!(&supported[7..], &[(18, KDE_HINT), (19, KDE_APP_HINT)]);
     assert_eq!(
         &supported[..3],
         &[
