@@ -19,6 +19,33 @@ pub enum BarcodeKind {
     Other(String),
 }
 
+impl BarcodeKind {
+    pub(crate) fn from_name(name: &str) -> Self {
+        match name
+            .strip_prefix("VNBarcodeSymbology")
+            .unwrap_or(name)
+            .to_ascii_uppercase()
+            .as_str()
+        {
+            "QR" => Self::Qr,
+            "MICROQR" => Self::MicroQr,
+            "CODE39" | "CODE39CHECKSUM" | "CODE39FULLASCII" | "CODE39FULLASCIICHECKSUM" => {
+                Self::Code39
+            }
+            "CODE93" | "CODE93I" => Self::Code93,
+            "CODE128" => Self::Code128,
+            "EAN8" => Self::Ean8,
+            "EAN13" => Self::Ean13,
+            "UPCE" => Self::UpcE,
+            "PDF417" => Self::Pdf417,
+            "MICROPDF417" => Self::MicroPdf417,
+            "DATAMATRIX" => Self::DataMatrix,
+            "AZTEC" => Self::Aztec,
+            _ => Self::Other(name.to_owned()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct QrPayload {
     pub raw: String,

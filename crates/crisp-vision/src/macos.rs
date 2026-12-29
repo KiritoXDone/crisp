@@ -58,26 +58,6 @@ pub(crate) fn take_geometry() -> RangeGeometry {
     GEOMETRY.with(|g| g.take())
 }
 
-fn barcode_kind(name: &str) -> BarcodeKind {
-    match name.strip_prefix("VNBarcodeSymbology").unwrap_or(name) {
-        "QR" => BarcodeKind::Qr,
-        "MicroQR" => BarcodeKind::MicroQr,
-        "Code39" | "Code39Checksum" | "Code39FullASCII" | "Code39FullASCIIChecksum" => {
-            BarcodeKind::Code39
-        }
-        "Code93" | "Code93i" => BarcodeKind::Code93,
-        "Code128" => BarcodeKind::Code128,
-        "EAN8" => BarcodeKind::Ean8,
-        "EAN13" => BarcodeKind::Ean13,
-        "UPCE" => BarcodeKind::UpcE,
-        "PDF417" => BarcodeKind::Pdf417,
-        "MicroPDF417" => BarcodeKind::MicroPdf417,
-        "DataMatrix" => BarcodeKind::DataMatrix,
-        "Aztec" => BarcodeKind::Aztec,
-        _ => BarcodeKind::Other(name.to_owned()),
-    }
-}
-
 // Newer Vision revisions can report barcodes crossing the image boundary.
 // Clip both edges after inverting the origin, then derive the visible extent.
 fn top_left(x: f64, bottom: f64, w: f64, h: f64) -> Option<(f64, f64, f64, f64)> {
@@ -140,7 +120,7 @@ unsafe extern "C" fn receive(
         // kept alive by the observation for this callback.
         let name = unsafe { CStr::from_ptr(symbology) }.to_string_lossy();
         results.codes.push(QrPayload {
-            kind: barcode_kind(&name),
+            kind: BarcodeKind::from_name(&name),
             parsed: QrContent::parse(&text),
             raw: text,
             x,

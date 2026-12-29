@@ -1,4 +1,4 @@
-//! One bounded exchange for an external translation pack or Linux curl.
+//! One bounded exchange for an external pack or Linux curl.
 #![cfg_attr(not(windows), forbid(unsafe_code))]
 
 #[cfg(windows)]
@@ -43,7 +43,7 @@ pub(crate) fn exchange(
             let mut data = Vec::new();
             stdout.take(limit as u64 + 1).read_to_end(&mut data)?;
             if data.len() > limit {
-                return Err(io::Error::other("translation response too large"));
+                return Err(io::Error::other("helper response too large"));
             }
             Ok(data)
         })?;
@@ -61,7 +61,7 @@ pub(crate) fn exchange(
                 return if status.success() {
                     Ok(bytes)
                 } else {
-                    Err(io::Error::other("translation helper failed"))
+                    Err(io::Error::other("helper failed"))
                 };
             }
             pause(start, timeout)?;

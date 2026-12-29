@@ -14,6 +14,20 @@ pub(crate) struct Bounds {
 }
 
 impl Bounds {
+    /// Accept only normalized boxes. Remove sub-pixel rounding overshoot
+    /// before passing the result to consumers that require an exact unit box.
+    pub fn normalized(x: f64, y: f64, w: f64, h: f64) -> Option<Self> {
+        if ![x, y, w, h].into_iter().all(|v| (0.0..=1.0).contains(&v))
+            || x + w > 1.0 + 1e-6
+            || y + h > 1.0 + 1e-6
+        {
+            return None;
+        }
+        let w = w.min(1.0 - x);
+        let h = h.min(1.0 - y);
+        (w > 0.0 && h > 0.0).then_some(Self { x, y, w, h })
+    }
+
     pub fn union(self, other: Self) -> Self {
         let x = self.x.min(other.x);
         let y = self.y.min(other.y);

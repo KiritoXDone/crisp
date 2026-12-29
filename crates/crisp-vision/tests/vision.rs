@@ -337,13 +337,20 @@ fn image_layout_is_checked_even_for_public_fields_and_deserialization() {
 #[test]
 fn capabilities_reflect_the_target_and_serde_roundtrips_results() {
     let caps = capabilities();
-    let native = if cfg!(target_os = "macos") {
-        Availability::Available
-    } else {
-        Availability::Unsupported
-    };
-    assert_eq!(caps.ocr, native);
-    assert_eq!(caps.barcode, native);
+    #[cfg(target_os = "macos")]
+    {
+        assert_eq!(caps.ocr, Availability::Available);
+        assert_eq!(caps.barcode, Availability::Available);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        assert_eq!(caps.ocr, crisp_vision::ocr_pack_availability());
+        let pack = crisp_vision::OcrPackProvider::discover().and_then(|p| p.manifest());
+        assert_eq!(
+            caps.barcode == Availability::Available,
+            pack.is_ok_and(|p| p.barcodes)
+        );
+    }
     assert_eq!(caps.pii_redaction, Availability::Available);
     assert_eq!(caps.table_extract, Availability::Available);
     let detections = detect_pii(&[line("alice@example.com")]);
@@ -353,6 +360,9 @@ fn capabilities_reflect_the_target_and_serde_roundtrips_results() {
         detections
     );
     #[cfg(not(target_os = "macos"))]
+    if caps.ocr == Availability::Unsupported
+        && caps.barcode == Availability::Unsupported
+        && crisp_vision::OcrPackProvider::discover().is_ok_and(|p| !p.pack_dir.exists())
     {
         let image = BgraImageRef::new(1, 1, 4, &[0; 4]).unwrap();
         assert_eq!(

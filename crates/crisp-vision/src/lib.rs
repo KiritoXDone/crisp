@@ -18,6 +18,8 @@ mod layout;
 mod macos;
 pub mod math;
 mod model;
+mod ocr_pack;
+mod pack;
 mod pii;
 mod qr;
 mod table;
@@ -30,6 +32,7 @@ pub use crisp_core::Availability;
 pub use http_translate::{DeepLProvider, HttpTransport, OllamaProvider, OpenAiCompatProvider};
 pub use math::{MathExpression, extract_math, render_latex_svg};
 pub use model::{BgraImageRef, OcrSpan, VisionCapabilities, capabilities};
+pub use ocr_pack::{OcrPackManifest, OcrPackProvider, ocr_pack_availability};
 pub use pii::{PiiDetection, PiiKind, detect_pii};
 pub use qr::{BarcodeKind, QrContent, QrPayload};
 pub use table::{ExtractedTable, extract_table};
@@ -41,15 +44,30 @@ pub use translate::{
 
 pub const NAME: &str = "vision";
 
-#[cfg(target_os = "macos")]
-pub use macos::{detect_barcodes, recognize_text};
-
-#[cfg(not(target_os = "macos"))]
-pub fn recognize_text(_: BgraImageRef<'_>, _: &[&str]) -> std::io::Result<Vec<OcrSpan>> {
-    Err(std::io::ErrorKind::Unsupported.into())
+/// Recognize text locally in reading order. On macOS, only an explicit
+/// pack override takes priority over Apple Vision.
+pub fn recognize_text(
+    image: BgraImageRef<'_>,
+    languages: &[&str],
+) -> std::io::Result<Vec<OcrSpan>> {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(path) = std::env::var_os("CRISP_OCR_PACK_DIR") {
+            match OcrPackProvider::from_dir(path).recognize_text(image, languages) {
+                Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {}
+                result => return result,
+            }
+        }
+        macos::recognize_text(image, languages)
+    }
+    #[cfg(not(target_os = "macos"))]
+    OcrPackProvider::discover()?.recognize_text(image, languages)
 }
 
+#[cfg(target_os = "macos")]
+pub use macos::detect_barcodes;
+
 #[cfg(not(target_os = "macos"))]
-pub fn detect_barcodes(_: BgraImageRef<'_>) -> std::io::Result<Vec<QrPayload>> {
-    Err(std::io::ErrorKind::Unsupported.into())
+pub fn detect_barcodes(image: BgraImageRef<'_>) -> std::io::Result<Vec<QrPayload>> {
+    OcrPackProvider::discover()?.detect_barcodes(image)
 }
