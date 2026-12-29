@@ -508,3 +508,15 @@ pub struct UiPreferencesDto {
     #[serde(deserialize_with = "bounded_vec::<_, _, MAX_HIDDEN_TOOLS>")]
     pub hidden_tools: Vec<String>,
 }
+
+/// A settings patch may refer to a key but never carries credentials.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TranslationSettingsDto {
+    pub reset: bool,
+    pub provider: Option<String>,
+    pub endpoint: Option<String>,
+    pub model: Option<String>,
+    pub api_key_file: Option<String>,
+    pub api_key_env: Option<String>,
+    pub pack_dir: Option<String>,
+}

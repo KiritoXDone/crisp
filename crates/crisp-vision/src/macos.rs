@@ -157,6 +157,115 @@ pub fn detect_barcodes(image: BgraImageRef<'_>) -> io::Result<Vec<QrPayload>> {
     Ok(run(image, &[], true)?.codes)
 }
 
+// SAFETY: Matches apple_translate.swift. No pointers escape this synchronous call.
+unsafe extern "C" {
+    fn crisp_apple_translate(
+        source: *const c_char,
+        target: *const c_char,
+        text: *const c_char,
+        fallback: *const c_char,
+        output: *mut u8,
+        capacity: usize,
+        length: *mut usize,
+    ) -> i32;
+}
+
+pub(crate) fn apple_translation(
+    source: Option<&str>,
+    target: &str,
+    text: Option<&str>,
+) -> io::Result<String> {
+    let source = source.map(CString::new).transpose()?;
+    let fallback = if let Some(s) = text {
+        crate::translate::guess_language(s)
+    } else if target.starts_with("en") {
+        "zh-Hans"
+    } else {
+        "en"
+    };
+    let fallback = CString::new(fallback)?;
+    let target = CString::new(target)?;
+    let input = text.map(CString::new).transpose()?;
+    let mut output = vec![0; if text.is_some() { 1 << 20 } else { 1 }];
+    let mut len = 0;
+    // SAFETY: All strings stay alive and NUL-terminated. Swift copies the input
+    // before starting a task and bounds writes to this exclusively owned buffer.
+    let status = unsafe {
+        crisp_apple_translate(
+            source.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+            target.as_ptr(),
+            input.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+            fallback.as_ptr(),
+            output.as_mut_ptr(),
+            output.len(),
+            &mut len,
+        )
+    };
+    match status {
+        0 => {
+            output.truncate(len);
+            String::from_utf8(output).map_err(|_| io::ErrorKind::InvalidData.into())
+        }
+        1 => Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "NeedsUserGesture: download offline languages in System Settings → General → Language & Region → Translation Languages",
+        )),
+        2 => Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Unsupported Apple translation pair or macOS version",
+        )),
+        -2 => Err(io::ErrorKind::TimedOut.into()),
+        _ => Err(io::Error::other("Apple translation failed")),
+    }
+}
+
+// SAFETY: Matches http_macos.m, which never lends pointers to the delegate.
+unsafe extern "C" {
+    fn crisp_translate_https(
+        url: *const c_char,
+        auth: *const c_char,
+        body: *const c_char,
+        timeout: f64,
+        output: *mut u8,
+        capacity: usize,
+        len: *mut usize,
+    ) -> i32;
+}
+
+pub(crate) fn https(
+    url: &str,
+    auth: Option<&str>,
+    body: &str,
+    timeout: std::time::Duration,
+) -> io::Result<(u16, Vec<u8>)> {
+    let url = CString::new(url)?;
+    let auth = auth.map(CString::new).transpose()?;
+    let body = CString::new(body)?;
+    let mut data = vec![0; crate::http_translate::LIMIT];
+    let mut len = 0;
+    // SAFETY: All input strings are NUL-terminated and kept alive for this call.
+    // Native code only copies a bounded response on synchronous completion.
+    let status = unsafe {
+        crisp_translate_https(
+            url.as_ptr(),
+            auth.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+            body.as_ptr(),
+            timeout.as_secs_f64(),
+            data.as_mut_ptr(),
+            data.len(),
+            &mut len,
+        )
+    };
+    match status {
+        100..=599 => {
+            data.truncate(len);
+            Ok((status as u16, data))
+        }
+        -2 => Err(io::ErrorKind::TimedOut.into()),
+        _ => Err(io::Error::other("translation HTTPS request failed")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

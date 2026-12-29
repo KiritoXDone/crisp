@@ -42,6 +42,16 @@ impl Agent {
             .env("CRISP_RUNTIME_DIR", dir.path())
             .env_remove("CRISP_DATA_DIR")
             .env_remove("CRISP_NO_CLIPBOARD")
+            .env_remove("CRISP_TRANSLATE_PROVIDER")
+            .env_remove("CRISP_TRANSLATE_ENDPOINT")
+            .env_remove("CRISP_TRANSLATE_MODEL")
+            .env_remove("CRISP_TRANSLATE_PACK_DIR")
+            .env_remove("CRISP_TRANSLATE_API_KEY_FILE")
+            .env_remove("CRISP_TRANSLATE_API_KEY")
+            .env(
+                "CRISP_TEST_TRANSLATE_TOKEN",
+                "private-translation-credential",
+            )
             .env("CRISP_PASTEBOARD_NAME", board.name())
             .spawn()
             .unwrap();
@@ -540,4 +550,130 @@ fn delayed_capture_remains_cancellable_without_screen_access() {
             .run(&["status"])
             .contains("ui_pid=0 leases=0 mapped=0")
     );
+}
+
+#[cfg(feature = "vision")]
+#[test]
+fn translation_config_reloads_in_the_worker_and_keeps_credentials_private() {
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+    };
+    let agent = Agent::start();
+    let status = agent.json(&["translate", "status"]);
+    assert_eq!(status["config"]["provider"], "auto");
+    assert_eq!(status["providers"].as_object().unwrap().len(), 6);
+    assert_eq!(status["providers"]["glossary"], "Available");
+    assert_eq!(status["providers"]["bergamot"], "Unsupported");
+    assert_eq!(status["http_probe"], false);
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/api/chat", server.local_addr().unwrap());
+    let thread = thread::spawn(move || {
+        for openai in [false, true] {
+            let (mut conn, _) = server.accept().unwrap();
+            let mut input = BufReader::new(&conn);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert!(input.read_line(&mut headers).unwrap() > 0);
+            }
+            let len = headers
+                .lines()
+                .find_map(|s| s.strip_prefix("Content-Length: "))
+                .unwrap()
+                .parse()
+                .unwrap();
+            let mut data = vec![0; len];
+            input.read_exact(&mut data).unwrap();
+            let body: Value = serde_json::from_slice(&data).unwrap();
+            assert!(!body.to_string().contains("private-translation-credential"));
+            let response = if openai {
+                assert!(headers.starts_with("POST /v1/chat/completions "));
+                assert!(
+                    headers.contains("Authorization: Bearer private-translation-credential\r\n")
+                );
+                "HTTP/1.1 401 Denied\r\nContent-Length: 30\r\n\r\nprivate-translation-credential"
+                    .to_owned()
+            } else {
+                assert!(headers.starts_with("POST /api/chat "));
+                assert!(!headers.contains("Authorization:"));
+                assert_eq!(body["model"], "test-model");
+                assert_eq!(body["messages"][1]["content"], "Hello [[CRISP_0]] world");
+                let response = r#"{"message":{"content":"模型译文 [[CRISP_0]] 世界"}}"#;
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{response}",
+                    response.len()
+                )
+            };
+            conn.write_all(response.as_bytes()).unwrap();
+        }
+    });
+    let config = agent.json(&[
+        "translate",
+        "config",
+        "--provider",
+        "ollama",
+        "--endpoint",
+        &endpoint,
+        "--model",
+        "test-model",
+    ]);
+    assert_eq!(config["provider"], "ollama");
+    let saved = agent.dir.path().join("data/translate.json");
+    assert_eq!(
+        saved.metadata().unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        agent.json(&["translate", "--provider", "glossary", "zh", "Hello"])["markdown"],
+        "你好"
+    );
+    let result = agent.json(&["translate", "zh", "Hello `cargo test` world"]);
+    assert_eq!(result["markdown"], "模型译文 `cargo test` 世界");
+    assert_eq!(result["blocks"][0]["translated"], result["markdown"]);
+    let config = agent.run(&[
+        "translate",
+        "config",
+        "--provider",
+        "openai",
+        "--endpoint",
+        &endpoint.replace("/api/chat", "/v1/chat/completions"),
+        "--api-key-env",
+        "CRISP_TEST_TRANSLATE_TOKEN",
+    ]);
+    let error = agent
+        .command(&["translate", "en", "Hello"])
+        .output()
+        .unwrap();
+    assert!(!error.status.success());
+    assert!(String::from_utf8_lossy(&error.stderr).contains("401"));
+    thread.join().unwrap();
+    for output in [
+        config,
+        agent.run(&["translate", "status"]),
+        std::fs::read_to_string(saved).unwrap(),
+        String::from_utf8(error.stderr).unwrap(),
+        String::from_utf8(error.stdout).unwrap(),
+    ] {
+        assert!(!output.contains("private-translation-credential"));
+    }
+    assert!(
+        !agent
+            .command(&["translate", "config", "--endpoint", "http://example.org/"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let changed = agent.json(&[
+        "translate",
+        "config",
+        "--endpoint",
+        "http://localhost:1234/v1/chat/completions",
+    ]);
+    assert!(changed["api_key_env"].is_null() && changed["api_key_file"].is_null());
+    assert_eq!(
+        agent.json(&["translate", "config", "--reset"])["provider"],
+        "auto"
+    );
+    assert!(!agent.dir.path().join("data/history.sqlite3").exists());
 }

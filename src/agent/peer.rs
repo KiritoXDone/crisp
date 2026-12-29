@@ -30,6 +30,10 @@ impl Peer {
         cmd.args(args)
             .env_remove("CRISP_VAULT_PASSPHRASE")
             .env_remove("CRISP_VAULT_PASSPHRASE_FILE");
+        if args != ["worker", "vision"] {
+            cmd.env_remove("CRISP_TRANSLATE_API_KEY")
+                .env_remove("CRISP_TRANSLATE_API_KEY_FILE");
+        }
         if let Some((key, value)) = env {
             cmd.env(key, value);
         }

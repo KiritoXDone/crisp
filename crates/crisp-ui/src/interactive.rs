@@ -306,6 +306,11 @@ impl Host {
                     app.close_window(pin.window());
                 }
             }
+            Message::TranslationError(error) => {
+                if let Some(pin) = self.pins.iter_mut().find(|p| p.request == request) {
+                    pin.view.notice = error;
+                }
+            }
             Message::TranslateResponse { blocks, .. } => {
                 if let Some(pin) = self.pins.iter_mut().find(|p| p.request == request) {
                     pin.view.set_translation(blocks);

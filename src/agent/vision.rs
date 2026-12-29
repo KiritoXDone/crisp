@@ -112,7 +112,10 @@ impl Agent {
                 self.stop_vision(None);
             }
             if self.vision.peer.is_none() {
-                self.vision.peer = Some(Peer::spawn(["worker", "vision"])?);
+                self.vision.peer = Some(Peer::spawn_with(
+                    ["worker", "vision"],
+                    Some(("CRISP_DATA_DIR", &self.data)),
+                )?);
             }
             let peer = self.vision.peer.as_mut().unwrap();
             peer.negotiate(self.config, self.events.clone())?;
@@ -142,7 +145,9 @@ impl Agent {
             return Err(invalid());
         }
         match frame.message {
-            Message::TranslateResponse { .. }
+            Message::TranslationInfo(_)
+            | Message::TranslationError(_)
+            | Message::TranslateResponse { .. }
             | Message::MathResponse { .. }
             | Message::MathSvgResponse(_)
             | Message::Error(_)

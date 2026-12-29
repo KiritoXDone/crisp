@@ -370,7 +370,10 @@ impl Agent {
                     output_path: None,
                 })
             }
-            Message::TranslateRequest { .. }
+            Message::TranslationStatus
+            | Message::TranslationConfig(_)
+            | Message::TranslateWithProvider { .. }
+            | Message::TranslateRequest { .. }
             | Message::MathRequest { .. }
             | Message::MathSvgRequest(_) => {
                 self.vision_text(

@@ -401,6 +401,17 @@ messages! {
     },
     /// Read current settings without launching an interactive host.
     96 => UiPreferencesRequest,
+    97 => TranslationStatus,
+    98 => TranslationConfig(TranslationSettingsDto),
+    99 => TranslateWithProvider {
+        #[serde(deserialize_with = "bounded_vec::<_, _, MAX_SPANS>")]
+        spans: Vec<OcrHighlightDto>,
+        target_lang: String,
+        side_by_side: bool,
+        provider: String,
+    },
+    100 => TranslationInfo(String),
+    101 => TranslationError(String),
 
 }
 
