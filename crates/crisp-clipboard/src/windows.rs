@@ -204,7 +204,11 @@ impl ClipboardBackend for WinClipboard {
 
     fn change_count(&self) -> io::Result<u64> {
         // SAFETY: Read-only query with no arguments.
-        Ok(u64::from(unsafe { GetClipboardSequenceNumber() }))
+        let sequence = unsafe { GetClipboardSequenceNumber() };
+        if sequence == 0 {
+            return Err(io::Error::other("clipboard sequence unavailable"));
+        }
+        Ok(u64::from(sequence))
     }
 
     fn read(&self) -> io::Result<ClipboardSnapshot> {
@@ -251,6 +255,7 @@ impl ClipboardBackend for WinClipboard {
             if rep.platform != self.platform()
                 || rep.transfer != Transfer::Immediate
                 || rep.item_index != 0
+                || rep.format.is_empty()
             {
                 return Err(io::ErrorKind::InvalidInput.into());
             }

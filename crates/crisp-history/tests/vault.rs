@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+mod common;
+
 use std::{fs, path::Path, sync::Arc};
 
 use crisp_history::*;
@@ -43,7 +45,7 @@ fn assert_no_cleartext(root: &Path, markers: &[&[u8]]) -> Result<()> {
 
 #[test]
 fn key_check_and_row_binding_reject_wrong_password_and_substitution() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = common::private_tempdir()?;
     let key = VaultKey::open_or_create(dir.path(), "sample high entropy key material")?;
     let secret = b"private payload 64b5";
     let sealed = key.seal_row("native", 17, secret)?;
@@ -63,7 +65,7 @@ fn key_check_and_row_binding_reject_wrong_password_and_substitution() -> Result<
 
 #[test]
 fn encrypted_blobs_authenticate_every_chunk_and_deduplicate() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = common::private_tempdir()?;
     let key = Arc::new(VaultKey::open_or_create(dir.path(), "test key")?);
     let store = EncryptedBlobStore::new(dir.path().join("blobs"), key)?;
     let secret = b"private capture 8938";
@@ -88,7 +90,7 @@ fn encrypted_blobs_authenticate_every_chunk_and_deduplicate() -> Result<()> {
 
 #[test]
 fn vault_covers_history_search_wal_originals_thumbnails_and_settings() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = common::private_tempdir()?;
     let root = dir.path();
     let password = "test-vault-passphrase-907";
     let mut h = History::open_vault(root, password)?;
@@ -209,7 +211,7 @@ fn vault_covers_history_search_wal_originals_thumbnails_and_settings() -> Result
 
 #[test]
 fn corrupt_database_is_rejected_and_plain_directories_are_never_converted() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = common::private_tempdir()?;
     let root = dir.path();
     let password = "fresh vault";
     drop(History::open_vault(root, password)?);
@@ -228,5 +230,51 @@ fn corrupt_database_is_rejected_and_plain_directories_are_never_converted() -> R
     assert!(History::open_vault(&plain, password).is_err());
     assert!(!plain.join("vault.meta").try_exists()?);
     History::open(&plain)?;
+    Ok(())
+}
+
+#[test]
+fn interrupted_creation_resumes_only_with_the_original_pending_key() -> Result<()> {
+    let dir = common::private_tempdir()?;
+    let root = dir.path();
+    let password = "interrupted initialization";
+    let meta = root.join("vault.meta");
+    let pending = root.join("vault.meta.pending");
+    let disk = root.join("history.vault");
+
+    // Crash after staging the key but before the first SQLite transaction.
+    VaultKey::open_or_create(root, password)?;
+    fs::rename(&meta, &pending)?;
+    let original = fs::read(&pending)?;
+    assert!(History::open(root).is_err());
+    assert!(matches!(
+        History::open_vault(root, "wrong"),
+        Err(Error::Authentication)
+    ));
+    assert!(!disk.try_exists()?);
+    assert!(!meta.try_exists()?);
+    drop(rusqlite::Connection::open(&disk)?);
+    let mut h = History::open_vault(root, password)?;
+    assert_eq!(fs::read(&meta)?, original);
+    assert!(!pending.try_exists()?);
+    let id = h.insert(&NewEvent::new(42, Origin::Clipboard))?;
+    drop(h);
+
+    // A committed manifest must be authenticated and loaded, never replaced,
+    // even if promotion of metadata was interrupted.
+    fs::rename(&meta, &pending)?;
+    let h = History::open_vault(root, password)?;
+    assert!(h.get(id)?.is_some());
+    drop(h);
+    assert_eq!(fs::read(&meta)?, original);
+
+    // Published metadata with a missing database is damage, not a new vault.
+    fs::remove_file(&disk)?;
+    assert!(matches!(
+        History::open_vault(root, password),
+        Err(Error::Authentication)
+    ));
+    assert!(!disk.try_exists()?);
+    assert_eq!(fs::read(&meta)?, original);
     Ok(())
 }

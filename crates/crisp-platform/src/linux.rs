@@ -9,9 +9,9 @@ use smithay_client_toolkit::{
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
 };
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use wayland_client::{
-    Connection, QueueHandle,
+    Connection, EventQueue, QueueHandle,
     globals::registry_queue_init,
     protocol::wl_output::{Transform, WlOutput},
 };
@@ -42,29 +42,65 @@ impl ProvidesRegistryState for Outputs {
 delegate_registry!(Outputs);
 delegate_output!(Outputs);
 
+struct WaylandProbe {
+    // The queue retains the Connection, RegistryState holds the wl_registry.
+    queue: EventQueue<Outputs>,
+    state: Outputs,
+}
+
+impl WaylandProbe {
+    fn connect() -> io::Result<Self> {
+        let conn = Connection::connect_to_env().map_err(io::Error::other)?;
+        let (globals, queue) = registry_queue_init::<Outputs>(&conn).map_err(io::Error::other)?;
+        let state = Outputs {
+            registry: RegistryState::new(&globals),
+            outputs: OutputState::new(&globals, &queue.handle()),
+        };
+        Ok(Self { queue, state })
+    }
+
+    fn refresh(&mut self) -> io::Result<(Vec<DisplayInfo>, bool)> {
+        self.queue
+            .roundtrip(&mut self.state)
+            .map_err(io::Error::other)?;
+        // A hot-plug event can bind a new output during dispatch. Collect its
+        // initial mode and scale before reporting the refreshed topology.
+        if self
+            .state
+            .outputs
+            .outputs()
+            .any(|o| self.state.outputs.info(&o).is_none())
+        {
+            self.queue
+                .roundtrip(&mut self.state)
+                .map_err(io::Error::other)?;
+        }
+        let layer = self
+            .state
+            .registry
+            .globals()
+            .any(|g| g.interface == "zwlr_layer_shell_v1");
+        Ok((wayland_displays(&self.state)?, layer))
+    }
+}
+
 fn wayland() -> io::Result<(Vec<DisplayInfo>, bool)> {
-    // connect_to_env consumes WAYLAND_SOCKET. Reuse only that inherited
-    // connection so later probes never accidentally switch to XWayland.
-    let connect = || Connection::connect_to_env().map_err(io::Error::other);
-    let conn = if inherited_socket() {
-        static INHERITED: OnceLock<io::Result<Connection>> = OnceLock::new();
-        INHERITED
-            .get_or_init(connect)
-            .as_ref()
-            .map_err(|e| io::Error::from(e.kind()))?
-            .clone()
-    } else {
-        connect()?
-    };
-    let (globals, mut queue) = registry_queue_init::<Outputs>(&conn).map_err(io::Error::other)?;
-    let layer = globals
-        .contents()
-        .with_list(|list| list.iter().any(|g| g.interface == "zwlr_layer_shell_v1"));
-    let mut state = Outputs {
-        registry: RegistryState::new(&globals),
-        outputs: OutputState::new(&globals, &queue.handle()),
-    };
-    queue.roundtrip(&mut state).map_err(io::Error::other)?;
+    if !inherited_socket() {
+        return WaylandProbe::connect()?.refresh();
+    }
+    // WAYLAND_SOCKET is consumed once. Never allocate another registry on
+    // this long-lived connection or let concurrent probes dispatch its queue.
+    static INHERITED: OnceLock<io::Result<Mutex<WaylandProbe>>> = OnceLock::new();
+    INHERITED
+        .get_or_init(|| WaylandProbe::connect().map(Mutex::new))
+        .as_ref()
+        .map_err(|e| io::Error::from(e.kind()))?
+        .lock()
+        .map_err(|_| io::Error::other("Wayland probe lock poisoned"))?
+        .refresh()
+}
+
+fn wayland_displays(state: &Outputs) -> io::Result<Vec<DisplayInfo>> {
     let mut displays = Vec::new();
     for output in state.outputs.outputs() {
         let Some(info) = state.outputs.info(&output) else {
@@ -111,7 +147,7 @@ fn wayland() -> io::Result<(Vec<DisplayInfo>, bool)> {
             is_primary: false, // wl_output has no primary flag.
         });
     }
-    Ok((displays, layer))
+    Ok(displays)
 }
 
 fn x11() -> io::Result<(RustConnection, usize, Vec<DisplayInfo>)> {
@@ -164,9 +200,10 @@ fn x11() -> io::Result<(RustConnection, usize, Vec<DisplayInfo>)> {
             scale: Rational::ONE, // XRandR exposes root pixels, not toolkit scaling.
             refresh_hz,
             color_space: ColorSpaceRef::Srgb,
-            is_primary: info.outputs.contains(&primary),
+            is_primary: primary != x11rb::NONE && info.outputs.contains(&primary),
         });
     }
+    crate::linux_session::ensure_x11_primary(&mut displays);
     Ok((conn, screen, displays))
 }
 

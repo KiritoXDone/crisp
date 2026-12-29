@@ -62,14 +62,24 @@ pub struct NativeRepresentation {
 }
 
 impl NativeRepresentation {
-    /// One native plain-text item, shared by restores and path projections.
+    /// Compatibility constructor. Windows text containing NUL has no valid
+    /// format and will fail staging. Use `try_plain_text` for untrusted input.
     pub fn plain_text(platform: Platform, text: &str) -> Self {
+        Self::try_plain_text(platform, text)
+            .unwrap_or_else(|_| Self::new(platform, 0, "", Bytes::new()))
+    }
+
+    /// Validate before encoding so Win32 cannot truncate a transformed value.
+    pub fn try_plain_text(platform: Platform, text: &str) -> io::Result<Self> {
         let format = match platform {
             Platform::MacOs => "public.utf8-plain-text",
             Platform::Windows => "CF_UNICODETEXT",
             Platform::X11 | Platform::Wayland => "text/plain;charset=utf-8",
         };
         let bytes = if platform == Platform::Windows {
+            if text.contains('\0') {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
             text.encode_utf16()
                 .chain([0])
                 .flat_map(u16::to_le_bytes)
@@ -77,7 +87,7 @@ impl NativeRepresentation {
         } else {
             Bytes::copy_from_slice(text.as_bytes())
         };
-        Self::new(platform, 0, format, bytes)
+        Ok(Self::new(platform, 0, format, bytes))
     }
 
     pub fn new(
@@ -229,16 +239,57 @@ fn utf16le(bytes: &[u8]) -> Option<String> {
 fn drop_files(bytes: &[u8]) -> Option<Vec<String>> {
     // DROPFILES.pFiles is a byte offset. Only fWide lists have a portable encoding.
     let offset = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
-    if offset < 20 || bytes.get(16..20)? == [0; 4] {
+    if offset < 20 || offset % 2 != 0 || bytes.get(16..20)? == [0; 4] {
         return None;
     }
-    let list = utf16le(bytes.get(offset..)?)?;
-    Some(
-        list.strip_suffix("\0\0")?
-            .split('\0')
-            .map(str::to_owned)
-            .collect(),
-    )
+    // GlobalSize includes allocator slack, even an odd byte or invalid UTF-16.
+    // Decode complete paths only, leaving the original native payload intact.
+    const MAX_PATHS: usize = 4096;
+    let list = bytes.get(offset..)?;
+    let mut paths = Vec::new();
+    let mut start = 0;
+    for (i, &unit) in list.as_chunks::<2>().0.iter().enumerate() {
+        if unit != [0, 0] {
+            continue;
+        }
+        let end = 2 * i;
+        if end == start {
+            return (!paths.is_empty()).then_some(paths);
+        }
+        if paths.len() == MAX_PATHS {
+            return None;
+        }
+        paths.push(utf16le(&list[start..end])?);
+        start = end + 2;
+    }
+    None
+}
+
+#[test]
+fn wide_drop_lists_stop_at_aligned_double_nul_and_bound_path_count() {
+    let mut data = vec![0u8; 20];
+    data[0] = 20;
+    data[16] = 1;
+    data.extend("a\0📷\0".encode_utf16().flat_map(u16::to_le_bytes));
+    assert_eq!(drop_files(&data), None);
+    data.extend([0, 0, 0, 216, 1]);
+    let snapshot = ClipboardSnapshot {
+        native: vec![NativeRepresentation::new(
+            Platform::Windows,
+            0,
+            "CF_HDROP",
+            Bytes::copy_from_slice(&data),
+        )],
+    };
+    assert_eq!(snapshot.derive()[0].file_paths, ["a", "📷"]);
+    assert_eq!(snapshot.native[0].bytes, data);
+    data[0] = 21;
+    assert_eq!(drop_files(&data), None);
+    data[0] = 20;
+    data.truncate(20);
+    data.extend([b'x', 0, 0, 0].repeat(4097));
+    data.extend([0, 0]);
+    assert_eq!(drop_files(&data), None);
 }
 
 fn file_url(url: &str) -> Option<String> {

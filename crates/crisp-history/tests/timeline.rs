@@ -1,10 +1,12 @@
 #![forbid(unsafe_code)]
 
+mod common;
+
 use crisp_history::*;
 
 #[test]
 fn chain_orders_ready_nodes_and_inspects_formats_without_blob_reads() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = common::private_tempdir()?;
     let mut h = History::with_blob_threshold(dir.path(), 4)?;
     let mut capture = NewEvent::new(90, Origin::Capture);
     for (item_order, format, payload) in
@@ -73,7 +75,7 @@ fn chain_orders_ready_nodes_and_inspects_formats_without_blob_reads() -> Result<
 
 #[test]
 fn expiry_cuts_links_and_hides_formats() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = common::private_tempdir()?;
     let mut h = History::open(dir.path())?;
     let mut event = NewEvent::new(1, Origin::Pin);
     event.expiry_ms = Some(1);
@@ -96,7 +98,7 @@ fn expiry_cuts_links_and_hides_formats() -> Result<()> {
 
 #[test]
 fn damaged_cycles_and_deep_chains_are_bounded() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = common::private_tempdir()?;
     drop(History::open(dir.path())?);
     let db = rusqlite::Connection::open(dir.path().join("history.sqlite3"))?;
     db.execute_batch(

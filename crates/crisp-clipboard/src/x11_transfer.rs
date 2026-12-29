@@ -3,7 +3,73 @@
 
 use crate::Bytes;
 use memmap2::MmapMut;
-use std::io;
+use std::{
+    io,
+    time::{Duration, Instant},
+};
+
+pub const TIMEOUT: Duration = Duration::from_secs(3);
+pub const CHUNK: usize = 64 << 10;
+const RETAINED_LIMIT: usize = 32 << 20;
+
+/// An accepted transfer outlives selection ownership. Charge its entire
+/// backing payload until the final empty chunk or the inactivity deadline.
+pub struct Outgoing {
+    pub requestor: u32,
+    pub property: u32,
+    pub target: u32,
+    pub expires: Instant,
+    data: Bytes,
+    offset: usize,
+}
+
+impl Outgoing {
+    pub fn accept(
+        active: &[Self],
+        requestor: u32,
+        property: u32,
+        target: u32,
+        data: &Bytes,
+    ) -> Option<Self> {
+        let retained: usize = active.iter().map(|t| t.data.len()).sum();
+        if active.len() >= 8 || data.len() > RETAINED_LIMIT - retained {
+            return None;
+        }
+        Some(Self {
+            requestor,
+            property,
+            target,
+            expires: Instant::now() + TIMEOUT,
+            data: data.clone(),
+            offset: 0,
+        })
+    }
+
+    pub fn next_chunk(&mut self) -> &[u8] {
+        let start = self.offset;
+        self.offset = self.data.len().min(start + CHUNK);
+        self.expires = Instant::now() + TIMEOUT;
+        &self.data[start..self.offset]
+    }
+}
+
+#[test]
+fn outgoing_keeps_original_bytes_through_replacement_and_bounds_retention() {
+    let mut current = Bytes::from(vec![42; CHUNK + 3]);
+    let mut t = Outgoing::accept(&[], 7, 8, 9, &current).unwrap();
+    assert_eq!((t.requestor, t.property, t.target), (7, 8, 9));
+    assert_eq!(t.next_chunk(), vec![42; CHUNK]);
+    current = Bytes::from(vec![99; RETAINED_LIMIT / 4]);
+    assert_eq!(t.next_chunk(), [42; 3]);
+    assert!(t.next_chunk().is_empty());
+    let mut active = Vec::new();
+    for win in 0..4 {
+        active.push(Outgoing::accept(&active, win, 1, 2, &current).unwrap());
+    }
+    assert!(Outgoing::accept(&active, 5, 1, 2, &current).is_none());
+    active.pop();
+    assert!(Outgoing::accept(&active, 5, 1, 2, &current).is_some());
+}
 
 pub const MIME: [&str; 7] = [
     "UTF8_STRING",

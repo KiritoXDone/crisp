@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+mod common;
+
 use std::{fs, io::Read};
 
 use crisp_history::*;
@@ -27,7 +29,7 @@ fn capture(data: &[u8]) -> NewEvent<'_> {
 
 #[test]
 fn recall_counts_only_live_capture_images_in_creation_order() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = common::private_tempdir()?;
     let mut h = History::open(dir.path())?;
     let mut event = capture(b"first");
     event.timestamp_ms += 1;
@@ -53,7 +55,7 @@ fn recall_counts_only_live_capture_images_in_creation_order() -> Result<()> {
 
 #[test]
 fn ordered_native_and_derived_data_survive_reopen() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = common::private_tempdir()?;
     let mut h = History::with_blob_threshold(dir.path(), 5)?;
     let mut event = capture(b"12345");
     event.source_app = SourceApp {
@@ -113,7 +115,7 @@ fn ordered_native_and_derived_data_survive_reopen() -> Result<()> {
 
 #[test]
 fn provenance_survives_intermediate_deletion_without_dangling_ids() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = common::private_tempdir()?;
     let mut h = History::open(dir.path())?;
     let original = h.insert(&capture(b"source"))?;
     let mut edit = capture(b"edited");
@@ -139,7 +141,7 @@ fn provenance_survives_intermediate_deletion_without_dangling_ids() -> Result<()
 
 #[test]
 fn rejection_precedes_disk_io_and_sync_consent_is_independent() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = common::private_tempdir()?;
     let mut h = History::with_blob_threshold(dir.path(), 1)?;
     let allowed = capture(b"allowed");
     let mut blocked = capture(b"secret");
@@ -166,7 +168,7 @@ fn rejection_precedes_disk_io_and_sync_consent_is_independent() -> Result<()> {
 
 #[test]
 fn dedup_reachability_integrity_and_disposable_thumbnails() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = common::private_tempdir()?;
     let mut h = History::with_blob_threshold(dir.path(), 1)?;
     let bytes = b"the same screenshot";
     let hash = blake3::hash(bytes);
@@ -198,7 +200,7 @@ fn dedup_reachability_integrity_and_disposable_thumbnails() -> Result<()> {
 
 #[test]
 fn rollback_and_crash_leftovers_are_collectible() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = common::private_tempdir()?;
     let mut h = History::with_blob_threshold(dir.path(), 1)?;
     let mut invalid = capture(b"orphan");
     invalid.provenance_parent_id = Some(EventId(900));
@@ -216,14 +218,14 @@ fn rollback_and_crash_leftovers_are_collectible() -> Result<()> {
 
 #[test]
 fn expiry_overrides_protection_but_age_retention_preserves_curated_events() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = common::private_tempdir()?;
     let mut h = History::with_blob_threshold(dir.path(), 1)?;
     let mut expired = capture(b"expired");
     expired.expiry_ms = Some(10);
     let id = h.insert(&expired)?;
     h.set_favorite(id, true)?;
     h.set_pinned(id, true)?;
-    h.set_snippet(id, Some("expiring"))?;
+    assert!(h.set_snippet(id, Some("expiring")).is_err());
     assert!(h.get(id)?.is_none());
     assert!(h.snippet("expiring")?.is_none());
     assert!(h.search(Search::new("screenshot"))?.is_empty());
@@ -243,8 +245,31 @@ fn expiry_overrides_protection_but_age_retention_preserves_curated_events() -> R
 }
 
 #[test]
+fn live_event_can_reclaim_an_expired_shortcut_before_pruning() -> Result<()> {
+    let dir = common::private_tempdir()?;
+    let mut h = History::open(dir.path())?;
+    let old = h.insert(&capture(b"old"))?;
+    let live = h.insert(&capture(b"live"))?;
+    h.set_snippet(old, Some("logo"))?;
+    h.set_snippet(live, Some("prior"))?;
+    assert!(h.set_snippet(live, Some("logo")).is_err());
+    assert_eq!(h.snippet("prior")?, Some(live));
+    drop(h);
+    let db = rusqlite::Connection::open(dir.path().join("history.sqlite3"))?;
+    db.execute("UPDATE events SET expiry_ms=1 WHERE event_id=?", [old.0])?;
+    drop(db);
+    let mut h = History::open(dir.path())?;
+    assert!(h.set_snippet(old, Some("gone")).is_err());
+    assert!(h.set_snippet(EventId(9999), Some("logo")).is_err());
+    h.set_snippet(live, Some("logo"))?;
+    assert_eq!(h.snippet("prior")?, None);
+    assert_eq!(h.snippet("logo")?, Some(live));
+    Ok(())
+}
+
+#[test]
 fn organize_and_reuse_a_snippet() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = common::private_tempdir()?;
     let mut h = History::open(dir.path())?;
     let parent = h.create_folder(None, "Work")?;
     let child = h.create_folder(Some(parent), "Design")?;
@@ -298,5 +323,51 @@ fn organize_and_reuse_a_snippet() -> Result<()> {
     assert!(h.get(id)?.unwrap().folder_id.is_none());
     h.set_snippet(id, None)?;
     assert!(h.snippet("logo")?.is_none());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn history_rejects_public_or_linked_directories_before_creating_files() -> Result<()> {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = common::private_tempdir()?;
+    let root = dir.path().join("data");
+    fs::create_dir(&root)?;
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o755))?;
+    assert!(History::open(&root).is_err());
+    assert!(History::open_vault(&root, "secret").is_err());
+    assert_eq!(root.read_dir()?.count(), 0);
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
+    let link = dir.path().join("link");
+    symlink(&root, &link)?;
+    assert!(History::open(&link).is_err());
+    assert_eq!(root.read_dir()?.count(), 0);
+    symlink(dir.path(), root.join("blobs"))?;
+    assert!(History::open(&root).is_err());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn sqlite_and_live_sidecars_are_owner_only() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = common::private_tempdir()?;
+    for name in ["history.sqlite3", "history.vault"] {
+        let root = dir.path().join(name);
+        let _history = if name.ends_with("vault") {
+            History::open_vault(&root, "secret")?
+        } else {
+            History::open(&root)?
+        };
+        assert_eq!(root.metadata()?.permissions().mode() & 0o777, 0o700);
+        for suffix in ["", "-shm", "-wal"] {
+            let file = root.join(format!("{name}{suffix}"));
+            assert_eq!(
+                file.metadata()?.permissions().mode() & 0o777,
+                0o600,
+                "{file:?}"
+            );
+        }
+    }
     Ok(())
 }

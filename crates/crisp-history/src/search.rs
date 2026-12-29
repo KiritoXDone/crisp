@@ -333,7 +333,7 @@ mod tests {
 
     #[test]
     fn cancels_during_sql_and_unregisters_progress_callback() -> Result<()> {
-        let dir = tempfile::tempdir()?;
+        let dir = crate::common::private_tempdir()?;
         let mut h = History::open(dir.path())?;
         h.insert_batch(&vec![NewEvent::new(0, Origin::Pin); 128])?;
         let flag = Arc::new(AtomicBool::new(false));

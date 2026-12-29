@@ -115,6 +115,30 @@ pub(crate) fn private_dir(path: &Path) -> Result<()> {
         builder.mode(0o700);
     }
     builder.recursive(true).create(path)?;
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_dir() || meta.is_symlink() {
+        return Err(Error::Invalid("history requires a real directory"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // The kernel assigns our effective UID to a fresh anonymous file.
+        // Compare that UID without trusting environment variables or using FFI.
+        if meta.mode() & 0o7777 != 0o700 || meta.uid() != tempfile::tempfile()?.metadata()?.uid() {
+            return Err(Error::Invalid(
+                "history requires an owner-only 0700 directory",
+            ));
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return Err(Error::Invalid(
+                "history cannot use a directory reparse point",
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -125,7 +149,7 @@ mod tests {
 
     #[test]
     fn published_name_only_exposes_complete_bytes() -> Result<()> {
-        let dir = tempfile::tempdir()?;
+        let dir = crate::common::private_tempdir()?;
         let store = Store::new(dir.path().to_owned())?;
         let data = vec![0x5au8; 512 * 1024];
         let expected = blake3::hash(&data);

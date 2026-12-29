@@ -24,6 +24,7 @@ use crate::{
 };
 
 const MAGIC: &[u8; 8] = b"CRISPV01";
+pub(crate) const PENDING_META: &str = "vault.meta.pending";
 pub(crate) const OVERHEAD: usize = 12 + 16; // nonce, authentication tag
 const CHUNK: usize = 64 * 1024;
 
@@ -65,13 +66,26 @@ impl VaultKey {
         passphrase: impl AsRef<[u8]>,
     ) -> Result<Self> {
         let root = directory.as_ref();
-        let password = passphrase.as_ref();
+        let allow_create =
+            !root.join(PENDING_META).try_exists()? && !root.join("history.vault").try_exists()?;
+        Self::metadata(root, passphrase.as_ref(), "vault.meta", allow_create)
+    }
+
+    pub(crate) fn metadata(
+        root: &Path,
+        password: &[u8],
+        name: &str,
+        allow_create: bool,
+    ) -> Result<Self> {
         if password.is_empty() {
             return Err(Error::Invalid("empty vault passphrase"));
         }
         blobs::private_dir(root)?;
-        let path = root.join("vault.meta");
+        let path = root.join(name);
         if path.try_exists()? {
+            if !path.symlink_metadata()?.is_file() {
+                return Err(Error::Authentication);
+            }
             let mut file = File::open(path)?;
             let mut buf = [0; 40 + OVERHEAD];
             if file.metadata()?.len() != buf.len() as u64 {
@@ -84,6 +98,9 @@ impl VaultKey {
             let key = Self::derive(password, &buf[8..40]);
             key.open(&buf[..40], &buf[40..])?;
             return Ok(key);
+        }
+        if !allow_create {
+            return Err(Error::Authentication);
         }
         let mut header = [0; 40];
         header[..8].copy_from_slice(MAGIC);

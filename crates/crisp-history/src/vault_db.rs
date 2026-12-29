@@ -6,7 +6,7 @@
 
 use std::{path::Path, sync::Arc};
 
-use crate::{BlobBytes, Error, Hash, Result, VaultKey};
+use crate::{BlobBytes, Error, Hash, Result, VaultKey, vault::PENDING_META};
 use rusqlite::{Connection, MAIN_DB, params};
 
 // Independent of SQLite's own page size. This is part of the vault format.
@@ -39,10 +39,18 @@ impl VaultDb {
     pub fn open(root: &Path, passphrase: &[u8]) -> Result<(Self, Connection)> {
         let path = root.join("history.vault");
         let existing = path.try_exists()?;
-        if root.join("vault.meta").try_exists()? != existing {
+        let published = root.join("vault.meta").try_exists()?;
+        if published && !existing {
             return Err(Error::Authentication);
         }
-        if !existing {
+        if !published {
+            if !existing
+                && (root.join("history.vault-wal").try_exists()?
+                    || root.join("history.vault-shm").try_exists()?
+                    || root.join("history.vault-journal").try_exists()?)
+            {
+                return Err(Error::Authentication);
+            }
             for name in ["blobs", "thumbnails"] {
                 let dir = root.join(name);
                 if dir.try_exists()? && dir.read_dir()?.next().is_some() {
@@ -50,8 +58,15 @@ impl VaultDb {
                 }
             }
         }
-        let key = Arc::new(VaultKey::open_or_create(root, passphrase)?);
-        let disk = Connection::open(path)?;
+        // Only unpublished metadata can authorize resuming an empty database.
+        // Never generate a new key alongside an existing database.
+        let name = if published {
+            "vault.meta"
+        } else {
+            PENDING_META
+        };
+        let key = Arc::new(VaultKey::metadata(root, passphrase, name, !existing)?);
+        let disk = crate::open_database(root, "history.vault")?;
         disk.execute_batch(
             "PRAGMA trusted_schema=OFF;
              PRAGMA journal_mode=WAL;
@@ -64,14 +79,32 @@ impl VaultDb {
             key,
             hashes: Vec::new(),
         };
-        let db = if existing {
-            vault.load()?
-        } else {
-            vault.disk.execute_batch(
-                "CREATE TABLE vault_pages(id INTEGER PRIMARY KEY, sealed BLOB NOT NULL) STRICT;",
-            )?;
+        let empty: bool =
+            vault
+                .disk
+                .query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)", [], |r| {
+                    r.get(0)
+                })?;
+        let mut db = if !published && empty {
             Self::memory(None)?
+        } else {
+            vault.load()?
         };
+        crate::initialize_schema(&mut db)?;
+        vault.save(&mut db)?;
+        if !published {
+            // Keep the authenticated pending key on failure, including a crash
+            // between committing the initial manifest and promoting metadata.
+            let mut pending = tempfile::TempPath::try_from_path(root.join(PENDING_META))?;
+            pending.disable_cleanup(true);
+            #[cfg(unix)]
+            std::fs::File::open(root)?.sync_all()?;
+            pending
+                .persist_noclobber(root.join("vault.meta"))
+                .map_err(|e| e.error)?;
+            #[cfg(unix)]
+            std::fs::File::open(root)?.sync_all()?;
+        }
         Ok((vault, db))
     }
 
@@ -126,6 +159,12 @@ impl VaultDb {
             return Ok(());
         }
         let tx = self.disk.transaction()?;
+        if self.hashes.is_empty() {
+            // A crash leaves either no schema or a complete authenticated image.
+            tx.execute_batch(
+                "CREATE TABLE vault_pages(id INTEGER PRIMARY KEY, sealed BLOB NOT NULL) STRICT;",
+            )?;
+        }
         {
             let mut upsert = tx.prepare(
                 "INSERT INTO vault_pages(id,sealed) VALUES (?,?)
@@ -152,7 +191,7 @@ mod tests {
 
     #[test]
     fn failed_page_publication_discards_uncommitted_changes() -> Result<()> {
-        let dir = tempfile::tempdir()?;
+        let dir = crate::common::private_tempdir()?;
         let mut h = History::open_vault(dir.path(), "test vault")?;
         let id = h.insert(&NewEvent::new(0, Origin::Clipboard))?;
         h.vault.as_ref().unwrap().disk.execute_batch(

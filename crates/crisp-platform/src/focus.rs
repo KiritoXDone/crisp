@@ -34,8 +34,21 @@ pub fn open_permission_settings(pane: PermissionPane) -> io::Result<()> {
     }
 }
 
-/// Request activation of the last app explicitly observed by
-/// [`Platform::frontmost`](crate::Platform::frontmost). The PID and original
+/// Explicitly remember the current foreground launch for later activation
+/// or paste on macOS. An unsuccessful capture clears the saved target.
+pub fn capture_focus_target() -> io::Result<Option<crate::FrontmostApp>> {
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::frontmost(true)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// Request activation of the last app saved by
+/// [`capture_focus_target`]. The PID and original
 /// application identity must still match. Activation may complete asynchronously.
 pub fn restore_focus(pid: u32) -> io::Result<()> {
     #[cfg(target_os = "macos")]
@@ -78,7 +91,7 @@ pub fn accessibility_availability() -> Availability {
     }
 }
 
-/// Post one explicit paste command to the expected foreground process.
+/// Post one explicit paste command to the foreground launch saved by [`capture_focus_target`].
 /// A missing permission or changed target fails closed. There is no retry.
 pub fn send_paste_keystroke(expected_pid: u32) -> Result<(), CaptureError> {
     #[cfg(target_os = "macos")]

@@ -36,6 +36,7 @@ impl ClipboardSnapshot {
 
 /// Transform a portable text copy, leaving the original clipboard intact on failure.
 pub fn transform(input: &str, steps: &[Transform]) -> io::Result<String> {
+    validate_text(input)?;
     let mut s = input.to_owned();
     for step in steps {
         s = match step {
@@ -83,8 +84,19 @@ pub fn transform(input: &str, steps: &[Transform]) -> io::Result<String> {
             Transform::Uppercase => s.to_uppercase(),
             Transform::Lowercase => s.to_lowercase(),
         };
+        validate_text(&s)?;
     }
     Ok(s)
+}
+
+fn validate_text(text: &str) -> io::Result<()> {
+    if text.contains('\0') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "NUL in clipboard text",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn plain_text(html: &str) -> String {
@@ -139,7 +151,10 @@ pub fn apply_transform(input: &str, kind: TextTransform) -> io::Result<String> {
         TextTransform::Base64Decode => Transform::Base64Decode,
         TextTransform::Uppercase => Transform::Uppercase,
         TextTransform::Lowercase => Transform::Lowercase,
-        TextTransform::TitleCase => return Ok(title_case(input)),
+        TextTransform::TitleCase => {
+            validate_text(input)?;
+            return Ok(title_case(input));
+        }
     };
     transform(input, &[step])
 }

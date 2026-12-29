@@ -38,13 +38,30 @@ fn shot(id: u64) -> Screenshot {
 
 fn assert_projection(board: &impl ClipboardBackend, terminal: bool) -> Option<PathBuf> {
     let snapshot = board.read().unwrap();
-    let expected = match board.platform() {
-        Platform::MacOs => ["public.png", "public.tiff", "public.utf8-plain-text"],
-        Platform::Windows => ["PNG", "CF_DIBV5", "CF_UNICODETEXT"],
-        _ => ["image/png", "image/bmp", "text/plain;charset=utf-8"],
+    let expected: &[&str] = match board.platform() {
+        Platform::MacOs => &[
+            "public.png",
+            "public.tiff",
+            "public.utf8-plain-text",
+            "org.nspasteboard.TransientType",
+        ],
+        Platform::Windows => &[
+            "PNG",
+            "CF_DIBV5",
+            "ExcludeClipboardContentFromMonitorProcessing",
+            "CF_UNICODETEXT",
+        ],
+        _ => &["image/png", "image/bmp", "text/plain;charset=utf-8"],
     };
     let names: Vec<_> = snapshot.native.iter().map(|r| r.format.as_str()).collect();
-    assert_eq!(names, &expected[..if terminal { 3 } else { 2 }]);
+    assert_eq!(names, if terminal { expected } else { &expected[..2] });
+    if board.platform() == Platform::Windows {
+        let flags = snapshot.exclusion_flags();
+        assert_eq!(
+            (flags.exclude_history, flags.exclude_sync),
+            (terminal, terminal)
+        );
+    }
     assert_eq!(snapshot.native[0].bytes, shot(0).png);
     assert_eq!(snapshot.native[1].bytes, shot(0).native_image);
     let derived = snapshot.derive();
@@ -533,4 +550,87 @@ fn direct_bridge_requires_exact_token_and_fresh_ide_focus_without_publishing_tex
     assert_eq!(coordinator.bridge_path(token, &cursor).unwrap(), None);
     assert_eq!(coordinator.ownership().unwrap(), None);
     assert_eq!(board.read().unwrap(), other);
+}
+
+#[test]
+fn failed_path_removal_retries_only_while_the_original_generation_is_current() -> io::Result<()> {
+    use std::{cell::Cell, rc::Rc};
+    struct Busy {
+        board: MemoryClipboard,
+        fail_query: Rc<Cell<bool>>,
+        fail_write: Rc<Cell<bool>>,
+    }
+    impl ClipboardBackend for Busy {
+        fn platform(&self) -> Platform {
+            self.board.platform()
+        }
+        fn read(&self) -> io::Result<ClipboardSnapshot> {
+            self.board.read()
+        }
+        fn change_count(&self) -> io::Result<u64> {
+            if self.fail_query.replace(false) {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            self.board.change_count()
+        }
+        fn write(
+            &mut self,
+            snapshot: &ClipboardSnapshot,
+            expected: Option<u64>,
+        ) -> io::Result<Option<u64>> {
+            if self.fail_write.replace(false) {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            assert!(expected.is_some());
+            self.board.write(snapshot, expected)
+        }
+    }
+    let dir = tempdir()?;
+    let mut peer = MemoryClipboard::new(Platform::Windows);
+    let query = Rc::new(Cell::new(false));
+    let write = Rc::new(Cell::new(false));
+    let mut owner = SmartPasteCoordinator::new(
+        Busy {
+            board: peer.clone(),
+            fail_query: query.clone(),
+            fail_write: write.clone(),
+        },
+        TempPngStore::new(dir.path())?,
+        Availability::Available,
+        PathStyle::Native,
+    );
+    for failure in [&query, &write] {
+        let PasteOutcome::Published(first) = owner.copy_screenshot(shot(1), &app("Ghostty"))?
+        else {
+            panic!()
+        };
+        failure.set(true);
+        assert!(owner.on_foreground_changed(&app("Slack")).is_err());
+        assert_projection(&peer, true);
+        assert_eq!(peer.change_count()?, first.change_count);
+        let second = owner.ownership()?.unwrap();
+        assert_eq!(second.generation, first.generation.next().unwrap());
+        assert_projection(&peer, false);
+
+        owner.explicit_paste_path()?;
+        failure.set(true);
+        assert!(owner.copy_screenshot(shot(2), &app("Slack")).is_err());
+        let PasteOutcome::Published(revoked) = owner.revoke_projection()? else {
+            panic!()
+        };
+        assert_eq!(revoked.screenshot_id, first.screenshot_id);
+        assert_projection(&peer, false);
+        assert_eq!(owner.ownership()?, None);
+
+        owner.copy_screenshot(shot(3), &app("Ghostty"))?;
+        failure.set(true);
+        assert!(owner.revoke_projection().is_err());
+        let external = foreign(peer.platform());
+        let count = peer.write(&external, None)?;
+        assert_eq!(owner.ownership()?, None);
+        assert_eq!(owner.revoke_projection()?, PasteOutcome::NotOwned);
+        assert_eq!(Some(peer.change_count()?), count);
+        assert_eq!(peer.read()?, external);
+    }
+    Ok(())
 }

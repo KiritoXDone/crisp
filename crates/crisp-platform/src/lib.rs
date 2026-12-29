@@ -5,8 +5,8 @@ pub use drag::{DragOutHandler, set_drag_out_handler};
 pub use drag::{DragOutRequest, drag_out_availability, start_drag_out};
 mod focus;
 pub use focus::{
-    PermissionPane, accessibility_availability, open_permission_settings, restore_focus,
-    send_paste_keystroke, send_paste_keystroke as paste_to_frontmost,
+    PermissionPane, accessibility_availability, capture_focus_target, open_permission_settings,
+    restore_focus, send_paste_keystroke, send_paste_keystroke as paste_to_frontmost,
 };
 mod frame;
 pub use frame::RegionFrameCapturer;
@@ -31,7 +31,7 @@ pub use linux_session::LinuxSession;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::{HostStatus, host_status};
+pub use macos::{HostStatus, host_status, quartz_point};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(windows)]
@@ -107,7 +107,7 @@ pub struct WindowInfo {
 pub trait Platform {
     fn capabilities(&self) -> PlatformCapabilities;
     fn displays(&self) -> io::Result<Vec<DisplayInfo>>;
-    /// On macOS, also remember this exact application for `restore_focus`.
+    /// Passively query the foreground without replacing a saved focus target.
     fn frontmost(&self) -> io::Result<Option<FrontmostApp>>;
     /// Front to back, without requesting screen recording permission.
     fn windows(&self) -> io::Result<Vec<WindowInfo>> {

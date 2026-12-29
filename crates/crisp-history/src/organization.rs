@@ -65,16 +65,27 @@ impl History {
     }
 
     pub fn set_snippet(&mut self, event: EventId, shortcut: Option<&str>) -> Result<()> {
-        if let Some(name) = shortcut {
-            self.execute(
-                "INSERT INTO snippets(event_id,shortcut) VALUES (?,?)
-                 ON CONFLICT(event_id) DO UPDATE SET shortcut=excluded.shortcut",
-                params![event.0, name],
-            )?;
-        } else {
-            self.execute("DELETE FROM snippets WHERE event_id=?1", [event.0])?;
-        }
-        Ok(())
+        self.write(|db| {
+            let tx = db.transaction()?;
+            crate::collections::require_live(&tx, event)?;
+            if let Some(name) = shortcut {
+                tx.execute(
+                    "DELETE FROM snippets WHERE shortcut=?1 AND EXISTS (
+                        SELECT 1 FROM events WHERE event_id=snippets.event_id
+                        AND expiry_ms <= unixepoch('subsec') * 1000
+                    )",
+                    [name],
+                )?;
+                tx.execute(
+                    "INSERT INTO snippets(event_id,shortcut) VALUES (?,?)
+                     ON CONFLICT(event_id) DO UPDATE SET shortcut=excluded.shortcut",
+                    params![event.0, name],
+                )?;
+            } else {
+                tx.execute("DELETE FROM snippets WHERE event_id=?1", [event.0])?;
+            }
+            Ok(tx.commit()?)
+        })
     }
 
     /// Fetch just the live shortcuts and bounded previews, without scanning history.

@@ -15,6 +15,9 @@
 
 mod blobs;
 mod collections;
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod common;
 mod model;
 mod organization;
 mod search;
@@ -59,6 +62,59 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+// SQLite's Unix VFS copies the database mode to new journals, WAL and SHM
+// files. Set it before opening SQLite, including when upgrading older stores.
+fn open_database(root: &Path, name: &str) -> Result<Connection> {
+    let path = root.join(name);
+    #[cfg(unix)]
+    {
+        use std::fs;
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+        let uid = root.metadata()?.uid();
+        for suffix in ["-journal", "-wal", "-shm", ""] {
+            let file = root.join(format!("{name}{suffix}"));
+            match fs::symlink_metadata(&file) {
+                Ok(meta) => {
+                    if !meta.is_file() || meta.uid() != uid || meta.nlink() != 1 {
+                        return Err(Error::Invalid("unsafe history database file"));
+                    }
+                    if meta.mode() & 0o7777 != 0o600 {
+                        fs::set_permissions(file, fs::Permissions::from_mode(0o600))?;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    if suffix.is_empty() {
+                        OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .mode(0o600)
+                            .open(file)?;
+                    }
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+    Ok(Connection::open(path)?)
+}
+
+fn initialize_schema(db: &mut Connection) -> Result<()> {
+    match db.query_row("PRAGMA user_version", [], |r| r.get(0))? {
+        version @ (0 | 1) => {
+            let tx = db.transaction()?;
+            if version == 0 {
+                tx.execute_batch(include_str!("schema.sql"))?;
+            }
+            tx.execute_batch(include_str!("v2.sql"))?;
+            semantic::backfill(&tx)?;
+            tx.commit()?;
+        }
+        2 => (),
+        other => return Err(Error::Schema(other)),
+    }
+    Ok(())
+}
+
 pub struct History {
     db: Connection,
     vault: Option<vault_db::VaultDb>,
@@ -89,7 +145,13 @@ impl History {
 
     fn open_inner(root: &Path, bytes: usize, passphrase: Option<&[u8]>) -> Result<Self> {
         blobs::private_dir(root)?;
-        let lock = OpenOptions::new()
+        let mut options = OpenOptions::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let lock = options
             .read(true)
             .write(true)
             .create(true)
@@ -100,7 +162,7 @@ impl History {
             TryLockError::Error(e) => e.into(),
         })?;
         let path = root.join("history.sqlite3");
-        let (mut db, mut vault) = if let Some(password) = passphrase {
+        let (db, vault) = if let Some(password) = passphrase {
             if path.try_exists()? || root.join("history.sqlite3-wal").try_exists()? {
                 return Err(Error::Invalid(
                     "vault requires a separate history directory",
@@ -109,10 +171,13 @@ impl History {
             let (vault, db) = vault_db::VaultDb::open(root, password)?;
             (db, Some(vault))
         } else {
-            if root.join("vault.meta").try_exists()? || root.join("history.vault").try_exists()? {
+            if root.join("vault.meta").try_exists()?
+                || root.join(vault::PENDING_META).try_exists()?
+                || root.join("history.vault").try_exists()?
+            {
                 return Err(Error::Invalid("vault passphrase required"));
             }
-            let db = Connection::open(path)?;
+            let mut db = open_database(root, "history.sqlite3")?;
             db.execute_batch(
                 "PRAGMA journal_mode=WAL;
                  PRAGMA synchronous=NORMAL;
@@ -124,24 +189,9 @@ impl History {
             if journal != "wal" {
                 return Err(Error::Invalid("WAL unavailable"));
             }
+            initialize_schema(&mut db)?;
             (db, None)
         };
-        match db.query_row("PRAGMA user_version", [], |r| r.get(0))? {
-            version @ (0 | 1) => {
-                let tx = db.transaction()?;
-                if version == 0 {
-                    tx.execute_batch(include_str!("schema.sql"))?;
-                }
-                tx.execute_batch(include_str!("v2.sql"))?;
-                semantic::backfill(&tx)?;
-                tx.commit()?;
-            }
-            2 => (),
-            other => return Err(Error::Schema(other)),
-        }
-        if let Some(vault) = &mut vault {
-            vault.save(&mut db)?;
-        }
         let store = |domain| match &vault {
             Some(v) => Store::encrypted(root.join(domain), v.key.clone(), domain),
             None => Store::new(root.join(domain)),
@@ -237,7 +287,7 @@ mod tests {
 
     #[test]
     fn connection_policy() -> Result<()> {
-        let dir = tempfile::tempdir()?;
+        let dir = crate::common::private_tempdir()?;
         let history = History::open(dir.path())?;
         assert!(matches!(History::open(dir.path()), Err(Error::WriterBusy)));
         assert_eq!(

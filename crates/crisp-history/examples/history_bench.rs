@@ -3,6 +3,9 @@
 //! Times include ranking and highlight hydration, excluding connection setup.
 #![forbid(unsafe_code)]
 
+#[path = "../tests/common/mod.rs"]
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -243,7 +246,7 @@ fn main() -> BenchResult {
         }
         return seed(root);
     }
-    let dir = tempfile::tempdir()?;
+    let dir = common::private_tempdir()?;
     let root = dir.path();
     // Isolate import allocations from query memory measurements.
     if !Command::new(std::env::current_exe()?)

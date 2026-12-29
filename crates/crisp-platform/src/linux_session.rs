@@ -1,5 +1,47 @@
 use crisp_core::{Availability::*, PlatformCapabilities};
 
+/// RandR can report NONE or an output with no active CRTC.
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn ensure_x11_primary(displays: &mut [crate::DisplayInfo]) {
+    if displays.is_empty() || displays.iter().any(|d| d.is_primary) {
+        return;
+    }
+    let index = displays
+        .iter()
+        .position(|d| d.bounds.contains(Default::default()))
+        .unwrap_or(0);
+    displays[index].is_primary = true;
+}
+
+#[test]
+fn missing_x11_primary_prefers_origin_then_first_active_crtc() {
+    use crisp_core::{ColorSpaceRef, PointI32, Rational, RectI32, SizeU32};
+    let display = |x| crate::DisplayInfo {
+        id: 1,
+        bounds: RectI32 {
+            origin: PointI32 { x, y: -10 },
+            size: SizeU32 {
+                width: 100,
+                height: 100,
+            },
+        },
+        scale: Rational::ONE,
+        color_space: ColorSpaceRef::Srgb,
+        refresh_hz: None,
+        is_primary: false,
+    };
+    ensure_x11_primary(&mut []);
+    let mut screens = [display(-100), display(0)];
+    ensure_x11_primary(&mut screens);
+    assert_eq!(screens.map(|d| d.is_primary), [false, true]);
+    let mut screens = [display(200), display(100)];
+    ensure_x11_primary(&mut screens);
+    assert_eq!(screens.map(|d| d.is_primary), [true, false]);
+    screens[1] = display(-50);
+    ensure_x11_primary(&mut screens);
+    assert_eq!(screens.map(|d| d.is_primary), [true, false]);
+}
+
 /// Probe results for one Linux session. Kept independent of process-global
 /// environment variables and display-server connections for deterministic use.
 #[derive(Debug, Clone, Copy, Default)]
