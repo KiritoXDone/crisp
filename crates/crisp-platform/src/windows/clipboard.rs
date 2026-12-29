@@ -62,7 +62,7 @@ fn restrictions(
 ) -> ClipboardExclusionFlags {
     ClipboardExclusionFlags {
         exclude_history: excluded || history.is_some_and(|v| v != 1),
-        exclude_sync: cloud.is_some_and(|v| v != 1),
+        exclude_sync: excluded || cloud.is_some_and(|v| v != 1),
         ..Default::default()
     }
 }
@@ -100,9 +100,10 @@ pub fn clipboard_exclusion_flags(expected_sequence: u32) -> io::Result<Clipboard
 }
 
 #[test]
-fn monitoring_and_cloud_restrictions_are_independent() {
+fn global_exclusion_overrides_both_independent_channel_markers() {
     for (excluded, history, cloud, expected) in [
-        (true, Some(1), None, (true, false)),
+        (true, Some(1), Some(1), (true, true)),
+        (true, None, None, (true, true)),
         (false, None, Some(0), (false, true)),
         (false, Some(0), Some(1), (true, false)),
         (false, Some(2), Some(u32::MAX), (true, true)),

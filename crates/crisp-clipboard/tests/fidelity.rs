@@ -13,7 +13,7 @@ fn rep(platform: Platform, item: usize, name: &str, bytes: &[u8]) -> NativeRepre
 }
 
 #[test]
-fn windows_markers_restrict_only_their_own_channel() {
+fn windows_global_exclusion_overrides_both_independent_channel_markers() {
     let source = ForegroundAppIdentity::default();
     for bits in 0u8..32 {
         let mut snapshot = ClipboardSnapshot::default();
@@ -47,7 +47,7 @@ fn windows_markers_restrict_only_their_own_channel() {
             snapshot.exclusion_flags(),
             ClipboardExclusionFlags {
                 exclude_history: bits & 3 != 0,
-                exclude_sync: bits & 4 != 0,
+                exclude_sync: bits & 5 != 0,
                 ..Default::default()
             }
         );
@@ -55,7 +55,7 @@ fn windows_markers_restrict_only_their_own_channel() {
             snapshot.privacy_policy(base, &source),
             PrivacyPolicy {
                 allow_history: base.allow_history && bits & 3 == 0,
-                allow_sync: base.allow_sync && bits & 4 == 0,
+                allow_sync: base.allow_sync && bits & 5 == 0,
             }
         );
     }
@@ -64,7 +64,7 @@ fn windows_markers_restrict_only_their_own_channel() {
 #[test]
 fn windows_exclusions_follow_case_insensitive_registration() {
     for (name, history, sync) in [
-        ("excludeclipboardcontentfrommonitorprocessing", true, false),
+        ("excludeclipboardcontentfrommonitorprocessing", true, true),
         ("CANINCLUDEINCLIPBOARDHISTORY", true, false),
         ("CanUploadToCloudClipBoard", false, true),
     ] {

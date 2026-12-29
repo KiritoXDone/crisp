@@ -14,7 +14,8 @@ impl ClipboardSnapshot {
                     if name
                         .eq_ignore_ascii_case("ExcludeClipboardContentFromMonitorProcessing") =>
                 {
-                    flags.exclude_history = true
+                    flags.exclude_history = true;
+                    flags.exclude_sync = true;
                 }
                 (Platform::Windows, name)
                     if name.eq_ignore_ascii_case("CanIncludeInClipboardHistory") =>
