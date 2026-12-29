@@ -668,6 +668,7 @@ fn data_dir() -> io::Result<PathBuf> {
 pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
     let mut vault = false;
     let mut with_tray = false;
+    let mut with_hotkeys = false;
     let mut idle = None;
     let mut directory = None;
     let mut monitor = env::var("CRISP_NO_CLIPBOARD").as_deref() != Ok("1")
@@ -682,6 +683,10 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
             }
             ["--tray", rest @ ..] => {
                 with_tray = true;
+                args = rest
+            }
+            ["--hotkeys", rest @ ..] => {
+                with_hotkeys = true;
                 args = rest
             }
             ["--no-clipboard", rest @ ..] => {
@@ -762,6 +767,7 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
     if with_tray {
         tray::run(menu, controls, move |handle| serve(Some(handle)))
     } else {
+        let _keys = with_hotkeys.then(|| tray::register_default_hotkeys(menu));
         serve(None)
     }
 }

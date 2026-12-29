@@ -54,12 +54,12 @@ Crisp 是使用 Rust 与纯 CPU 即时渲染界面库 [CPUI](https://github.com/
 | 方面 | 能力 |
 | --- | --- |
 | 截屏 | 选区、窗口、单屏、全屏与延时截屏，通过只读共享内存移交像素（macOS `ScreenCaptureKit`、Linux X11 MIT-SHM / wlroots layer-shell、Windows Win32/DXGI）；支持 `recall` 直接重开最近 256 次截屏继续编辑，无需重新抓屏 |
-| 标注与脱敏 | 非破坏性矢量图层（箭头、形状、自由画笔、荧光笔、支持中文输入法的文字、步骤编号、模糊/马赛克、裁剪、背景美化、水印）、全屏白板（`draw`），以及带本地 PII 自动识别的不可逆**安全脱敏**（导出时压平像素、擦除原始 OCR 文本并重绘缩略图） |
-| 置顶贴图 | 静息零顶栏、悬停淡入胶囊控制的无边框图片/文字/临时文件贴图，支持滚轮缩放、透明度调节、鼠标穿透、文件拖出及命名贴图工作区（`save` / `restore`） |
-| 剪贴板与历史 | Ditto 级多原生格式留存（SQLite WAL + BLAKE3 内容寻址存储）；混合中英单/双字 + 分词 FTS5 与 OCR 词框检索；多级文件夹、标签、快捷片段、顺序粘贴队列、格式检查器、来源时间线、11 种文本转换与本地自动化规则 |
+| 标注与脱敏 | 非破坏性矢量图层（箭头、形状、自由画笔、荧光笔、支持中文输入法的文字、步骤编号、模糊/马赛克、裁剪、背景美化、水印），支持 `Shift` 1:1 等比 / 15° 角度吸附、选区双击直出、四格式取色（`HEX` / `RGB` / `HSL` / `OKLCH`）、全屏白板（`draw`），以及带本地 PII 自动识别的不可逆**安全脱敏**（导出时压平像素、擦除原始 OCR 文本并重绘缩略图） |
+| 置顶贴图 | 静息零顶栏、悬停淡入胶囊控制的无边框图片/文字/临时文件贴图，支持滚轮与快捷键缩放/透明度（`+`/`-`/`0`、`[`/`]`、`Cmd/Ctrl+S`、`Esc`）、按住 `Alt` 像素吸管取色、鼠标穿透、文件拖出及命名贴图工作区（`save` / `restore`） |
+| 剪贴板与历史 | Ditto 级多原生格式留存（SQLite WAL + BLAKE3 内容寻址，原生支持 macOS `NSPasteboard`、Windows Win32、Linux 原生 Wayland `ext-data-control`/`zwlr-data-control` 与 X11 `XFixes`）；混合中英单/双字 + 分词 FTS5 与 OCR 词框检索；`Cmd/Ctrl+1..9` 编号直贴、多级文件夹、标签、快捷片段、顺序粘贴队列、格式检查器、来源时间线、11 种文本转换与本地自动化规则 |
 | 终端智能粘贴 | 基于剪贴板所有权令牌的前台安全投影，零全局键盘监听：识别到终端（Ghostty / iTerm2 / Terminal / Windows Terminal / Alacritty / Kitty / WezTerm / Claude Code / Codex 等）时附带 24 小时私有临时 PNG 路径，微信/飞书/Slack/浏览器等聊天与未知窗口严格仅投影图片；配套轻量 [VS Code / Cursor 扩展](extensions/vscode) |
-| 隐私与加密库 | 独立遵守本地历史排除、云端/同步排除、隐私/瞬态标记与密码管理器黑名单；可选 `--vault` 模式使用 `ChaCha20-Poly1305` 加密存储数据库快照与数据块 |
-| 识图与翻译 | 离线视觉工作进程支持原生 OCR（含坐标框）、二维码/条码识别、PII 敏感信息检测、表格转 Markdown、LaTeX/SVG 数学公式渲染，以及保留代码结构的划屏/文本翻译（默认离线：Apple Translation、可选 Bergamot 离线包、内置词汇表；按需启用 Ollama / OpenAI 兼容接口 / DeepL） |
+| 隐私与加密库 | 独立遵守本地历史排除、云端/同步排除、隐私/瞬态标记（macOS `org.nspasteboard.*`、Windows 排除格式、Linux `x-kde-passwordManagerHint`）与密码管理器黑名单；可选 `--vault` 模式使用 `ChaCha20-Poly1305` 加密存储数据库快照与数据块 |
+| 识图与翻译 | 离线视觉工作进程支持原生 OCR 词框识别（macOS Apple Vision、Windows 原生 `Windows.Media.Ocr`、Linux/Windows 可选 `BLAKE3` 校验外置 OCR/条码扩展包）、二维码/条码识别、PII 敏感信息检测、表格转 Markdown、LaTeX/SVG 数学公式渲染，以及保留代码结构的划屏/文本翻译（默认离线：Apple Translation、可选 Bergamot 离线包、内置词汇表；按需启用 Ollama / OpenAI 兼容接口 / DeepL） |
 | 长图、录屏与工坊 | 磁盘分条双向滚动长图拼接（`≤ 128 MiB` 内存）、带实时画笔与 LZ4 无损时间轴裁剪的区域录屏（导出 GIF / APNG / WebP，macOS 可选硬件 H.264/HEVC MP4）、顶部暂存架、拼图工坊（横向/纵向/网格/Bento）、图片切分、多页 PDF 与批量 PNG 导出 |
 | 界面与主题 | 纯 CPU 渲染的 Winc 风格界面与 `cpui-icons` 矢量图标，内置四套主题（**夜航 Night Flight**、**日光 Daylight**、**宣纸 Rice Paper**、**远山 Distant Hills** 及跟随系统），完整支持简体中文与英文界面及自定义工具栏 |
 | MCP 与同步 | 基于 stdio 的权限隔离 MCP 服务（默认仅开放 `crisp_status`，`capture` / `history` / `ocr` 需按会话显式授权）与可选 `--features sync` 加密局域网 / Tailscale 剪贴板同步 |

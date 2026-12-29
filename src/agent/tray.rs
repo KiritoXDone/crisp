@@ -35,6 +35,30 @@ fn dispatch(events: &Sender, controls: &mpsc::Sender<Message>, event: TrayEvent)
     }
 }
 
+pub(super) fn register_default_hotkeys(events: Sender) -> Option<crisp_platform::HotkeyHandle> {
+    let modifiers = Modifiers {
+        cmd_or_ctrl: true,
+        alt: true,
+        ..Default::default()
+    };
+    let specs = [
+        HotkeyAction::CaptureRegion.spec(modifiers, HotkeyKey::Letter('A')),
+        HotkeyAction::CaptureFullDisplay.spec(modifiers, HotkeyKey::Letter('S')),
+        HotkeyAction::ClipboardHistory.spec(modifiers, HotkeyKey::Letter('V')),
+    ];
+    register_hotkeys(&specs, move |key| {
+        let message = match key.id {
+            1 => Message::CaptureWithMode(CaptureMode::Region),
+            2 => Message::CaptureWithMode(CaptureMode::FullMonitor),
+            3 => Message::HistoryOpen,
+            _ => return,
+        };
+        let _ = events.try_send(Event::Tray(message));
+    })
+    .map_err(|e| eprintln!("global hotkeys unavailable, use the menu: {e}"))
+    .ok()
+}
+
 pub(super) fn run(
     events: Sender,
     controls: mpsc::Sender<Message>,
@@ -51,27 +75,7 @@ pub(super) fn run(
             dispatch(&menu, &controls, event);
         },
     )?;
-    let modifiers = Modifiers {
-        cmd_or_ctrl: true,
-        alt: true,
-        ..Default::default()
-    };
-    let specs = [
-        HotkeyAction::CaptureRegion.spec(modifiers, HotkeyKey::Letter('A')),
-        HotkeyAction::CaptureFullDisplay.spec(modifiers, HotkeyKey::Letter('S')),
-        HotkeyAction::ClipboardHistory.spec(modifiers, HotkeyKey::Letter('V')),
-    ];
-    let _keys = register_hotkeys(&specs, move |key| {
-        let message = match key.id {
-            1 => Message::CaptureWithMode(CaptureMode::Region),
-            2 => Message::CaptureWithMode(CaptureMode::FullMonitor),
-            3 => Message::HistoryOpen,
-            _ => return,
-        };
-        let _ = events.try_send(Event::Tray(message));
-    })
-    .map_err(|e| eprintln!("global hotkeys unavailable, use the menu: {e}"))
-    .ok();
+    let _keys = register_default_hotkeys(events);
     let handle = tray.handle();
     let worker = thread::Builder::new()
         .name("coordinator".into())

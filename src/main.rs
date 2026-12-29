@@ -12,7 +12,7 @@ use crisp_ipc::{CaptureCommitAction as Action, CaptureMode as Mode, ControlListe
 use std::{env, io, process::ExitCode, time::Duration};
 
 const USAGE: &str = "Usage: crisp [COMMAND]
-  agent [--vault] [--tray] [--warm-idle-ms N] [--data-dir PATH] [--no-clipboard]
+  agent [--vault] [--tray] [--hotkeys] [--warm-idle-ms N] [--data-dir PATH] [--no-clipboard]
   ui [--managed|--interactive]
   capture                         Synthetic 5K transport probe
   capture --live [--mode region|monitor|all|delay-ms N]

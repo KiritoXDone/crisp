@@ -55,7 +55,14 @@ fn analyze(
             .collect();
     }
     if matches!(kind, Job::Full | Job::Barcodes) {
-        result.qrs = vision::detect_barcodes(image)?
+        let qrs = match vision::detect_barcodes(image) {
+            Ok(qrs) => qrs,
+            // Native Windows OCR and OCR-only packs may not decode barcodes.
+            // Keep OCR, PII and tables intact on Job::Full; fail honestly on Barcodes.
+            Err(e) if kind == Job::Full && e.kind() == io::ErrorKind::Unsupported => Vec::new(),
+            Err(e) => return Err(e),
+        };
+        result.qrs = qrs
             .into_iter()
             .map(|q| ipc::QrDto {
                 summary: match q.parsed {
