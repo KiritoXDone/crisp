@@ -2,9 +2,9 @@ cask "crisp" do
   arch arm: "arm64"
 
   version "0.1.0"
-  sha256 "6bf61e26d460fc2f29a186325872b87f9b28347d0f6c4d547ce321d5be4a0012"
+  sha256 "ac8b008a21781df4d5c94ade6b88f55f0d0d0eb5660e2782a84864f17df9dd9c"
 
-  url "https://github.com/KiritoXDone/crisp/releases/download/v#{version}/Crisp-macos-#{arch}.tar.gz"
+  url "https://github.com/KiritoXDone/crisp/releases/download/v#{version}/Crisp-macos-#{arch}.dmg"
   name "Crisp"
   desc "Native screenshot and clipboard manager with annotation and searchable history"
   homepage "https://github.com/KiritoXDone/crisp"
