@@ -708,6 +708,10 @@ impl View {
             if self.click_through || output.release_keyboard {
                 self.release_tool_keyboard();
             } else if output.focus_window {
+                #[cfg(target_os = "macos")]
+                if !self.tool_keyboard {
+                    platform::prepare_panel_focus(&window);
+                }
                 platform::tool_keyboard(&window, true);
                 self.tool_keyboard = true;
             }
@@ -823,6 +827,16 @@ impl View {
         }
         let parent = self.parent.as_ref().and_then(|(_, parent)| parent.upgrade());
         platform::show_window(window, self.options.focused, parent.as_deref());
+        #[cfg(target_os = "macos")]
+        if std::mem::take(&mut self.options.initial_hover)
+            && self.ctx.input.pointer.is_none()
+            && let Some((x, y)) = platform::pointer_in_view(window)
+        {
+            let zoom = self.ctx.zoom();
+            self.ctx.input.pointer = Some((x / zoom, y / zoom));
+            self.ctx.pointer_outside = false;
+            self.redraw();
+        }
         if std::mem::take(&mut self.focus_on_show) {
             platform::focus_window(window, None);
         }

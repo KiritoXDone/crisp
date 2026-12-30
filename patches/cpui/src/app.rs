@@ -662,6 +662,9 @@ pub struct Options {
     pub focused: bool,
     /// Persistent native non-activating overlay policy.
     pub nonactivating: bool,
+    /// Sample the pointer once after placement, before the first mouse move.
+    #[cfg(target_os = "macos")]
+    pub initial_hover: bool,
     /// Wayland layer shell overlay, optionally on a specific native output.
     pub layer_overlay: Option<Option<u32>>,
     /// A fixed-size layer panel's logical offset from the output's top left.
@@ -718,6 +721,8 @@ impl Default for Options {
             click_through: false,
             focused: true,
             nonactivating: false,
+            #[cfg(target_os = "macos")]
+            initial_hover: false,
             layer_overlay: None,
             #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
             layer_offset: None,

@@ -4,6 +4,8 @@
 pub(crate) mod android;
 #[cfg(target_vendor = "apple")]
 mod apple;
+#[cfg(target_os = "macos")]
+pub(crate) use apple::{pointer_in_view, prepare_panel_focus};
 #[cfg(any(windows, test))]
 mod badge_icon;
 #[cfg(any(windows, target_os = "macos"))]
@@ -539,9 +541,13 @@ pub(crate) fn set_parent(window: &Window, parent: &Window) {
 pub(crate) fn show_window(window: &Window, focused: bool, parent: Option<&Window>) {
     #[cfg(target_os = "macos")]
     {
-        match focused {
-            true => window.set_visible(true),
-            false => apple::order_front(window),
+        if focused {
+            // An accessory host may have skipped startup activation. Use the
+            // same focus path as an explicit reopen once the window is visible.
+            window.set_visible(true);
+            focus_window(window, None);
+        } else {
+            apple::order_front(window);
         }
         // A child window shows as soon as it is added, so it is added once shown.
         if let Some(parent) = parent {
