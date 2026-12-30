@@ -739,6 +739,7 @@ dependencies = [
  "crisp-platform",
  "memmap2",
  "png",
+ "serde_json",
  "tempfile",
 ]
 

@@ -1,5 +1,7 @@
 //! Capture directly into a reusable mapping in the disposable process. Only
 //! progress and control traffic reach the coordinator until a preview seek.
+#[cfg(feature = "media")]
+mod audio;
 use crisp_core::{Availability, PixelFormat, RectI32};
 use crisp_ipc::{self as ipc, ErrorCode, Frame, Message};
 use crisp_platform::{CaptureError, Native, Platform, RegionFrameCapturer};
@@ -300,9 +302,9 @@ fn record(control: &Control<'_>, opts: &ipc::RecordStartOptionsDto) -> io::Resul
         .as_ref()
         .ok_or(io::ErrorKind::InvalidInput)?;
     let size = opts.region.size;
-    if opts.capture_audio
-        || super::media::codec(opts.format)
-            .is_some_and(|codec| codec.availability(size) != Availability::Available)
+    if (opts.capture_audio
+        && (!crisp_media::system_audio_encoding_available() || !opts.format.is_mp4()))
+        || (opts.format.is_mp4() && !super::media::mp4_available(opts.format, size))
     {
         return Err(io::ErrorKind::Unsupported.into());
     }
@@ -343,6 +345,12 @@ fn record(control: &Control<'_>, opts: &ipc::RecordStartOptionsDto) -> io::Resul
         })?;
     }
 
+    // Do not open a system output stream while counting down. Stream startup
+    // may take time, so only start the recording clock after it succeeds.
+    let mut audio = opts
+        .capture_audio
+        .then(|| audio::Recording::start(source.display.id))
+        .transpose()?;
     let interval = Duration::from_secs_f64(1. / f64::from(opts.fps));
     let mut running_since = Some(Instant::now());
     let mut elapsed = Duration::ZERO;
@@ -366,6 +374,9 @@ fn record(control: &Control<'_>, opts: &ipc::RecordStartOptionsDto) -> io::Resul
             last = stamp;
             next = now + interval;
             if now >= update {
+                if let Some(audio) = &audio {
+                    audio.check()?;
+                }
                 control.send(Message::RecordStatus {
                     active: true,
                     frames: spool.frame_count() as u32,
@@ -393,9 +404,18 @@ fn record(control: &Control<'_>, opts: &ipc::RecordStartOptionsDto) -> io::Resul
         match command {
             Message::RecordPause | Message::RecordResume => {
                 if command == Message::RecordPause {
+                    if running_since.is_some()
+                        && let Some(audio) = &mut audio
+                    {
+                        audio.pause(active)?;
+                    }
                     running_since = None;
                     elapsed = active;
                 } else if running_since.is_none() {
+                    if let Some(audio) = &mut audio {
+                        audio.resume(source.display.id, elapsed)?;
+                    }
+                    let now = Instant::now();
                     running_since = Some(now);
                     next = now;
                     update = now;
@@ -417,11 +437,19 @@ fn record(control: &Control<'_>, opts: &ipc::RecordStartOptionsDto) -> io::Resul
         }
     };
     drop(source);
+    let mut track = audio.map(|a| a.finish(duration_ms)).transpose()?;
     spool.set_end_ms(duration_ms).map_err(io::Error::other)?;
     if opts.preview_before_save {
-        return preview(control, &mut spool, opts, output);
+        return preview(control, &mut spool, track.as_mut(), opts, output);
     }
-    super::media::save(&mut spool, output, opts.format, trim_start, trim_end)?;
+    super::media::save(
+        &mut spool,
+        track.as_mut(),
+        output,
+        opts.format,
+        trim_start,
+        trim_end,
+    )?;
     Ok(stopped(
         spool.frame_count() as u32,
         duration_ms,
@@ -433,6 +461,7 @@ fn record(control: &Control<'_>, opts: &ipc::RecordStartOptionsDto) -> io::Resul
 fn preview(
     control: &Control<'_>,
     spool: &mut crisp_media::FrameSpool,
+    mut track: Option<&mut crisp_media::AudioSpool>,
     opts: &ipc::RecordStartOptionsDto,
     output: &str,
 ) -> io::Result<Message> {
@@ -449,7 +478,7 @@ fn preview(
                 .timestamp_ms,
         );
     }
-    control.send(Message::RecordPreviewReady(ipc::RecordPreviewDto {
+    let meta = ipc::RecordPreviewDto {
         total_frames: frames,
         duration_ms,
         width: size.width,
@@ -458,7 +487,12 @@ fn preview(
         format: opts.format,
         default_output_path: output.to_owned(),
         timestamps_ms: times,
-    }))?;
+    };
+    control.send(if track.is_some() {
+        Message::RecordPreviewWithAudio(meta)
+    } else {
+        Message::RecordPreviewReady(meta)
+    })?;
     // Only one worker lease is outstanding. A new immutable handle is
     // published from the spool's reusable decode buffer on each seek.
     let mut lease = None;
@@ -497,7 +531,13 @@ fn preview(
                 lease = None;
             }
             Some(Message::RecordPreviewExport(req)) => {
-                match super::media::export_preview(spool, output, opts.format, &req) {
+                match super::media::export_preview(
+                    spool,
+                    track.as_deref_mut(),
+                    output,
+                    opts.format,
+                    &req,
+                ) {
                     Ok((count, duration, path)) => return Ok(stopped(count, duration, Some(path))),
                     Err(e) => control.send(error(e))?,
                 }

@@ -503,6 +503,8 @@ messages! {
         #[serde(deserialize_with = "bounded_vec::<_, _, MAX_HOTKEYS>")] Vec<HotkeyBindingDto>
     ),
     115 => HotkeysState(HotkeysStateDto),
+    /// The worker retained system audio. Keep silent previews wire-compatible.
+    122 => RecordPreviewWithAudio(RecordPreviewDto),
     /// Private overlay → agent. Physical coordinates on the selected display.
     /// Vision receives only this crop and returns boxes normalized to the crop.
     125 => DetectPii { job_id: u64, region: RectI32 },

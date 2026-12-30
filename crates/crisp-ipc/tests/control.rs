@@ -1672,6 +1672,12 @@ fn reject_invalid_recording_countdown_and_options() {
         },
     );
     let bad = |options| reject(105, options, Message::RecordStartOptions);
+    for format in [RecordFormat::Gif, RecordFormat::Webp, RecordFormat::Apng] {
+        bad(RecordStartOptionsDto {
+            format,
+            ..record_options()
+        });
+    }
     bad(RecordStartOptionsDto {
         countdown_secs: 11,
         ..record_options()
@@ -1721,6 +1727,24 @@ fn preview_export() -> RecordPreviewExportDto {
 
 #[test]
 fn recording_preview_tags() {
+    golden(
+        122,
+        Message::RecordPreviewWithAudio(RecordPreviewDto {
+            format: RecordFormat::Mp4Hevc,
+            ..preview()
+        }),
+        &[3, 172, 2, 192, 2, 180, 1, 10, 4, 1, b'v', 3, 0, 100, 200, 1],
+    );
+    reject(122, preview(), Message::RecordPreviewWithAudio);
+    reject(
+        122,
+        RecordPreviewDto {
+            format: RecordFormat::Mp4H264,
+            timestamps_ms: vec![0, 200, 90],
+            ..preview()
+        },
+        Message::RecordPreviewWithAudio,
+    );
     golden(
         106,
         Message::RecordPreviewReady(preview()),

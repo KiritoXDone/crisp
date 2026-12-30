@@ -67,10 +67,10 @@ pub fn sequence(request: &Message) -> io::Result<()> {
     spool
         .set_end_ms(u64::from(delay) * spool.frame_count())
         .map_err(io::Error::other)?;
-    save(&mut spool, output, format, start, end)
+    save(&mut spool, None, output, format, start, end)
 }
 
-pub fn codec(format: Format) -> Option<Codec> {
+fn codec(format: Format) -> Option<Codec> {
     match format {
         Format::Mp4H264 => Some(Codec::H264),
         Format::Mp4Hevc => Some(Codec::Hevc),
@@ -78,13 +78,26 @@ pub fn codec(format: Format) -> Option<Codec> {
     }
 }
 
+pub(crate) fn mp4_available(format: Format, size: crisp_core::SizeU32) -> bool {
+    #[cfg(all(target_os = "linux", feature = "linux-ffmpeg"))]
+    if format == Format::Mp4H264 {
+        return media::linux_mp4_available(size);
+    }
+    codec(format)
+        .is_some_and(|codec| codec.availability(size) == crisp_core::Availability::Available)
+}
+
 pub fn save(
     spool: &mut FrameSpool,
+    audio: Option<&mut media::AudioSpool>,
     output: &str,
     format: Format,
     start: Option<u64>,
     end: Option<u64>,
 ) -> io::Result<()> {
+    if audio.is_some() && !format.is_mp4() {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
     let range = TrimRange {
         start_ms: start.unwrap_or(0),
         end_ms: end.unwrap_or_else(|| spool.duration_ms()),
@@ -93,13 +106,18 @@ pub fn save(
     let opts = Default::default();
     let output = std::path::absolute(output)?;
     let parent = output.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    #[cfg(all(target_os = "linux", feature = "linux-ffmpeg"))]
+    if format == Format::Mp4H264 {
+        return media::export_linux_mp4(&mut clip, &output, opts, audio).map_err(io::Error::other);
+    }
     if let Some(codec) = codec(format) {
         if codec.availability(clip.size()) != crisp_core::Availability::Available {
             return Err(io::ErrorKind::Unsupported.into());
         }
         let stage = tempfile::tempdir_in(parent)?;
         let path = stage.path().join("clip.mp4");
-        media::export_mp4(&mut clip, &path, codec, opts).map_err(io::Error::other)?;
+        media::export_mp4_with_audio(&mut clip, &path, codec, opts, audio)
+            .map_err(io::Error::other)?;
         return std::fs::hard_link(path, output);
     }
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
@@ -116,6 +134,7 @@ pub fn save(
 
 pub fn export_preview(
     spool: &mut FrameSpool,
+    audio: Option<&mut media::AudioSpool>,
     default: &str,
     original: Format,
     request: &crisp_ipc::RecordPreviewExportDto,
@@ -146,6 +165,7 @@ pub fn export_preview(
     };
     save(
         spool,
+        audio,
         &path,
         request.format,
         Some(range.start_ms),

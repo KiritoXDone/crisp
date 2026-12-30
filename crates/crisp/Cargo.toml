@@ -8,10 +8,11 @@ description = "Lightweight screenshot and clipboard manager built with CPUI."
 
 [features]
 default = ["vision", "media"]
-vision = ["dep:crisp-vision"]
-media = ["dep:crisp-media"]
-hardware-mp4 = ["media", "crisp-media/hardware-mp4"]
-sync = ["dep:crisp-sync"]
+vision = ["dep:crisp-vision", "crisp-ui/vision"]
+media = ["dep:crisp-media", "crisp-ui/media"]
+hardware-mp4 = ["media", "crisp-media/hardware-mp4", "crisp-ui/hardware-mp4", "crisp-platform/system-audio"]
+linux-ffmpeg = ["media", "crisp-media/linux-ffmpeg", "crisp-ui/linux-ffmpeg", "crisp-platform/linux-pulse"]
+sync = ["dep:crisp-sync", "crisp-ui/sync"]
 
 [dependencies]
 crisp-core.workspace = true

@@ -1,5 +1,5 @@
-//! Re-enter this test binary as a real disposable worker. Only screen input
-//! is synthetic. Framing, timers, child handles, spool and encoders are real.
+//! Re-enter this test binary as a real disposable worker. Only the display and
+//! system audio inputs are synthetic. IPC, timers, spools and encoders are real.
 use crisp_core::{RectI32, SizeU32};
 use crisp_ipc::{
     self as ipc, CaptureCommitAction as Action, Frame, Message, RecordFormat,
@@ -36,10 +36,17 @@ impl Drop for Stream {
 }
 impl Stream {
     fn open(countdown_secs: u8) -> io::Result<Self> {
+        Self::record(countdown_secs, RecordFormat::Gif, false, true)
+    }
+    fn record(
+        countdown_secs: u8,
+        format: RecordFormat,
+        capture_audio: bool,
+        preview: bool,
+    ) -> io::Result<Self> {
         let dir = tempfile::tempdir()?;
         let mut cmd = Command::new(std::env::current_exe()?);
         cmd.args(["--exact", WORKER]).env(ROLE, "1");
-        let (child, channel) = ipc::spawn_worker(&mut cmd)?;
         let session_id = ipc::new_session()?;
         let start = Frame {
             request_id: 1,
@@ -47,19 +54,41 @@ impl Stream {
             message: Message::RecordStartOptions(RecordStartOptionsDto {
                 region: RectI32 {
                     origin: Default::default(),
-                    size: SizeU32 {
-                        width: 32,
-                        height: 24,
+                    size: if format.is_mp4() {
+                        SizeU32 {
+                            width: 320,
+                            height: 240,
+                        }
+                    } else {
+                        SizeU32 {
+                            width: 32,
+                            height: 24,
+                        }
                     },
                 },
                 fps: 20,
-                format: RecordFormat::Gif,
-                output_path: Some(dir.path().join("out.gif").to_str().unwrap().into()),
+                format,
+                output_path: Some(
+                    dir.path()
+                        .join(if format.is_mp4() {
+                            "out.mp4"
+                        } else {
+                            "out.gif"
+                        })
+                        .to_str()
+                        .unwrap()
+                        .into(),
+                ),
                 countdown_secs,
-                preview_before_save: true,
-                capture_audio: false,
+                preview_before_save: preview,
+                capture_audio,
             }),
         };
+        Self::start(dir, cmd, start)
+    }
+    fn start(dir: tempfile::TempDir, mut cmd: Command, start: Frame) -> io::Result<Self> {
+        let (child, channel) = ipc::spawn_worker(&mut cmd)?;
+        let session_id = start.session_id;
         let worker = Self {
             child,
             channel,
@@ -113,6 +142,161 @@ const STOP: Message = Message::RecordStop {
     trim_start_ms: None,
     trim_end_ms: None,
 };
+
+#[cfg(not(any(
+    all(any(target_os = "macos", windows), feature = "hardware-mp4"),
+    all(target_os = "linux", feature = "linux-ffmpeg")
+)))]
+#[test]
+fn system_audio_cannot_fall_back_to_a_silent_file() -> io::Result<()> {
+    let mut worker = Stream::record(0, RecordFormat::Mp4H264, true, false)?;
+    assert_eq!(worker.next()?, Message::Error(ipc::ErrorCode::Unsupported));
+    worker.exited()?;
+    assert!(!worker._dir.path().join("out.mp4").exists());
+    Ok(())
+}
+
+#[cfg(any(
+    all(any(target_os = "macos", windows), feature = "hardware-mp4"),
+    all(target_os = "linux", feature = "linux-ffmpeg")
+))]
+#[test]
+fn system_audio_survives_pause_trim_and_retry_without_changing_silent_mp4() -> io::Result<()> {
+    let size = SizeU32 {
+        width: 320,
+        height: 240,
+    };
+    if !crisp_media::system_audio_encoding_available()
+        || !crate::workers::mp4_available(RecordFormat::Mp4H264, size)
+    {
+        eprintln!("AAC or H.264 encoder unavailable");
+        return Ok(());
+    }
+    let mut worker = Stream::record(0, RecordFormat::Mp4H264, true, true)?;
+    let wait_for = |worker: &Stream, ms| -> io::Result<u64> {
+        loop {
+            let Message::RecordStatus {
+                active: true,
+                duration_ms,
+                ..
+            } = worker.next()?
+            else {
+                panic!("recording failed before reaching {ms} ms");
+            };
+            if duration_ms >= ms {
+                return Ok(duration_ms);
+            }
+        }
+    };
+    // Even under load the snapped first retained frame must be well before
+    // the channel transition, regardless of how long the first grab takes.
+    let second_frame = wait_for(&worker, 250)?;
+    wait_for(&worker, second_frame + 180)?;
+    worker.send(Message::RecordPause)?;
+    let Message::RecordPausedState {
+        paused: true,
+        duration_ms: paused,
+        ..
+    } = worker.transition()?
+    else {
+        panic!("expected pause");
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    worker.send(Message::RecordResume)?;
+    let Message::RecordPausedState {
+        paused: false,
+        duration_ms: resumed,
+        ..
+    } = worker.next()?
+    else {
+        panic!("expected resume");
+    };
+    assert_eq!(paused, resumed);
+    wait_for(&worker, paused + 240)?;
+    worker.send(STOP)?;
+    let Message::RecordPreviewWithAudio(meta) = worker.transition()? else {
+        panic!("audio was lost before preview");
+    };
+    let end = meta.duration_ms - 30;
+    let export = |format| {
+        Message::RecordPreviewExport(RecordPreviewExportDto {
+            trim_start_ms: 1,
+            trim_end_ms: end,
+            format,
+            action: Action::SavePng(None),
+            output_path: None,
+        })
+    };
+    worker.send(export(RecordFormat::Gif))?;
+    assert_eq!(worker.next()?, Message::Error(ipc::ErrorCode::Unsupported));
+    assert!(!worker._dir.path().join("out.gif").exists());
+    worker.send(export(RecordFormat::Mp4H264))?;
+    let Message::RecordStatus {
+        active: false,
+        duration_ms,
+        output_path: Some(path),
+        ..
+    } = worker.next()?
+    else {
+        panic!("expected MP4 export");
+    };
+    worker.exited()?;
+    let origin = meta.timestamps_ms[1];
+    assert_eq!(duration_ms, end - origin);
+    let bytes = std::fs::read(&path)?;
+    for tag in [b"avc1", b"mp4a", b"soun", b"vide"] {
+        assert!(bytes.windows(4).any(|w| w == tag));
+    }
+    if let Some(decode) = std::env::var_os("CRISP_TEST_FFMPEG") {
+        let result = Command::new(decode)
+            .args([
+                "-v", "error", "-i", &path, "-map", "0:a:0", "-f", "s16le", "-",
+            ])
+            .output()?;
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let samples = result.stdout.as_chunks::<4>().0;
+        // One AAC packet of rounding may be present. The channel must switch
+        // at the original pause boundary after rebasing the video trim.
+        assert!((samples.len() as u64).abs_diff(duration_ms * 48) <= 1024);
+        let switch = (paused - origin) as usize * 48;
+        let energy = |range: std::ops::Range<usize>, channel| {
+            samples[range]
+                .iter()
+                .map(|f| u64::from(i16::from_le_bytes([f[channel], f[channel + 1]]).unsigned_abs()))
+                .sum::<u64>()
+        };
+        for (range, channel) in [
+            (switch - 4800..switch - 1440, 0),
+            (switch + 1440..switch + 4800, 2),
+        ] {
+            let signal = energy(range.clone(), channel);
+            let bleed = energy(range, 2 - channel);
+            assert!(
+                signal > 1_000_000 && signal > bleed * 5,
+                "signal={signal}, bleed={bleed}"
+            );
+        }
+    }
+
+    let mut silent = Stream::record(0, RecordFormat::Mp4H264, false, false)?;
+    wait_for(&silent, 50)?;
+    silent.send(STOP)?;
+    let Message::RecordStatus {
+        output_path: Some(path),
+        ..
+    } = silent.transition()?
+    else {
+        panic!("expected silent MP4");
+    };
+    silent.exited()?;
+    let bytes = std::fs::read(path)?;
+    assert!(!bytes.windows(4).any(|w| w == b"mp4a" || w == b"soun"));
+    Ok(())
+}
 
 #[test]
 fn countdown_can_be_cancelled_before_any_frame_is_grabbed() -> io::Result<()> {

@@ -383,6 +383,12 @@ pub enum RecordFormat {
     Mp4Hevc,
 }
 
+impl RecordFormat {
+    pub fn is_mp4(self) -> bool {
+        matches!(self, Self::Mp4H264 | Self::Mp4Hevc)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordStartOptionsDto {
     pub region: RectI32,
@@ -394,7 +400,7 @@ pub struct RecordStartOptionsDto {
     pub countdown_secs: u8,
     /// Keep the LZ4 spool for interactive preview and trimming on stop.
     pub preview_before_save: bool,
-    /// Request system/microphone audio for hardware MP4 streaming when supported.
+    /// Explicit opt-in to system output audio. Never use microphone input.
     pub capture_audio: bool,
 }
 

@@ -644,12 +644,15 @@ impl Message {
             Self::RecordStartOptions(options) => require(
                 valid_rect(options.region)
                     && (1..=60).contains(&options.fps)
+                    && (!options.capture_audio || options.format.is_mp4())
                     && options.countdown_secs <= MAX_COUNTDOWN_SECS
                     && options.output_path.as_deref().is_none_or(path),
                 "invalid recording options",
             )?,
-            Self::RecordPreviewReady(preview) => require(
+            Self::RecordPreviewReady(preview) | Self::RecordPreviewWithAudio(preview) => require(
                 (1..=MAX_PREVIEW_FRAMES).contains(&preview.timestamps_ms.len())
+                    && (!matches!(self, Self::RecordPreviewWithAudio(_))
+                        || preview.format.is_mp4())
                     && preview.total_frames as usize == preview.timestamps_ms.len()
                     && preview.duration_ms > 0
                     && preview.width > 0

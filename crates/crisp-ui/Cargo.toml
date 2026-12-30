@@ -3,6 +3,15 @@ name = "crisp-ui"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
+
+# The executable forwards its build flags for Settings → About. No worker dependencies.
+[features]
+vision = []
+media = []
+sync = []
+hardware-mp4 = ["media"]
+linux-ffmpeg = ["media"]
 
 [dependencies]
 crisp-core.workspace = true
@@ -14,3 +23,4 @@ crisp-platform.workspace = true
 memmap2.workspace = true
 tempfile = "3"
 png = "0.18"
+serde_json = "1"

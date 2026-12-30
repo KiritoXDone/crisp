@@ -381,6 +381,11 @@ pub fn run(message: Message) -> io::Result<()> {
             serde_json::json!({"paused":paused,"countdown_secs":countdown_secs,"duration_ms":duration_ms})
         ),
         Message::RecordPreviewReady(meta) => println!("{}", serde_json::to_string(&meta)?),
+        Message::RecordPreviewWithAudio(meta) => {
+            let mut preview = serde_json::to_value(meta)?;
+            preview["capture_audio"] = true.into();
+            println!("{preview}");
+        }
         Message::RecordStatus {
             frames,
             duration_ms,

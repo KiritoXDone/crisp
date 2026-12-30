@@ -29,6 +29,7 @@ pub(super) struct Job {
     pub peer: Peer,
     id: u64,
     region: Option<LiveRegionFrameDto>,
+    audio: bool,
     client: Option<Client>,
     stopping: bool,
     pub deadline: Option<Instant>,
@@ -102,6 +103,9 @@ impl Job {
             match &message {
                 Message::RecordPreviewSeek(index) if gui && *index < p.frames => {}
                 Message::RecordPreviewDiscard | Message::Cancel => self.stopping = true,
+                Message::RecordPreviewExport(req) if self.audio && !req.format.is_mp4() => {
+                    return Err(io::ErrorKind::Unsupported.into());
+                }
                 Message::RecordPreviewExport(req) if req.trim_end_ms <= p.duration_ms => {
                     p.action = Some(req.action.clone());
                     self.stopping = true;
@@ -180,6 +184,14 @@ impl Agent {
             _ if !cfg!(feature = "media") => return Err(io::ErrorKind::Unsupported.into()),
             Message::RecordStart { region, .. } => frame(*region, Kind::Recording, 0),
             Message::RecordStartOptions(opts) => {
+                if opts.capture_audio
+                    && (!cfg!(any(
+                        all(any(target_os = "macos", windows), feature = "hardware-mp4"),
+                        all(target_os = "linux", feature = "linux-ffmpeg")
+                    )) || !opts.format.is_mp4())
+                {
+                    return Err(io::ErrorKind::Unsupported.into());
+                }
                 if opts.output_path.is_none() {
                     super::private_dir(&self.data)?;
                     let dir = self.data.join("recordings");
@@ -204,6 +216,7 @@ impl Agent {
             _ => None,
         };
         let scroll = region.is_some_and(|r| r.kind == Kind::Scroll);
+        let audio = matches!(&message, Message::RecordStartOptions(opts) if opts.capture_audio);
         let mut source = Default::default();
         let mut peer = if scroll {
             source = self.scroll_source(id);
@@ -243,6 +256,7 @@ impl Agent {
             peer,
             id,
             region,
+            audio,
             hud,
             client: None,
             stopping: false,
@@ -408,11 +422,14 @@ impl Agent {
                     job.deadline = None;
                 }
             }
-            (Some(Kind::Recording), Message::RecordPreviewReady(meta))
-                if job.preview.is_none()
-                    && job.region.is_some_and(|r| {
-                        r.region.size.width == meta.width && r.region.size.height == meta.height
-                    }) =>
+            (
+                Some(Kind::Recording),
+                Message::RecordPreviewReady(meta) | Message::RecordPreviewWithAudio(meta),
+            ) if job.preview.is_none()
+                && job.audio == matches!(&message, Message::RecordPreviewWithAudio(_))
+                && job.region.is_some_and(|r| {
+                    r.region.size.width == meta.width && r.region.size.height == meta.height
+                }) =>
             {
                 job.hide(self);
                 job.stopping = false;
