@@ -92,6 +92,14 @@ impl History {
 
     /// Zero-based capture order is independent of search ranking and paste frequency.
     pub fn capture_at(&self, offset: u16) -> Result<Option<EventId>> {
+        Ok(self.capture_ids(offset, 1)?.pop())
+    }
+
+    /// Use the same eligibility and ordering for recent thumbnails and the editor.
+    pub fn capture_ids(&self, offset: u16, limit: u16) -> Result<Vec<EventId>> {
+        if limit > 256 {
+            return Err(Error::Invalid("at most 256 recent captures"));
+        }
         Ok(self
             .db
             .prepare_cached(
@@ -100,10 +108,10 @@ impl History {
                AND (expiry_ms IS NULL OR expiry_ms > unixepoch('subsec') * 1000)
                AND EXISTS (SELECT 1 FROM native n WHERE n.event_id = e.event_id
                            AND n.format_name IN ('public.png', 'image/png', 'PNG'))
-             ORDER BY timestamp_ms DESC, event_id DESC LIMIT 1 OFFSET ?1",
+             ORDER BY timestamp_ms DESC, event_id DESC LIMIT ?2 OFFSET ?1",
             )?
-            .query_row([offset], |r| r.get(0).map(EventId))
-            .optional()?)
+            .query_map([offset, limit], |r| r.get(0).map(EventId))?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn get(&self, id: EventId) -> Result<Option<HistoryEvent>> {

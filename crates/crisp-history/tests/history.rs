@@ -50,6 +50,8 @@ fn recall_counts_only_live_capture_images_in_creation_order() -> Result<()> {
     assert_eq!(h.capture_at(1)?, Some(first));
     assert_eq!(h.capture_at(2)?, Some(oldest));
     assert_eq!(h.capture_at(3)?, None);
+    assert_eq!(h.capture_ids(0, 2)?, [second, first]);
+    assert_eq!(h.capture_ids(1, 6)?, [first, oldest]);
     Ok(())
 }
 
