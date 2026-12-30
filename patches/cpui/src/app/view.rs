@@ -506,7 +506,10 @@ impl View {
             if let Some(output) = options.layer_overlay
                 && event_loop.supports_layer_shell()
             {
-                attributes = attributes.with_layer_overlay(output);
+                attributes = match (output, options.layer_offset) {
+                    (Some(output), Some((x, y))) => attributes.with_layer_panel(output, x, y),
+                    _ => attributes.with_layer_overlay(output),
+                };
             }
             let executable = || {
                 let path = std::env::args_os().next()?;

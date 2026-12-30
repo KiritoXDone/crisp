@@ -130,6 +130,9 @@ pub trait WindowAttributesExtWayland {
     /// the compositor choose). Creation fails if layer shell is absent.
     fn with_layer_overlay(self, output: Option<u32>) -> Self;
 
+    /// Anchor a fixed-size panel at a logical offset from the output's top left.
+    fn with_layer_panel(self, output: u32, x: i32, y: i32) -> Self;
+
     /// Build window with the given name.
     ///
     /// The `general` name sets an application ID, which should match the `.desktop`
@@ -143,6 +146,13 @@ pub trait WindowAttributesExtWayland {
 impl WindowAttributesExtWayland for WindowAttributes {
     fn with_layer_overlay(mut self, output: Option<u32>) -> Self {
         self.platform_specific.layer_overlay = Some(output);
+        self.platform_specific.layer_offset = None;
+        self
+    }
+
+    fn with_layer_panel(mut self, output: u32, x: i32, y: i32) -> Self {
+        self.platform_specific.layer_overlay = Some(Some(output));
+        self.platform_specific.layer_offset = Some((x, y));
         self
     }
 
