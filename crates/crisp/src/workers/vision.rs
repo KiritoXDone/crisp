@@ -97,17 +97,28 @@ fn configure(dir: &Path, options: &ipc::TranslationSettingsDto) -> io::Result<Me
         config.select(name.parse()?);
     }
     if let Some(endpoint) = &options.endpoint {
-        config.set_endpoint(endpoint.clone());
+        if endpoint.is_empty() {
+            if config.endpoint.take().is_some() {
+                config.api_key_env = None;
+                config.api_key_file = None;
+            }
+        } else {
+            config.set_endpoint(endpoint.clone());
+        }
     }
     if let Some(model) = &options.model {
-        config.model = Some(model.clone());
+        config.model = (!model.is_empty()).then(|| model.clone());
     }
     if let Some(pack) = &options.pack_dir {
-        config.pack_dir = Some(pack.into());
+        config.pack_dir = (!pack.is_empty()).then(|| pack.into());
     }
     if options.api_key_env.is_some() || options.api_key_file.is_some() {
-        config.api_key_env.clone_from(&options.api_key_env);
-        config.api_key_file = options.api_key_file.as_ref().map(PathBuf::from);
+        config.api_key_env = options.api_key_env.clone().filter(|s| !s.is_empty());
+        config.api_key_file = options
+            .api_key_file
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
     }
     config.save(dir)?;
     Ok(Message::TranslationInfo(serde_json::to_string(&config)?))
@@ -143,8 +154,31 @@ fn text_job(message: &Message) -> io::Result<Message> {
     let spans = match message {
         Message::TranslationStatus => {
             let dir = translation_dir()?;
-            let config = vision::TranslationConfig::load(&dir)?;
-            return Ok(Message::TranslationInfo(config.status(&dir).to_string()));
+            let status = vision::TranslationConfig::settings_status(&dir)?;
+            return Ok(Message::TranslationInfo(status.to_string()));
+        }
+        Message::TranslationModelsRequest(input) => {
+            let (ids, truncated) = vision::TranslationConfig::models(
+                &translation_dir()?,
+                &input.provider,
+                &input.endpoint,
+                input.key.as_deref(),
+                input.use_saved_key,
+            )?;
+            return Ok(Message::TranslationModels(ipc::TranslationModelsDto {
+                ids,
+                truncated,
+            }));
+        }
+        Message::TranslationKey(input) => {
+            let config = vision::TranslationConfig::store_api_key(
+                &translation_dir()?,
+                input.provider.parse()?,
+                &input.endpoint,
+                input.model.as_deref(),
+                &input.key,
+            )?;
+            return Ok(Message::TranslationInfo(serde_json::to_string(&config)?));
         }
         Message::TranslationConfig(options) => return configure(&translation_dir()?, options),
         Message::TranslateWithProvider { spans, .. }
@@ -277,6 +311,8 @@ pub fn run(args: &[&str]) -> io::Result<()> {
             } if *job_id != 0 && request.request_id != 0 => (*job_id, *kind, languages),
             Message::TranslationStatus
             | Message::TranslationConfig(_)
+            | Message::TranslationKey(_)
+            | Message::TranslationModelsRequest(_)
             | Message::TranslateWithProvider { .. }
             | Message::TranslateRequest { .. }
             | Message::MathRequest { .. }

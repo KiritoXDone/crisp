@@ -876,6 +876,8 @@ impl Agent {
             }
             Message::TranslationStatus
             | Message::TranslationConfig(_)
+            | Message::TranslationKey(_)
+            | Message::TranslationModelsRequest(_)
             | Message::TranslateRequest { .. }
             | Message::MathRequest { .. }
             | Message::MathSvgRequest(_) => {

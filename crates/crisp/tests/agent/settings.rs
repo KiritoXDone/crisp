@@ -92,7 +92,7 @@ fn prefs(theme: UiThemeDto, language: UiLanguageDto) -> UiPreferencesDto {
     }
 }
 
-fn settings_window() -> io::Result<()> {
+fn connect_window() -> io::Result<(ipc::Channel, SessionId)> {
     let mut channel = ipc::inherited()?;
     ipc::set_timeout(&channel, Some(Duration::from_secs(25)))?;
     Frame {
@@ -103,19 +103,24 @@ fn settings_window() -> io::Result<()> {
     .write(&mut channel)?;
     let hello = Frame::read(&mut channel)?;
     assert!(matches!(hello.message, Message::Negotiated(_)));
+    Ok((channel, hello.session_id))
+}
+
+fn settings_window() -> io::Result<()> {
+    let (mut channel, session_id) = connect_window()?;
     let mut request_id = 100;
     let mut request = |message| -> io::Result<Message> {
         request_id += 1;
         Frame {
             request_id,
-            session_id: hello.session_id,
+            session_id,
             message,
         }
         .write(&mut channel)?;
         let reply = Frame::read(&mut channel)?;
         assert_eq!(
             (reply.request_id, reply.session_id),
-            (request_id, hello.session_id)
+            (request_id, session_id)
         );
         Ok(reply.message)
     };
@@ -141,10 +146,86 @@ fn settings_window() -> io::Result<()> {
             assert!(!json.contains("credential-must-stay-local"));
             serde_json::from_str::<serde_json::Value>(&json).unwrap()
         };
+        // The picker uses the private UI session and does not write drafts.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("http://{}/prefix/v1/responses", listener.local_addr()?);
+        let serve = std::thread::spawn(move || -> io::Result<()> {
+            use std::io::{BufRead, BufReader, Write};
+            let (mut socket, _) = listener.accept()?;
+            socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+            let mut reader = BufReader::new(&socket);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert_ne!(reader.read_line(&mut headers)?, 0);
+            }
+            assert!(headers.starts_with("GET /prefix/v1/models HTTP/1.1\r\n"));
+            assert!(headers.contains("\r\nAuthorization: Bearer credential-must-stay-local\r\n"));
+            let text = r#"{"data":[{"id":"network-model"},{"id":"credential-must-stay-local"}]}"#;
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{text}",
+                text.len()
+            )
+        });
+        let lookup = ipc::TranslationModelsRequestDto {
+            provider: "responses".into(),
+            endpoint,
+            use_saved_key: false,
+            key: Some("credential-must-stay-local".into()),
+        };
+        assert!(serde_json::to_string(&lookup).is_err());
+        assert_eq!(
+            request(Message::TranslationModelsRequest(lookup))?,
+            Message::TranslationModels(ipc::TranslationModelsDto {
+                ids: vec!["network-model".into()],
+                truncated: false
+            })
+        );
+        serve.join().unwrap()?;
+        assert!(!super::super::data_dir()?.join("translate.json").exists());
+        // The private desktop session, agent and vision worker must all agree
+        // on the new key-only message. No reply may echo the value.
+        let written = info(request(Message::TranslationKey(ipc::TranslationKeyDto {
+            provider: "deepl".into(),
+            endpoint: "https://example.test/v2/translate".into(),
+            model: None,
+            key: "credential-must-stay-local".into(),
+        }))?);
+        assert_eq!(written["provider"], "deepl");
+        let managed = std::path::PathBuf::from(written["api_key_file"].as_str().unwrap());
+        assert!(managed.is_file());
         assert_eq!(info(request(config)?)["provider"], "openai");
+        assert!(
+            !managed.exists(),
+            "a provider switch left the managed key behind"
+        );
         assert_eq!(
             info(request(Message::TranslationStatus)?)["config"]["provider"],
             "openai"
+        );
+        // The UI sends a sparse patch. Editing only a model preserves the
+        // saved reference, whereas explicitly empty fields restore defaults.
+        let changed = info(request(Message::TranslationConfig(
+            TranslationSettingsDto {
+                model: Some("org/test:tiny".into()),
+                ..Default::default()
+            },
+        ))?);
+        assert_eq!(changed["model"], "org/test:tiny");
+        assert_eq!(changed["api_key_env"], "CRISP_TEST_KEY");
+        let cleared = info(request(Message::TranslationConfig(
+            TranslationSettingsDto {
+                api_key_env: Some(String::new()),
+                model: Some(String::new()),
+                ..Default::default()
+            },
+        ))?);
+        assert!(cleared["model"].is_null());
+        assert!(cleared["api_key_env"].is_null());
+        assert_eq!(cleared["provider"], "openai");
+        assert_eq!(
+            info(request(Message::TranslationStatus)?)["config"],
+            cleared
         );
         assert!(matches!(
             request(Message::TranslationConfig(TranslationSettingsDto {

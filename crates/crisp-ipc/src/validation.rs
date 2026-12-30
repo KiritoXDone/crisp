@@ -675,13 +675,61 @@ impl Message {
                     && frame.countdown_secs <= MAX_COUNTDOWN_SECS,
                 "invalid live region frame",
             )?,
+            Self::TranslationModelsRequest(input) => require(
+                matches!(
+                    input.provider.as_str(),
+                    "openai" | "responses" | "messages" | "ollama"
+                ) && label(&input.endpoint, 4096)
+                    && (!input.use_saved_key || input.key.is_none())
+                    && (input.provider != "ollama"
+                        || (!input.use_saved_key && input.key.is_none()))
+                    && input
+                        .key
+                        .as_deref()
+                        .is_none_or(TranslationKeyDto::valid_key),
+                "invalid model lookup",
+            )?,
+            Self::TranslationModels(list) => require(
+                list.ids.len() <= crisp_core::translation::MAX_MODELS
+                    && list
+                        .ids
+                        .iter()
+                        .all(|s| crisp_core::translation::valid_model(s)),
+                "invalid translation model list",
+            )?,
+            Self::TranslationKey(input) => require(
+                matches!(
+                    input.provider.as_str(),
+                    "openai" | "responses" | "messages" | "deepl"
+                ) && label(&input.endpoint, 4096)
+                    && input.model.as_deref().is_none_or(|s| label(s, 256))
+                    && (!matches!(input.provider.as_str(), "responses" | "messages")
+                        || input.model.is_some())
+                    && TranslationKeyDto::valid_key(&input.key),
+                "invalid translation credential",
+            )?,
             Self::TranslationConfig(options) => require(
                 options.provider.as_deref().is_none_or(|s| label(s, 32))
-                    && options.endpoint.as_deref().is_none_or(|s| label(s, 4096))
-                    && options.model.as_deref().is_none_or(|s| label(s, 256))
-                    && options.api_key_env.as_deref().is_none_or(|s| label(s, 256))
-                    && options.api_key_file.as_deref().is_none_or(path)
-                    && options.pack_dir.as_deref().is_none_or(path)
+                    && options
+                        .endpoint
+                        .as_deref()
+                        .is_none_or(|s| s.is_empty() || label(s, 4096))
+                    && options
+                        .model
+                        .as_deref()
+                        .is_none_or(|s| s.is_empty() || label(s, 256))
+                    && options
+                        .api_key_env
+                        .as_deref()
+                        .is_none_or(|s| s.is_empty() || label(s, 256))
+                    && options
+                        .api_key_file
+                        .as_deref()
+                        .is_none_or(|s| s.is_empty() || path(s))
+                    && options
+                        .pack_dir
+                        .as_deref()
+                        .is_none_or(|s| s.is_empty() || path(s))
                     && !(options.api_key_env.is_some() && options.api_key_file.is_some()),
                 "invalid translation settings",
             )?,

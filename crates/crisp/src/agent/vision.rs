@@ -148,6 +148,7 @@ impl Agent {
         }
         match frame.message {
             Message::TranslationInfo(_)
+            | Message::TranslationModels(_)
             | Message::TranslationError(_)
             | Message::TranslateResponse { .. }
             | Message::MathResponse { .. }

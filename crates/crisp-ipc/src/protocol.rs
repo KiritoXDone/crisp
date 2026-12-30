@@ -503,6 +503,10 @@ messages! {
         #[serde(deserialize_with = "bounded_vec::<_, _, MAX_HOTKEYS>")] Vec<HotkeyBindingDto>
     ),
     115 => HotkeysState(HotkeysStateDto),
+    /// Credential writes are only accepted from the live desktop session.
+    126 => TranslationKey(TranslationKeyDto),
+    127 => TranslationModelsRequest(TranslationModelsRequestDto),
+    128 => TranslationModels(TranslationModelsDto),
 }
 
 #[derive(Debug, Clone, PartialEq)]

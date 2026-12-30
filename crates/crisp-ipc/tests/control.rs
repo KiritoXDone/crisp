@@ -1500,6 +1500,45 @@ fn snowair_rejects_invalid_metadata_in_both_directions() {
 }
 
 #[test]
+fn one_way_translation_keys_are_redacted_bounded_and_routed_separately() {
+    let key = TranslationKeyDto {
+        provider: "deepl".into(),
+        endpoint: "https://a/translate".into(),
+        model: None,
+        key: "api-test".into(),
+    };
+    golden(
+        126,
+        Message::TranslationKey(key.clone()),
+        b"\x05deepl\x13https://a/translate\0\x08api-test",
+    );
+    assert!(!format!("{:?}", frame(Message::TranslationKey(key.clone()))).contains("api-test"));
+    for bad in [
+        "".into(),
+        "no spaces".into(),
+        "a\nb".into(),
+        "x".repeat(8193),
+    ] {
+        reject(
+            126,
+            TranslationKeyDto {
+                key: bad,
+                ..key.clone()
+            },
+            Message::TranslationKey,
+        );
+    }
+    reject(
+        126,
+        TranslationKeyDto {
+            provider: "auto".into(),
+            ..key
+        },
+        Message::TranslationKey,
+    );
+}
+
+#[test]
 fn translation_settings_are_bounded_and_additive() {
     golden(97, Message::TranslationStatus, &[]);
     golden(
@@ -1517,9 +1556,28 @@ fn translation_settings_are_bounded_and_additive() {
         },
         b"\0\x02en\0\x04auto",
     );
+    golden(
+        98,
+        Message::TranslationConfig(TranslationSettingsDto {
+            endpoint: Some(String::new()),
+            model: Some(String::new()),
+            api_key_env: Some(String::new()),
+            pack_dir: Some(String::new()),
+            ..Default::default()
+        }),
+        &[0, 0, 1, 0, 1, 0, 0, 1, 0, 1, 0],
+    );
     golden(100, Message::TranslationInfo("{}".into()), b"\x02{}");
     golden(101, Message::TranslationError("no".into()), b"\x02no");
     for options in [
+        TranslationSettingsDto {
+            provider: Some(String::new()),
+            ..Default::default()
+        },
+        TranslationSettingsDto {
+            api_key_env: Some("  ".into()),
+            ..Default::default()
+        },
         TranslationSettingsDto {
             api_key_file: Some("/key".into()),
             api_key_env: Some("VAR".into()),
@@ -1998,4 +2056,68 @@ fn a_new_lan_hint_may_precede_but_cannot_replace_the_saved_endpoint() {
         SyncControlResponse::RoutePeers(vec![entry]),
         Message::SyncControlResponse,
     );
+}
+
+#[test]
+fn model_discovery_preserves_secret_boundaries_and_rejects_invalid_data() {
+    let request = TranslationModelsRequestDto {
+        provider: "messages".into(),
+        endpoint: "https://x/messages".into(),
+        use_saved_key: false,
+        key: Some("private".into()),
+    };
+    golden(
+        127,
+        Message::TranslationModelsRequest(request.clone()),
+        b"\x08messages\x12https://x/messages\0\x01\x07private",
+    );
+    assert!(
+        !format!(
+            "{:?}",
+            frame(Message::TranslationModelsRequest(request.clone()))
+        )
+        .contains("private")
+    );
+    for invalid in [
+        TranslationModelsRequestDto {
+            use_saved_key: true,
+            ..request.clone()
+        },
+        TranslationModelsRequestDto {
+            provider: "ollama".into(),
+            ..request.clone()
+        },
+        TranslationModelsRequestDto {
+            provider: "deepl".into(),
+            ..request.clone()
+        },
+        TranslationModelsRequestDto {
+            key: Some("x\r\nsecond-header".into()),
+            ..request
+        },
+    ] {
+        reject(127, invalid, Message::TranslationModelsRequest);
+    }
+    golden(
+        128,
+        Message::TranslationModels(TranslationModelsDto {
+            ids: vec!["a/b:2".into()],
+            truncated: false,
+        }),
+        b"\x01\x05a/b:2\0",
+    );
+    for ids in [
+        vec!["x\ny".into()],
+        vec!["x".repeat(257)],
+        vec!["ok".into(); crisp_core::translation::MAX_MODELS + 1],
+    ] {
+        reject(
+            128,
+            TranslationModelsDto {
+                ids,
+                truncated: false,
+            },
+            Message::TranslationModels,
+        );
+    }
 }

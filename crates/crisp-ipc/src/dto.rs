@@ -648,7 +648,67 @@ pub struct UiPreferencesDto {
     pub language: UiLanguageDto,
 }
 
+// A credential may be encoded on the private postcard channel only.
+fn private_field<S: serde::Serializer, T: Serialize>(
+    value: &T,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    if serializer.is_human_readable() {
+        return Err(serde::ser::Error::custom("private translation credential"));
+    }
+    value.serialize(serializer)
+}
+
+/// Fetch models without applying the form. The worker may consult its saved
+/// credential only for an exact match of protocol and translation URL.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TranslationModelsRequestDto {
+    pub provider: String,
+    pub endpoint: String,
+    pub use_saved_key: bool,
+    #[serde(serialize_with = "private_field")]
+    pub key: Option<String>,
+}
+impl std::fmt::Debug for TranslationModelsRequestDto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TranslationModelsRequestDto([redacted])")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TranslationModelsDto {
+    #[serde(deserialize_with = "bounded_vec::<_, _, {crisp_core::translation::MAX_MODELS}>")]
+    pub ids: Vec<String>,
+    pub truncated: bool,
+}
+
+/// One-way credential write on the private UI → agent → vision channel.
+/// The endpoint and model are stored atomically with the new credential.
+/// This must not be included in settings replies, CLI arguments, or traces.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TranslationKeyDto {
+    pub provider: String,
+    pub endpoint: String,
+    pub model: Option<String>,
+    #[serde(serialize_with = "private_field")]
+    pub key: String,
+}
+
+impl std::fmt::Debug for TranslationKeyDto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TranslationKeyDto([redacted])")
+    }
+}
+
+impl TranslationKeyDto {
+    pub fn valid_key(key: &str) -> bool {
+        !key.is_empty() && key.len() <= 8192 && key.bytes().all(|b| b.is_ascii_graphic())
+    }
+}
+
 /// A settings patch may refer to a key but never carries credentials.
+/// For optional fields other than the provider, omission keeps the saved
+/// value and an empty string explicitly clears it. Key references are exclusive.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TranslationSettingsDto {
     pub reset: bool,
