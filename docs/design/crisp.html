@@ -1508,7 +1508,7 @@ function aboutPrefs(){
   const detail=(label,value)=>row(label,'<span class="sub">'+value+'</span>','','compact');
   const projectLink=(label,path,detail='')=>row(label,`<a class="project-link row g8" href="${project+path}" target="_blank" rel="noopener noreferrer" aria-label="${label}">${detail}${i('open',14)}</a>`);
   return group('',`<div class="about-mark">${$('#logo').innerHTML}
-    <strong>Crisp</strong>${btn('copy:版本号','0.2.0-rc.1','','复制版本号')}</div>`)+
+    <strong>Crisp</strong>${btn('copy:版本号','0.2.0','','复制版本号')}</div>`)+
     group('运行环境',detail('平台',windows?'Windows':platform==='linux'?'Linux':'macOS')+detail('架构',windows?'x86_64':'aarch64')+detail('功能组件','文字识别 · 录屏'+(supportsMp4()?platform==='linux'?' · MP4（FFmpeg 软编码）':' · MP4':'')+' · 设备同步'))+
     group('项目',projectLink('项目主页','','KiritoXDone/crisp')+projectLink('版本记录','/releases','Releases')+projectLink('反馈问题','/issues','Issues')+projectLink('开源许可','/blob/main/LICENSE','GPL-3.0-or-later'));
 }
