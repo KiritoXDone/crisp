@@ -1195,6 +1195,10 @@ mod routes {
     }
 
     fn exchange(a: &mut Agent, b: &mut Agent, text: &str, width: u32, addr: &str, tail: bool) {
+        let previous = b.json(&["clip", "status"])["total_events"]
+            .as_u64()
+            .unwrap();
+        let generation = b.board.change_count().unwrap();
         let path = a.dir.path().join("routes.png");
         png_size(&path, width, 11);
         let png = std::fs::read(path).unwrap();
@@ -1214,15 +1218,22 @@ mod routes {
             .write(&ClipboardSnapshot { native }, None)
             .unwrap()
             .unwrap();
-        until(|| {
-            let snapshot = b.board.read().unwrap();
-            data.iter().all(|(name, bytes)| {
+        // AppKit increments changeCount before it finishes publishing the
+        // new items. A read mid-replacement can invalidate the old UTIs.
+        // The receiving agent serializes status requests with sync_remote,
+        // so its next reply is a barrier for the native write.
+        until(|| b.board.change_count().unwrap() != generation);
+        assert_eq!(b.json(&["clip", "status"])["total_events"], previous + 1);
+        let snapshot = b.board.read().unwrap();
+        for (name, bytes) in data {
+            assert!(
                 snapshot
                     .native
                     .iter()
-                    .any(|r| r.format == *name && r.bytes.as_ref() == *bytes)
-            })
-        });
+                    .any(|r| r.format == name && r.bytes.as_ref() == bytes),
+                "missing or inaccurate {name} after {text}"
+            );
+        }
         let peers = a.json(&["sync", "peers"]);
         let peer = &peers["Peers"][0];
         assert_eq!(peer["active_route"], addr, "{peers}");
