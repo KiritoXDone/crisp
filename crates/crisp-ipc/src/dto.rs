@@ -169,6 +169,8 @@ pub enum VisionJobKind {
     OcrAndPii,
     TableToMarkdown,
     Full,
+    /// Redaction assistant. No recognized text or labels leave the worker.
+    PiiOnly,
 }
 
 /// All vision boxes use normalized top-left coordinates and positive extents.

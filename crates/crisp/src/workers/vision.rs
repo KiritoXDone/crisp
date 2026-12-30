@@ -29,18 +29,25 @@ fn analyze(
         if matches!(kind, Job::Full | Job::TableToMarkdown) {
             result.markdown_table = vision::extract_table(&spans).map(|table| table.to_markdown());
         }
-        if matches!(kind, Job::Full | Job::OcrAndPii) {
+        if matches!(kind, Job::Full | Job::OcrAndPii | Job::PiiOnly) {
             result.pii_boxes = vision::detect_pii(&spans)
                 .into_iter()
                 .map(|p| ipc::PiiBoxDto {
                     kind: format!("{:?}", p.kind),
-                    preserved_label: p.preserved_label,
+                    preserved_label: if kind == Job::PiiOnly {
+                        None
+                    } else {
+                        p.preserved_label
+                    },
                     x: p.x,
                     y: p.y,
                     w: p.w,
                     h: p.h,
                 })
                 .collect();
+        }
+        if kind == Job::PiiOnly {
+            return Ok(result);
         }
         result.spans = spans
             .into_iter()

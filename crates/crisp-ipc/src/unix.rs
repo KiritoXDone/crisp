@@ -259,6 +259,10 @@ impl Snapshot {
         })
     }
 
+    pub(crate) fn read_only(&self) -> io::Result<ReadOnlySnapshot> {
+        ReadOnlySnapshot::map(&self.reader, self.desc.validate()?)
+    }
+
     pub fn desc(&self) -> SnapshotDesc {
         self.desc
     }
@@ -428,10 +432,14 @@ impl ReadOnlySnapshot {
         if !trusted_parent(channel) {
             return private_copy(&reader, len).map(Self);
         }
+        Self::map(&reader, len)
+    }
+
+    fn map(reader: &OwnedFd, len: usize) -> io::Result<Self> {
         // SAFETY: This is an immutable publication by the private agent. Linux
         // seals prevent mutation/truncation; Darwin shm is sized once and the
         // only writable descriptor has already been closed. Mmap owns munmap.
-        Ok(Self(unsafe { MmapOptions::new().len(len).map(&reader)? }))
+        Ok(Self(unsafe { MmapOptions::new().len(len).map(reader)? }))
     }
 
     pub fn pixels(&self) -> &[u8] {

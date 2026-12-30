@@ -117,6 +117,10 @@ impl Snapshot {
         })
     }
 
+    pub(crate) fn read_only(&self) -> io::Result<ReadOnlySnapshot> {
+        ReadOnlySnapshot::map(&self.section, self.desc.validate()?)
+    }
+
     pub fn desc(&self) -> SnapshotDesc {
         self.desc
     }
@@ -196,7 +200,11 @@ impl ReadOnlySnapshot {
             }
             OwnedHandle::from_raw_handle(local)
         };
-        let view = View::map(&section, FILE_MAP_READ)?;
+        Self::map(&section, len)
+    }
+
+    fn map(section: &OwnedHandle, len: usize) -> io::Result<Self> {
+        let view = View::map(section, FILE_MAP_READ)?;
         view.check_size(len)?;
         Ok(Self { view, len })
     }

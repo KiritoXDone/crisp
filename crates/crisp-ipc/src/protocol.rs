@@ -503,6 +503,9 @@ messages! {
         #[serde(deserialize_with = "bounded_vec::<_, _, MAX_HOTKEYS>")] Vec<HotkeyBindingDto>
     ),
     115 => HotkeysState(HotkeysStateDto),
+    /// Private overlay → agent. Physical coordinates on the selected display.
+    /// Vision receives only this crop and returns boxes normalized to the crop.
+    125 => DetectPii { job_id: u64, region: RectI32 },
     /// Credential writes are only accepted from the live desktop session.
     126 => TranslationKey(TranslationKeyDto),
     127 => TranslationModelsRequest(TranslationModelsRequestDto),

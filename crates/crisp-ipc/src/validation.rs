@@ -538,6 +538,13 @@ impl Message {
                     validate_spans(&hit.ocr_highlights)?;
                 }
             }
+            Self::DetectPii { job_id, region } => require(
+                *job_id != 0
+                    && valid_rect(*region)
+                    && region.size.width >= 2
+                    && region.size.height >= 2,
+                "invalid PII selection",
+            )?,
             Self::VisionRequest { languages, .. } if languages.len() > MAX_LANGUAGES => {
                 return Err(invalid("too many vision languages"));
             }
