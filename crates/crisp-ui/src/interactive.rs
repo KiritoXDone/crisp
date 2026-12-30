@@ -6,7 +6,7 @@
 //! managed child. Each mapping ack/release echoes its SnapshotReady request.
 //! OverlayCommit and OverlayClosed echo OverlayOpen. The agent must consume
 //! the private file before replying OverlayResult on that same request.
-//! For PII detection the agent forwards the existing lease to vision and
+//! For PII detection the agent forwards only the selected crop to vision and
 //! echoes the snapshot request ID and generation (job ID) on the response.
 //! A pin may borrow a live lease by exact descriptor. Pin OCR/QR updates use
 //! VisionResponse with the PinOpen request and snapshot generation.
@@ -20,10 +20,10 @@ use crate::{
     pin::{PinCommand, PinWindowState},
 };
 use cpui::{App, AppControl, Frame, Options, Rect, Ui, Waker, Window};
-use crisp_core::SessionId;
+use crisp_core::{RectI32, SessionId};
 use crisp_ipc::{
     self as ipc, CaptureMode, Channel, Frame as Control, Generations, Message, PinOpenDto,
-    ReadOnlySnapshot, VisionJobKind, WindowCandidateDto,
+    ReadOnlySnapshot, WindowCandidateDto,
 };
 use std::{
     cell::RefCell,
@@ -223,6 +223,14 @@ fn import_png(prepared: PreparedCommit) -> io::Result<()> {
     unreachable!()
 }
 
+#[derive(Clone, Copy)]
+struct PiiScan {
+    request: u64,
+    job_id: u64,
+    region: RectI32,
+    style: crisp_document::Style,
+}
+
 struct Host {
     channel: Channel,
     session: SessionId,
@@ -254,7 +262,7 @@ struct Host {
     // tag through both encoding and import so only that pin receives feedback.
     saving_pin: Option<u32>,
     commit: Option<(u64, PreparedCommit)>,
-    vision: Option<(u64, u64)>,
+    vision: Option<PiiScan>,
     ttl: Duration,
     idle: WarmIdle,
     timer: Option<Sender<()>>,
@@ -464,7 +472,7 @@ impl Host {
                     pin.view.workspace_response(response);
                 }
             }
-            Message::Error(code) if self.launch_failed(app, request, code, l) => {}
+            Message::Error(code) if self.live_failed(app, request, code, l) => {}
             Message::Error(code) if self.pins.iter().any(|p| p.request == request) => {
                 if let Some(pin) = self.pins.iter_mut().find(|p| p.request == request) {
                     pin.view.notice =
@@ -473,13 +481,23 @@ impl Host {
             }
             Message::UiPreferencesState(prefs) => {
                 self.preferences_supported = true;
+                if prefs.controls.setup_complete && self.views.saving_first_run(request) {
+                    if let Some(welcome) = self.views.settings.take() {
+                        app.close_window(welcome.window());
+                    }
+                    self.view_message(app, HistoryView::next_id(), Message::HistoryOpen)?;
+                }
                 self.apply_preferences(prefs);
             }
             Message::SettingsOpen
+            | Message::HistoryOpen
+            | Message::WelcomeOpen
             | Message::LiveRegionFrame(_)
             | Message::RecordPreviewReady(_)
+            | Message::RecordPreviewWithAudio(_)
             | Message::RecordPausedState { .. }
             | Message::RecordStatus { .. }
+            | Message::ScrollMode { .. }
             | Message::ScrollCaptureStatus { .. }
             | Message::FullScreenDrawClose
             | Message::CollageOpen(_)
@@ -491,40 +509,52 @@ impl Host {
             | Message::SyncControlResponse(_) => {
                 self.view_message(app, request, frame.message)?;
             }
-            Message::HistoryOpen => {
-                if let Some(history) = &self.history {
-                    app.focus_window(history.window());
-                } else {
-                    let view = HistoryView::new(&self.channel, self.session)?;
-                    self.history = Some(self.open(app, request, view, HistoryView::options()));
-                }
-            }
             Message::HistoryClose => {
                 if let Some(h) = &self.history {
                     app.close_window(h.window());
                 }
             }
             Message::VisionResponse(response) => {
-                if self.vision == Some((request, response.job_id)) {
+                if let Some(scan) = self
+                    .vision
+                    .filter(|s| s.request == request && s.job_id == response.job_id)
+                {
                     self.vision = None;
-                    if let Some(editor) = self
-                        .editors
-                        .iter_mut()
-                        .find(|p| p.view.descriptor().generation.0 == response.job_id)
-                    {
-                        editor
-                            .view
-                            .auto_redact(&response.pii_boxes)
-                            .map_err(io::Error::other)?;
-                        editor.view.notice = format!(
-                            "{} {}",
-                            response.pii_boxes.len(),
+                    if let Some(editor) = self.editors.iter_mut().find(|p| {
+                        p.request == request && p.view.descriptor().generation.0 == scan.job_id
+                    }) {
+                        let view = &mut editor.view;
+                        view.notice = if view.redaction_region() != Some(scan.region) {
                             t(
                                 l,
-                                "个敏感信息遮盖框已添加，复制前请检查。",
-                                "PII boxes added. Review before copying."
+                                "选区已改变，请重新识别",
+                                "Selection changed. Scan again.",
                             )
-                        );
+                            .into()
+                        } else {
+                            match view.auto_redact_region(
+                                scan.region,
+                                scan.style,
+                                &response.pii_boxes,
+                            ) {
+                                Ok(0) => t(
+                                    l,
+                                    "选区内未检测到敏感信息",
+                                    "No sensitive information found in the selection",
+                                )
+                                .into(),
+                                Ok(n) => match l {
+                                    Locale::ZhCn => format!("已遮盖 {n} 处，请检查选区"),
+                                    Locale::En => format!("Masked {n}. Review the selection."),
+                                },
+                                Err(_) => t(
+                                    l,
+                                    "未能添加遮盖，请手动打码",
+                                    "Could not add masks. Redact manually.",
+                                )
+                                .into(),
+                            }
+                        };
                     }
                 } else {
                     for pin in &mut self.pins {
@@ -544,14 +574,22 @@ impl Host {
                 }
             }
             Message::VisionError { job_id, code } => {
-                if self.vision == Some((request, job_id)) {
-                    self.vision_failed(code);
+                if self
+                    .vision
+                    .is_some_and(|s| s.request == request && s.job_id == job_id)
+                {
+                    self.vision_failed(job_id, code);
                 }
             }
-            Message::Error(code) if self.vision.is_some_and(|(id, _)| id == request) => {
-                self.vision_failed(code)
+            Message::Error(code) if self.vision.is_some_and(|s| s.request == request) => {
+                self.vision_failed(self.vision.unwrap().job_id, code)
             }
             Message::HistoryChanged => {
+                if let Some(panel) = &self.views.settings
+                    && panel.view.showing_clipboard()
+                {
+                    self.send(panel.request, Message::ClipboardStatusRequest)?;
+                }
                 self.refresh_shelf()?;
                 if let Some(h) = &mut self.history {
                     h.view.handle(frame)?;
@@ -561,7 +599,25 @@ impl Host {
             | Message::HistorySearchResults(_)
             | Message::HistoryActionResult(_)
             | Message::ClipboardStatusResponse(_)
+            | Message::ClipboardMonitorOffline { .. }
+            | Message::Pong
             | Message::Error(_) => {
+                if let Some((id, window)) = self.views.hidden_for_capture
+                    && id == request
+                {
+                    self.views.hidden_for_capture = None;
+                    if let Some(h) = &mut self.history
+                        && h.window() == window
+                    {
+                        if frame.message == Message::Pong {
+                            h.view.close()?;
+                            app.close_window(window);
+                        } else {
+                            app.show_window(window);
+                            app.focus_window(window);
+                        }
+                    }
+                }
                 if let Some(h) = &mut self.history {
                     h.view.handle(frame)?;
                 }
@@ -614,9 +670,39 @@ impl Host {
         Ok(())
     }
 
-    fn vision_failed(&mut self, code: ipc::ErrorCode) {
+    fn scan_selection(&mut self, index: usize, l: Locale) -> io::Result<()> {
+        let editor = &mut self.editors[index];
+        let Some(region) = editor.view.require_redaction_region() else {
+            return Ok(());
+        };
+        let request = editor.request;
+        let desc = editor.view.descriptor();
+        let job_id = desc.generation.0;
+        if !self
+            .leases
+            .iter()
+            .any(|l| l.request == request && l.source.desc() == desc)
+        {
+            self.vision_failed(job_id, ipc::ErrorCode::CaptureFailed);
+            return Ok(());
+        }
+        self.vision = Some(PiiScan {
+            request,
+            job_id,
+            region,
+            style: editor.view.mask_style(),
+        });
+        editor.view.notice = t(l, "正在识别选区…", "Scanning selection…").into();
+        self.send(request, Message::DetectPii { job_id, region })
+    }
+
+    fn vision_failed(&mut self, job_id: u64, code: ipc::ErrorCode) {
         self.vision = None;
-        for editor in &mut self.editors {
+        if let Some(editor) = self
+            .editors
+            .iter_mut()
+            .find(|e| e.view.descriptor().generation.0 == job_id)
+        {
             editor.view.notice = format!(
                 "{} ({code:?})",
                 t(
@@ -804,8 +890,8 @@ impl Host {
         if let Some(encoding) = &mut self.encoding {
             encoding.cancelled = true;
         }
-        if let Some((id, job)) = self.vision.take() {
-            self.send(id, Message::VisionCancel(job))?;
+        if let Some(scan) = self.vision.take() {
+            self.send(scan.request, Message::VisionCancel(scan.job_id))?;
         }
         if cancel && !self.detached {
             self.send(request, Message::OverlayCancel)?;
@@ -850,11 +936,11 @@ impl Host {
                     continue;
                 }
             };
-            if command == PinCommand::SavePng {
+            if let PinCommand::SavePng(path) = command {
                 match Encoding::start(
                     request,
                     &editor,
-                    ipc::CaptureCommitAction::SavePng(None),
+                    ipc::CaptureCommitAction::SavePng(Some(path)),
                     Destination::Import,
                     app.waker(),
                 ) {
@@ -917,14 +1003,29 @@ impl Host {
             };
             let request = self.editors[i].request;
             match outcome {
+                EditorOutcome::Customize => {
+                    self.view_message(app, HistoryView::next_id(), Message::SettingsOpen)?;
+                    if let Some(p) = &mut self.views.settings {
+                        p.view.customize_toolbar();
+                        // The opaque topmost capture windows would otherwise cover Settings.
+                        self.views.editing_toolbar = Some(self.editors[i].window());
+                        for editor in &self.editors {
+                            app.hide_window(editor.window());
+                        }
+                        app.focus_window(p.window());
+                    }
+                }
                 EditorOutcome::Cancel => return self.close_overlay(app, true),
-                EditorOutcome::StartScroll(region) => {
+                EditorOutcome::StartScroll {
+                    region,
+                    auto_scroll,
+                } => {
                     return self.launch_live(
                         app,
                         request,
                         Message::ScrollCaptureStart {
                             region,
-                            auto_scroll: true,
+                            auto_scroll,
                         },
                     );
                 }
@@ -943,31 +1044,7 @@ impl Host {
                     )
                     .into();
                 }
-                EditorOutcome::AutoRedactPii => {
-                    let desc = self.editors[i].view.descriptor();
-                    let Some(lease) = self
-                        .leases
-                        .iter()
-                        .find(|l| l.request == request && l.source.desc() == desc)
-                    else {
-                        self.vision_failed(ipc::ErrorCode::CaptureFailed);
-                        continue;
-                    };
-                    // Reuse the snapshot request and generation so the agent
-                    // can route the job to the worker without re-sending pixels.
-                    let job_id = desc.generation.0;
-                    self.vision = Some((lease.request, job_id));
-                    self.send(
-                        lease.request,
-                        Message::VisionRequest {
-                            job_id,
-                            kind: VisionJobKind::OcrAndPii,
-                            languages: vec![],
-                        },
-                    )?;
-                    self.editors[i].view.notice =
-                        t(l, "正在检测敏感信息…", "Scanning for PII…").into();
-                }
+                EditorOutcome::AutoRedactPii => self.scan_selection(i, l)?,
                 _ if self.encoding.is_some() => {}
                 EditorOutcome::Commit(_) | EditorOutcome::QuickTranslate => {
                     let (action, destination) = if let EditorOutcome::Commit(action) = outcome {
@@ -1040,12 +1117,7 @@ impl Host {
             && let Some(pin) = self.pins.iter_mut().find(|p| p.tag == tag)
         {
             let l = resolve_locale(self.preferences.language);
-            pin.view.notice = if ok {
-                t(l, "PNG 已保存", "PNG saved")
-            } else {
-                t(l, "PNG 保存失败", "Could not save PNG")
-            }
-            .into();
+            pin.view.finish_png_save(l, ok);
         }
     }
 
@@ -1153,6 +1225,53 @@ impl Host {
         Ok(())
     }
 
+    fn window_content(&mut self, ui: &mut Ui<'_>) {
+        let window = ui.window();
+        let mut outgoing = None;
+        if let Some(p) = self.editors.iter_mut().find(|p| p.window() == window) {
+            p.view.declare(ui, p.tag);
+            if p.view.has_outcome() {
+                ui.waker().wake();
+            }
+        } else if let Some(pin) = self.pins.iter_mut().find(|p| p.window() == window) {
+            let keys = crate::commands::Keys::new(ui, &self.preferences.controls, "pin");
+            pin.view.declare(ui, pin.tag, keys);
+        } else if let Some(h) = &mut self.history
+            && h.window() == window
+        {
+            if let Err(e) = h.view.show_with_tag(ui, h.tag, &self.preferences.controls) {
+                self.error.replace(Some(e));
+                ui.quit();
+            }
+            if let Some(open) = h.view.open_view.take() {
+                self.open_view = Some(open);
+                ui.waker().wake();
+            }
+            if h.view.closed() {
+                ui.close_window();
+            }
+        } else {
+            outgoing = self.view_ui(ui);
+        }
+        if let Some((id, message)) = outgoing {
+            if let Message::UpdateUiPreferences(prefs) = &message
+                && !self.views.saving_first_run(id)
+            {
+                self.apply_preferences(prefs.clone());
+                ui.waker().wake();
+                // A state push advertises support. Older agents disconnect on
+                // unknown private replies, so keep changes local until then.
+                if !self.preferences_supported {
+                    return;
+                }
+            }
+            if let Err(e) = self.send(id, message) {
+                self.error.replace(Some(e));
+                ui.quit();
+            }
+        }
+    }
+
     fn update_host(&mut self, app: &mut AppControl<'_>) -> io::Result<()> {
         self.outcomes(app)?;
         self.view_outcomes(app)?;
@@ -1223,15 +1342,21 @@ impl App for Host {
     }
 
     fn close_requested(&mut self, window: Window) -> bool {
+        if let Some(panel) = self
+            .views
+            .previews
+            .iter_mut()
+            .find(|p| p.window() == window)
+        {
+            // Refusing a native close schedules a redraw for the same confirmation
+            // as the trash button. Exports remain locked until the worker replies.
+            panel.view.request_discard();
+            return panel.view.discarded;
+        }
         !self
             .editors
             .iter()
-            .any(|e| e.window() == window && e.view.exporting)
-            && !self
-                .views
-                .previews
-                .iter()
-                .any(|p| p.window() == window && p.view.exporting)
+            .any(|e| e.window() == window && (e.view.exporting || e.view.save_png.pending()))
     }
 
     fn update(&mut self, app: &mut AppControl<'_>) {
@@ -1243,47 +1368,32 @@ impl App for Host {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         crate::theme::apply_theme(ui, self.preferences.theme);
         crate::i18n::apply_language(ui, self.preferences.language);
-        let window = ui.window();
-        let mut outgoing = None;
-        if let Some(p) = self.editors.iter_mut().find(|p| p.window() == window) {
-            p.view.declare(ui, p.tag);
-            if p.view.has_outcome() {
-                ui.waker().wake();
-            }
-        } else if let Some(pin) = self.pins.iter_mut().find(|p| p.window() == window) {
-            pin.view.declare(ui, pin.tag);
-        } else if let Some(h) = &mut self.history
-            && h.window() == window
+        #[cfg(target_os = "linux")]
         {
-            if let Err(e) = h.view.show_with_tag(ui, h.tag) {
-                self.error.replace(Some(e));
-                ui.quit();
-            }
-            if let Some(open) = h.view.open_view.take() {
-                self.open_view = Some(open);
-                ui.waker().wake();
-            }
-            if h.view.closed() {
-                ui.close_window();
-            }
-        } else {
-            outgoing = self.view_ui(ui);
-        }
-        if let Some((id, message)) = outgoing {
-            if let Message::UpdateUiPreferences(prefs) = &message {
-                self.apply_preferences(prefs.clone());
-                ui.waker().wake();
-                // A state push advertises support. Older agents disconnect on
-                // unknown private replies, so keep changes local until then.
-                if !self.preferences_supported {
-                    return;
-                }
-            }
-            if let Err(e) = self.send(id, message) {
-                self.error.replace(Some(e));
-                ui.quit();
+            let id = ui.window();
+            if self.history.as_ref().is_some_and(|p| p.window() == id)
+                || self
+                    .views
+                    .settings
+                    .as_ref()
+                    .is_some_and(|p| p.window() == id)
+                || self.views.previews.iter().any(|p| p.window() == id)
+                || self.views.collages.iter().any(|p| p.window() == id)
+            {
+                crate::theme::caption::watch(ui);
+                // An inset stroke separates overlapping windows without moving
+                // their controls or intercepting native resize handles.
+                ui.stack().fill().children(|ui| {
+                    self.window_content(ui);
+                    if !ui.window_maximized() && !ui.window_fullscreen() {
+                        let edge = crate::palette(ui).hairline;
+                        ui.row().fill().border(2, edge).children(|_| {});
+                    }
+                });
+                return;
             }
         }
+        self.window_content(ui);
     }
 
     fn paint(&mut self, tag: u32, frame: &mut Frame<'_>, rect: Rect) {
@@ -1440,6 +1550,97 @@ mod tests {
     }
 
     #[test]
+    fn pii_scan_echoes_physical_crop_rejects_stale_results_and_counts_only_applied_masks() {
+        use crate::editor::Tool;
+        use crisp_core::{PointI32, SizeU32};
+        let (mut host, peer) = host();
+        host.preferences.language = ipc::UiLanguageDto::ZhCn;
+        cpui::doctest::update(|app| {
+            host.receive(app, open(9, 2)).unwrap();
+            snapshot(&mut host, app, &peer, 9, 1);
+            snapshot(&mut host, app, &peer, 9, 2);
+            let request = |host: &mut Host, region| {
+                host.scan_selection(1, Locale::ZhCn).unwrap();
+                assert_eq!(
+                    Control::read(&peer).unwrap(),
+                    frame(9, Message::DetectPii { job_id: 2, region })
+                );
+            };
+            let response = |job_id, xs: &[f64]| {
+                frame(
+                    9,
+                    Message::VisionResponse(ipc::VisionResponseDto {
+                        job_id,
+                        spans: vec![],
+                        qrs: vec![],
+                        markdown_table: None,
+                        pii_boxes: xs
+                            .iter()
+                            .map(|&x| ipc::PiiBoxDto {
+                                x,
+                                y: 0.25,
+                                w: 0.25,
+                                h: 0.5,
+                                kind: "test".into(),
+                                preserved_label: None,
+                            })
+                            .collect(),
+                    }),
+                )
+            };
+            request(
+                &mut host,
+                RectI32 {
+                    origin: PointI32::default(),
+                    size: SizeU32 {
+                        width: 80,
+                        height: 40,
+                    },
+                },
+            );
+            let editor = &mut host.editors[1].view;
+            editor.pointer_down(PointI32 { x: 0, y: 0 });
+            editor.pointer_up(PointI32 { x: 40, y: 20 }).unwrap();
+            let region = editor.selection().unwrap();
+            assert_eq!(region.origin, PointI32 { x: 40, y: 20 });
+            host.receive(app, response(2, &[0.25])).unwrap();
+            assert!(host.editors[1].view.document().layers().is_empty());
+            assert!(host.editors[1].view.notice.contains("选区已改变"));
+            request(&mut host, region);
+            host.receive(app, response(2, &[])).unwrap();
+            assert_eq!(host.editors[1].view.notice, "选区内未检测到敏感信息");
+            assert_eq!(host.editors[1].view.document().undo_len(), 0);
+            host.editors[1].view.set_tool(Tool::RedactBox);
+            host.editors[1].view.set_color([255; 3]);
+            request(&mut host, region);
+            host.editors[1].view.set_color([0; 3]);
+            host.receive(app, response(1, &[0.25])).unwrap();
+            assert!(host.vision.is_some());
+            host.receive(app, response(2, &[0., 0.5])).unwrap();
+            assert!(host.vision.is_none());
+            assert!(host.editors[0].view.document().layers().is_empty());
+            let editor = &mut host.editors[1].view;
+            assert_eq!(editor.notice, "已遮盖 2 处，请检查选区");
+            assert_eq!(editor.document().layers().len(), 2);
+            assert_eq!(editor.document().layers()[0].style.color, [255; 4]);
+            assert_eq!(
+                editor.document().layers()[1].bounds,
+                RectI32 {
+                    origin: PointI32 { x: 60, y: 25 },
+                    size: SizeU32 {
+                        width: 10,
+                        height: 10
+                    }
+                }
+            );
+            editor.undo();
+            assert!(editor.document().layers().is_empty());
+            host.receive(app, response(2, &[0.25])).unwrap();
+            assert_eq!(host.editors[1].view.document().redo_len(), 1);
+        });
+    }
+
+    #[test]
     fn system_pressure_preserves_visible_windows_and_unsaved_layers_until_close() {
         use crate::editor::Tool;
         use crisp_core::PointI32;
@@ -1448,7 +1649,7 @@ mod tests {
             let activity = host.activity();
             host.idle.deadline_for(now, host.ttl, activity)
         };
-        for message in [Message::HistoryOpen] {
+        for message in [Message::WelcomeOpen, Message::HistoryOpen] {
             let (mut host, _peer) = host();
             cpui::doctest::update(|app| {
                 host.receive(app, frame(7, message)).unwrap();
@@ -1477,6 +1678,98 @@ mod tests {
     }
 
     #[test]
+    fn first_launch_opens_one_history_window_only_after_setup_is_saved() {
+        for skip in [true, false] {
+            let (mut host, mut peer) = host();
+            cpui::doctest::update(|app| {
+                host.receive(
+                    app,
+                    frame(0, Message::UiPreferencesState(Default::default())),
+                )
+                .unwrap();
+                host.receive(app, frame(7, Message::WelcomeOpen)).unwrap();
+                let welcome = host.views.settings.as_mut().unwrap();
+                let window = welcome.window();
+                welcome.view.finish_setup(skip);
+                host.receive(app, frame(8, Message::WelcomeOpen)).unwrap();
+                assert_eq!(host.views.settings.as_ref().unwrap().window(), window);
+                host.receive(
+                    app,
+                    frame(7, Message::Error(ipc::ErrorCode::InvalidRequest)),
+                )
+                .unwrap();
+                assert!(host.history.is_none());
+                let welcome = &mut host.views.settings.as_mut().unwrap().view;
+                assert!(!welcome.notice.is_empty() && !welcome.saving_first_run());
+                let Message::UpdateUiPreferences(prefs) = welcome.finish_setup(skip) else {
+                    panic!("missing setup update");
+                };
+                assert_eq!(prefs.controls.pause_on_start, skip);
+                let reply = Message::UiPreferencesState(prefs);
+                host.receive(app, frame(0, reply.clone())).unwrap();
+                assert!(host.history.is_none());
+                host.receive(app, frame(7, reply)).unwrap();
+                assert!(host.views.settings.is_none());
+                let home = host.history.as_ref().unwrap().window();
+                assert_eq!(
+                    Control::read(&mut peer).unwrap().message,
+                    Message::ClipboardStatusRequest
+                );
+                assert!(matches!(Control::read(&mut peer).unwrap().message,
+                    Message::HistorySearch(query) if query.query.is_empty() && query.cursor.is_none()));
+                host.receive(app, frame(9, Message::HistoryOpen)).unwrap();
+                assert_eq!(host.history.as_ref().unwrap().window(), home);
+            });
+        }
+    }
+
+    #[test]
+    fn launcher_waits_for_capture_acknowledgement_and_can_retry_after_denial() {
+        let (mut host, mut peer) = host();
+        cpui::doctest::update(|app| {
+            host.receive(app, frame(7, Message::HistoryOpen)).unwrap();
+            let window = host.history.as_ref().unwrap().window();
+            for _ in 0..2 {
+                Control::read(&mut peer).unwrap();
+            }
+            let denied = Message::Error(ipc::ErrorCode::PermissionDenied);
+            for (id, result) in [(8, denied), (9, Message::Pong)] {
+                let capture = Message::LauncherAction(ipc::HotkeyActionDto::CaptureRegion);
+                host.open_view = Some((id, capture.clone()));
+                host.view_outcomes(app).unwrap();
+                assert_eq!(host.views.hidden_for_capture, Some((id, window)));
+                assert!(host.open_view.is_some());
+                host.view_outcomes(app).unwrap();
+                assert_eq!(Control::read(&mut peer).unwrap(), frame(id, capture));
+                host.receive(app, frame(99, Message::Pong)).unwrap();
+                assert_eq!(host.views.hidden_for_capture, Some((id, window)));
+                let accepted = result == Message::Pong;
+                host.receive(app, frame(id, result)).unwrap();
+                assert!(host.views.hidden_for_capture.is_none());
+                let history = host.history.as_ref().unwrap();
+                assert_eq!(history.window(), window);
+                assert_eq!(history.view.closed(), accepted);
+            }
+        });
+    }
+
+    #[test]
+    fn setup_reopened_from_settings_stays_in_settings() {
+        let (mut host, _peer) = host();
+        cpui::doctest::update(|app| {
+            host.receive(app, frame(12, Message::SettingsOpen)).unwrap();
+            let settings = &mut host.views.settings.as_mut().unwrap().view;
+            settings.begin_setup();
+            let Message::UpdateUiPreferences(prefs) = settings.finish_setup(false) else {
+                panic!("missing settings update");
+            };
+            host.receive(app, frame(12, Message::UiPreferencesState(prefs)))
+                .unwrap();
+            assert!(host.views.settings.is_some() && host.history.is_none());
+        });
+    }
+
+    #[test]
     fn launch_releases_the_overlay_before_start_and_surfaces_early_rejections() {
         let (mut host, peer) = host();
         cpui::doctest::update(|app| {
@@ -1488,6 +1781,7 @@ mod tests {
             };
             host.launch_live(app, 9, start.clone()).unwrap();
             assert!(host.editors.is_empty() && host.leases.is_empty());
+            assert!(host.activity().hud, "waiting for the worker's first status");
             for message in [
                 Message::SnapshotReleased(desc(1).key()),
                 Message::OverlayClosed,
@@ -1506,6 +1800,41 @@ mod tests {
         });
     }
 
+    #[test]
+    fn completed_scrolls_leave_no_controls_and_do_not_hide_failures() {
+        let (mut host, _peer) = host();
+        let status = |id, active| {
+            frame(
+                id,
+                Message::ScrollCaptureStatus {
+                    active,
+                    frames: 1,
+                    height: 1120,
+                    output_path: (!active).then(|| "scroll.png".into()),
+                },
+            )
+        };
+        cpui::doctest::update(|app| {
+            for id in 10..40 {
+                host.receive(app, status(id, true)).unwrap();
+                assert_eq!(host.views.hud.len(), 1);
+                host.receive(app, status(id - 1, false)).unwrap();
+                assert_eq!(host.views.hud[0].request, id);
+                host.receive(app, status(id, false)).unwrap();
+                assert!(!host.activity().hud);
+                assert!(host.views.hud.is_empty());
+            }
+            host.receive(
+                app,
+                frame(39, Message::Error(ipc::ErrorCode::CaptureFailed)),
+            )
+            .unwrap();
+            assert_eq!(host.views.hud.len(), 1);
+            let panel = &host.views.hud[0].view;
+            assert!(!panel.active && !panel.notice.is_empty());
+        });
+    }
+
     fn preview_info() -> ipc::RecordPreviewDto {
         ipc::RecordPreviewDto {
             total_frames: 4,
@@ -1517,6 +1846,43 @@ mod tests {
             default_output_path: "/tmp/preview.webp".into(),
             timestamps_ms: vec![0, 100, 200, 300],
         }
+    }
+
+    #[test]
+    fn audio_preview_without_an_encoder_cannot_export_a_silent_animation() {
+        let (mut host, peer) = host();
+        host.preferences.language = ipc::UiLanguageDto::En;
+        host.preferences.controls.shortcuts = vec![("trim.save".into(), Some("mod-s".into()))];
+        let meta = ipc::RecordPreviewDto {
+            format: ipc::RecordFormat::Mp4H264,
+            default_output_path: "/tmp/preview.mp4".into(),
+            ..preview_info()
+        };
+        cpui::doctest::update(|app| {
+            host.receive(app, frame(7, Message::RecordPreviewWithAudio(meta)))
+                .unwrap();
+            assert_eq!(
+                Control::read(&peer).unwrap(),
+                frame(7, Message::RecordPreviewSeek(0))
+            );
+            let window = host.views.previews[0].window();
+            let mut ctx = cpui::Context::new(cpui::Theme::light());
+            let mut screen = cpui::Offscreen::new(840., 620., 1.).unwrap();
+            ctx.set_windows(window, &[window]);
+            ctx.frame(&mut screen, &mut host);
+            ctx.input.push_shortcut(cpui::Shortcut::command('s'));
+            ctx.frame(&mut screen, &mut host);
+            // No codec probe is installed in this host. All three ordinary
+            // animation formats would be available for a silent recording.
+            assert!(
+                ctx.accessibility()
+                    .nodes
+                    .iter()
+                    .any(|(_, n)| { n.value() == Some("MP4 encoder unavailable") })
+            );
+            assert!(!host.views.previews[0].view.exporting);
+            assert!(host.activity().trim_preview);
+        });
     }
 
     #[test]
@@ -1539,7 +1905,22 @@ mod tests {
             assert!(!host.close_requested(window));
             host.receive(app, frame(7, Message::Error(ipc::ErrorCode::Unsupported)))
                 .unwrap();
-            assert!(host.close_requested(window));
+            assert!(!host.close_requested(window));
+            let mut ctx = cpui::Context::new(cpui::Theme::light());
+            let mut screen = cpui::Offscreen::new(840., 620., 1.).unwrap();
+            ctx.set_windows(window, &[window]);
+            host.preferences.language = ipc::UiLanguageDto::En;
+            ctx.frame(&mut screen, &mut host);
+            ctx.frame(&mut screen, &mut host);
+            assert!(
+                ctx.accessibility()
+                    .nodes
+                    .iter()
+                    .any(|(_, n)| n.label() == Some("Confirm discard"))
+            );
+            ctx.input.push_key(cpui::Key::Escape);
+            ctx.frame(&mut screen, &mut host);
+            assert!(!host.views.previews[0].view.discarded);
             // A seek can be superseded by export before the worker sends it.
             let view = &mut host.views.previews[0].view;
             view.seek(1);
@@ -1560,7 +1941,59 @@ mod tests {
     }
 
     #[test]
-    fn preview_releases_each_handle_before_latest_seek_and_drains_after_native_close() {
+    fn discard_shortcut_and_native_close_share_one_cancellable_recording_prompt() {
+        let (mut host, peer) = host();
+        host.preferences.language = ipc::UiLanguageDto::En;
+        host.preferences.controls.shortcuts = vec![
+            ("trim.discard".into(), Some("mod-k".into())),
+            ("trim.save".into(), Some("mod-s".into())),
+        ];
+        cpui::doctest::update(|app| {
+            host.receive(app, frame(7, Message::RecordPreviewReady(preview_info())))
+                .unwrap();
+            let read = || Control::read(&peer).unwrap();
+            assert_eq!(read(), frame(7, Message::RecordPreviewSeek(0)));
+            let window = host.views.previews[0].window();
+            let mut ctx = cpui::Context::new(cpui::Theme::light());
+            let mut screen = cpui::Offscreen::new(840., 620., 1.).unwrap();
+            ctx.set_windows(window, &[window]);
+            ctx.frame(&mut screen, &mut host);
+            ctx.input.push_shortcut(cpui::Shortcut::command('k'));
+            assert!(!ctx.frame(&mut screen, &mut host).close_window);
+            ctx.input.push_shortcut(cpui::Shortcut::command('s'));
+            ctx.frame(&mut screen, &mut host);
+            assert!(!host.views.previews[0].view.exporting);
+            ctx.input.push_key(cpui::Key::Escape);
+            assert!(!ctx.frame(&mut screen, &mut host).close_window);
+            assert!(!host.close_requested(window));
+            ctx.frame(&mut screen, &mut host);
+            ctx.frame(&mut screen, &mut host);
+            let button = ctx
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, n)| n.label() == Some("Confirm discard"))
+                .unwrap()
+                .1
+                .bounds()
+                .unwrap();
+            ctx.input.pointer = Some((
+                ((button.x0 + button.x1) / 2.) as f32,
+                ((button.y0 + button.y1) / 2.) as f32,
+            ));
+            ctx.input.pressed = true;
+            ctx.input.released = true;
+            assert!(ctx.frame(&mut screen, &mut host).close_window);
+            assert_eq!(read(), frame(7, Message::RecordPreviewDiscard));
+            host.view_outcomes(app).unwrap();
+            assert!(!host.activity().trim_preview);
+            snapshot(&mut host, app, &peer, 7, 2);
+            assert_eq!(read(), frame(7, Message::SnapshotReleased(desc(2).key())));
+        });
+    }
+
+    #[test]
+    fn preview_recovers_a_destroyed_window_once_and_drains_a_late_seek() {
         let (mut host, peer) = host();
         cpui::doctest::update(|app| {
             host.receive(app, frame(7, Message::RecordPreviewReady(preview_info())))
@@ -1578,9 +2011,14 @@ mod tests {
             assert_eq!(read(), frame(7, Message::RecordPreviewSeek(3)));
             assert!(host.leases.is_empty());
             // The doctest host only reports Window::MAIN as still open.
+            let original = host.views.previews[0].window();
+            host.view_outcomes(app).unwrap();
+            assert_ne!(host.views.previews[0].window(), original);
+            assert_eq!(host.views.previews[0].view.index(), 3);
+            assert!(host.views.previews[0].view.seeking());
             host.view_outcomes(app).unwrap();
             assert!(!host.activity().trim_preview);
-            assert_eq!(read(), frame(7, Message::RecordPreviewDiscard));
+            // Any automatic discard would precede the mapping acknowledgement.
             snapshot(&mut host, app, &peer, 7, 2);
             assert_eq!(read(), frame(7, Message::SnapshotReleased(desc(2).key())));
             assert!(host.leases.is_empty());
@@ -1606,6 +2044,10 @@ mod tests {
             let mut ctx = cpui::Context::new(cpui::Theme::dark());
             let mut screen = cpui::Offscreen::new_transparent(320., 160., 1.).unwrap();
             ctx.input.push_shortcut(cpui::Shortcut::command('s'));
+            let (id, _) = ctx.frame(&mut screen, &mut pin).file_dialog.unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let destination = dir.path().join("export.png");
+            ctx.input.file_dialog = Some((id, vec![destination.clone()]));
             ctx.frame(&mut screen, &mut pin);
             host.pins.push(Panel {
                 tag: 9,
@@ -1619,7 +2061,7 @@ mod tests {
             assert!(matches!(job.destination, Destination::Import));
             assert_eq!(
                 job.prepared.dto.action,
-                ipc::CaptureCommitAction::SavePng(None)
+                ipc::CaptureCommitAction::SavePng(Some(destination.to_str().unwrap().into()))
             );
             job.result
                 .recv_timeout(Duration::from_secs(5))
@@ -1633,7 +2075,27 @@ mod tests {
             tx.send(Ok(())).unwrap();
             host.poll_import(app).unwrap();
             assert!(host.saving_pin.is_none() && host.pins[0].view.is_open());
-            assert!(host.pins[0].view.notice.contains("PNG"));
+            let pin = &mut host.pins[0].view;
+            let now = std::time::Instant::now();
+            let mut saved = |ms| {
+                ctx.input.time = Some(now + Duration::from_millis(ms));
+                ctx.frame(&mut screen, pin);
+                ctx.accessibility().nodes.iter().any(|(_, node)| {
+                    matches!(
+                        node.label().or(node.value()),
+                        Some("PNG saved" | "PNG 已保存")
+                    )
+                })
+            };
+            assert!(saved(0), "save confirmation appears without hovering");
+            assert!(saved(1500));
+            assert!(!saved(2100));
+            assert!(pin.is_open());
+            pin.finish_png_save(Locale::En, true);
+            pin.finish_png_save(Locale::En, false);
+            ctx.input.time = Some(now + Duration::from_secs(5));
+            ctx.frame(&mut screen, pin);
+            assert_eq!(pin.notice, "Could not save PNG");
         });
     }
 

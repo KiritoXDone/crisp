@@ -282,7 +282,9 @@ fn preferences_roundtrip_and_hit_testing_follows_the_visible_toolbar() {
     settings = persist(settings.toggle_tool(Tool::Rect).unwrap());
     editor.apply_preferences(&settings.preferences);
     assert_eq!(editor.visible_tools()[1].0, Tool::Rect);
-    assert!(settings.toggle_tool(Tool::Select).is_none());
+    settings = persist(settings.toggle_tool(Tool::Select).unwrap());
+    editor.apply_preferences(&settings.preferences);
+    assert_eq!(editor.visible_tools()[0].0, Tool::Rect);
     assert!(settings.preferences.hidden_tools.is_empty());
 }
 
@@ -421,7 +423,7 @@ fn toolbar_flags_respect_legacy_hides_and_keep_hidden_tools_keyboard_accessible(
     settings.preferences.hidden_tools = (0..crisp_ipc::MAX_HIDDEN_TOOLS)
         .map(|n| format!("other{n}"))
         .collect();
-    for tool in [Tool::Select, Tool::Rect, Tool::Line] {
+    for tool in [Tool::Rect, Tool::Line] {
         assert!(settings.toggle_tool(tool).is_none());
         settings.preferences.validate().unwrap();
     }

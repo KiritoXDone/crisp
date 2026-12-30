@@ -133,6 +133,8 @@ def windows_icon(svg: str, output: Path) -> None:
     # Bicubic avoids a bright halo around the full-bleed rim at small sizes.
     frames = [image.resize(size, Image.Resampling.BICUBIC) for size in sizes]
     image.save(output, sizes=sizes, append_images=frames)
+    # Use the same full-bleed artwork for the native About pane on every OS.
+    frames[sizes.index((128, 128))].save(PACKAGING / "common/icons/crisp-128.png")
 
 
 def main() -> None:

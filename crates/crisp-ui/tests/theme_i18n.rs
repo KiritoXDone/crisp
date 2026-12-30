@@ -285,7 +285,7 @@ fn locale_resolution_and_shared_labels() {
     assert_eq!(i18n::action_label(En, Action::Reset), "Reset");
     assert_eq!(
         i18n::section_name(ZhCn, SettingsSection::Translation),
-        "翻译源"
+        "识别与翻译"
     );
     for (tool, _) in TOOLS {
         assert_ne!(i18n::tool_label(ZhCn, tool), i18n::tool_label(En, tool));

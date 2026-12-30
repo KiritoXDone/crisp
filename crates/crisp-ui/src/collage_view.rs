@@ -74,6 +74,7 @@ struct Source {
 #[derive(Default)]
 pub struct CollageView {
     sources: Vec<Source>,
+    selected: Option<usize>,
     pub events: Vec<EventId>,
     pub layout: CollageLayout,
     pub gap: u32,
@@ -92,6 +93,7 @@ impl CollageView {
         Options::new("Collage and split")
             .size(980, 650)
             .min_size(750, 480)
+            .decorations(!crate::CLIENT_CAPTIONS)
             .integrated_title_bar(true)
             .centered()
     }
@@ -113,6 +115,7 @@ impl CollageView {
                 && view.add_path(path.as_ref()).is_ok()
             {
                 view.sources.last_mut().unwrap().thumbnail = true;
+                view.events.push(id);
             }
         }
         if view.sources.len() != events.len() {
@@ -121,7 +124,6 @@ impl CollageView {
                 events.len() - view.sources.len()
             );
         }
-        view.events = events;
         view
     }
 
@@ -280,6 +282,15 @@ impl CollageView {
     }
 
     pub fn show(&mut self, ui: &mut Ui<'_>, tag: u32) -> Option<Message> {
+        self.with_keys(ui, tag, Default::default())
+    }
+
+    pub(crate) fn with_keys(
+        &mut self,
+        ui: &mut Ui<'_>,
+        tag: u32,
+        keys: crate::commands::Keys<'_>,
+    ) -> Option<Message> {
         let l = locale(ui);
         for path in ui
             .dropped_files()
@@ -291,6 +302,16 @@ impl CollageView {
             }
         }
         let mut request = None;
+        let mut reveal = false;
+        if let Some(last) = self.sources.len().checked_sub(1) {
+            let before = self.selected;
+            if keys.on("prev") {
+                self.selected = Some(before.map_or(last, |i| i.saturating_sub(1)));
+            } else if keys.on("next") {
+                self.selected = Some(before.map_or(0, |i| (i + 1).min(last)));
+            }
+            reveal = before != self.selected;
+        }
         if let Some([path]) = ui.file_dialog_result("export") {
             match self.export_request(path.to_str().unwrap_or_default().into()) {
                 Ok(message) => {
@@ -300,79 +321,132 @@ impl CollageView {
                 Err(err) => self.notice = err.to_string(),
             }
         }
-        ui.column().fill().gap(0).children(|ui| {
-            theme::window_header(
-                ui,
-                IconName::SplitView,
-                t(l, "拼图工作室", "Collage Studio"),
-                "",
-                |ui| {
-                    if ui
-                        .button(t(l, "添加 PNG…", "Add PNGs…"))
-                        .icon(IconName::Plus)
-                        .small()
-                        .clicked()
-                    {
-                        ui.show_file_dialog(
-                            "add",
-                            FileDialog::open_files().filter("PNG", &["png"]),
-                        );
-                    }
-                    if ui
-                        .button(t(l, "导出…", "Export…"))
-                        .icon(IconName::Download)
-                        .primary()
-                        .small()
-                        .disabled(self.preview.is_none())
-                        .clicked()
-                    {
-                        let dialog = if self.split.is_some() {
-                            FileDialog::open_folder()
-                        } else {
-                            FileDialog::save_file()
-                                .file_name("Collage.png")
-                                .filter("PNG", &["png"])
-                        };
-                        ui.show_file_dialog("export", dialog);
-                    }
-                },
-            );
-            ui.column().fill().px(16).pb(16).gap(12).children(|ui| {
-                let mut mode = self.split.is_none().then_some(self.layout);
-                if ui
-                    .segmented(&mut mode)
-                    .aria_label(t(l, "布局", "Layout"))
-                    .w_fill()
-                    .children(|group| {
-                        for ((layout, en, _), zh) in
-                            LAYOUTS.into_iter().zip(["横向", "纵向", "网格", "拼贴"])
+        let palette = crate::palette(ui);
+        ui.column()
+            .fill()
+            .gap(0)
+            .bg(palette.frame_bg)
+            .children(|ui| {
+                theme::window_header(
+                    ui,
+                    IconName::SplitView,
+                    t(l, "拼图", "Collage Studio"),
+                    "",
+                    |ui| {
+                        if icon_button(
+                            ui,
+                            IconName::Scissors,
+                            t(l, "切图", "Split first"),
+                            self.split.is_some(),
+                            false,
+                        ) || keys.on("split")
                         {
-                            group.item(Some(layout), t(l, zh, en));
+                            self.split = if self.split.is_some() {
+                                None
+                            } else {
+                                Some((2, false))
+                            };
+                            self.dirty = true;
                         }
-                        group
-                            .item(None, t(l, "拆分首图", "Split first"))
-                            .icon(IconName::Scissors);
-                    })
-                {
-                    if let Some(layout) = mode {
-                        self.layout = layout;
-                        self.split = None;
-                    } else {
-                        self.split = Some((2, false));
+                        if icon_button(
+                            ui,
+                            IconName::Plus,
+                            t(l, "添加 PNG…", "Add PNGs…"),
+                            false,
+                            false,
+                        ) || keys.on("add")
+                        {
+                            ui.show_file_dialog(
+                                "add",
+                                FileDialog::open_files().filter("PNG", &["png"]),
+                            );
+                        }
+                        if ui
+                            .button(t(l, "导出…", "Export…"))
+                            .icon(IconName::Download)
+                            .icon_only()
+                            .tooltip(t(l, "导出…", "Export…"))
+                            .primary()
+                            .small()
+                            .disabled(self.preview.is_none())
+                            .clicked()
+                            || (self.preview.is_some() && keys.on("export"))
+                        {
+                            let dialog = if self.split.is_some() {
+                                FileDialog::open_folder()
+                            } else {
+                                FileDialog::save_file()
+                                    .file_name("Collage.png")
+                                    .filter("PNG", &["png"])
+                            };
+                            ui.show_file_dialog("export", dialog);
+                        }
+                    },
+                );
+                ui.row().fill().px(6).pb(6).gap(6).children(|ui| {
+                    if self.dirty
+                        && let Err(err) = self.rebuild()
+                    {
+                        self.notice = err.to_string();
                     }
-                    self.dirty = true;
-                }
-                ui.row().fill().gap(12).children(|ui| {
-                    ui.scroll()
-                        .w(240)
-                        .h_fill()
+                    ui.column()
+                        .fill()
+                        .bg(palette.card_bg)
+                        .rounded(10)
                         .p(12)
+                        .justify_center()
+                        .items_center()
                         .gap(10)
-                        .bg_surface()
-                        .bordered()
-                        .rounded_lg()
                         .children(|ui| {
-                            self.controls(ui, l);
+                            if self.preview.is_some() {
+                                ui.custom_area(tag, Sizing::FILL, Sizing::FILL)
+                                    .revision(self.revision);
+                            } else {
+                                ui.icon(IconName::Image).size(30).text_color(palette.accent);
+                                ui.text(t(
+                                    l,
+                                    "拖入 PNG 或点击添加",
+                                    "Drop PNGs here or choose Add PNGs",
+                                ))
+                                .muted()
+                                .text_sm();
+                            }
+                        });
+                    ui.scroll()
+                        .w(216)
+                        .h_fill()
+                        .p(14)
+                        .gap(10)
+                        .bg(palette.card_bg)
+                        .rounded(10)
+                        .children(|ui| {
+                            ui.text(t(l, "布局", "Layout")).text_sm().muted();
+                            ui.row().w_fill().items_center().gap(6).children(|ui| {
+                                for (((layout, en, _), zh), (id, icon)) in LAYOUTS
+                                    .into_iter()
+                                    .zip(["横向", "纵向", "网格", "拼贴"])
+                                    .zip([
+                                        ("horizontal", IconName::ArrowLeftRight),
+                                        ("vertical", IconName::SingleColumn),
+                                        ("grid", IconName::Table),
+                                        ("bento", IconName::Modules),
+                                    ])
+                                {
+                                    if icon_button(
+                                        ui,
+                                        icon,
+                                        t(l, zh, en),
+                                        self.split.is_none() && self.layout == layout,
+                                        false,
+                                    ) || keys.on(id)
+                                    {
+                                        self.layout = layout;
+                                        self.split = None;
+                                        self.dirty = true;
+                                    }
+                                }
+                            });
+                            self.controls(ui, l, keys);
                             ui.separator();
                             ui.text(format_args!(
                                 "{} · {}",
@@ -380,18 +454,32 @@ impl CollageView {
                                 self.sources.len()
                             ))
                             .font_semibold();
-                            let mut remove = None;
+                            let mut remove = if keys.on("remove") {
+                                self.selected
+                            } else {
+                                None
+                            };
                             for (i, s) in self.sources.iter().enumerate() {
                                 let size = s.image.bounds().size;
                                 ui.row().w_fill().gap(4).items_center().children(|ui| {
-                                    ui.text(format_args!(
-                                        "{} · {} × {}",
-                                        i + 1,
-                                        size.width,
-                                        size.height
-                                    ))
-                                    .w_fill()
-                                    .text_sm();
+                                    let row = ui
+                                        .button(format_args!(
+                                            "{} · {} × {}",
+                                            i + 1,
+                                            size.width,
+                                            size.height
+                                        ))
+                                        .w_fill()
+                                        .small()
+                                        .when(self.selected != Some(i), |button| button.ghost())
+                                        .response();
+                                    if row.clicked() {
+                                        self.selected = Some(i);
+                                        ui.request_repaint();
+                                    }
+                                    if reveal && self.selected == Some(i) {
+                                        ui.scroll_into_view(&row);
+                                    }
                                     if icon_button(
                                         ui,
                                         IconName::Close,
@@ -409,50 +497,40 @@ impl CollageView {
                                 }
                             }
                             if let Some(i) = remove {
-                                self.sources.remove(i);
+                                if self.sources.remove(i).thumbnail {
+                                    // Shelf thumbnails always precede files added by the user.
+                                    self.events.remove(i);
+                                }
+                                // A repeated key must never remove the next image.
+                                self.selected = self.selected.and_then(|selected| {
+                                    (selected != i).then(|| selected - usize::from(selected > i))
+                                });
                                 self.dirty = true;
                             }
                         });
-                    if self.dirty
-                        && let Err(err) = self.rebuild()
-                    {
-                        self.notice = err.to_string();
+                    if self.dirty {
+                        ui.request_repaint();
                     }
-                    ui.column()
-                        .fill()
-                        .bordered()
-                        .bg_surface()
-                        .rounded_lg()
-                        .p(14)
-                        .justify_center()
-                        .items_center()
-                        .gap(10)
-                        .children(|ui| {
-                            if self.preview.is_some() {
-                                ui.custom_area(tag, Sizing::FILL, Sizing::FILL)
-                                    .revision(self.revision);
-                            } else {
-                                let accent = ui.theme().accent;
-                                ui.icon(IconName::Image).size(32).text_color(accent);
-                                ui.text(t(
-                                    l,
-                                    "拖入 PNG 或点击添加",
-                                    "Drop PNGs here or choose Add PNGs",
-                                ))
-                                .muted();
-                            }
-                        });
                 });
-                if !self.notice.is_empty() {
-                    ui.text(&self.notice).w_fill().text_sm();
-                }
+                let size = self
+                    .preview
+                    .as_ref()
+                    .map(|image| {
+                        let size = image.0;
+                        format!("{} × {} px", size.width, size.height)
+                    })
+                    .unwrap_or_default();
+                theme::status_bar(ui, palette, &[&self.notice], &[&size]);
             });
-        });
         request
     }
 
-    fn controls(&mut self, ui: &mut Ui<'_>, l: Locale) {
+    fn controls(&mut self, ui: &mut Ui<'_>, l: Locale, keys: crate::commands::Keys<'_>) {
         if let Some((slices, vertical)) = &mut self.split {
+            if keys.on("vertical-cuts") {
+                *vertical = !*vertical;
+                self.dirty = true;
+            }
             let name = t(l, "切片数", "Slices");
             ui.text(format_args!("{name} · {slices}")).font_semibold();
             self.dirty |= ui.slider(slices, 2..=256).aria_label(name).changed();
@@ -486,12 +564,23 @@ impl CollageView {
             for (preset, label) in
                 std::iter::once((None, t(l, "透明", "Transparent"))).chain(presets)
             {
-                if ui
-                    .button(label)
-                    .small()
-                    .when(self.backdrop == preset, |b| b.primary())
-                    .clicked()
-                {
+                let color = cpui::Color::hex(match preset {
+                    Some(crisp_document::BeautifyPreset::Sunset) => 0xf89473,
+                    Some(crisp_document::BeautifyPreset::Ocean) => 0x5285df,
+                    Some(crisp_document::BeautifyPreset::Slate) => 0x768297,
+                    Some(crisp_document::BeautifyPreset::Emerald) => 0x35a884,
+                    Some(crisp_document::BeautifyPreset::CleanLight) => 0xffffff,
+                    Some(_) => 0x26272d,
+                    None => 0xe3e6eb,
+                });
+                let icon = if self.backdrop == preset {
+                    IconName::Check
+                } else if preset.is_none() {
+                    IconName::Ban
+                } else {
+                    IconName::Circle
+                };
+                if theme::swatch(ui, label, color, icon, 22.) {
                     self.backdrop = preset;
                     self.dirty = true;
                 }

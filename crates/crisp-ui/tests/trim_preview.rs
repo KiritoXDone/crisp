@@ -166,7 +166,7 @@ fn playback_uses_irregular_timestamps_and_coalesces_pending_steps() {
         .iter()
         .filter(|r| r[140] == 0xff0000ff)
         .count();
-    assert_eq!(height, 406); // 812 physical pixels at 2:1, inside the 14 px gutters.
+    assert_eq!(height, 404); // 808 physical pixels at 2:1 inside the card and its inset.
     assert_eq!(row[140], 0xff0000ff);
     assert_eq!(row[700], 0xffff0000);
     // Bilinear interpolation at the source pixel boundary.
@@ -207,6 +207,21 @@ fn drag_both_trim_handles_and_the_scrubber_then_export_the_exact_range() {
 }
 
 #[test]
+#[cfg(any(windows, target_os = "linux"))]
+fn title_close_requests_the_host_discard_check() {
+    let mut s = Screen::new();
+    assert!(!TrimPreview::options().decorations);
+    let close = s.bounds("Close");
+    assert_eq!((close.x, close.y, close.w, close.h), (800., 12., 28., 28.));
+    s.ctx.input.pointer = Some((814., 26.));
+    s.ctx.input.pressed = true;
+    s.ctx.input.released = true;
+    let output = s.ctx.frame(&mut s.buffer, &mut s.app);
+    assert!(output.request_close && !output.close_window);
+    assert_eq!(s.app.sent, [Message::RecordPreviewSeek(0)]);
+}
+
+#[test]
 fn handles_cannot_cross_and_discard_retires_inflight_frames() {
     let mut s = Screen::new();
     s.drag(0., 1., 26.);
@@ -214,7 +229,22 @@ fn handles_cannot_cross_and_discard_retires_inflight_frames() {
     s.drag(1., 0., 26.);
     assert_eq!(s.app.view.trim(), (9300, 10000));
     s.click("Discard");
+    s.ms += 200;
+    s.frame();
+    assert_eq!(s.app.sent, [Message::RecordPreviewSeek(0)]);
+    s.key(Key::Left);
+    s.click("Cancel");
+    s.ms += 200;
+    s.frame();
+    assert_eq!(s.app.view.trim(), (9300, 10000));
+    assert_eq!(s.app.sent, [Message::RecordPreviewSeek(0)]);
+    s.click("Discard");
+    s.ms += 200;
+    s.frame();
+    s.click("Confirm discard");
+    s.frame();
     assert_eq!(s.app.sent.pop(), Some(Message::RecordPreviewDiscard));
+    assert_eq!(s.app.sent, [Message::RecordPreviewSeek(0)]);
     assert_eq!(s.app.view.accept_frame(image(9)).generation, Generation(9));
     assert!(s.app.view.next_seek().is_none());
 }
@@ -231,11 +261,41 @@ fn format_selection_is_used_for_export_and_the_last_frame_stops_playback() {
     s.ms += 200;
     s.frame();
     s.frame();
+    // No encoder probe was installed in this process. The menu must omit MP4.
+    assert!(!s.ctx.accessibility().nodes.iter().any(|(_, node)| {
+        node.label()
+            .or(node.value())
+            .is_some_and(|s| s.contains("MP4"))
+    }));
     s.click("APNG");
     s.frame();
     s.click("Save");
     assert!(
         matches!(s.app.sent.last(), Some(Message::RecordPreviewExport(export))
             if export.format == RecordFormat::Apng)
+    );
+}
+
+#[test]
+fn unavailable_initial_codec_requires_an_explicit_new_export_format() {
+    let mut s = Screen::new();
+    let mut meta = recording();
+    meta.format = RecordFormat::Mp4Hevc;
+    s.app.view = TrimPreview::new(meta);
+    s.app.sent.clear();
+    s.frame();
+    s.bounds("Choose an available format");
+    s.click("Save");
+    assert_eq!(s.app.sent, [Message::RecordPreviewSeek(0)]);
+    s.click("Format");
+    s.ms += 200;
+    s.frame();
+    s.frame();
+    s.click("WebP");
+    s.frame();
+    s.click("Save");
+    assert!(
+        matches!(s.app.sent.last(), Some(Message::RecordPreviewExport(export))
+        if export.format == RecordFormat::Webp)
     );
 }

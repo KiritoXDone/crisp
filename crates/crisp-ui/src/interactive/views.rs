@@ -18,14 +18,25 @@ pub(super) struct Views {
     local_draw: bool,
     pub(super) hud: Vec<Panel<Hud>>,
     starting: Option<(u64, Job)>,
+    // The agent can report a final error after the inactive status, e.g.
+    // if it couldn't open the stitched image. Keep no window or pixels.
+    finished: Option<(u64, Job)>,
     pub(super) previews: Vec<Panel<TrimPreview>>,
     pub(super) finders: Vec<Panel<Viewfinder>>,
+    // On uncomposited X11 only the controls may be mapped. Retain the region
+    // until the first status message supplies the size of the control window.
+    #[cfg(target_os = "linux")]
+    controls_only: Vec<(u64, Viewfinder, cpui::Rect)>,
     pub(super) collages: Vec<Panel<CollageView>>,
     shelf: Option<Panel<Shelf>>,
     // Only the latest UI open, mutation, or refresh may supply membership.
     // The agent also sends unsolicited ShelfState for tray/CLI opens.
     shelf_request: Option<u64>,
-    settings: Option<Panel<SettingsView>>,
+    pub(super) settings: Option<Panel<SettingsView>>,
+    recorder_active: bool,
+    pub(super) hidden_for_capture: Option<(u64, Window)>,
+    // Only restore the capture that requested toolbar customization.
+    pub(super) editing_toolbar: Option<Window>,
 }
 
 #[derive(Default, Clone, Copy, Debug)]
@@ -113,10 +124,10 @@ impl Host {
             history: self.history.is_some(),
             draw: self.views.draw.is_some(),
             collage: !self.views.collages.is_empty(),
-            hud: !self.views.hud.is_empty(),
+            hud: self.views.starting.is_some() || !self.views.hud.is_empty(),
             viewfinder: !self.views.finders.is_empty(),
             trim_preview: !self.views.previews.is_empty(),
-            shelf: self.views.shelf.is_some(),
+            shelf: self.views.shelf.is_some() || self.views.shelf_request.is_some(),
             settings: self.views.settings.is_some(),
         }
     }
@@ -148,26 +159,37 @@ impl Host {
         self.send(request, command)
     }
 
-    pub(super) fn launch_failed(
+    pub(super) fn live_failed(
         &mut self,
         app: &mut AppControl<'_>,
         request: u64,
         code: ipc::ErrorCode,
         l: Locale,
     ) -> bool {
-        let Some((_, job)) = self.views.starting.take_if(|(id, _)| *id == request) else {
-            return false;
-        };
+        let (job, reason) =
+            if let Some((_, job)) = self.views.starting.take_if(|(id, _)| *id == request) {
+                let reason = match (job, code) {
+                    (Job::Recording { .. }, ipc::ErrorCode::Unsupported) => t(
+                        l,
+                        "录制选项不受支持，请更改格式或选区",
+                        "Recording unavailable. Try a different format or region.",
+                    ),
+                    (Job::Recording { .. }, _) => t(l, "无法开始录制", "Could not start recording"),
+                    (Job::Scroll { .. }, _) => {
+                        t(l, "无法开始滚动截屏", "Could not start scroll capture")
+                    }
+                };
+                (job, reason)
+            } else if let Some((_, job)) = self.views.finished.take_if(|(id, _)| *id == request) {
+                let reason = match job {
+                    Job::Scroll { .. } => t(l, "未能完成长截图", "Could not finish scroll capture"),
+                    Job::Recording { .. } => t(l, "未能完成录制", "Could not finish recording"),
+                };
+                (job, reason)
+            } else {
+                return false;
+            };
         let mut view = Hud::inactive(job);
-        let reason = match (job, code) {
-            (Job::Recording { .. }, ipc::ErrorCode::Unsupported) => t(
-                l,
-                "录制选项不受支持，请关闭音频或更改格式",
-                "Recording unavailable. Try disabling audio or changing the format.",
-            ),
-            (Job::Recording { .. }, _) => t(l, "无法开始录制", "Could not start recording"),
-            (Job::Scroll { .. }, _) => t(l, "无法开始滚动截屏", "Could not start scroll capture"),
-        };
         view.notice = format!("{reason} ({code:?})");
         let options = view.options();
         let panel = self.open(app, request, view, options);
@@ -205,6 +227,7 @@ impl Host {
         request: u64,
         message: Message,
     ) -> io::Result<()> {
+        let has_audio = matches!(message, Message::RecordPreviewWithAudio(_));
         match message {
             Message::ShelfOpen | Message::ShelfState(_) => {
                 if matches!(message, Message::ShelfState(_))
@@ -238,7 +261,7 @@ impl Host {
                     let display = primary()?;
                     let options = DrawCanvas::options(display_rect(&display));
                     #[cfg(target_os = "linux")]
-                    let options = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                    let options = if crisp_platform::is_wayland() {
                         options.layer_overlay(Some(display.id as u32))
                     } else {
                         options
@@ -253,7 +276,7 @@ impl Host {
                 self.views.draw_owner = None;
                 self.views.local_draw = false;
             }
-            Message::RecordPreviewReady(meta) => {
+            Message::RecordPreviewReady(meta) | Message::RecordPreviewWithAudio(meta) => {
                 if let Some(p) = self.views.previews.iter().find(|p| p.request == request) {
                     app.focus_window(p.window());
                     return Ok(());
@@ -267,7 +290,7 @@ impl Host {
                 if let Some(i) = self.views.finders.iter().position(|p| p.request == request) {
                     app.close_window(self.views.finders.remove(i).window());
                 }
-                let mut view = TrimPreview::new(meta);
+                let mut view = TrimPreview::from_recording(meta, has_audio);
                 let seek = view
                     .next_seek()
                     .expect("a new preview starts at frame zero");
@@ -276,6 +299,15 @@ impl Host {
                 self.send(request, seek)?;
             }
             Message::LiveRegionFrame(state) => {
+                #[cfg(target_os = "linux")]
+                {
+                    self.views.controls_only.retain(|(id, _, _)| *id != request);
+                    if self.views.hud.iter().any(|p| p.request == request)
+                        && !self.views.finders.iter().any(|p| p.request == request)
+                    {
+                        return Ok(());
+                    }
+                }
                 if let Some(i) = self.views.finders.iter().position(|p| p.request == request) {
                     let panel = &mut self.views.finders[i];
                     if state.active && panel.view.region() == state.region {
@@ -291,6 +323,19 @@ impl Host {
                         .find(|d| d.bounds.contains(state.region.origin))
                         .ok_or_else(|| io::Error::other("live region is outside the desktop"))?;
                     let view = Viewfinder::new(state, display.scale);
+                    #[cfg(target_os = "linux")]
+                    let view = if crisp_platform::is_wayland() {
+                        view.on_output(display.id as u32, display.bounds)
+                    } else {
+                        view
+                    };
+                    #[cfg(target_os = "linux")]
+                    if !crisp_platform::can_composite_viewfinder() {
+                        self.views
+                            .controls_only
+                            .push((request, view, display_rect(&display)));
+                        return Ok(());
+                    }
                     #[cfg(target_os = "macos")]
                     let options = view.quartz_options()?;
                     #[cfg(not(target_os = "macos"))]
@@ -301,10 +346,25 @@ impl Host {
             }
             Message::RecordPausedState { .. }
             | Message::RecordStatus { .. }
+            | Message::ScrollMode { .. }
             | Message::ScrollCaptureStatus { .. } => {
                 self.views.starting.take_if(|(id, _)| *id == request);
-                let finished = matches!(message, Message::RecordStatus { active: false, .. });
+                let finished = matches!(
+                    message,
+                    Message::RecordStatus { active: false, .. }
+                        | Message::ScrollCaptureStatus { active: false, .. }
+                );
                 if finished {
+                    // A finished scroll opens in the editor or is returned to
+                    // the CLI. A second window must not outlive the capture.
+                    if let Some(i) = self.views.hud.iter().position(|p| p.request == request) {
+                        let panel = self.views.hud.remove(i);
+                        self.views.finished = Some((request, panel.view.job));
+                        app.close_window(panel.window());
+                    }
+                    if self.views.draw_owner == Some(request) {
+                        self.view_message(app, request, Message::FullScreenDrawClose)?;
+                    }
                     // The ordered channel cannot deliver more frames after
                     // completion. A stopped worker may have skipped a seek.
                     self.rejected.retain(|&(id, _)| id != request);
@@ -324,13 +384,26 @@ impl Host {
                 }
                 if let Some(p) = self.views.hud.iter_mut().find(|p| p.request == request) {
                     p.view.update(&message);
-                    if !p.view.active && self.views.draw_owner == Some(request) {
-                        self.view_message(app, request, Message::FullScreenDrawClose)?;
-                    }
                 } else if let Some(view) = Hud::new(&message)
                     && view.active
                 {
                     let options = view.options();
+                    #[cfg(target_os = "linux")]
+                    let options = if let Some(i) = self
+                        .views
+                        .controls_only
+                        .iter()
+                        .position(|(id, _, _)| *id == request)
+                    {
+                        let (_, finder, work) = self.views.controls_only.swap_remove(i);
+                        finder.controls_only(work, options)
+                    } else if let Some(finder) =
+                        self.views.finders.iter().find(|f| f.request == request)
+                    {
+                        finder.view.hud_layer(options)
+                    } else {
+                        options
+                    };
                     let panel = self.open(app, request, view, options);
                     self.views.hud.push(panel);
                 }
@@ -350,13 +423,29 @@ impl Host {
                 let panel = self.open(app, request, view, CollageView::options());
                 self.views.collages.push(panel);
             }
-            Message::SettingsOpen => {
-                if let Some(p) = &self.views.settings {
+            Message::HistoryOpen => {
+                if let Some(history) = &mut self.history {
+                    history.view.leave_launcher();
+                    app.show_window(history.window());
+                    app.focus_window(history.window());
+                } else {
+                    let view = HistoryView::new(&self.channel, self.session)?;
+                    self.history = Some(self.open(app, request, view, HistoryView::options()));
+                }
+            }
+            Message::SettingsOpen | Message::WelcomeOpen => {
+                if let Some(p) = &mut self.views.settings {
+                    if matches!(message, Message::WelcomeOpen) {
+                        p.view.begin_first_run();
+                    }
                     app.focus_window(p.window());
                 } else {
                     let mut view = SettingsView::new(Native.capabilities(), self.ttl);
                     view.session_only = !self.preferences_supported;
                     view.preferences = self.preferences.clone();
+                    if matches!(message, Message::WelcomeOpen) {
+                        view.begin_first_run();
+                    }
                     self.views.settings =
                         Some(self.open(app, request, view, SettingsView::options()));
                 }
@@ -367,7 +456,16 @@ impl Host {
                 if let Some(p) = &mut self.views.settings
                     && p.request == request
                 {
+                    if let Message::HotkeysState(state) = &message
+                        && let Some(history) = &mut self.history
+                    {
+                        history.view.launcher_bindings(state);
+                    }
                     p.view.handle(message);
+                } else if matches!(message, Message::HotkeysState(_))
+                    && let Some(history) = &mut self.history
+                {
+                    history.view.launcher_reply(request, &message);
                 }
             }
             _ => return Err(io::Error::other("unexpected window message")),
@@ -378,13 +476,19 @@ impl Host {
     pub(super) fn view_outcomes(&mut self, app: &mut AppControl<'_>) -> io::Result<()> {
         for i in (0..self.views.previews.len()).rev() {
             if !app.windows().contains(&self.views.previews[i].window()) {
-                let panel = self.views.previews.remove(i);
+                let mut panel = self.views.previews.remove(i);
+                if !panel.view.discarded && !panel.view.reopened {
+                    // An OS-destroyed window skips close_requested. Preserve the session
+                    // and any in-flight seek. Retry once to avoid an open-failure loop.
+                    panel.view.reopened = true;
+                    let replacement =
+                        self.open(app, panel.request, panel.view, TrimPreview::options());
+                    self.views.previews.push(replacement);
+                    continue;
+                }
                 if panel.view.seeking() {
                     // Drain a native handle already queued at close.
                     self.rejected.push((panel.request, 1));
-                }
-                if !panel.view.discarded && !panel.view.exporting {
-                    self.send(panel.request, Message::RecordPreviewDiscard)?;
                 }
             }
         }
@@ -425,15 +529,54 @@ impl Host {
         if closed(&mut self.views.shelf, app).is_some() {
             self.views.shelf_request = None;
         }
-        closed(&mut self.views.settings, app);
+        if closed(&mut self.views.settings, app).is_some()
+            && let Some(active) = self.views.editing_toolbar.take()
+            && self.editors.iter().any(|p| p.window() == active)
+        {
+            for editor in &self.editors {
+                app.show_window(editor.window());
+            }
+            app.focus_window(active);
+        }
+        // A panel may disappear without a last paint. Always check the
+        // recorder after closed(), including on an OS-initiated close.
+        let settings = self.views.settings.as_ref();
+        let active = settings.is_some_and(|p| p.view.recording_shortcut());
+        if self.views.recorder_active != active {
+            self.send(
+                settings.map_or(0, |p| p.request),
+                Message::ShortcutRecorder { active },
+            )?;
+            self.views.recorder_active = active;
+        }
         if let Some((request, message)) = self.open_view.take() {
+            if let Message::LauncherAction(tool) = message
+                && (tool.requires_capture()
+                    || matches!(
+                        tool,
+                        ipc::HotkeyActionDto::QuickTranslate | ipc::HotkeyActionDto::RecordRegion
+                    ))
+                && self.views.hidden_for_capture.is_none()
+                && let Some(history) = &self.history
+            {
+                // CPUI applies visibility changes after update. Dispatch on
+                // the next turn so the launcher isn't in the new capture.
+                app.hide_window(history.window());
+                self.views.hidden_for_capture = Some((request, history.window()));
+                self.open_view = Some((request, message));
+                app.waker().wake();
+                return Ok(());
+            }
             if matches!(message, Message::FullScreenDrawOpen) && self.views.draw.is_none() {
                 self.views.local_draw = true;
             }
             if matches!(message, Message::ShelfOpen | Message::ShelfAdd(_)) {
                 self.views.shelf_request = Some(request);
                 self.send(request, message)?;
-            } else if matches!(message, Message::PinOpenFile(_)) {
+            } else if matches!(
+                message,
+                Message::PinOpenFile(_) | Message::LauncherAction(_)
+            ) {
                 self.send(request, message)?;
             } else {
                 self.view_message(app, request, message)?;
@@ -450,7 +593,8 @@ impl Host {
             .iter_mut()
             .find(|p| p.window() == window)
         {
-            return p.view.show(ui, p.tag).map(|m| (p.request, m));
+            let keys = crate::commands::Keys::new(ui, &self.preferences.controls, "trim");
+            return p.view.with_keys(ui, p.tag, keys).map(|m| (p.request, m));
         }
         if let Some(p) = self
             .views
@@ -458,12 +602,14 @@ impl Host {
             .iter_mut()
             .find(|p| p.window() == window)
         {
-            return p.view.show(ui, p.tag).map(|m| (p.request, m));
+            let keys = crate::commands::Keys::new(ui, &self.preferences.controls, "collage");
+            return p.view.with_keys(ui, p.tag, keys).map(|m| (p.request, m));
         }
         if let Some(p) = &mut self.views.draw
             && p.window() == window
         {
-            return p.view.show(ui, p.tag).map(|m| (p.request, m));
+            let keys = crate::commands::Keys::new(ui, &self.preferences.controls, "draw");
+            return p.view.with_keys(ui, p.tag, keys).map(|m| (p.request, m));
         }
         if let Some(p) = self.views.finders.iter_mut().find(|p| p.window() == window) {
             p.view.show(ui, p.tag);
@@ -481,7 +627,8 @@ impl Host {
                 ui.set_window_position(x, y);
                 p.view.positioned = true;
             }
-            let msg = p.view.show(ui);
+            let keys = crate::commands::Keys::new(ui, &self.preferences.controls, "record");
+            let msg = p.view.with_keys(ui, keys);
             if p.view.ink_changed {
                 ui.waker().wake();
             }
@@ -490,7 +637,8 @@ impl Host {
         if let Some(p) = &mut self.views.shelf
             && p.window() == window
         {
-            let message = p.view.show(ui)?;
+            let keys = crate::commands::Keys::new(ui, &self.preferences.controls, "shelf");
+            let message = p.view.with_keys(ui, keys)?;
             if matches!(message, Message::CollageOpen(_)) {
                 self.open_view = Some((HistoryView::next_id(), message));
                 ui.waker().wake();
@@ -507,10 +655,23 @@ impl Host {
         if let Some(p) = &mut self.views.settings
             && p.window() == window
         {
-            let message = p.view.show(ui)?;
-            let id = if matches!(
+            let result = p.view.show(ui);
+            if self.views.recorder_active != p.view.recording_shortcut() {
+                ui.waker().wake();
+            }
+            let message = result?;
+            if matches!(message, Message::HistoryOpen) {
+                self.open_view = Some((HistoryView::next_id(), message));
+                ui.waker().wake();
+                return None;
+            }
+            let id = if matches!(message, Message::TranslationModelsRequest(_)) {
+                p.view.model_request_id()
+            } else if matches!(
                 message,
-                Message::TranslationStatus | Message::TranslationConfig(_)
+                Message::TranslationStatus
+                    | Message::TranslationConfig(_)
+                    | Message::TranslationKey(_)
             ) {
                 p.view.translation_id()
             } else {
@@ -523,6 +684,12 @@ impl Host {
 }
 
 impl Views {
+    pub(super) fn saving_first_run(&self, request: u64) -> bool {
+        self.settings
+            .as_ref()
+            .is_some_and(|p| p.request == request && p.view.saving_first_run())
+    }
+
     pub(super) fn view_reply(&mut self, l: Locale, frame: &Control) -> bool {
         if let Some(p) = self
             .collages
@@ -584,28 +751,74 @@ impl Views {
             return true;
         }
         if let Some(p) = &mut self.settings
+            && p.view.model_reply(frame.request_id, &frame.message)
+        {
+            return true;
+        }
+        if let Some(p) = &mut self.settings
             && ((p.view.translation_request == Some(frame.request_id)
                 && matches!(
                     frame.message,
                     Message::TranslationInfo(_) | Message::TranslationError(_) | Message::Error(_)
                 ))
-                || (p.request == frame.request_id && matches!(frame.message, Message::Error(_))))
+                || (p.request == frame.request_id
+                    && matches!(
+                        frame.message,
+                        Message::Error(_)
+                            | Message::ClipboardStatusResponse(_)
+                            | Message::ClipboardMonitorOffline { .. }
+                            | Message::HistoryActionResult(_)
+                    )))
         {
             if p.view.translation_request == Some(frame.request_id) {
                 p.view.translation_request = None;
+                if let Message::Error(code) = frame.message {
+                    p.view.translation_unavailable(code);
+                    return true;
+                }
             }
             p.view.handle(frame.message.clone());
             return true;
         }
         // A status reply can outlive its settings window. Translation errors
         // for other requests still belong to the corresponding pin.
-        matches!(frame.message, Message::TranslationInfo(_))
+        matches!(
+            frame.message,
+            Message::TranslationInfo(_) | Message::TranslationModels(_)
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn os_close_ends_recording_even_without_another_settings_frame() {
+        let (ui, peer) = Channel::pair().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let mut host = Host::new(
+            ui,
+            SessionId(1),
+            Duration::ZERO,
+            Generations::default(),
+            None,
+        );
+        host.views.recorder_active = true;
+        host.views.settings = Some(Panel {
+            request: 17,
+            tag: 2,
+            view: SettingsView::new(Default::default(), Duration::from_secs(25)),
+        });
+        // Only the main window survived this OS update. No SettingsView::show
+        // call can observe the focus loss, so the host must end recording.
+        cpui::doctest::update(|app| host.view_outcomes(app).unwrap());
+        assert!(host.views.settings.is_none() && !host.views.recorder_active);
+        let release = Control::read(&peer).unwrap();
+        assert_eq!(release.request_id, 0);
+        assert_eq!(release.message, Message::ShortcutRecorder { active: false });
+    }
 
     #[cfg(unix)]
     #[test]

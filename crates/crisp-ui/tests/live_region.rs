@@ -5,7 +5,7 @@ use crisp_ipc::{LiveRegionFrameDto, LiveRegionKind};
 use crisp_ui::viewfinder::Viewfinder;
 
 #[test]
-fn viewfinder_clears_countdown_and_keeps_every_active_pixel_outside_the_region() {
+fn viewfinder_keeps_countdown_and_all_controls_outside_the_recorded_pixels() {
     for (num, den) in [(1, 1), (5, 4), (2, 1)] {
         let scale = num as f32 / den as f32;
         let region = RectI32 {
@@ -60,7 +60,12 @@ fn viewfinder_clears_countdown_and_keeps_every_active_pixel_outside_the_region()
                 .skip(dy)
                 .take(180)
                 .flat_map(|r| &r[dx..dx + 290]);
-            assert_eq!(inside.filter(|p| **p >> 24 != 0).count() > 0, countdown > 0);
+            assert_eq!(inside.filter(|p| **p >> 24 != 0).count(), 0);
+            let label = rows.clone().take((20. * scale) as usize).flatten();
+            assert_eq!(
+                label.filter(|p| **p >> 24 != 0).count() > 0,
+                countdown > 0 || paused
+            );
             assert!(rows.take(dy).flatten().any(|p| p >> 24 != 0));
         }
         dto.active = false;

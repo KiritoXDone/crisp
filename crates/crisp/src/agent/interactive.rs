@@ -994,11 +994,7 @@ impl Agent {
                     }),
                 );
             }
-            Message::VisionRequest {
-                job_id,
-                kind,
-                languages,
-            } => {
+            Message::DetectPii { job_id, region } => {
                 let key = self
                     .desktop
                     .overlay
@@ -1016,25 +1012,38 @@ impl Agent {
                         },
                     );
                 }
-                self.desktop.pii_scan = Some(job_id);
                 let generation = self.next()?;
-                let snapshot = self
+                let snapshot = match self
                     .desktop
                     .host
                     .as_mut()
                     .unwrap()
                     .leases
-                    .forward(key, generation)?;
+                    .forward_region(key, generation, region)
+                {
+                    Ok(snapshot) => snapshot,
+                    Err(_) => {
+                        return self.desktop.send(
+                            id,
+                            Message::VisionError {
+                                job_id,
+                                code: ErrorCode::CaptureFailed,
+                            },
+                        );
+                    }
+                };
+                self.desktop.pii_scan = Some(job_id);
                 self.recognize(
                     snapshot,
-                    kind,
-                    languages,
+                    ipc::VisionJobKind::PiiOnly,
+                    vec![],
                     Box::new(move |agent, reply| {
                         if agent.desktop.session() != Some(session)
-                            || agent.desktop.pii_scan.take() != Some(job_id)
+                            || agent.desktop.pii_scan != Some(job_id)
                         {
                             return;
                         }
+                        agent.desktop.pii_scan = None;
                         let reply = match reply {
                             Message::VisionResponse(mut dto) => {
                                 dto.job_id = job_id;

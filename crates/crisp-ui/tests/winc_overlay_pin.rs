@@ -119,9 +119,9 @@ fn one_row_maps_all_tools_and_shows_only_the_active_properties() {
     ctx.frame(&mut screen, &mut view);
     // All fourteen tools and six core actions occupy 672 logical pixels.
     let at = |s: &Offscreen, x, y| s.snapshot().pixels[y * 900 + x];
-    assert_eq!(at(&screen, 270usize, 468usize), 0xff3a4254);
-    assert_eq!(at(&screen, 270, 469), 0xff1b1f27);
-    assert_eq!(at(&screen, 870, 480), 0xff5b9cf6);
+    assert_eq!(at(&screen, 270usize, 468usize), 0xfff08345);
+    assert_eq!(at(&screen, 270, 469), 0xff1b1e24);
+    assert_eq!(at(&screen, 870, 480), 0xff3d6fc4);
     assert_eq!(at(&screen, 248, 442), 0xffee7733);
     for (i, (tool, _)) in TOOLS.into_iter().enumerate() {
         assert!(TOOLS[..i].iter().all(|(t, _)| t.icon() != tool.icon()));
@@ -151,7 +151,7 @@ fn one_row_maps_all_tools_and_shows_only_the_active_properties() {
     assert_eq!(at(&screen, 248, 442), 0xffee7733);
     click(&mut ctx, 776., 488.);
     ctx.frame(&mut screen, &mut view);
-    click(&mut ctx, 670., 353.);
+    click(&mut ctx, 670., 323.);
     ctx.frame(&mut screen, &mut view);
     assert!(view.beautify.open);
     click(&mut ctx, 652., 442.);
@@ -197,7 +197,7 @@ fn more_uses_the_active_language_and_dismisses_without_touching_the_crop() {
         ctx.frame(&mut screen, &mut view);
         assert_eq!(screen.snapshot().pixels[280 * 900 + 610], 0xffffffff);
     }
-    click(&mut ctx, 640., 323.);
+    click(&mut ctx, 640., 293.);
     ctx.frame(&mut screen, &mut view);
     assert_eq!(view.take_outcome(), Some(EditorOutcome::QuickTranslate));
 }
@@ -211,12 +211,12 @@ fn physical_size_badge_tracks_a_moving_top_left_corner_at_two_x() {
     view.pointer_move(p(256, 192));
     ctx.frame(&mut screen, &mut view);
     let at = |s: &Offscreen, x: usize, y: usize| s.snapshot().pixels[y * 1800 + x];
-    assert_eq!(at(&screen, 306, 128), 0xff3b4d4d);
-    assert_eq!(at(&screen, 306, 129), 0xff1d2626);
+    assert_eq!(at(&screen, 306, 128), 0xffa45d35);
+    assert_eq!(at(&screen, 306, 129), 0xff252930);
     view.pointer_move(p(476, 320));
     ctx.frame(&mut screen, &mut view);
-    assert_ne!(at(&screen, 306, 129), 0xff1d2626);
-    assert_eq!(at(&screen, 526, 257), 0xff1d2626);
+    assert_ne!(at(&screen, 306, 129), 0xff252930);
+    assert_eq!(at(&screen, 526, 257), 0xff252930);
     assert_eq!(view.full_draws(), 1);
 }
 
@@ -392,8 +392,11 @@ fn focused_pin_shortcuts_zoom_clamp_save_and_restore_click_through_on_escape() {
         assert_eq!(pin.opacity(), opacity);
     }
     ctx.input.push_shortcut(Shortcut::command('s'));
+    let (id, _) = ctx.frame(&mut screen, &mut pin).file_dialog.unwrap();
+    assert_eq!(pin.take_command(), None);
+    ctx.input.file_dialog = Some((id, vec![]));
     ctx.frame(&mut screen, &mut pin);
-    assert_eq!(pin.take_command(), Some(PinCommand::SavePng));
+    assert_eq!(pin.take_command(), None);
     pin.set_click_through(true);
     assert_eq!(ctx.frame(&mut screen, &mut pin).click_through, Some(true));
     ctx.input.push_key(Key::Escape);
@@ -412,7 +415,7 @@ fn pin_reveals_controls_without_moving_the_image_and_keeps_menus_open() {
     let mut screen = Offscreen::new_transparent(502., 302., 1.).unwrap();
     ctx.frame(&mut screen, &mut pin);
     let idle = screen.snapshot().pixels.clone();
-    assert_eq!(idle[251], 0xff3a4254);
+    assert_eq!(idle[251], 0x17171717);
     for y in 1..301 {
         assert!(
             idle[y * 502 + 1..y * 502 + 501]
@@ -807,23 +810,35 @@ fn live_actions_are_available_from_more_and_as_pinned_buttons() {
             } else {
                 click(&mut ctx, 776., 488.);
                 ctx.frame(&mut screen, &mut view);
-                click(&mut ctx, 640., if record { 443. } else { 413. });
+                click(&mut ctx, 640., if record { 413. } else { 383. });
             }
             ctx.frame(&mut screen, &mut view);
-            if record {
-                assert!(!view.has_outcome());
+            assert!(!view.has_outcome());
+            let nodes = &ctx.accessibility().nodes;
+            if record && !cfg!(feature = "media") {
                 assert!(
-                    ctx.accessibility()
-                        .nodes
+                    nodes
                         .iter()
-                        .any(|(_, n)| n.label() == Some("开始录制"))
+                        .any(|(_, n)| n.value() == Some("当前版本不支持录屏"))
                 );
-            } else {
-                assert_eq!(
-                    view.take_outcome(),
-                    Some(EditorOutcome::StartScroll(view.document().canvas()))
-                );
+                continue;
             }
+            let label = if record {
+                "开始录制"
+            } else {
+                "手动滚动"
+            };
+            assert!(nodes.iter().any(|(_, n)| n.label() == Some(label)));
+            ctx.input.push_key(cpui::Key::Escape);
+            ctx.frame(&mut screen, &mut view);
+            assert!(view.selection().is_some());
+            assert!(!view.has_outcome());
+            assert!(
+                !ctx.accessibility()
+                    .nodes
+                    .iter()
+                    .any(|(_, n)| n.label() == Some(label))
+            );
         }
     }
 }

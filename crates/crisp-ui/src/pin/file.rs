@@ -52,7 +52,12 @@ fn reveal(file: &PinFileDto) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn card(ui: &mut Ui<'_>, file: &PinFileDto, notice: &mut String) {
+pub(super) fn card(
+    ui: &mut Ui<'_>,
+    file: &PinFileDto,
+    notice: &mut String,
+    keys: crate::commands::Keys<'_>,
+) {
     let lang = locale(ui);
     let colors = ui.theme();
     let px = 1. / ui.scale_factor();
@@ -69,8 +74,8 @@ pub(super) fn card(ui: &mut Ui<'_>, file: &PinFileDto, notice: &mut String) {
     ui.column()
         .fill()
         .rounded(crate::theme::CAPSULE_RADIUS)
-        .bg_surface()
-        .border(px, colors.border_strong)
+        .bg(colors.background)
+        .border(px, colors.border)
         .p(12)
         .gap(7)
         .children(|ui| {
@@ -98,6 +103,7 @@ pub(super) fn card(ui: &mut Ui<'_>, file: &PinFileDto, notice: &mut String) {
                 let area = ui
                     .button(t(lang, "拖出文件", "Drag out"))
                     .icon(IconName::GripVertical)
+                    .icon_only()
                     .small()
                     .primary()
                     .tooltip(t(
@@ -112,17 +118,25 @@ pub(super) fn card(ui: &mut Ui<'_>, file: &PinFileDto, notice: &mut String) {
                 if ui
                     .button(action_label(lang, Action::CopyPath))
                     .icon(IconName::Link)
+                    .icon_only()
+                    .ghost()
+                    .tooltip(action_label(lang, Action::CopyPath))
                     .small()
                     .clicked()
+                    || keys.on("file-path")
                 {
                     ui.copy_text(&file.path);
                     *notice = t(lang, "已复制路径", "Path copied").into();
                 }
-                if ui
+                if (ui
                     .button(t(lang, "显示文件", "Reveal"))
                     .icon(IconName::FolderOpen)
+                    .icon_only()
+                    .ghost()
+                    .tooltip(t(lang, "显示文件", "Reveal"))
                     .small()
                     .clicked()
+                    || keys.on("reveal"))
                     && let Err(e) = reveal(file)
                 {
                     *notice = e.to_string();

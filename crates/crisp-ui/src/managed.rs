@@ -69,6 +69,7 @@ pub fn run() -> io::Result<()> {
             | Message::PinOpenFile(_)
             | Message::LiveRegionFrame(_)
             | Message::RecordPreviewReady(_)
+            | Message::RecordPreviewWithAudio(_)
             | Message::RecordPausedState { .. }
             | Message::RecordStatus { .. }
             | Message::ScrollCaptureStatus { .. }

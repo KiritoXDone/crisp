@@ -308,6 +308,90 @@ fn picker_reference_primaries_neutrals_and_padded_bgra() {
 }
 
 #[test]
+fn solid_mask_preview_layer_and_export_use_the_same_opaque_color_without_recoloring_pen() {
+    let mut e = editor();
+    gesture(&mut e, Tool::Select, p(-60, -10), p(59, 79));
+    e.set_color([5, 6, 7]);
+    e.set_tool(Tool::RedactBox);
+    e.set_color([26, 123, 206]);
+    let mut ctx = Context::new(Theme::dark());
+    let mut screen = cpui::Offscreen::new(320., 240., 1.).unwrap();
+    e.pointer_down(p(-70, -20));
+    e.pointer_move(p(20, 30));
+    ctx.frame(&mut screen, &mut e);
+    assert_eq!(screen.snapshot().pixels[66 * 320 + 110], 0xff1a7bce);
+    e.pointer_up(p(20, 30)).unwrap();
+    ctx.frame(&mut screen, &mut e);
+    assert_eq!(screen.snapshot().pixels[66 * 320 + 110], 0xff1a7bce);
+    let layer = &e.document().layers()[0];
+    assert_eq!(layer.bounds, rect(-60, -10, 81, 41));
+    assert_eq!(layer.style.color, [206, 123, 26, 255]);
+    let file = e.export(CaptureCommitAction::CopyImage).unwrap();
+    let png = fs::read(file.dto.sanitized_png_path.as_ref().unwrap()).unwrap();
+    let mut reader = png::Decoder::new(Cursor::new(png)).read_info().unwrap();
+    let mut bytes = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut bytes).unwrap();
+    assert_eq!((info.width, info.height), (120, 90));
+    for y in 0..90 {
+        for x in 0..120 {
+            let offset = 4 * (y * 120 + x);
+            let expected = if x < 81 && y < 41 {
+                [26, 123, 206, 255]
+            } else {
+                [232, 231, 230, 255]
+            };
+            assert_eq!(bytes[offset..offset + 4], expected);
+        }
+    }
+    gesture(&mut e, Tool::Rect, p(28, 35), p(40, 47));
+    assert_eq!(e.document().layers()[1].style.color, [7, 6, 5, 255]);
+    gesture(&mut e, Tool::RedactBox, p(35, 40), p(52, 49));
+    assert_eq!(e.document().layers()[2].style.color, [206, 123, 26, 255]);
+}
+
+#[test]
+fn pii_intersects_signed_selection_skips_invalid_and_empty_hits_and_undoes_one_batch() {
+    let mut e = editor();
+    let hit = |x, y, w, h| PiiBoxDto {
+        kind: "secret".into(),
+        preserved_label: None,
+        x,
+        y,
+        w,
+        h,
+    };
+    let hits = [
+        hit(0., 0., 0.25, 0.25),
+        hit(0.375, 0.375, 0.25, 0.25),
+        hit(0.5, 0.25, 0.25, 0.125),
+        hit(0.75, 0.75, 0.125, 0.125),
+        hit(f64::NAN, 0.25, 0.125, 0.125),
+        hit(0.25, 0.25, 0., 0.125),
+        hit(0.25, 0.25, 0.125, -0.125),
+    ];
+    assert_eq!(e.auto_redact(&hits).unwrap(), 0);
+    e.hover(p(0, 0));
+    assert!(e.candidate().is_some());
+    assert_eq!(e.auto_redact(&hits).unwrap(), 0);
+    gesture(&mut e, Tool::Select, p(-60, -10), p(59, 79));
+    e.set_tool(Tool::RedactBox);
+    e.set_color([255, 255, 255]);
+    gesture(&mut e, Tool::RedactBox, p(-8, 3), p(8, 17));
+    assert_eq!(e.auto_redact(&hits).unwrap(), 2);
+    assert_eq!(e.document().undo_len(), 2);
+    let layers = e.document().layers().to_vec();
+    assert_eq!(layers[1].bounds, rect(-60, -10, 40, 30));
+    assert_eq!(layers[2].bounds, rect(20, 50, 40, 30));
+    assert!(layers.iter().all(|layer| layer.style.color == [255; 4]));
+    e.undo();
+    assert_eq!(e.document().layers(), &layers[..1]);
+    assert_eq!(e.auto_redact(&hits[2..]).unwrap(), 0);
+    assert_eq!(e.document().redo_len(), 1);
+    e.redo();
+    assert_eq!(e.document().layers(), layers);
+}
+
+#[test]
 fn secure_crop_masks_before_filtering_and_cleans_up_after_ack() {
     let mut e = editor();
     gesture(&mut e, Tool::Select, p(-5, -5), p(24, 24));
@@ -360,19 +444,6 @@ fn secure_crop_masks_before_filtering_and_cleans_up_after_ack() {
     assert_eq!(e.document().undo_len(), 2);
     drop(commit);
     assert!(!path.exists());
-    e.auto_redact(&[PiiBoxDto {
-        kind: "secret".into(),
-        preserved_label: None,
-        x: 0.125,
-        y: 0.125,
-        w: 0.125,
-        h: 0.125,
-    }])
-    .unwrap();
-    assert_eq!(
-        e.document().layers().last().unwrap().bounds,
-        rect(-60, -10, 40, 30)
-    );
 }
 
 #[test]
@@ -469,6 +540,29 @@ fn tab_cycles_color_after_lock_and_copy_expires_cleanly() {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn hovering_an_empty_desktop_accepts_escape_without_refocusing_on_repaint() {
+    let mut e = editor();
+    let mut ctx = Context::new(Theme::dark());
+    ctx.set_window_focused(false);
+    let mut screen = cpui::Offscreen::new(320., 240., 1.).unwrap();
+    assert!(!ctx.frame(&mut screen, &mut e).focus_window);
+    // Outside the fixture window and its image edges, only the monitor remains.
+    ctx.input.pointer = Some((286., 215.));
+    let hover = ctx.frame(&mut screen, &mut e);
+    assert_eq!(e.candidates().len(), 1);
+    assert!(hover.focus_window);
+    assert!(!ctx.frame(&mut screen, &mut e).focus_window);
+    ctx.set_window_focused(true);
+    ctx.input.push_key(cpui::Key::Escape);
+    ctx.frame(&mut screen, &mut e);
+    assert!(matches!(
+        e.take_outcome(),
+        Some(crisp_ui::editor::EditorOutcome::Cancel)
+    ));
+}
+
 #[test]
 fn cpui_composition_color_copy_and_action_bar_use_one_window() {
     use crisp_ui::editor::EditorOutcome;
@@ -530,20 +624,32 @@ fn cpui_composition_color_copy_and_action_bar_use_one_window() {
     ] {
         assert_eq!(click(primary(i)), Some(action));
     }
-    for (i, action) in [
-        CaptureCommitAction::SavePng(None),
-        CaptureCommitAction::CopyPath,
-        CaptureCommitAction::RunOcr,
-    ]
-    .into_iter()
-    .enumerate()
+    for (i, action) in [CaptureCommitAction::CopyPath, CaptureCommitAction::RunOcr]
+        .into_iter()
+        .enumerate()
     {
         assert_eq!(click(primary(10)), None);
         assert_eq!(
-            click((170., 16. + 21.75 * i as f32)),
+            click((80., 73. + 30. * i as f32)),
             Some(EditorOutcome::Commit(action))
         );
     }
+    assert_eq!(click(primary(10)), None);
+    ctx.input.pointer = Some((80., 43.));
+    ctx.input.pressed = true;
+    ctx.input.released = true;
+    let out = ctx.frame(&mut screen, &mut e);
+    let (id, dialog) = out.file_dialog.unwrap();
+    assert_eq!(dialog.kind, cpui::FileDialogKind::SaveFile);
+    assert_eq!(out.always_on_top, Some(false));
+    assert!(!out.close_window && !e.has_outcome());
+    let selection = e.selection();
+    ctx.input.file_dialog = Some((id, vec![]));
+    let cancel = ctx.frame(&mut screen, &mut e);
+    assert_eq!(cancel.always_on_top, Some(true));
+    assert!(!cancel.close_window && !e.has_outcome());
+    assert_eq!(e.selection(), selection);
+    assert_eq!(e.document().layers().len(), 1);
 }
 
 #[test]
@@ -651,6 +757,32 @@ fn accessibility_probes_are_debounced_and_leave_rendering_on_the_ui_thread() {
     assert!(!e.poll_elements());
 }
 
+fn click_launch_control(
+    name: &str,
+    editor: &mut EditorOverlay,
+    ctx: &mut Context,
+    target: &mut cpui::Offscreen,
+) {
+    let r = ctx
+        .accessibility()
+        .nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some(name) || n.value() == Some(name))
+        .unwrap_or_else(|| panic!("missing {name}"))
+        .1
+        .bounds()
+        .unwrap();
+    assert!(
+        r.y1 <= 240. && r.x1 <= 320.,
+        "{name} outside the selection window"
+    );
+    ctx.input.pointer = Some((((r.x0 + r.x1) / 2.) as f32, ((r.y0 + r.y1) / 2.) as f32));
+    ctx.input.pressed = true;
+    ctx.input.released = true;
+    ctx.frame(target, editor);
+    ctx.frame(target, editor);
+}
+
 #[test]
 fn scroll_and_record_use_the_signed_region_on_release_and_wait_for_start() {
     use crisp_ui::editor::{CaptureIntent, EditorOutcome};
@@ -662,31 +794,53 @@ fn scroll_and_record_use_the_signed_region_on_release_and_wait_for_start() {
         e.pointer_move(p(109, 69));
         assert!(!e.has_outcome());
         e.pointer_up(p(109, 69)).unwrap();
-        if intent == CaptureIntent::ScrollSelect {
-            assert_eq!(e.take_outcome(), Some(EditorOutcome::StartScroll(region)));
-            continue;
-        }
         assert!(!e.has_outcome());
         let mut ctx = Context::new(Theme::light());
         let mut screen = cpui::Offscreen::new(320., 240., 1.).unwrap();
         ctx.frame(&mut screen, &mut e);
-        let button = ctx
-            .accessibility()
-            .nodes
-            .iter()
-            .find(|(_, n)| n.label() == Some("Start"))
-            .unwrap()
-            .1
-            .bounds()
-            .unwrap();
-        assert!(button.y1 <= 240. && button.x1 <= 320.);
-        ctx.input.pointer = Some((
-            ((button.x0 + button.x1) * 0.5) as f32,
-            ((button.y0 + button.y1) * 0.5) as f32,
-        ));
-        ctx.input.pressed = true;
-        ctx.input.released = true;
-        ctx.frame(&mut screen, &mut e);
+        let label = if intent == CaptureIntent::ScrollSelect {
+            let can_scroll = crisp_platform::scroll_wheel(region.origin, 0).is_ok();
+            let nodes = &ctx.accessibility().nodes;
+            assert_eq!(
+                nodes.iter().any(|(_, n)| n.label() == Some("Auto-scroll")),
+                can_scroll
+            );
+            if !can_scroll {
+                assert!(
+                    nodes
+                        .iter()
+                        .any(|(_, n)| n.value() == Some("Auto-scroll unavailable"))
+                );
+            }
+            "Scroll manually"
+        } else {
+            let nodes = &ctx.accessibility().nodes;
+            assert!(
+                !nodes
+                    .iter()
+                    .any(|(_, n)| n.label().is_some_and(|label| label.contains("Audio")))
+            );
+            if !cfg!(feature = "media") {
+                assert!(
+                    nodes
+                        .iter()
+                        .any(|(_, n)| n.value() == Some("Recording unavailable in this build"))
+                );
+                continue;
+            }
+            "Start"
+        };
+        click_launch_control(label, &mut e, &mut ctx, &mut screen);
+        if intent == CaptureIntent::ScrollSelect {
+            assert_eq!(
+                e.take_outcome(),
+                Some(EditorOutcome::StartScroll {
+                    region,
+                    auto_scroll: false
+                })
+            );
+            continue;
+        }
         let Some(EditorOutcome::StartRecord(options)) = e.take_outcome() else {
             panic!()
         };
@@ -695,4 +849,77 @@ fn scroll_and_record_use_the_signed_region_on_release_and_wait_for_start() {
         assert_eq!(options.countdown_secs, 3);
         assert!(options.preview_before_save && !options.capture_audio);
     }
+}
+
+#[cfg(any(
+    feature = "hardware-mp4",
+    all(target_os = "linux", feature = "linux-ffmpeg")
+))]
+#[test]
+fn losing_mp4_support_before_start_preserves_the_selection_and_requires_a_new_format() {
+    use crisp_ipc::RecordFormat;
+    use crisp_ui::editor::{CaptureIntent, EditorOutcome, install_audio_probe, install_mp4_probe};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static AVAILABLE: AtomicBool = AtomicBool::new(true);
+    static AUDIO: AtomicBool = AtomicBool::new(true);
+    install_audio_probe(|| AUDIO.load(Ordering::Relaxed));
+    install_mp4_probe(|format, size| {
+        format == RecordFormat::Mp4H264 && size.width == 180 && AVAILABLE.load(Ordering::Relaxed)
+    });
+    let mut e = editor();
+    e.set_capture_intent(CaptureIntent::RecordSelect);
+    e.pointer_down(p(-90, -30));
+    e.pointer_up(p(89, 69)).unwrap();
+    let selection = e.selection();
+    let mut ctx = Context::new(Theme::light());
+    let mut screen = cpui::Offscreen::new(320., 240., 1.).unwrap();
+    ctx.frame(&mut screen, &mut e);
+    click_launch_control("Format", &mut e, &mut ctx, &mut screen);
+    click_launch_control("H.264 MP4", &mut e, &mut ctx, &mut screen);
+    click_launch_control("Record system audio", &mut e, &mut ctx, &mut screen);
+    AUDIO.store(false, Ordering::Relaxed);
+    click_launch_control("Start", &mut e, &mut ctx, &mut screen);
+    assert!(!e.has_outcome());
+    assert_eq!(e.selection(), selection);
+    assert!(ctx.accessibility().nodes.iter().any(|(_, n)| {
+        n.value()
+            .is_some_and(|s| s.starts_with("System audio unavailable."))
+    }));
+    AUDIO.store(true, Ordering::Relaxed);
+    click_launch_control("Start", &mut e, &mut ctx, &mut screen);
+    assert!(
+        matches!(e.take_outcome(), Some(EditorOutcome::StartRecord(opts))
+        if opts.capture_audio && opts.format == RecordFormat::Mp4H264)
+    );
+
+    let mut e = editor();
+    e.set_capture_intent(CaptureIntent::RecordSelect);
+    e.pointer_down(p(-90, -30));
+    e.pointer_up(p(89, 69)).unwrap();
+    ctx.frame(&mut screen, &mut e);
+    click_launch_control("Format", &mut e, &mut ctx, &mut screen);
+    click_launch_control("H.264 MP4", &mut e, &mut ctx, &mut screen);
+    click_launch_control("Record system audio", &mut e, &mut ctx, &mut screen);
+    click_launch_control("Format", &mut e, &mut ctx, &mut screen);
+    click_launch_control("WebP", &mut e, &mut ctx, &mut screen);
+    click_launch_control("Format", &mut e, &mut ctx, &mut screen);
+    click_launch_control("H.264 MP4", &mut e, &mut ctx, &mut screen);
+    click_launch_control("Record system audio", &mut e, &mut ctx, &mut screen);
+    AVAILABLE.store(false, Ordering::Relaxed);
+    click_launch_control("Start", &mut e, &mut ctx, &mut screen);
+    assert!(!e.has_outcome());
+    assert_eq!(e.selection(), selection);
+    assert!(
+        ctx.accessibility()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.value() == Some("Encoder unavailable. Choose another format."))
+    );
+    click_launch_control("Format", &mut e, &mut ctx, &mut screen);
+    click_launch_control("WebP", &mut e, &mut ctx, &mut screen);
+    click_launch_control("Start", &mut e, &mut ctx, &mut screen);
+    assert!(
+        matches!(e.take_outcome(), Some(EditorOutcome::StartRecord(opts)) if opts.format == RecordFormat::Webp && !opts.capture_audio)
+    );
 }

@@ -26,6 +26,7 @@ pub struct Hud {
     pub ink: Option<InkTool>,
     pub fade: bool,
     pub notice: String,
+    auto_scroll: Option<bool>,
     trimming: bool,
     last_tool: InkTool,
     start: String,
@@ -53,6 +54,7 @@ impl Hud {
             ink: None,
             fade: true,
             notice: String::new(),
+            auto_scroll: None,
             trimming: false,
             last_tool: InkTool::Pen,
             start: String::new(),
@@ -73,6 +75,12 @@ impl Hud {
     }
     pub fn update(&mut self, message: &Message) -> bool {
         let (job, active, frames, path) = match message {
+            Message::ScrollMode { auto_scroll }
+                if self.active && matches!(self.job, Job::Scroll { .. }) =>
+            {
+                self.auto_scroll = Some(*auto_scroll);
+                return true;
+            }
             Message::RecordPausedState {
                 paused,
                 countdown_secs,
@@ -185,10 +193,23 @@ impl Hud {
         Some(message)
     }
     pub fn show(&mut self, ui: &mut Ui<'_>) -> Option<Message> {
+        self.with_keys(ui, Default::default())
+    }
+
+    pub(crate) fn with_keys(
+        &mut self,
+        ui: &mut Ui<'_>,
+        keys: crate::commands::Keys<'_>,
+    ) -> Option<Message> {
         let l = locale(ui);
         let w = ui.window_size().0;
-        let mut stop = false;
-        let mut pause = false;
+        let mut stop = self.active && !self.stopping && keys.on("stop");
+        let mut pause = self.active
+            && matches!(self.job, Job::Recording { .. })
+            && !self.stopping
+            && self.countdown_secs == 0
+            && !self.pause_pending
+            && keys.on("pause");
         ui.column()
             .fill()
             .items_center()
@@ -210,7 +231,16 @@ impl Hud {
                             };
                             let value = match self.job {
                                 Job::Scroll { height } => {
-                                    format!("{} · {height} px", t(l, "滚动截屏", "Scroll"))
+                                    let mode = match self.auto_scroll {
+                                        Some(true) if self.active => {
+                                            t(l, "自动滚动", "Auto-scroll")
+                                        }
+                                        Some(false) if self.active => {
+                                            t(l, "手动滚动", "Scroll manually")
+                                        }
+                                        _ => t(l, "滚动截屏", "Scroll capture"),
+                                    };
+                                    format!("{mode} · {height} px")
                                 }
                                 Job::Recording { .. } if self.countdown_secs > 0 => {
                                     let n = self.countdown_secs;
@@ -239,15 +269,11 @@ impl Hud {
                                         .rounded_full()
                                         .bg(dot)
                                         .children(|_| {});
-                                    ui.text(value).font_semibold();
+                                    if self.active {
+                                        ui.text(value).font_semibold();
+                                    }
                                     if self.paused {
                                         ui.badge(t(l, "已暂停", "Paused")).warning();
-                                    } else if self.countdown_secs == 0 && self.notice.is_empty() {
-                                        ui.badge(format_args!(
-                                            "{} {}",
-                                            self.frames,
-                                            t(l, "帧", "frames")
-                                        ));
                                     }
                                     if !self.notice.is_empty() {
                                         ui.text(&self.notice)
@@ -256,13 +282,6 @@ impl Hud {
                                             .text_sm()
                                             .truncate()
                                             .tooltip(&self.notice);
-                                    } else if let Some(path) = &self.output_path {
-                                        ui.text(path)
-                                            .text_sm()
-                                            .w_fill()
-                                            .truncate()
-                                            .selectable()
-                                            .tooltip(path);
                                     }
                                 });
                             if self.active {
@@ -272,8 +291,11 @@ impl Hud {
                                     } else {
                                         (IconName::Pause, t(l, "暂停", "Pause"))
                                     };
-                                    pause = ui
+                                    pause |= ui
                                         .button(name)
+                                        .icon_only()
+                                        .tooltip(name)
+                                        .ghost()
                                         .small()
                                         .icon(icon)
                                         .disabled(
@@ -282,18 +304,26 @@ impl Hud {
                                                 || self.pause_pending,
                                         )
                                         .clicked();
-                                    self.ink_controls(ui, l);
+                                    self.ink_controls(ui, l, keys);
                                 }
                                 let name = if self.stopping {
                                     t(l, "正在停止…", "Stopping…")
                                 } else {
                                     t(l, "停止", "Stop")
                                 };
-                                stop = ui
+                                let scroll = matches!(self.job, Job::Scroll { .. });
+                                stop |= ui
                                     .button(name)
                                     .small()
-                                    .danger()
-                                    .icon(IconName::Stop)
+                                    .icon_only()
+                                    .tooltip(name)
+                                    .when(scroll, |b| b.primary())
+                                    .when(!scroll, |b| b.danger())
+                                    .icon(if scroll {
+                                        IconName::Check
+                                    } else {
+                                        IconName::Stop
+                                    })
                                     .disabled(self.stopping)
                                     .clicked();
                             } else if icon_button(
@@ -331,7 +361,7 @@ impl Hud {
         }
     }
 
-    fn ink_controls(&mut self, ui: &mut Ui<'_>, l: Locale) {
+    fn ink_controls(&mut self, ui: &mut Ui<'_>, l: Locale, keys: crate::commands::Keys<'_>) {
         let label = if self.ink.is_some() {
             t(l, "关闭实时标注", "Turn off live ink")
         } else {
@@ -339,6 +369,8 @@ impl Hud {
         };
         if ui
             .button(t(l, "标注", "Ink"))
+            .icon_only()
+            .ghost()
             .small()
             .icon(IconName::PenTool)
             .tooltip(label)
@@ -346,6 +378,7 @@ impl Hud {
             .when(self.ink.is_some(), |b| b.primary())
             .disabled(self.stopping)
             .clicked()
+            || (!self.stopping && keys.on("ink"))
         {
             self.toggle_ink(self.ink.unwrap_or(self.last_tool));
         }
@@ -371,9 +404,11 @@ impl Hud {
                 }
             }
         } else {
-            for (tool, _) in TOOLS {
+            for (tool, id) in TOOLS {
                 let (icon, name) = tool.button(l);
-                if icon_button(ui, icon, name, self.ink == Some(tool), self.stopping) {
+                if icon_button(ui, icon, name, self.ink == Some(tool), self.stopping)
+                    || (!self.stopping && keys.on(id))
+                {
                     self.toggle_ink(tool);
                 }
             }
@@ -383,7 +418,8 @@ impl Hud {
                 t(l, "2.6 秒淡出", "Fade after 2.6 s"),
                 self.fade,
                 self.stopping,
-            ) {
+            ) || (!self.stopping && keys.on("fade"))
+            {
                 self.fade = !self.fade;
                 self.ink_changed = self.ink.is_some();
             }
@@ -394,7 +430,8 @@ impl Hud {
             t(l, "裁剪", "Trim"),
             self.trimming,
             self.stopping,
-        ) {
+        ) || (!self.stopping && keys.on("trim"))
+        {
             self.trimming = !self.trimming;
             if !self.trimming {
                 ui.release_keyboard();

@@ -3,7 +3,7 @@ use crisp_ipc::{
     FolderDto, FormatDetailDto, SnippetDto, TextTransformKind as Transform, TimelineNodeDto,
 };
 
-pub const TRANSFORMS: [(Transform, &str); 11] = [
+pub const TRANSFORMS: [(Transform, &str); 12] = [
     (Transform::Trim, "Trim"),
     (Transform::PlainText, "Plain text"),
     (Transform::JsonPretty, "Format JSON"),
@@ -15,6 +15,7 @@ pub const TRANSFORMS: [(Transform, &str); 11] = [
     (Transform::Uppercase, "Uppercase"),
     (Transform::Lowercase, "Lowercase"),
     (Transform::TitleCase, "Title case"),
+    (Transform::SingleLine, "Single line"),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -32,7 +33,7 @@ pub struct Organization {
     pub formats: Vec<FormatDetailDto>,
     pub timeline: Vec<TimelineNodeDto>,
     pub transformed: Option<(EventId, String)>,
-    pub tags: Vec<String>,
+    pub tags: Vec<(String, u64)>,
     pub(super) folder: Option<i64>,
     pub(super) tag: Option<String>,
     pub(super) initialized: bool,
@@ -77,6 +78,7 @@ impl Organization {
             .any(|(_, r)| matches!(r, Request::QueuePopNext))
     }
     pub(super) fn clear_details(&mut self) {
+        self.name.clear();
         self.formats.clear();
         self.timeline.clear();
         self.transformed = None;
@@ -126,6 +128,15 @@ impl HistoryView {
         &self.org
     }
 
+    pub(super) fn fetch_semantic(&mut self, limit: u16) -> io::Result<()> {
+        let id = self.send(Message::HistoryOrgRequest(Request::SemanticSearch {
+            query: self.query.clone(),
+            limit,
+        }))?;
+        self.search = Some(id);
+        Ok(())
+    }
+
     pub fn organize(&mut self, request: Request) -> io::Result<()> {
         if let Request::SemanticSearch { query, limit } = request {
             if query.trim().is_empty()
@@ -136,19 +147,14 @@ impl HistoryView {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
             self.cancel_search()?;
-            self.query = query.clone();
+            self.query = query;
             self.filter = Filter::Semantic;
             self.org.tag = None;
             self.org.folder = None;
             self.org.special = None;
+            self.restore_selection = None;
             self.clear_results();
-            self.selected = 0;
-            let id = self.send(Message::HistoryOrgRequest(Request::SemanticSearch {
-                query,
-                limit,
-            }))?;
-            self.search = Some((id, false));
-            return Ok(());
+            return self.fetch_semantic(limit);
         }
         if self.org.pending.len() >= 64 {
             self.notify(
@@ -172,6 +178,7 @@ impl HistoryView {
             Request::GetTimeline(_)
                 | Request::GetFormats(_)
                 | Request::ListFolders
+                | Request::ListTags
                 | Request::ListSnippets
                 | Request::QueueStatus
                 | Request::ApplyTransform { .. }
@@ -186,11 +193,9 @@ impl HistoryView {
 
     pub(super) fn response(&mut self, id: u64, response: Reply) -> io::Result<()> {
         if let Reply::SemanticHits(hits) = response {
-            if self.filter == Filter::Semantic && self.search == Some((id, false)) {
+            if self.filter == Filter::Semantic && self.search == Some(id) {
                 self.search = None;
-                self.append_hits(hits);
-                self.select(0);
-                self.reveal = true;
+                self.append_hits(hits)?;
             }
             return Ok(());
         }
@@ -200,6 +205,7 @@ impl HistoryView {
         let selected = self.selected().map(|h| h.event_id);
         use Request::*;
         match (request, response) {
+            (ListTags, Reply::Tags(tags)) => self.org.tags = tags,
             (ListFolders | CreateFolder { .. } | DeleteFolder(_), Reply::Folders(items)) => {
                 self.org.folders = items
             }
@@ -252,13 +258,15 @@ impl HistoryView {
                     CreateFolder { .. } => self.organize(ListFolders)?,
                     SetSnippet { .. } | RemoveSnippet(_) => self.organize(ListSnippets)?,
                     QueueClear | QueueEnqueue(_) => self.organize(QueueStatus)?,
-                    AddTag { tag, .. } => {
-                        if !self.org.tags.contains(&tag) {
-                            self.org.tags.push(tag);
+                    AddTag { .. } | RemoveTag { .. } => {
+                        if self.org.initialized
+                            && !self.org.pending.iter().any(|(_, r)| matches!(r, ListTags))
+                        {
+                            self.organize(ListTags)?;
                         }
                         self.refresh()?;
                     }
-                    MoveToFolder { .. } | RemoveTag { .. } => self.refresh()?,
+                    MoveToFolder { .. } => self.refresh()?,
                     _ => {}
                 }
             }
@@ -274,8 +282,17 @@ impl HistoryView {
         if self.filter == Filter::Semantic {
             self.filter = Filter::All;
         }
-        self.selected = 0;
-        self.refresh()
+        self.reload(false)
+    }
+
+    pub(super) fn open_special(&mut self, group: Special) -> io::Result<()> {
+        self.org.special = Some(group);
+        self.org.folder = None;
+        self.org.tag = None;
+        self.filter = Filter::All;
+        self.org.snippet_query.clear();
+        self.collection = Collection::All;
+        self.reload(false)
     }
 
     pub(super) fn groups(&mut self, ui: &mut Ui<'_>, l: Locale) -> io::Result<()> {
@@ -304,14 +321,18 @@ impl HistoryView {
                 .take(if label.is_ascii() { 12 } else { 7 })
                 .collect::<String>();
             let text = format!("{short} ×");
-            let selection = ui.theme().selection;
+            let selection = crate::palette(ui).selected;
             let (clicked, area) = ui
                 .row()
                 .bg(selection)
                 .rounded(6)
                 .px(4)
                 .children_with_response(|ui| {
-                    ui.button(text).link().small().tooltip(label).clicked()
+                    ui.button(text)
+                        .link()
+                        .small()
+                        .when(short != label, |b| b.tooltip(label))
+                        .clicked()
                 });
             if clicked || area.clicked() {
                 self.set_group(None, None)?;
@@ -320,9 +341,14 @@ impl HistoryView {
         }
         let trigger = ui
             .button(t(l, "分组", "Groups"))
-            .icon_end(IconName::ChevronDown)
+            .when(!self.preview_visible, |b| {
+                b.icon(IconName::Folder)
+                    .icon_only()
+                    .ghost()
+                    .tooltip(t(l, "分组", "Groups"))
+            })
+            .when(self.preview_visible, |b| b.icon_end(IconName::ChevronDown))
             .small()
-            .ghost()
             .response();
         let mut request = None;
         let mut folder = None;
@@ -347,7 +373,8 @@ impl HistoryView {
                                     .ghost()
                                     .icon(IconName::Folder)
                                     .w_fill()
-                                    .tooltip(&f.name)
+                                    .aria_label(&f.name)
+                                    .when(f.name.chars().count() > 14, |b| b.tooltip(&f.name))
                                     .clicked()
                                 {
                                     folder = Some(f.id);
@@ -401,7 +428,7 @@ impl HistoryView {
                         tag = Some(name.to_owned());
                     }
                     ui.flow().w_fill().gap(3).children(|ui| {
-                        for name in &self.org.tags {
+                        for (name, _) in self.org.tags.iter().take(8) {
                             if ui.button(format_args!("#{name}")).small().ghost().clicked() {
                                 tag = Some(name.clone());
                             }
@@ -437,27 +464,21 @@ impl HistoryView {
             self.organize(request)?;
             self.org.group_name.clear();
         } else if let Some(group) = special {
-            self.org.special = Some(group);
-            self.filter = Filter::All;
-            self.selected = 0;
-            self.org.snippet_query.clear();
-            if group == Special::Snippets {
-                self.collection = Collection::All;
-            }
-            self.refresh()?;
+            self.open_special(group)?;
         } else if folder.is_some() || tag.is_some() {
-            if let Some(label) = &tag
-                && !self.org.tags.contains(label)
-            {
-                self.org.tags.push(label.clone());
-            }
+            self.collection = Collection::All;
             self.org.group_name.clear();
             self.set_group(folder, tag)?;
         }
         Ok(())
     }
 
-    pub(super) fn snippets(&mut self, ui: &mut Ui<'_>, l: Locale) -> io::Result<()> {
+    pub(super) fn snippets(
+        &mut self,
+        ui: &mut Ui<'_>,
+        l: Locale,
+        keys: crate::commands::Keys<'_>,
+    ) -> io::Result<()> {
         let query = self.org.snippet_query.to_lowercase();
         let items = self
             .org
@@ -475,20 +496,34 @@ impl HistoryView {
             .unwrap_or(0);
         let mut remove = None;
         let mut paste = None;
-        if ui.input().preedit.is_empty() {
-            if ui.input().keys.contains(&Key::Down) {
+        let mut copy = None;
+        if !self.navigation_focused && ui.input().preedit.is_empty() {
+            if keys.command.is_none() && ui.input().keys.contains(&Key::Down) {
                 selected = (selected + 1).min(items.len().saturating_sub(1));
             }
-            if ui.input().keys.contains(&Key::Up) {
+            if keys.command.is_none() && ui.input().keys.contains(&Key::Up) {
                 selected = selected.saturating_sub(1);
             }
-            if ui.input().keys.contains(&Key::Enter) {
-                paste = items.get(selected).map(|s| s.event_id);
+            let event = items.get(selected).map(|s| s.event_id);
+            let enter = ui.input().keys.contains(&Key::Enter);
+            let shift = ui.input().shift
+                || ui
+                    .input()
+                    .shortcuts
+                    .contains(&Shortcut::new(Key::Enter).shift());
+            if keys.on("snippet-remove") && event == self.org.selected_snippet {
+                remove = event;
+            } else if keys.on("copy") {
+                copy = event;
+            } else if keys.hit("paste", enter && !shift) {
+                paste = event.map(|id| (id, false));
+            } else if keys.hit("secondary", enter && shift) {
+                paste = event.map(|id| (id, true));
             }
         }
+        let p = crate::palette(ui);
         let list = ui.list(items.len()).fill().row_height(40).show(|ui, i| {
             let s = items[i];
-            let color = ui.theme().selection;
             let (_, row) = ui
                 .row()
                 .w_fill()
@@ -497,10 +532,11 @@ impl HistoryView {
                 .items_center()
                 .rounded(6)
                 .gap(6)
-                .when(i == selected, |r| r.bg(color))
+                .when(i == selected, |r| r.bg(p.selected_inactive))
+                .when(i != selected, |r| r.hover(|s| s.bg(p.hover)))
                 .children_with_response(|ui| {
                     if ui.button(&s.shortcut).small().clicked() {
-                        paste = Some(s.event_id);
+                        paste = Some((s.event_id, false));
                     }
                     ui.text(&s.preview).w_fill().truncate().text_sm();
                     if icon_button(
@@ -514,6 +550,8 @@ impl HistoryView {
                     }
                 });
             if row.clicked() {
+                self.preview_visible = true;
+                ui.request_repaint();
                 selected = i;
             }
         });
@@ -524,16 +562,23 @@ impl HistoryView {
         }
         if let Some(id) = remove {
             self.organize(Request::RemoveSnippet(id))?;
-        } else if let Some(event_id) = paste {
+        } else if let Some(event_id) = copy {
+            self.act(Action::Copy { event_id })?;
+        } else if let Some((event_id, plain_text)) = paste {
             self.act(Action::Paste {
                 event_id,
-                plain_text: false,
+                plain_text,
             })?;
         }
         Ok(())
     }
 
-    pub(super) fn organize_item(&mut self, ui: &mut Ui<'_>, l: Locale) -> io::Result<()> {
+    pub(super) fn organize_item(
+        &mut self,
+        ui: &mut Ui<'_>,
+        l: Locale,
+        keys: crate::commands::Keys<'_>,
+    ) -> io::Result<()> {
         use Request::*;
         let mut request = None;
         if let Some(event_id) = self.selected().map(|hit| hit.event_id) {
@@ -563,21 +608,30 @@ impl HistoryView {
             ui.text(t(l, "标签与片段", "Tags & snippets"))
                 .font_semibold();
             let label = t(l, "标签名或快捷短语", "Tag or shortcut");
-            ui.text_input(&mut self.org.name)
+            let input = ui
+                .text_input(&mut self.org.name)
                 .w_fill()
                 .max_length(64)
                 .placeholder(label)
-                .aria_label(label);
+                .aria_label(label)
+                .response();
             let name = self.org.name.trim();
             let valid = valid_name(name);
+            if !valid && matches!(keys.command, Some("tag-add" | "tag-remove" | "snippet-set")) {
+                ui.focus(&input);
+            }
             ui.flow().w_fill().gap(4).disabled(!valid).children(|ui| {
-                if ui.button(t(l, "添加标签", "Add tag")).small().clicked() {
+                if ui.button(t(l, "添加标签", "Add tag")).small().clicked()
+                    || (valid && keys.on("tag-add"))
+                {
                     request = Some(AddTag {
                         event_id,
                         tag: name.into(),
                     });
                 }
-                if ui.button(t(l, "移除标签", "Remove tag")).small().clicked() {
+                if ui.button(t(l, "移除标签", "Remove tag")).small().clicked()
+                    || (valid && keys.on("tag-remove"))
+                {
                     request = Some(RemoveTag {
                         event_id,
                         tag: name.into(),
@@ -587,6 +641,7 @@ impl HistoryView {
                     .button(t(l, "设置快捷短语", "Set shortcut"))
                     .small()
                     .clicked()
+                    || (valid && keys.on("snippet-set"))
                 {
                     request = Some(SetSnippet {
                         event_id,
@@ -639,7 +694,7 @@ impl HistoryView {
                 request = Some(QueueEnqueue(hit.event_id));
             }
             if ui
-                .button(t(l, "粘贴下一个", "Paste next"))
+                .button(t(l, "复制下一条", "Copy next"))
                 .small()
                 .disabled(self.action.is_some() || self.org.popping())
                 .clicked()
