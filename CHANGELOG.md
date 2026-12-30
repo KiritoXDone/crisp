@@ -3,6 +3,15 @@
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and [Semantic Versioning](https://semver.org/).
 
+## [0.2.1] - 2026-12-30
+
+### Fixed
+
+- The x86_64 and ARM64 Linux packages now run on Ubuntu 22.04 with glibc 2.35. They include the SQLite library needed for clipboard history without replacing the system library.
+- The Save PNG dialog receives keyboard input on Sway 1.7. You can type a file name or press Esc without clicking the dialog first.
+- Optional Linux MP4 builds now work with Ubuntu 22.04's FFmpeg 4.4 and preserve the final frame duration after trimming.
+- Linux packages include a 256 px PNG icon and the AppImage exposes it as `.DirIcon` for desktop integration.
+
 ## [0.2.0] - 2026-12-30
 
 ### Added
@@ -141,6 +150,7 @@ Windows and Linux packages and ran the extracted executables with `--help`.
 Live desktop smoke testing is ongoing on both platforms. The Linux ARM64
 VM and Xvfb results in the report cover a separate environment.
 
+[0.2.1]: https://github.com/KiritoXDone/crisp/releases/tag/v0.2.1
 [0.2.0]: https://github.com/KiritoXDone/crisp/releases/tag/v0.2.0
 [0.2.0-rc.1]: https://github.com/KiritoXDone/crisp/releases/tag/v0.2.0-rc.1
 [0.1.0]: https://github.com/KiritoXDone/crisp/releases/tag/v0.1.0
