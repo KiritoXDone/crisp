@@ -1,3 +1,5 @@
+#[cfg(feature = "system-audio")]
+pub(super) mod audio;
 mod capture;
 mod clipboard;
 pub(super) mod elements;

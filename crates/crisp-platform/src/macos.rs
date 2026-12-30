@@ -1,3 +1,4 @@
+pub(super) mod audio;
 pub(super) mod hotkeys;
 pub(super) mod preview;
 pub(super) mod window;

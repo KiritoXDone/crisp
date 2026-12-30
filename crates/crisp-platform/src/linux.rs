@@ -1,3 +1,5 @@
+#[cfg(crisp_has_pulse)]
+pub(super) mod audio;
 mod capture;
 pub(super) mod events;
 pub(super) mod hotkey;

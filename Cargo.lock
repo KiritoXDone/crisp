@@ -702,6 +702,7 @@ dependencies = [
  "smithay-client-toolkit",
  "tempfile",
  "wayland-client",
+ "windows",
  "windows-sys 0.61.2",
  "x11rb",
 ]
