@@ -1763,6 +1763,14 @@ fn named_key(key: NamedKey) -> Option<Key> {
         NamedKey::F10 => Key::F10,
         NamedKey::F11 => Key::F11,
         NamedKey::F12 => Key::F12,
+        NamedKey::F13 => Key::F13,
+        NamedKey::F14 => Key::F14,
+        NamedKey::F15 => Key::F15,
+        NamedKey::F16 => Key::F16,
+        NamedKey::F17 => Key::F17,
+        NamedKey::F18 => Key::F18,
+        NamedKey::F19 => Key::F19,
+        NamedKey::F20 => Key::F20,
         _ => return None,
     })
 }
