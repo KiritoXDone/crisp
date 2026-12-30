@@ -12,9 +12,9 @@ pub(crate) fn mosaic(
     renderer: &Renderer<'_>,
     dst: &mut Image,
     area: RectI32,
+    crop: RectI32,
     block_size: u16,
 ) -> Result<(), Error> {
-    let crop = renderer.doc.crop();
     let block = u32::from(block_size);
     let x = area.origin.x.abs_diff(crop.origin.x);
     let y = area.origin.y.abs_diff(crop.origin.y);
@@ -71,6 +71,7 @@ pub(crate) fn blur(
     renderer: &Renderer<'_>,
     dst: &mut Image,
     area: RectI32,
+    crop: RectI32,
     radius: u8,
 ) -> Result<(), Error> {
     let passes = if renderer.quality == Quality::Full {
@@ -78,7 +79,7 @@ pub(crate) fn blur(
     } else {
         1
     };
-    let bounds = expanded(area, passes * u32::from(radius), renderer.doc.crop()).unwrap();
+    let bounds = expanded(area, passes * u32::from(radius), crop).unwrap();
     let mut input = renderer.sample(bounds, false)?;
     let mut scratch = Image::new(bounds, false)?;
     let width = bounds.size.width as usize;

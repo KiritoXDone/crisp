@@ -131,6 +131,70 @@ fn clamped_blur_halo_and_global_mosaic_match_across_tile_corners_and_edges() {
 }
 
 #[test]
+fn moving_an_uncropped_selection_realigns_mosaic_and_blur_to_the_export() {
+    let canvas = rect(-500, 97, 381, 274);
+    let stride = canvas.size.width as usize * 4 + 9;
+    let mut data = MmapMut::map_anon(stride * canvas.size.height as usize).unwrap();
+    for (y, row) in data.chunks_exact_mut(stride).enumerate() {
+        for (x, p) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            *p = [(x * 7 + y * 5) as u8, (x ^ y) as u8, (x * y) as u8, 255];
+        }
+    }
+    let source = snapshot(canvas, stride, 48, &data);
+    let annotated = || {
+        let mut doc = AnnotationDocument::new(canvas).unwrap();
+        doc.apply(add(canvas, Primitive::Mosaic { block_size: 12 }))
+            .unwrap();
+        doc.apply(add(
+            rect(-495, 312, 375, 56),
+            Primitive::GaussianBlur { radius: 6 },
+        ))
+        .unwrap();
+        doc
+    };
+    let editor = annotated();
+    let rev = editor.scene_revision();
+    let mut cache = VisibleTileCache::new(4 * TILE_BYTES).unwrap();
+    // A drag changes only the selected area. All four physical tiles have the
+    // same source and scene revisions at every step, including on cancel.
+    for selection in [
+        Some(rect(-477, 106, 327, 256)),
+        Some(rect(-463, 118, 302, 242)),
+        None,
+    ] {
+        cache.set_filter_crop(selection);
+        let crop = selection.unwrap_or(canvas);
+        let mut doc = annotated();
+        if selection.is_some() {
+            doc.apply(Command::Crop(crop)).unwrap();
+        }
+        let png = render_frame(&doc, source, Quality::Full).unwrap();
+        for ty in 0..2 {
+            for tx in 0..2 {
+                let tile = cache
+                    .render_tile(&editor, source, tx, ty, Quality::Full)
+                    .unwrap();
+                let Some(area) = tile.bounds().intersection(crop) else {
+                    continue;
+                };
+                for row in 0..area.size.height {
+                    for col in 0..area.size.width {
+                        let p = area.origin.checked_offset(col as i32, row as i32).unwrap();
+                        assert_eq!(
+                            tile.pixel(p),
+                            png.pixel(p),
+                            "selection {selection:?} at {p:?}"
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(editor.scene_revision(), rev);
+        assert_eq!(editor.crop(), canvas);
+    }
+}
+
+#[test]
 fn partial_blocks_average_true_source_pixels_and_source_revisions_never_alias() {
     let bounds = rect(0, 0, 3, 2);
     let mut doc = AnnotationDocument::new(bounds).unwrap();

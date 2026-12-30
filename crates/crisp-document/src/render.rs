@@ -184,7 +184,12 @@ impl Renderer<'_> {
         Ok(image)
     }
 
-    pub(crate) fn render(&self, bounds: RectI32, tile: bool) -> Result<Image, Error> {
+    pub(crate) fn render(
+        &self,
+        bounds: RectI32,
+        tile: bool,
+        filter_crop: Option<RectI32>,
+    ) -> Result<Image, Error> {
         if self.doc.canvas() != self.source.bounds {
             return Err(Error::Snapshot);
         }
@@ -195,18 +200,31 @@ impl Renderer<'_> {
         for node in self.doc.query(bounds) {
             match node.primitive {
                 Primitive::RedactBox { .. } => (),
-                Primitive::Mosaic { block_size } => filters::mosaic(
-                    self,
-                    &mut image,
-                    node.bounds.intersection(bounds).unwrap(),
-                    block_size,
-                )?,
-                Primitive::GaussianBlur { radius } => filters::blur(
-                    self,
-                    &mut image,
-                    node.bounds.intersection(bounds).unwrap(),
-                    radius,
-                )?,
+                Primitive::Mosaic { .. } | Primitive::GaussianBlur { .. } => {
+                    let area = node.bounds.intersection(bounds).unwrap();
+                    let mut apply = |region, crop| match node.primitive {
+                        Primitive::Mosaic { block_size } => {
+                            filters::mosaic(self, &mut image, region, crop, block_size)
+                        }
+                        Primitive::GaussianBlur { radius } => {
+                            filters::blur(self, &mut image, region, crop, radius)
+                        }
+                        _ => unreachable!(),
+                    };
+                    // Keep the dimmed part of a crossing stroke visible. Only
+                    // the selected part uses the export grid and edge pixels.
+                    let full = self.doc.crop();
+                    if let Some(crop) = filter_crop.and_then(|c| full.intersection(c))
+                        && let Some(inside) = area.intersection(crop)
+                    {
+                        if inside != area {
+                            apply(area, full)?;
+                        }
+                        apply(inside, crop)?;
+                    } else {
+                        apply(area, full)?;
+                    }
+                }
                 Primitive::Spotlight => {
                     let opacity = u32::from(node.style.color[3]);
                     subtract(bounds, node.bounds, |r| {
@@ -237,7 +255,7 @@ pub fn render_region(
         source,
         quality,
     }
-    .render(bounds, false)
+    .render(bounds, false, None)
 }
 
 pub fn render_frame(
