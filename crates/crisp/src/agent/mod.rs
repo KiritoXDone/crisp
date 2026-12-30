@@ -120,6 +120,7 @@ struct Pending {
     client: Client,
     start: Instant,
     request: u64,
+    evict_when_idle: bool,
 }
 
 struct Agent {
@@ -258,6 +259,21 @@ impl Agent {
         Ok(start)
     }
 
+    fn reclaim_idle(&mut self) {
+        // Only the desktop knows about all windows and unsaved edits. Never
+        // reap it on a timer for an OS hint, even if a modal dialog is open.
+        if let Some(host) = &self.desktop.host {
+            let _ = host.send(0, Message::EvictWhenIdle);
+        }
+        if let Some(pending) = &mut self.pending {
+            pending.evict_when_idle = true;
+        } else {
+            self.stop_ui(Some(Message::MemoryPressure));
+        }
+        self.reclaim_idle_vision();
+        // Media jobs, delayed captures and enabled sync are active work.
+    }
+
     fn stop_all(&mut self, reason: Message) {
         if reason == Message::Shutdown
             && let Some(board) = &mut self.clipboard
@@ -354,6 +370,7 @@ impl Agent {
                         client,
                         start,
                         request: self.generation.0,
+                        evict_when_idle: false,
                     });
                     return true;
                 }
@@ -497,7 +514,11 @@ impl Agent {
                 ui.leases.release(key)?;
                 self.stats.released += 1;
                 self.stats.last_release_ns = elapsed_ns;
-                self.pending.take().unwrap().client.reply(self.status());
+                let pending = self.pending.take().unwrap();
+                if pending.evict_when_idle {
+                    self.stop_ui(Some(Message::MemoryPressure));
+                }
+                pending.client.reply(self.status());
             }
             _ => return Err(io::Error::other("unexpected reply")),
         }
@@ -651,7 +672,7 @@ impl Agent {
                 }
                 Event::Disconnected(session) if Some(session) == media => self.stop_media(None),
                 Event::Reply(session, frame) if Some(session) == media => self.media_reply(frame),
-                Event::Pressure => self.stop_all(Message::MemoryPressure),
+                Event::Pressure => self.reclaim_idle(),
                 Event::Disconnected(session) if self.vision.session() == Some(session) => {
                     self.stop_vision(None)
                 }

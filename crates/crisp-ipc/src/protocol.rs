@@ -507,6 +507,9 @@ messages! {
     117 => ScrollMode { auto_scroll: bool },
     /// The worker retained system audio. Keep silent previews wire-compatible.
     122 => RecordPreviewWithAudio(RecordPreviewDto),
+    /// Private agent → UI advisory. Drop the warm interval after the last window
+    /// or pending operation closes. Explicit MemoryPressure remains forceful.
+    123 => EvictWhenIdle,
     /// Private overlay → agent. Physical coordinates on the selected display.
     /// Vision receives only this crop and returns boxes normalized to the crop.
     125 => DetectPii { job_id: u64, region: RectI32 },

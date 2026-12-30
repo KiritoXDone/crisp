@@ -43,6 +43,7 @@ pub fn run_interactive_host() -> Result<(), cpui::Error> {
 #[derive(Default, Debug)]
 pub struct WarmIdle {
     since: Option<Instant>,
+    evict_when_idle: bool,
 }
 
 impl WarmIdle {
@@ -58,6 +59,8 @@ impl WarmIdle {
         if overlays != 0 || pins != 0 || history {
             self.since = None;
             None
+        } else if self.evict_when_idle {
+            Some(now)
         } else {
             self.since.get_or_insert(now).checked_add(ttl)
         }
@@ -563,6 +566,8 @@ impl Host {
                 }
             }
             Message::Ping => self.send(request, Message::Pong)?,
+            // Drain queued opens and export replies before testing for idle.
+            Message::EvictWhenIdle => self.idle.evict_when_idle = true,
             _ => return Err(io::Error::other("unexpected interactive message")),
         }
         Ok(())
@@ -1418,6 +1423,43 @@ mod tests {
             Control::read(peer).unwrap(),
             frame(request, Message::SnapshotMapped(desc.key()))
         );
+    }
+
+    #[test]
+    fn system_pressure_preserves_visible_windows_and_unsaved_layers_until_close() {
+        use crate::editor::Tool;
+        use crisp_core::PointI32;
+        let now = Instant::now();
+        let deadline = |host: &mut Host| {
+            let activity = host.activity();
+            host.idle.deadline_for(now, host.ttl, activity)
+        };
+        for message in [Message::HistoryOpen] {
+            let (mut host, _peer) = host();
+            cpui::doctest::update(|app| {
+                host.receive(app, frame(7, message)).unwrap();
+                host.receive(app, frame(0, Message::EvictWhenIdle)).unwrap();
+                assert_eq!(deadline(&mut host), None);
+            });
+        }
+
+        let (mut host, peer) = host();
+        cpui::doctest::update(|app| {
+            host.receive(app, open(9, 1)).unwrap();
+            snapshot(&mut host, app, &peer, 9, 1);
+            let editor = &mut host.editors[0].view;
+            editor.set_tool(Tool::Rect);
+            editor.pointer_down(PointI32 { x: 2, y: 3 });
+            editor.pointer_up(PointI32 { x: 9, y: 10 }).unwrap();
+            host.receive(app, frame(0, Message::EvictWhenIdle)).unwrap();
+            assert_eq!(deadline(&mut host), None);
+            let editor = &mut host.editors[0].view;
+            assert_eq!(editor.document().layers().len(), 1);
+            editor.undo();
+            assert!(editor.document().layers().is_empty());
+            host.close_overlay(app, true).unwrap();
+            assert_eq!(deadline(&mut host), Some(now));
+        });
     }
 
     #[test]

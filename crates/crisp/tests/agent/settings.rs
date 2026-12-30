@@ -106,6 +106,111 @@ fn connect_window() -> io::Result<(ipc::Channel, SessionId)> {
     Ok((channel, hello.session_id))
 }
 
+/// Feed the coordinator real monitor events, then exercise the explicit CLI
+/// path. An apparently empty Desktop can still have visible setup or history.
+#[cfg(unix)]
+#[test]
+fn system_pressure_keeps_desktop_alive_until_explicit_pressure() -> io::Result<()> {
+    use super::super::Client;
+
+    if env::var(ROLE).as_deref() == Ok("pressure") {
+        let (channel, session) = connect_window()?;
+        for expected in [
+            Message::EvictWhenIdle,
+            Message::EvictWhenIdle,
+            Message::MemoryPressure,
+        ] {
+            let frame = Frame::read(&channel)?;
+            assert_eq!(frame.session_id, session);
+            assert_eq!(frame.message, expected);
+        }
+        return Ok(());
+    }
+
+    let dir = super::super::history::private_tempdir()?;
+    let (events, receiver) = mpsc::sync_channel(16);
+    let (_controls, commands) = mpsc::channel();
+    let mut agent = Agent::new(Default::default(), events.clone(), dir.path().into());
+    let mut host = Peer::spawn_with(
+        [
+            "--exact",
+            "agent::vision::settings::system_pressure_keeps_desktop_alive_until_explicit_pressure",
+        ],
+        Some((ROLE, Path::new("pressure"))),
+    )?;
+    host.negotiate(agent.config, events.clone())?;
+    let pid = host.child.id();
+    agent.desktop.host = Some(host);
+    events.send(Event::Pressure).unwrap();
+    events.send(Event::Pressure).unwrap();
+    let request = |request_id, message| -> io::Result<_> {
+        let (channel, reply) = ipc::Channel::pair()?;
+        events
+            .send(Event::Request(Client {
+                channel,
+                request: Frame {
+                    request_id,
+                    session_id: SessionId(0),
+                    message,
+                },
+            }))
+            .unwrap();
+        Ok(reply)
+    };
+    let before = request(1, Message::StatusRequest)?;
+    let after = request(2, Message::MemoryPressure)?;
+    let _exit = request(3, Message::Shutdown)?;
+    agent.serve(receiver, commands)?;
+    for (channel, expected_pid, exits) in [(before, Some(pid), 0), (after, None, 1)] {
+        let Message::StatusResponse(state) = Frame::read(&channel)?.message else {
+            panic!("missing status reply");
+        };
+        assert_eq!(state.ui_pid, expected_pid);
+        assert_eq!(state.clean_exits, exits);
+        assert_eq!(state.failed_exits, 0);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "vision")]
+#[test]
+fn system_pressure_preserves_the_vision_result_and_reclaims_the_worker() -> io::Result<()> {
+    let dir = super::super::history::private_tempdir()?;
+    let (events, receiver) = mpsc::sync_channel(16);
+    let mut agent = Agent::new(Default::default(), events, dir.path().into());
+    agent.vision.peer = Some(Peer::spawn_with(
+        ["--exact", TEST],
+        Some((ROLE, Path::new("vision"))),
+    )?);
+    let (tx, result) = mpsc::channel();
+    agent.vision_text(
+        Message::MathRequest {
+            spans: vec![ipc::OcrHighlightDto {
+                text: "x+1".into(),
+                x: 0.,
+                y: 0.,
+                w: 0.24,
+                h: 0.12,
+                confidence: 1.,
+            }],
+        },
+        Box::new(move |_, reply| tx.send(reply).unwrap()),
+    );
+    agent.reclaim_idle();
+    let Event::Reply(session, frame) = receiver.recv_timeout(Duration::from_secs(5)).unwrap()
+    else {
+        panic!("worker disconnected before returning the expression");
+    };
+    assert_eq!(agent.vision.session(), Some(session));
+    agent.vision_reply(frame)?;
+    let Message::MathResponse { expressions } = result.try_recv().unwrap() else {
+        panic!("expected the expression from the vision worker");
+    };
+    assert_eq!(expressions[0].latex, "x + 1");
+    assert!(agent.vision.session().is_none());
+    Ok(())
+}
+
 fn settings_window() -> io::Result<()> {
     let (mut channel, session_id) = connect_window()?;
     let mut request_id = 100;

@@ -94,6 +94,7 @@ fn original_v1_tags_and_payloads_are_unchanged() {
     golden(16, Message::Clip, &[]);
     golden(17, Message::Mcp, &[]);
     golden(18, Message::MemoryPressure, &[]);
+    golden(123, Message::EvictWhenIdle, &[]);
 }
 
 fn window() -> WindowCandidateDto {
