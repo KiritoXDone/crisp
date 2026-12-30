@@ -27,6 +27,20 @@ struct Overlay {
     displays: Vec<SnapshotDesc>,
     consumed: bool,
     importer: Option<Client>,
+    saved_import: Option<OverlayResultDto>,
+}
+
+impl Overlay {
+    fn finish_import(self, error: ErrorCode) {
+        if let Some(client) = self.importer {
+            // A completed export remains successful even if the UI disconnected
+            // between receiving its result and acknowledging the close.
+            client.reply(
+                self.saved_import
+                    .map_or(Message::Error(error), Message::OverlayResult),
+            );
+        }
+    }
 }
 
 enum OverlayIntent {
@@ -160,8 +174,8 @@ impl Agent {
         if desktop.pii_scan.is_some() {
             self.stop_vision(Some(Message::Shutdown));
         }
-        if let Some(client) = desktop.overlay.take().and_then(|o| o.importer) {
-            client.reply(Message::Error(ErrorCode::UiDisconnected));
+        if let Some(overlay) = desktop.overlay.take() {
+            overlay.finish_import(ErrorCode::UiDisconnected);
         }
         if let Some(host) = desktop.host {
             if host.reap(reason, self.config.pressure_eviction) {
@@ -541,6 +555,7 @@ impl Agent {
             displays,
             consumed: false,
             importer: None,
+            saved_import: None,
         });
         Ok(())
     }
@@ -564,7 +579,18 @@ impl Agent {
             } else if let Some(overlay) = self.desktop.overlay.as_mut().filter(|o| o.id == id) {
                 overlay.consumed = false;
             }
-            let _ = self.desktop.send(id, reply.clone());
+            // The next ImportPng can arrive immediately after the client reads
+            // success. Wait for the matching OverlayClosed to free the slot.
+            // Interactive failures must still reach the editor for retry.
+            if self.desktop.send(id, reply.clone()).is_ok()
+                && client.is_some()
+                && let Some(overlay) = self.desktop.overlay.as_mut().filter(|o| o.id == id)
+                && let Message::OverlayResult(result) = reply
+            {
+                overlay.importer = client;
+                overlay.saved_import = Some(result);
+                return;
+            }
         }
         if let Some(client) = client {
             client.reply(reply);
@@ -836,10 +862,8 @@ impl Agent {
                 )?;
             }
             Message::Error(code) => {
-                if self.desktop.overlay.as_ref().is_some_and(|o| o.id == id)
-                    && let Some(client) = self.desktop.overlay.take().and_then(|o| o.importer)
-                {
-                    client.reply(Message::Error(code));
+                if let Some(overlay) = self.desktop.overlay.take_if(|o| o.id == id) {
+                    overlay.finish_import(code);
                 }
             }
             Message::OverlayCommit(dto) => self.commit(session, id, dto)?,
@@ -847,12 +871,9 @@ impl Agent {
                 let overlay = self
                     .desktop
                     .overlay
-                    .take()
-                    .filter(|o| o.id == id)
+                    .take_if(|o| o.id == id)
                     .ok_or(io::ErrorKind::InvalidData)?;
-                if let Some(client) = overlay.importer {
-                    client.reply(Message::Error(ErrorCode::Cancelled));
-                }
+                overlay.finish_import(ErrorCode::Cancelled);
             }
             Message::PinOpenFile(file) => {
                 if let Err(e) = self.pin_file(&file) {

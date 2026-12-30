@@ -107,6 +107,22 @@ impl Agent {
         serde_json::from_str(&self.run(args)).unwrap()
     }
 
+    fn request(&self, message: crisp_ipc::Message) -> crisp_ipc::Message {
+        use crisp_ipc::{Channel, Frame};
+        let stream = Channel::connect(self.dir.path().join("agent.sock")).unwrap();
+        let request = Frame {
+            request_id: 1,
+            session_id: crisp_core::SessionId(0),
+            message,
+        };
+        request.write(&stream).unwrap();
+        let reply =
+            crisp_ipc::read_until(&stream, Instant::now() + Duration::from_secs(10)).unwrap();
+        assert_eq!(reply.request_id, request.request_id);
+        assert_eq!(reply.session_id, request.session_id);
+        reply.message
+    }
+
     #[track_caller]
     fn fails(&self, args: &[&str]) -> String {
         let out = self.command(args).output().unwrap();
@@ -664,6 +680,48 @@ fn studio_layouts_and_split_match_physical_dimensions() {
             (width, 240)
         );
     }
+}
+
+#[test]
+fn chosen_png_destination_survives_the_ui_agent_round_trip() {
+    use crisp_ipc::{CaptureCommitAction, Message};
+    let agent = Agent::start();
+    let source = agent.dir.path().join("source.png");
+    png_size(&source, 173, 108);
+    let output = agent.dir.path().join("截图 1.png");
+    let save = |dest: &std::path::Path| {
+        agent.request(Message::ImportPng {
+            path: source.to_str().unwrap().into(),
+            action: CaptureCommitAction::SavePng(Some(dest.to_str().unwrap().into())),
+        })
+    };
+    // Submit each new import immediately, with no sleep or status barrier
+    // between a successful reply and reuse of the interactive host.
+    let paths: Vec<_> = (2..=9)
+        .map(|i| agent.dir.path().join(format!("截图 {i}.png")))
+        .collect();
+    let replies: Vec<_> = paths.iter().map(|dest| save(dest)).collect();
+    let last = save(&output);
+    for (dest, reply) in paths.iter().zip(replies) {
+        let Message::OverlayResult(result) = reply else {
+            panic!("back-to-back save failed: {reply:?}")
+        };
+        assert_eq!(result.saved_path.as_deref(), dest.to_str());
+        assert_eq!(dimensions(dest), (173, 108));
+    }
+    let Message::OverlayResult(result) = last else {
+        panic!("PNG save failed: {last:?}")
+    };
+    assert_eq!(result.saved_path.as_deref(), output.to_str());
+    assert_eq!(dimensions(&output), (173, 108));
+    assert!(!agent.dir.path().join("data/captures").exists());
+    // A concurrent writer must never be overwritten, even after a successful picker.
+    std::fs::write(&output, b"another app").unwrap();
+    assert_eq!(
+        save(&output),
+        Message::Error(crisp_ipc::ErrorCode::InvalidRequest)
+    );
+    assert_eq!(std::fs::read(&output).unwrap(), b"another app");
 }
 
 #[test]
