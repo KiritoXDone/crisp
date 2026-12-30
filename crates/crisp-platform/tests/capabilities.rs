@@ -31,6 +31,8 @@ fn advertised_services_match_the_native_backends() {
             Available | NeedsPermission | Unsupported
         ));
         expected.screen_capture = caps.screen_capture;
+        expected.clipboard_monitor = Available;
+        expected.offline_ocr = Available;
     }
     #[cfg(target_os = "linux")]
     let expected = {

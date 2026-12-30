@@ -12,6 +12,15 @@ pub use focus::{
 };
 mod frame;
 pub use frame::RegionFrameCapturer;
+
+/// Check permission without requesting access or starting a capture. On
+/// macOS a settings timer needs only TCC, not a full display enumeration.
+pub fn screen_capture_availability() -> Availability {
+    #[cfg(target_os = "macos")]
+    return macos::preflight();
+    #[cfg(not(target_os = "macos"))]
+    return Native.capabilities().screen_capture;
+}
 mod foreground;
 pub use foreground::{ForegroundWatcher, watch_foreground};
 mod hotkey;

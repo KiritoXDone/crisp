@@ -15,12 +15,12 @@ pub enum PermissionPane {
     Accessibility,
 }
 
-/// Open the selected privacy pane only in response to an explicit user action.
-/// Success means the OS accepted the URL. Permission must still be checked separately.
+/// Request the selected permission on an explicit action, or open its pane on retry.
+/// Success means the request was issued. Always check actual access separately.
 pub fn open_permission_settings(pane: PermissionPane) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     {
-        // SAFETY: The adapter uses the flag to select between two fixed system URLs.
+        // SAFETY: The adapter takes one flag and owns its temporary AppKit objects.
         if unsafe { crisp_open_permission_settings(pane == PermissionPane::Accessibility) } {
             Ok(())
         } else {
