@@ -300,7 +300,7 @@ fn slow_drip_cannot_extend_inbound_handshake() -> Result<()> {
     let root = tempfile::tempdir()?;
     let node = SyncNode::bind(
         local(),
-        SyncStateDir::open(root.path())?,
+        SyncStateDir::open(&root.path().join("state"))?,
         SyncTransferPolicy {
             connect_timeout: Duration::from_millis(120),
             io_timeout: Duration::from_secs(2),
@@ -432,7 +432,7 @@ fn no_retry_after_authenticated_offer_or_open_and_no_tcp_for_private_items() -> 
 #[test]
 fn reject_unsafe_batch_before_binding_and_allow_only_automatic_port_fallback() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let state = || SyncStateDir::open(dir.path());
+    let state = || SyncStateDir::open(&dir.path().join("state"));
     let occupied = TcpListener::bind(local())?;
     let addr = occupied.local_addr()?;
     for addrs in [vec![], vec![addr, "[::]:0".parse().unwrap()]] {
