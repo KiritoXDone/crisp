@@ -67,6 +67,11 @@ install -m 0644 "$extract/share/metainfo/io.github.kiritoxdone.Crisp.metainfo.xm
 install -m 0644 "$extract/LICENSE" "$pkg/usr/share/doc/crisp/copyright"
 install -m 0644 "$extract/README.md" "$pkg/usr/share/doc/crisp/README.md"
 
+depends="libc6, libsqlite3-0 (>= 3.42)"
+if [[ -f "$extract/lib/crisp/libsqlite3.so.0" ]]; then
+    install -D -m 0644 "$extract/lib/crisp/libsqlite3.so.0" "$pkg/usr/lib/crisp/libsqlite3.so.0"
+    depends="libc6"
+fi
 installed_kb=$(du -sk "$pkg/usr" | awk '{print $1}')
 cat > "$pkg/DEBIAN/control" <<EOF
 Package: crisp
@@ -77,7 +82,7 @@ Architecture: ${deb_arch}
 Installed-Size: ${installed_kb}
 Maintainer: KiritoXDone <KiritoXDone@users.noreply.github.com>
 Homepage: https://github.com/KiritoXDone/crisp
-Depends: libc6, libsqlite3-0
+Depends: ${depends}
 Recommends: libfontconfig1, libx11-6, libxcb1, libxkbcommon0, libwayland-client0
 Description: Native screenshot and clipboard manager with annotation and search
  Crisp is a pure CPU-rendered screenshot capture, annotation, floating pin,

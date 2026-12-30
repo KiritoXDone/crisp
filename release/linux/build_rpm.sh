@@ -55,6 +55,10 @@ if (( bytes == 0 || bytes > 8388608 )); then
     exit 1
 fi
 
+private_sqlite=0
+if [[ -f "$extract/lib/crisp/libsqlite3.so.0" ]]; then
+    private_sqlite=1
+fi
 spec="$topdir/SPECS/crisp.spec"
 cat > "$spec" <<EOF
 %global debug_package %{nil}
@@ -69,7 +73,9 @@ Summary:        Native screenshot and clipboard manager with annotation and sear
 License:        GPL-3.0-or-later
 URL:            https://github.com/KiritoXDone/crisp
 AutoReqProv:    no
+%if !${private_sqlite}
 Requires:       libsqlite3.so.0()(64bit)
+%endif
 
 %description
 Crisp is a pure CPU-rendered screenshot capture, annotation, floating pin,
@@ -78,6 +84,9 @@ Tailscale clipboard sync.
 
 %install
 install -D -m 0755 "${extract}/bin/crisp" "%{buildroot}/usr/bin/crisp"
+%if ${private_sqlite}
+install -D -m 0644 "${extract}/lib/crisp/libsqlite3.so.0" "%{buildroot}/usr/lib/crisp/libsqlite3.so.0"
+%endif
 install -D -m 0644 "${extract}/share/applications/crisp.desktop" "%{buildroot}/usr/share/applications/crisp.desktop"
 install -D -m 0644 "${extract}/share/icons/hicolor/scalable/apps/crisp.svg" "%{buildroot}/usr/share/icons/hicolor/scalable/apps/crisp.svg"
 install -D -m 0644 "${extract}/share/icons/hicolor/256x256/apps/crisp.png" "%{buildroot}/usr/share/icons/hicolor/256x256/apps/crisp.png"
@@ -89,6 +98,9 @@ install -D -m 0644 "${extract}/README.md" "%{buildroot}/usr/share/doc/crisp/READ
 %license /usr/share/licenses/crisp/LICENSE
 %doc /usr/share/doc/crisp/README.md
 /usr/bin/crisp
+%if ${private_sqlite}
+/usr/lib/crisp
+%endif
 /usr/share/applications/crisp.desktop
 /usr/share/icons/hicolor/scalable/apps/crisp.svg
 /usr/share/icons/hicolor/256x256/apps/crisp.png
