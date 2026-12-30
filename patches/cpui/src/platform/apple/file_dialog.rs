@@ -1,16 +1,19 @@
-//! macOS file dialogs: `NSOpenPanel` and `NSSavePanel`, run app-modal.
+//! macOS file dialogs attach to their requesting window, including capture panels.
 //!
 //! winit forbids re-entry, so a one-shot run loop timer opens the dialog outside events.
 
+use std::cell::Cell;
 use std::ffi::c_void;
+
+use block2::RcBlock;
 use std::path::PathBuf;
 
-use objc2::rc::autoreleasepool;
+use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, Bool};
-use objc2::{class, msg_send};
+use objc2::{class, msg_send, sel};
 
 use super::clipboard::ns_string;
-use super::rust_string;
+use super::{Window, ns_view, rust_string};
 use crate::file_dialog::{FileDialog, FileDialogKind};
 use crate::platform::Done;
 
@@ -49,13 +52,29 @@ unsafe extern "C" {
 }
 
 struct Job {
+    parent: Retained<AnyObject>,
     dialog: FileDialog,
     done: Done,
 }
 
 /// Opens `dialog` outside event handling and passes the result to `done`. Main thread only.
-pub(crate) fn show(dialog: FileDialog, done: Done) {
-    let job = Box::into_raw(Box::new(Job { dialog, done }));
+pub(crate) fn show(window: &Window, dialog: FileDialog, done: Done) {
+    // SAFETY: this is the live AppKit view of the requesting winit window.
+    // Retain its own NSWindow across the deferred callback. A later keyWindow
+    // may belong to another display or even another Crisp tool.
+    let parent = ns_view(window).and_then(|view| unsafe {
+        let parent: *mut AnyObject = msg_send![view, window];
+        Retained::retain(parent)
+    });
+    let Some(parent) = parent else {
+        done(None);
+        return;
+    };
+    let job = Box::into_raw(Box::new(Job {
+        parent,
+        dialog,
+        done,
+    }));
     let mut context = TimerContext {
         version: 0,
         info: job.cast(),
@@ -82,12 +101,16 @@ pub(crate) fn show(dialog: FileDialog, done: Done) {
 extern "C" fn run(_timer: *mut c_void, info: *mut c_void) {
     // SAFETY: `info` is the `Box<Job>` from `show`; the timer fires once, so it is reclaimed once.
     let job = unsafe { Box::from_raw(info.cast::<Job>()) };
-    let paths = autoreleasepool(|_| present(&job.dialog));
-    (job.done)(Some(paths.unwrap_or_default()));
+    autoreleasepool(|_| present(*job));
 }
 
-/// Runs the dialog; `None` if cancelled.
-fn present(dialog: &FileDialog) -> Option<Vec<PathBuf>> {
+fn present(
+    Job {
+        parent,
+        dialog,
+        done,
+    }: Job,
+) {
     let save = dialog.kind == FileDialogKind::SaveFile;
     // SAFETY: public AppKit methods on the main thread; objects live until the autorelease pool
     // drains, and string and array arguments are valid objects.
@@ -97,7 +120,15 @@ fn present(dialog: &FileDialog) -> Option<Vec<PathBuf>> {
         } else {
             msg_send![class!(NSOpenPanel), openPanel]
         };
-        let panel = panel.as_ref()?;
+        let visible: Bool = msg_send![&*parent, isVisible];
+        let attached: *mut AnyObject = msg_send![&*parent, attachedSheet];
+        let Some(sender) =
+            Retained::retain(panel).filter(|_| visible.as_bool() && attached.is_null())
+        else {
+            done(None);
+            return;
+        };
+        let panel = &*sender;
         if save {
             let _: () = msg_send![panel, setCanCreateDirectories: Bool::YES];
             if let Some(name) = dialog.file_name.as_deref().and_then(ns_string) {
@@ -135,10 +166,37 @@ fn present(dialog: &FileDialog) -> Option<Vec<PathBuf>> {
             }
             let _: () = msg_send![panel, setAllowedContentTypes: types];
         }
-        let response: isize = msg_send![panel, runModal];
-        if response != RESPONSE_OK {
-            return None;
-        }
+        // Sheets stay on the invoking display and do not run a nested AppKit
+        // event loop. AppKit copies the completion block until dismissal.
+        let temporary_menu = edit_menu();
+        let done = Cell::new(Some(done));
+        let sender = sender.clone();
+        let completion = RcBlock::new(move |response: isize| {
+            if let Some(done) = done.take() {
+                if let Some(menu) = &temporary_menu {
+                    let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+                    let current: *mut AnyObject = msg_send![app, mainMenu];
+                    if std::ptr::eq(current, &**menu) {
+                        let _: () = msg_send![app, setMainMenu: std::ptr::null_mut::<AnyObject>()];
+                    }
+                }
+                let paths = if response == RESPONSE_OK {
+                    chosen(&sender, save)
+                } else {
+                    Some(Vec::new())
+                };
+                done(paths);
+            }
+        });
+        let _: () =
+            msg_send![panel, beginSheetModalForWindow: &*parent, completionHandler: &*completion];
+    }
+}
+
+fn chosen(panel: &AnyObject, save: bool) -> Option<Vec<PathBuf>> {
+    // SAFETY: a successful sheet reports NSURL objects on the main thread.
+    // Copy paths before returning from the completion handler.
+    unsafe {
         let path = |url: *mut AnyObject| {
             let path: *mut AnyObject = msg_send![url, path];
             PathBuf::from(rust_string(path))
@@ -149,8 +207,42 @@ fn present(dialog: &FileDialog) -> Option<Vec<PathBuf>> {
         }
         let urls: *mut AnyObject = msg_send![panel, URLs];
         let count: usize = msg_send![urls, count];
-        let paths: Vec<PathBuf> =
-            (0..count).map(|i| path(msg_send![urls, objectAtIndex: i])).collect();
+        let paths: Vec<PathBuf> = (0..count)
+            .map(|i| path(msg_send![urls, objectAtIndex: i]))
+            .collect();
         (!paths.is_empty()).then_some(paths)
+    }
+}
+
+/// Menu-less accessory apps have no Edit menu to dispatch command shortcuts
+/// to the native field editor. Install equivalents only during the picker.
+fn edit_menu() -> Option<Retained<AnyObject>> {
+    // SAFETY: AppKit retains the menu on the main thread. Nil targets
+    // dispatch actions through the responder chain of the sheet.
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let existing: *mut AnyObject = msg_send![app, mainMenu];
+        if !existing.is_null() {
+            return None;
+        }
+        let bar: Retained<AnyObject> = msg_send![class!(NSMenu), new];
+        let edit: Retained<AnyObject> = msg_send![class!(NSMenu), new];
+        let item: Retained<AnyObject> = msg_send![class!(NSMenuItem), new];
+        let _: () = msg_send![&*item, setSubmenu: &*edit];
+        let _: () = msg_send![&*bar, addItem: &*item];
+        for (title, action, key) in [
+            ("Cut", sel!(cut:), "x"),
+            ("Copy", sel!(copy:), "c"),
+            ("Paste", sel!(paste:), "v"),
+            ("Select All", sel!(selectAll:), "a"),
+            ("Undo", sel!(undo:), "z"),
+        ] {
+            if let (Some(title), Some(key)) = (ns_string(title), ns_string(key)) {
+                let _: *mut AnyObject = msg_send![&*edit, addItemWithTitle: &*title,
+                    action: action, keyEquivalent: &*key];
+            }
+        }
+        let _: () = msg_send![app, setMainMenu: &*bar];
+        Some(bar)
     }
 }

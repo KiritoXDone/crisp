@@ -482,6 +482,7 @@ version = "0.4.3"
 dependencies = [
  "accesskit",
  "accesskit_winit",
+ "block2 0.6.2",
  "cpui-icons",
  "cpui-render",
  "encoding_rs",

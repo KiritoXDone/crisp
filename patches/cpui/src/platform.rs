@@ -186,7 +186,7 @@ pub(crate) fn drag_out(
 )]
 pub(crate) fn show_file_dialog(window: &Window, dialog: FileDialog, done: Done) -> DialogParent {
     #[cfg(target_os = "macos")]
-    apple::show_file_dialog(dialog, done);
+    apple::show_file_dialog(window, dialog, done);
     #[cfg(windows)]
     windows::show_file_dialog(window, dialog, done);
     #[cfg(any(target_os = "ios", target_os = "android", target_arch = "wasm32"))]
