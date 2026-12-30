@@ -140,6 +140,9 @@ impl Agent {
     pub(super) fn media_request(&mut self, id: u64, message: Message, client: Option<Client>) {
         let gui = client.is_none();
         let result = match message {
+            Message::ScrollCaptureStart { .. } if self.capture_disabled => {
+                Err(io::ErrorKind::Unsupported.into())
+            }
             Message::ExportApng { .. }
             | Message::ExportMedia { .. }
             | Message::ScrollCaptureStart { .. }

@@ -5,6 +5,7 @@ use std::{io, marker::PhantomData, rc::Rc};
 pub struct TrayMenuState {
     pub history_paused: bool,
     pub history_count: u64,
+    pub capture_disabled: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -100,7 +101,7 @@ unsafe extern "C" {
     ) -> u64;
     fn crisp_tray_run();
     fn crisp_tray_destroy();
-    fn crisp_tray_update(generation: u64, paused: bool, count: u64);
+    fn crisp_tray_update(generation: u64, paused: bool, count: u64, capture_disabled: bool);
     fn crisp_tray_stop(generation: u64);
 }
 
@@ -132,6 +133,7 @@ impl TrayController {
                             action,
                             state: TrayMenuState {
                                 history_paused: paused != 0,
+                                capture_disabled: false,
                                 history_count,
                             },
                         });
@@ -209,7 +211,12 @@ impl TrayHandle {
         #[cfg(target_os = "macos")]
         // SAFETY: Only copied scalars are queued to the AppKit thread.
         unsafe {
-            crisp_tray_update(self.generation, state.history_paused, state.history_count)
+            crisp_tray_update(
+                self.generation,
+                state.history_paused,
+                state.history_count,
+                state.capture_disabled,
+            )
         }
         #[cfg(windows)]
         crate::windows::tray::post(self.generation, Some(state));
@@ -255,6 +262,7 @@ mod tests {
         let state = super::TrayMenuState {
             history_paused: false,
             history_count: u64::MAX,
+            capture_disabled: false,
         };
         let requested = state.requested(TogglePause).state;
         assert!(requested.history_paused);

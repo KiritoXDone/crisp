@@ -93,6 +93,11 @@ pub fn hotkeys(args: &[&str]) -> io::Result<Message> {
                 "scrollcapture" | "scroll" => ScrollCapture,
                 "recordregion" | "record" => RecordRegion,
                 "quicktranslate" | "translate" => QuickTranslate,
+                "recall" => RecallLast,
+                "shelf" => Shelf,
+                "collage" => Collage,
+                "draw" => Draw,
+                "settings" => Settings,
                 _ => return Err(io::Error::other("unknown hotkey action")),
             };
             Message::HotkeysUpdate(vec![ipc::HotkeyBindingDto {

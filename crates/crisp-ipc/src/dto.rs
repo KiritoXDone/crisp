@@ -801,12 +801,38 @@ pub enum HotkeyActionDto {
     ScrollCapture,
     RecordRegion,
     QuickTranslate,
+    RecallLast,
+    Shelf,
+    Collage,
+    Draw,
+    Settings,
+}
+
+impl HotkeyActionDto {
+    /// Default system bindings add Cmd/Ctrl + Alt to this letter.
+    pub fn default_letter(self) -> Option<char> {
+        Some(match self {
+            Self::CaptureRegion => 'A',
+            Self::CaptureFullDisplay => 'S',
+            Self::ClipboardHistory => 'V',
+            Self::ScrollCapture => 'L',
+            Self::RecordRegion => 'R',
+            _ => return None,
+        })
+    }
+
+    pub fn requires_capture(self) -> bool {
+        matches!(
+            self,
+            Self::CaptureRegion | Self::CaptureFullDisplay | Self::ScrollCapture
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HotkeyBindingDto {
     pub action: HotkeyActionDto,
-    /// Canonical shortcut string (e.g. "Cmd+Alt+A", "Ctrl+Shift+R"), or None when unbound.
+    /// Canonical system accelerators joined with SHORTCUT_SEPARATOR, or None when unbound.
     pub shortcut: Option<String>,
 }
 

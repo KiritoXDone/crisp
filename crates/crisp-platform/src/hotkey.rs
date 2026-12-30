@@ -4,6 +4,9 @@ use std::io;
 pub struct Modifiers {
     /// Command on macOS, Control on Windows and X11.
     pub cmd_or_ctrl: bool,
+    /// Physical Control on macOS. The portable Ctrl spelling means Command there.
+    #[cfg(target_os = "macos")]
+    pub mac_control: bool,
     pub shift: bool,
     pub alt: bool,
     /// Command on macOS, the Windows logo key on Windows, Mod4 on X11.
@@ -23,6 +26,17 @@ pub enum HotkeyKey {
     Escape,
 }
 
+impl Modifiers {
+    /// An accelerator modifier distinct from Shift.
+    pub fn has_accelerator(self) -> bool {
+        #[cfg(target_os = "macos")]
+        if self.mac_control {
+            return true;
+        }
+        self.cmd_or_ctrl || self.super_key || self.alt
+    }
+}
+
 /// Command and Control spell the platform's primary accelerator. Strings
 /// can thus travel between hosts without changing the modifier semantics.
 pub fn parse_hotkey(spec: &str) -> Option<(Modifiers, HotkeyKey)> {
@@ -33,6 +47,8 @@ pub fn parse_hotkey(spec: &str) -> Option<(Modifiers, HotkeyKey)> {
     for token in tokens {
         let flag = match token.to_ascii_lowercase().as_str() {
             "cmd" | "command" | "ctrl" | "control" => &mut modifiers.cmd_or_ctrl,
+            #[cfg(target_os = "macos")]
+            "macctrl" => &mut modifiers.mac_control,
             "alt" | "option" | "opt" => &mut modifiers.alt,
             "shift" => &mut modifiers.shift,
             "super" | "win" | "meta" if cfg!(target_os = "macos") => &mut modifiers.cmd_or_ctrl,
@@ -68,6 +84,10 @@ pub fn format_hotkey(m: Modifiers, key: HotkeyKey) -> String {
     }
     if m.super_key && !cfg!(target_os = "macos") {
         result.push_str("Super+");
+    }
+    #[cfg(target_os = "macos")]
+    if m.mac_control {
+        result.push_str("MacCtrl+");
     }
     if m.alt {
         result.push_str("Alt+");
@@ -107,6 +127,11 @@ pub enum HotkeyAction {
     ScrollCapture = 4,
     RecordRegion = 5,
     QuickTranslate = 6,
+    RecallLast = 7,
+    Shelf = 8,
+    Collage = 9,
+    Draw = 10,
+    Settings = 11,
 }
 
 impl HotkeyAction {
@@ -159,6 +184,8 @@ fn carbon(spec: HotkeySpec) -> Option<Encoded> {
     let modifiers = (u32::from(m.cmd_or_ctrl || m.super_key) << 8)
         | (u32::from(m.shift) << 9)
         | (u32::from(m.alt) << 11);
+    #[cfg(target_os = "macos")]
+    let modifiers = modifiers | (u32::from(m.mac_control) << 12);
     Some(Encoded {
         id: spec.id,
         modifiers,
@@ -368,6 +395,22 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
+    fn physical_control_is_distinct_from_the_portable_command_alias() {
+        for (text, mask) in [
+            ("Ctrl+S", 0x100),
+            ("MacCtrl+S", 0x1000),
+            ("Cmd+MacCtrl+S", 0x1100),
+        ] {
+            let (mods, key) = parse_hotkey(text).unwrap();
+            assert!(mods.has_accelerator());
+            assert_eq!(parse_hotkey(&format_hotkey(mods, key)), Some((mods, key)));
+            let spec = HotkeyAction::CaptureRegion.spec(mods, key);
+            assert_eq!(carbon(spec).unwrap().modifiers, mask);
+        }
+    }
+
+    #[test]
     fn native_keycodes_and_modifiers() {
         let spec = HotkeyAction::CaptureRegion.spec(
             Modifiers {
@@ -407,6 +450,8 @@ mod tests {
             cmd_or_ctrl: true,
             alt: true,
             shift: true,
+            #[cfg(target_os = "macos")]
+            mac_control: false,
             super_key: true,
         };
         let check = |key, symbol| {

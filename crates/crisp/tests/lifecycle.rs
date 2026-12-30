@@ -361,7 +361,8 @@ fn hotkeys_round_trip_change_validate_and_reset_on_a_running_agent() {
         serde_json::from_slice(&out.stdout).unwrap()
     };
     let initial = request(&agent, &[]);
-    assert_eq!(initial.bindings.len(), 6);
+    assert_eq!(initial.bindings.len(), 11);
+    assert_eq!(initial.bindings[10].action, Settings);
     assert_eq!(initial.bindings[5].action, QuickTranslate);
     assert!(initial.bindings[5].shortcut.is_none());
     let saved = request(&agent, &["set", "translate", "shift+option+F12"]);

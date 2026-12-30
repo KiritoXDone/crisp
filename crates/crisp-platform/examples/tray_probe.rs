@@ -22,7 +22,7 @@ fn main() -> std::io::Result<()> {
         cmd_or_ctrl: true,
         shift: true,
         alt: true,
-        super_key: false,
+        ..Default::default()
     };
     let spec = HotkeyAction::CaptureRegion.spec(modifiers, HotkeyKey::Function(19));
     let _keys = register_hotkeys(&[spec], |event| println!("hotkey={}", event.id))?;
@@ -42,6 +42,7 @@ fn main() -> std::io::Result<()> {
     thread::spawn(move || {
         handle.update(TrayMenuState {
             history_count: 42,
+            capture_disabled: false,
             history_paused: false,
         });
         thread::sleep(Duration::from_secs(6));

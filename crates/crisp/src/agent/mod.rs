@@ -145,6 +145,8 @@ struct Agent {
     clipboard: Option<Clipboard>,
     monitor_disabled: bool,
     paused: bool,
+    setup_pending: bool,
+    capture_disabled: bool,
     grants: mcp::Grants,
     desktop: interactive::Desktop,
     tray: Option<crisp_platform::TrayHandle>,
@@ -164,6 +166,8 @@ impl Agent {
             vault: false,
             image_rules_loaded: false,
             paused: false,
+            setup_pending: false,
+            capture_disabled: false,
             grants: Default::default(),
             desktop: Default::default(),
             tray: None,
@@ -185,6 +189,34 @@ impl Agent {
                 ..Status::default()
             },
         }
+    }
+
+    fn start_desktop(&mut self, desktop_launch: bool, hotkeys: bool) -> io::Result<()> {
+        let prefs = match self.preferences() {
+            Ok(Message::UiPreferencesState(prefs)) => prefs,
+            Err(e) => {
+                eprintln!("invalid desktop preferences: {e}");
+                Default::default()
+            }
+            _ => unreachable!(),
+        };
+        self.capture_disabled = prefs.controls.disable_capture;
+        self.setup_pending = desktop_launch && !prefs.controls.setup_complete;
+        if self.setup_pending || prefs.controls.pause_on_start {
+            self.history_request(&Message::HistoryAction(ipc::HistoryActionDto::SetPaused(
+                true,
+            )))?;
+        }
+        if self.capture_disabled {
+            self.changed();
+        }
+        if hotkeys {
+            self.enable_hotkeys(self.setup_pending || prefs.controls.disable_global_shortcuts);
+        }
+        if desktop_launch {
+            self.open_history()?;
+        }
+        Ok(())
     }
 
     fn status(&self) -> Message {
@@ -411,7 +443,9 @@ impl Agent {
             #[cfg(not(feature = "sync"))]
             Message::SyncControlRequest(_) => Message::Error(ErrorCode::Unsupported),
             Message::CaptureWithMode(ipc::CaptureMode::DelayedMs(ms)) => {
-                if self.delayed.is_some() {
+                if self.capture_disabled {
+                    Message::Error(ErrorCode::Unsupported)
+                } else if self.delayed.is_some() {
                     Message::Error(ErrorCode::Busy)
                 } else {
                     self.delayed =
@@ -630,6 +664,7 @@ impl Agent {
                             .and_then(|db| db.count().map_err(io::Error::other))
                         {
                             Ok(history_count) => tray.update(crisp_platform::TrayMenuState {
+                                capture_disabled: self.capture_disabled,
                                 history_paused: self.paused,
                                 history_count,
                             }),
@@ -768,7 +803,7 @@ fn data_dir() -> io::Result<PathBuf> {
     path.ok_or_else(|| io::Error::other("set CRISP_DATA_DIR"))
 }
 
-pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
+pub fn run(listener: ControlListener, mut args: &[&str], desktop_launch: bool) -> io::Result<()> {
     let mut vault = false;
     let mut with_tray = false;
     let mut with_hotkeys = false;
@@ -867,9 +902,7 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
             monitor_disabled: !monitor,
             ..Agent::new(config, events, data)
         };
-        if with_tray || with_hotkeys {
-            agent.enable_hotkeys();
-        }
+        agent.start_desktop(desktop_launch, with_tray || with_hotkeys)?;
         let result = agent.serve(receiver, pending);
         agent.stop_all(Message::Shutdown);
         agent.finish_maintenance()?;

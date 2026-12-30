@@ -156,6 +156,7 @@ impl Agent {
         }
         if let Some(tray) = self.tray {
             tray.update(crisp_platform::TrayMenuState {
+                capture_disabled: self.capture_disabled,
                 history_paused: self.paused,
                 history_count: self
                     .db
@@ -167,6 +168,7 @@ impl Agent {
     }
 
     pub fn stop_desktop(&mut self, reason: Option<Message>) {
+        self.shortcut_recorder(false);
         let mut desktop = std::mem::take(&mut self.desktop);
         if let Some(session) = desktop.session() {
             self.media_disconnected(session);
@@ -215,10 +217,13 @@ impl Agent {
         Ok(self.desktop.host.as_mut().unwrap())
     }
 
-    pub fn open_history(&mut self) -> io::Result<Message> {
-        let id = self.next()?.0;
-        self.interactive()?.send(id, Message::HistoryOpen)?;
-        Ok(self.status())
+    pub(super) fn open_history(&mut self) -> io::Result<Message> {
+        // Reopening the application during setup must not bypass the user's choices.
+        self.open_view(if self.setup_pending {
+            &Message::WelcomeOpen
+        } else {
+            &Message::HistoryOpen
+        })
     }
 
     pub fn pin_event(
@@ -328,6 +333,14 @@ impl Agent {
         mode: CaptureMode,
         intent: OverlayIntent,
     ) -> Result<Message, ErrorCode> {
+        if self.capture_disabled
+            && matches!(
+                intent,
+                OverlayIntent::Select | OverlayIntent::ScrollSelect | OverlayIntent::Draw(_)
+            )
+        {
+            return Err(ErrorCode::Unsupported);
+        }
         if self.desktop.overlay.is_some() {
             return Err(ErrorCode::Busy);
         }
@@ -801,8 +814,16 @@ impl Agent {
                 let reply = self.recent_captures().unwrap_or_else(failure);
                 self.desktop.send(id, reply)?;
             }
-            Message::ReopenCapture(event) => {
-                let result = self.reopen_capture(event).unwrap_or_else(failure);
+            Message::LauncherAction(_) | Message::ReopenCapture(_) => {
+                let result = match frame.message {
+                    Message::ReopenCapture(event) => {
+                        self.reopen_capture(event).unwrap_or_else(failure)
+                    }
+                    Message::LauncherAction(action) => {
+                        self.desktop_request(&super::hotkeys::command(action))
+                    }
+                    _ => unreachable!(),
+                };
                 self.desktop.send(
                     id,
                     match result {
@@ -827,7 +848,21 @@ impl Agent {
                     self.preview_released(key)?;
                 }
             }
+            Message::ShortcutRecorder { active } => {
+                self.shortcut_recorder(active);
+                if !active && id != 0 {
+                    let reply = self
+                        .hotkey_request(&Message::HotkeysRequest)
+                        .unwrap_or_else(failure);
+                    self.desktop.send(id, reply)?;
+                }
+            }
             Message::HotkeysRequest | Message::HotkeysUpdate(_) => {
+                // The UI submits Save from the paint pass and releases the
+                // recorder on the next update. Probe OS ownership on Save.
+                if matches!(frame.message, Message::HotkeysUpdate(_)) {
+                    self.shortcut_recorder(false);
+                }
                 let reply = self.hotkey_request(&frame.message).unwrap_or_else(failure);
                 self.desktop.send(id, reply)?;
             }

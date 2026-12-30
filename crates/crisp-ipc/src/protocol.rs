@@ -522,11 +522,15 @@ messages! {
     /// Private window requests. Select the capture by its stable event ID, not by row.
     119 => RecentCaptures,
     120 => ReopenCapture(EventId),
+    121 => LauncherAction(HotkeyActionDto),
     /// The worker retained system audio. Keep silent previews wire-compatible.
     122 => RecordPreviewWithAudio(RecordPreviewDto),
     /// Private agent → UI advisory. Drop the warm interval after the last window
     /// or pending operation closes. Explicit MemoryPressure remains forceful.
     123 => EvictWhenIdle,
+    /// Private desktop session only. Yield registered accelerators to the
+    /// focused shortcut search/editor without changing user preferences.
+    124 => ShortcutRecorder { active: bool },
     /// Private overlay → agent. Physical coordinates on the selected display.
     /// Vision receives only this crop and returns boxes normalized to the crop.
     125 => DetectPii { job_id: u64, region: RectI32 },

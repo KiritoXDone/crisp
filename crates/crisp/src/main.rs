@@ -117,7 +117,7 @@ fn launch() -> io::Result<()> {
     #[cfg(not(any(target_os = "macos", windows)))]
     let tray = false;
     match ControlListener::bind() {
-        Ok(listener) => agent::run(listener, if tray { &["--tray"] } else { &[] }),
+        Ok(listener) => agent::run(listener, if tray { &["--tray"] } else { &[] }, false),
         Err(e) if e.kind() == io::ErrorKind::AddrInUse => cli::run(if tray {
             Message::HistoryOpen
         } else {
@@ -132,7 +132,7 @@ fn dispatch(args: &[&str]) -> io::Result<()> {
     let args = finder_args(args);
     match args {
         [] => launch(),
-        ["agent", options @ ..] => agent::run(ControlListener::bind()?, options),
+        ["agent", options @ ..] => agent::run(ControlListener::bind()?, options, false),
         ["ui"] => crisp_ui::run().map_err(|e| io::Error::other(e.to_string())),
         ["ui", "--interactive"] => crisp_ui::run_interactive_host().map_err(io::Error::other),
         ["ui", "--managed"] => match crisp_ui::run_managed() {

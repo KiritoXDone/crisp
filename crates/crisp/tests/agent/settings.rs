@@ -107,6 +107,57 @@ fn connect_window() -> io::Result<(ipc::Channel, SessionId)> {
     Ok((channel, hello.session_id))
 }
 
+#[test]
+fn desktop_startup() -> io::Result<()> {
+    if env::var(ROLE).as_deref() == Ok("desktop") {
+        let (mut channel, session) = connect_window()?;
+        for expected in [
+            Message::WelcomeOpen,
+            Message::WelcomeOpen,
+            Message::HistoryOpen,
+            Message::HistoryOpen,
+            Message::Shutdown,
+        ] {
+            loop {
+                let frame = Frame::read(&mut channel)?;
+                assert_eq!(frame.session_id, session);
+                if frame.message != Message::HistoryChanged {
+                    assert_eq!(frame.message, expected);
+                    break;
+                }
+            }
+        }
+        return Ok(());
+    }
+
+    let dir = super::super::history::private_tempdir()?;
+    let (events, _receiver) = mpsc::sync_channel(16);
+    let mut agent = Agent::new(Default::default(), events, dir.path().into());
+    agent.start_desktop(false, false)?;
+    assert!(agent.desktop.host.is_none());
+
+    let mut host = Peer::spawn_with(
+        ["--exact", "agent::vision::settings::desktop_startup"],
+        Some((ROLE, Path::new("desktop"))),
+    )?;
+    host.negotiate(agent.config, agent.events.clone())?;
+    agent.desktop.host = Some(host);
+    agent.start_desktop(true, false)?;
+    assert!(agent.paused);
+    agent.open_history()?;
+    let mut prefs = UiPreferencesDto::default();
+    prefs.controls.setup_complete = true;
+    agent.save_preferences(&prefs)?;
+    assert!(!agent.paused);
+    agent.open_history()?;
+    // Cold start reads the saved decision. Explicit daemon mode stays quiet.
+    agent.start_desktop(false, false)?;
+    agent.start_desktop(true, false)?;
+    agent.stop_all(Message::Shutdown);
+    assert_eq!(agent.stats.clean_exits, 1);
+    Ok(())
+}
+
 /// Feed the coordinator real monitor events, then exercise the explicit CLI
 /// path. An apparently empty Desktop can still have visible setup or history.
 #[cfg(unix)]
