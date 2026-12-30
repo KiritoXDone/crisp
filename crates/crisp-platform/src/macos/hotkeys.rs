@@ -57,7 +57,19 @@ pub(crate) fn clear() {
 
 pub(crate) fn update_menu(generation: u64, specs: &[HotkeySpec]) {
     use HotkeyKey::*;
-    for (id, tag) in [(1, 1), (2, 2), (3, 6), (4, 12), (5, 13), (6, 4)] {
+    for (id, tag) in [
+        (1, 1),
+        (2, 2),
+        (3, 6),
+        (4, 12),
+        (5, 13),
+        (6, 4),
+        (7, 3),
+        (8, 7),
+        (9, 8),
+        (10, 5),
+        (11, 10),
+    ] {
         let (key, flags) = specs.iter().find(|s| s.id == id).map_or((0, 0), |spec| {
             let key = match spec.key {
                 Letter(c) => c.to_ascii_lowercase() as u16,
@@ -71,7 +83,8 @@ pub(crate) fn update_menu(generation: u64, specs: &[HotkeySpec]) {
             let m = spec.modifiers;
             let flags = u32::from(m.cmd_or_ctrl || m.super_key)
                 | (u32::from(m.alt) << 1)
-                | (u32::from(m.shift) << 2);
+                | (u32::from(m.shift) << 2)
+                | (u32::from(m.mac_control) << 3);
             (key, flags)
         });
         // SAFETY: Only copied scalars cross the queue. AppKit checks the tray generation.

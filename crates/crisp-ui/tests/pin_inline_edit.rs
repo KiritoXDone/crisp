@@ -232,8 +232,17 @@ fn done_preserves_history_and_cache_until_the_pin_closes() {
     assert!(pin.view.annotations().unwrap().layers().is_empty());
     pin.click("Undo");
     assert!(pin.pixels() == pixels);
-    pin.shortcut(Shortcut::command('s'));
-    assert_eq!(pin.view.take_command(), Some(PinCommand::SavePng));
+    let (id, _) = pin.shortcut(Shortcut::command('s')).file_dialog.unwrap();
+    assert_eq!(pin.view.take_command(), None);
+    let dir = tempfile::tempdir().unwrap();
+    pin.ctx.input.file_dialog = Some((id, vec![dir.path().join("pin")]));
+    pin.frame();
+    assert_eq!(
+        pin.view.take_command(),
+        Some(PinCommand::SavePng(
+            dir.path().join("pin.png").to_str().unwrap().into()
+        ))
+    );
     let path = pin.view.drag_request().unwrap().file_path;
     pin.verify_png(&path);
     assert_eq!(pin.view.close(), Some(Message::PinClose(41)));

@@ -38,7 +38,7 @@ pub(crate) mod state;
 
 pub use state::WindowState;
 
-use sctk::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerSurface};
+use sctk::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerSurface, SurfaceKind};
 
 #[derive(Clone)]
 pub enum Role {
@@ -144,8 +144,15 @@ impl Window {
             let layer = shell.create_layer_surface(
                 &queue_handle, surface.clone(), Layer::Overlay, namespace, output,
             );
-            layer.set_anchor(Anchor::all());
-            layer.set_size(0, 0);
+            if let Some((x, y)) = attributes.platform_specific.layer_offset {
+                let logical = size.to_logical::<u32>(1.);
+                layer.set_anchor(Anchor::TOP | Anchor::LEFT);
+                layer.set_margin(y, 0, 0, x);
+                layer.set_size(logical.width.max(1), logical.height.max(1));
+            } else {
+                layer.set_anchor(Anchor::all());
+                layer.set_size(0, 0);
+            }
             layer.set_exclusive_zone(-1);
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             Role::Layer(layer)
@@ -475,7 +482,18 @@ impl Window {
     }
 
     #[inline]
-    pub fn set_window_level(&self, _level: WindowLevel) {}
+    pub fn set_window_level(&self, level: WindowLevel) {
+        let Role::Layer(layer) = &self.window else { return };
+        // Layer shell has no level among normal windows. Lower the overlay
+        // below them while a native dialog is in front. set_layer needs v2.
+        if matches!(layer.kind(), SurfaceKind::Wlr(proxy) if proxy.version() >= 2) {
+            layer.set_layer(match level {
+                WindowLevel::AlwaysOnTop => Layer::Overlay,
+                WindowLevel::Normal | WindowLevel::AlwaysOnBottom => Layer::Bottom,
+            });
+            layer.wl_surface().commit();
+        }
+    }
 
     #[inline]
     pub(crate) fn set_window_icon(&self, _window_icon: Option<PlatformIcon>) {}
@@ -679,8 +697,12 @@ impl Window {
     pub fn focus_window(&self) {}
 
     pub fn set_layer_keyboard(&self, editing: bool) -> bool {
-        use sctk::shell::wlr_layer::SurfaceKind;
         let Role::Layer(layer) = &self.window else { return false };
+        // The compositor already granted this layer focus. Reapplying
+        // OnDemand on each press can return it to a toplevel mid-drag.
+        if editing && self.has_focus() {
+            return true;
+        }
         // OnDemand was added in layer-shell v4. Sending it on older
         // versions is a protocol error that disconnects the whole client.
         if matches!(layer.kind(), SurfaceKind::Wlr(proxy) if proxy.version() >= 4) {

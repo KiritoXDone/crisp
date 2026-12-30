@@ -89,10 +89,11 @@ fn prefs(theme: UiThemeDto, language: UiLanguageDto) -> UiPreferencesDto {
         language,
         history_card_layout: true,
         hidden_tools: vec!["pen".into()],
+        ..Default::default()
     }
 }
 
-fn settings_window() -> io::Result<()> {
+fn connect_window() -> io::Result<(ipc::Channel, SessionId)> {
     let mut channel = ipc::inherited()?;
     ipc::set_timeout(&channel, Some(Duration::from_secs(25)))?;
     Frame {
@@ -103,19 +104,180 @@ fn settings_window() -> io::Result<()> {
     .write(&mut channel)?;
     let hello = Frame::read(&mut channel)?;
     assert!(matches!(hello.message, Message::Negotiated(_)));
+    Ok((channel, hello.session_id))
+}
+
+#[test]
+fn desktop_startup() -> io::Result<()> {
+    if env::var(ROLE).as_deref() == Ok("desktop") {
+        let (mut channel, session) = connect_window()?;
+        for expected in [
+            Message::WelcomeOpen,
+            Message::WelcomeOpen,
+            Message::HistoryOpen,
+            Message::HistoryOpen,
+            Message::Shutdown,
+        ] {
+            loop {
+                let frame = Frame::read(&mut channel)?;
+                assert_eq!(frame.session_id, session);
+                if frame.message != Message::HistoryChanged {
+                    assert_eq!(frame.message, expected);
+                    break;
+                }
+            }
+        }
+        return Ok(());
+    }
+
+    let dir = super::super::history::private_tempdir()?;
+    let (events, _receiver) = mpsc::sync_channel(16);
+    let mut agent = Agent::new(Default::default(), events, dir.path().into());
+    agent.start_desktop(false, false)?;
+    assert!(agent.desktop.host.is_none());
+
+    let mut host = Peer::spawn_with(
+        ["--exact", "agent::vision::settings::desktop_startup"],
+        Some((ROLE, Path::new("desktop"))),
+    )?;
+    host.negotiate(agent.config, agent.events.clone())?;
+    agent.desktop.host = Some(host);
+    agent.start_desktop(true, false)?;
+    assert!(agent.paused);
+    agent.open_history()?;
+    let mut prefs = UiPreferencesDto::default();
+    prefs.controls.setup_complete = true;
+    agent.save_preferences(&prefs)?;
+    assert!(!agent.paused);
+    agent.open_history()?;
+    // Cold start reads the saved decision. Explicit daemon mode stays quiet.
+    agent.start_desktop(false, false)?;
+    agent.start_desktop(true, false)?;
+    agent.stop_all(Message::Shutdown);
+    assert_eq!(agent.stats.clean_exits, 1);
+    Ok(())
+}
+
+/// Feed the coordinator real monitor events, then exercise the explicit CLI
+/// path. An apparently empty Desktop can still have visible setup or history.
+#[cfg(unix)]
+#[test]
+fn system_pressure_keeps_desktop_alive_until_explicit_pressure() -> io::Result<()> {
+    use super::super::Client;
+
+    if env::var(ROLE).as_deref() == Ok("pressure") {
+        let (channel, session) = connect_window()?;
+        for expected in [
+            Message::EvictWhenIdle,
+            Message::EvictWhenIdle,
+            Message::MemoryPressure,
+        ] {
+            let frame = Frame::read(&channel)?;
+            assert_eq!(frame.session_id, session);
+            assert_eq!(frame.message, expected);
+        }
+        return Ok(());
+    }
+
+    let dir = super::super::history::private_tempdir()?;
+    let (events, receiver) = mpsc::sync_channel(16);
+    let (_controls, commands) = mpsc::channel();
+    let mut agent = Agent::new(Default::default(), events.clone(), dir.path().into());
+    let mut host = Peer::spawn_with(
+        [
+            "--exact",
+            "agent::vision::settings::system_pressure_keeps_desktop_alive_until_explicit_pressure",
+        ],
+        Some((ROLE, Path::new("pressure"))),
+    )?;
+    host.negotiate(agent.config, events.clone())?;
+    let pid = host.child.id();
+    agent.desktop.host = Some(host);
+    events.send(Event::Pressure).unwrap();
+    events.send(Event::Pressure).unwrap();
+    let request = |request_id, message| -> io::Result<_> {
+        let (channel, reply) = ipc::Channel::pair()?;
+        events
+            .send(Event::Request(Client {
+                channel,
+                request: Frame {
+                    request_id,
+                    session_id: SessionId(0),
+                    message,
+                },
+            }))
+            .unwrap();
+        Ok(reply)
+    };
+    let before = request(1, Message::StatusRequest)?;
+    let after = request(2, Message::MemoryPressure)?;
+    let _exit = request(3, Message::Shutdown)?;
+    agent.serve(receiver, commands)?;
+    for (channel, expected_pid, exits) in [(before, Some(pid), 0), (after, None, 1)] {
+        let Message::StatusResponse(state) = Frame::read(&channel)?.message else {
+            panic!("missing status reply");
+        };
+        assert_eq!(state.ui_pid, expected_pid);
+        assert_eq!(state.clean_exits, exits);
+        assert_eq!(state.failed_exits, 0);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "vision")]
+#[test]
+fn system_pressure_preserves_the_vision_result_and_reclaims_the_worker() -> io::Result<()> {
+    let dir = super::super::history::private_tempdir()?;
+    let (events, receiver) = mpsc::sync_channel(16);
+    let mut agent = Agent::new(Default::default(), events, dir.path().into());
+    agent.vision.peer = Some(Peer::spawn_with(
+        ["--exact", TEST],
+        Some((ROLE, Path::new("vision"))),
+    )?);
+    let (tx, result) = mpsc::channel();
+    agent.vision_text(
+        Message::MathRequest {
+            spans: vec![ipc::OcrHighlightDto {
+                text: "x+1".into(),
+                x: 0.,
+                y: 0.,
+                w: 0.24,
+                h: 0.12,
+                confidence: 1.,
+            }],
+        },
+        Box::new(move |_, reply| tx.send(reply).unwrap()),
+    );
+    agent.reclaim_idle();
+    let Event::Reply(session, frame) = receiver.recv_timeout(Duration::from_secs(5)).unwrap()
+    else {
+        panic!("worker disconnected before returning the expression");
+    };
+    assert_eq!(agent.vision.session(), Some(session));
+    agent.vision_reply(frame)?;
+    let Message::MathResponse { expressions } = result.try_recv().unwrap() else {
+        panic!("expected the expression from the vision worker");
+    };
+    assert_eq!(expressions[0].latex, "x + 1");
+    assert!(agent.vision.session().is_none());
+    Ok(())
+}
+
+fn settings_window() -> io::Result<()> {
+    let (mut channel, session_id) = connect_window()?;
     let mut request_id = 100;
     let mut request = |message| -> io::Result<Message> {
         request_id += 1;
         Frame {
             request_id,
-            session_id: hello.session_id,
+            session_id,
             message,
         }
         .write(&mut channel)?;
         let reply = Frame::read(&mut channel)?;
         assert_eq!(
             (reply.request_id, reply.session_id),
-            (request_id, hello.session_id)
+            (request_id, session_id)
         );
         Ok(reply.message)
     };
@@ -141,10 +303,86 @@ fn settings_window() -> io::Result<()> {
             assert!(!json.contains("credential-must-stay-local"));
             serde_json::from_str::<serde_json::Value>(&json).unwrap()
         };
+        // The picker uses the private UI session and does not write drafts.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("http://{}/prefix/v1/responses", listener.local_addr()?);
+        let serve = std::thread::spawn(move || -> io::Result<()> {
+            use std::io::{BufRead, BufReader, Write};
+            let (mut socket, _) = listener.accept()?;
+            socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+            let mut reader = BufReader::new(&socket);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert_ne!(reader.read_line(&mut headers)?, 0);
+            }
+            assert!(headers.starts_with("GET /prefix/v1/models HTTP/1.1\r\n"));
+            assert!(headers.contains("\r\nAuthorization: Bearer credential-must-stay-local\r\n"));
+            let text = r#"{"data":[{"id":"network-model"},{"id":"credential-must-stay-local"}]}"#;
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{text}",
+                text.len()
+            )
+        });
+        let lookup = ipc::TranslationModelsRequestDto {
+            provider: "responses".into(),
+            endpoint,
+            use_saved_key: false,
+            key: Some("credential-must-stay-local".into()),
+        };
+        assert!(serde_json::to_string(&lookup).is_err());
+        assert_eq!(
+            request(Message::TranslationModelsRequest(lookup))?,
+            Message::TranslationModels(ipc::TranslationModelsDto {
+                ids: vec!["network-model".into()],
+                truncated: false
+            })
+        );
+        serve.join().unwrap()?;
+        assert!(!super::super::data_dir()?.join("translate.json").exists());
+        // The private desktop session, agent and vision worker must all agree
+        // on the new key-only message. No reply may echo the value.
+        let written = info(request(Message::TranslationKey(ipc::TranslationKeyDto {
+            provider: "deepl".into(),
+            endpoint: "https://example.test/v2/translate".into(),
+            model: None,
+            key: "credential-must-stay-local".into(),
+        }))?);
+        assert_eq!(written["provider"], "deepl");
+        let managed = std::path::PathBuf::from(written["api_key_file"].as_str().unwrap());
+        assert!(managed.is_file());
         assert_eq!(info(request(config)?)["provider"], "openai");
+        assert!(
+            !managed.exists(),
+            "a provider switch left the managed key behind"
+        );
         assert_eq!(
             info(request(Message::TranslationStatus)?)["config"]["provider"],
             "openai"
+        );
+        // The UI sends a sparse patch. Editing only a model preserves the
+        // saved reference, whereas explicitly empty fields restore defaults.
+        let changed = info(request(Message::TranslationConfig(
+            TranslationSettingsDto {
+                model: Some("org/test:tiny".into()),
+                ..Default::default()
+            },
+        ))?);
+        assert_eq!(changed["model"], "org/test:tiny");
+        assert_eq!(changed["api_key_env"], "CRISP_TEST_KEY");
+        let cleared = info(request(Message::TranslationConfig(
+            TranslationSettingsDto {
+                api_key_env: Some(String::new()),
+                model: Some(String::new()),
+                ..Default::default()
+            },
+        ))?);
+        assert!(cleared["model"].is_null());
+        assert!(cleared["api_key_env"].is_null());
+        assert_eq!(cleared["provider"], "openai");
+        assert_eq!(
+            info(request(Message::TranslationStatus)?)["config"],
+            cleared
         );
         assert!(matches!(
             request(Message::TranslationConfig(TranslationSettingsDto {
@@ -167,5 +405,119 @@ fn settings_window() -> io::Result<()> {
             assert_eq!(request(msg)?, Message::Error(ipc::ErrorCode::Unsupported));
         }
     }
+    Ok(())
+}
+
+/// The UI selected an older thumbnail. A newer capture arrives before
+/// the request is handled. Check the pixels that actually reach the editor.
+#[test]
+fn recent_capture_survives_a_concurrent_insert() -> io::Result<()> {
+    use crisp_clipboard::{ClipboardSnapshot, NativeRepresentation, Platform};
+    use crisp_history::Origin;
+
+    if env::var(ROLE).as_deref() == Ok("recents") {
+        let (channel, session_id) = connect_window()?;
+        let request = Frame {
+            session_id,
+            request_id: 100,
+            message: Message::RecentCaptures,
+        };
+        request.write(&channel)?;
+        let Message::HistorySearchResults(page) = Frame::read(&channel)?.message else {
+            panic!("missing recent captures");
+        };
+        assert_eq!(page.hits.len(), usize::from(ipc::RECENT_CAPTURES));
+        for hit in &page.hits {
+            assert_eq!(hit.origin, ipc::HistoryOriginDto::Capture);
+            assert!(Path::new(hit.thumbnail_path.as_ref().unwrap()).is_file());
+        }
+        let chosen = page.hits[1].event_id;
+        Frame {
+            request_id: 101,
+            session_id,
+            message: Message::ReopenCapture(chosen),
+        }
+        .write(&channel)?;
+        assert_eq!(Frame::read(&channel)?.message, Message::HistoryChanged);
+        assert!(matches!(
+            Frame::read(&channel)?.message,
+            Message::OverlayOpen {
+                display_count: 1,
+                ..
+            }
+        ));
+        assert_eq!(
+            Frame::read(&channel)?.message,
+            Message::CaptureRecall { offset: 2 }
+        );
+        let frame = Frame::read(&channel)?;
+        let Message::SnapshotReady(desc) = frame.message else {
+            panic!("no editor frame");
+        };
+        let image = ipc::ReadOnlySnapshot::receive(&channel, &desc)?;
+        frame
+            .reply(Message::SnapshotMapped(desc.key()))
+            .write(&channel)?;
+        assert_eq!(&image.pixels()[..4], &[6, 72, 33, 255]);
+        drop(image);
+        frame
+            .reply(Message::SnapshotReleased(desc.key()))
+            .write(&channel)?;
+        assert_eq!(Frame::read(&channel)?.message, Message::Pong);
+        return Ok(());
+    }
+
+    let dir = super::super::history::private_tempdir()?;
+    let (events, receiver) = mpsc::sync_channel(16);
+    let mut agent = Agent::new(Default::default(), events, dir.path().into());
+    let add = |agent: &mut Agent, code, origin| -> io::Result<()> {
+        let mut image = crate::image::Image {
+            size: crisp_core::SizeU32 {
+                width: 1,
+                height: 1,
+            },
+            pixels: memmap2::MmapMut::map_anon(4)?,
+        };
+        image.pixels.copy_from_slice(&[code, 72, 33, 255]);
+        let snapshot = ClipboardSnapshot {
+            native: vec![NativeRepresentation::new(
+                Platform::MacOs,
+                0,
+                "public.png",
+                image.thumbnail()?.into(),
+            )],
+        };
+        agent.record(origin, &Default::default(), &snapshot, &[])?;
+        Ok(())
+    };
+    for pixel in 1..=7 {
+        add(&mut agent, pixel, Origin::Capture)?;
+    }
+    add(&mut agent, 88, Origin::Clipboard)?;
+    let mut peer = Peer::spawn_with(
+        [
+            "--exact",
+            "agent::vision::settings::recent_capture_survives_a_concurrent_insert",
+        ],
+        Some((ROLE, Path::new("recents"))),
+    )?;
+    peer.negotiate(agent.config, agent.events.clone())?;
+    let session = peer.session;
+    agent.desktop.host = Some(peer);
+    loop {
+        match receiver.recv_timeout(Duration::from_secs(10)).unwrap() {
+            Event::Reply(id, frame) if id == session => {
+                if matches!(frame.message, Message::ReopenCapture(_)) {
+                    add(&mut agent, 8, Origin::Capture)?;
+                }
+                agent.desktop_reply(frame)?;
+            }
+            Event::Disconnected(id) if id == session => break,
+            _ => panic!("unexpected recent capture event"),
+        }
+    }
+    agent.stop_all(Message::Shutdown);
+    assert_eq!(agent.stats.clean_exits, 1);
+    assert_eq!((agent.stats.mapped, agent.stats.released), (1, 1));
     Ok(())
 }

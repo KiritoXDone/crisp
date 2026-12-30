@@ -49,6 +49,63 @@ fn span(text: &str, r: RectI32) -> OcrSpan {
     }
 }
 
+#[test]
+fn colored_batch_flattens_opaque_masks_scrubs_ocr_and_regenerates_thumbnail() {
+    let canvas = rect(0, 0, 64, 32);
+    let left = rect(8, 4, 24, 12);
+    let right = rect(28, 4, 24, 12);
+    let mut doc = AnnotationDocument::new(canvas).unwrap();
+    let mask = |r, color| {
+        (
+            r,
+            Primitive::RedactBox {
+                enabled: true,
+                label: None,
+            },
+            Style {
+                color,
+                ..Default::default()
+            },
+        )
+    };
+    doc.apply(Command::AddBatch(vec![
+        mask(left, [255; 4]),
+        mask(right, [9, 19, 37, 1]),
+    ]))
+    .unwrap();
+    let spans = [
+        span("visible", rect(0, 22, 10, 5)),
+        span(SECRET, left),
+        span("partial", rect(50, 8, 6, 6)),
+    ];
+    let input = COLORS[0].repeat(64 * 32);
+    let export = |doc: &AnnotationDocument| {
+        export_secure(
+            doc,
+            ExportInput {
+                source: source(canvas, &input, 1),
+                ocr: &spans,
+                metadata: None,
+            },
+        )
+        .unwrap()
+    };
+    doc.undo().unwrap();
+    assert_eq!(export(&doc).ocr(), spans);
+    doc.redo().unwrap();
+    let result = export(&doc);
+    for image in [result.image(), result.thumbnail()] {
+        assert_eq!(image.pixel(left.origin), Some([255; 4]));
+        assert_eq!(image.pixel(right.origin), Some(FILL));
+        assert_eq!(image.pixel(canvas.origin), Some(COLORS[0]));
+    }
+    assert_eq!(result.ocr(), &spans[..1]);
+    let mut png = Vec::new();
+    result.write_png(&mut png).unwrap();
+    assert!(result.verify(&doc, &spans, &png).unwrap());
+    assert_no_ancillary_chunks(&png);
+}
+
 fn assert_no_ancillary_chunks(bytes: &[u8]) {
     assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
     let mut remaining = &bytes[8..];

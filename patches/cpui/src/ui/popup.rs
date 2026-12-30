@@ -287,6 +287,7 @@ impl<'a> Ui<'a> {
         }
         let hidden = ctx.tooltip_hidden == Some(closer);
         let resting = hovered && !ctx.input.down && !ctx.tooltip_pressed;
+        let delay = delay.or(ctx.theme.tooltip_delay);
         let wait = delay.unwrap_or(TOOLTIP_DELAY);
         let rested = resting
             && ctx.hot_since.is_some_and(|since| {

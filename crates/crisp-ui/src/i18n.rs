@@ -151,22 +151,30 @@ pub fn action_label(locale: Locale, action: Action) -> &'static str {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsSection {
+    General,
+    Capture,
+    Clipboard,
     Appearance,
     Shortcuts,
     Translation,
     Rules,
     Sync,
     Permissions,
+    About,
 }
 
 pub fn section_name(locale: Locale, section: SettingsSection) -> &'static str {
     match section {
+        SettingsSection::General => t(locale, "通用", "General"),
+        SettingsSection::Capture => t(locale, "截图与标注", "Capture & markup"),
+        SettingsSection::Clipboard => t(locale, "剪贴板", "Clipboard"),
         SettingsSection::Appearance => t(locale, "外观", "Appearance"),
         SettingsSection::Shortcuts => t(locale, "快捷键", "Shortcuts"),
-        SettingsSection::Translation => t(locale, "翻译源", "Translation providers"),
-        SettingsSection::Rules => t(locale, "自动化规则", "Action rules"),
+        SettingsSection::Translation => t(locale, "识别与翻译", "Translation"),
+        SettingsSection::Rules => t(locale, "动作规则", "Action rules"),
         SettingsSection::Sync => t(locale, "设备同步", "Device sync"),
-        SettingsSection::Permissions => t(locale, "权限与诊断", "Permissions and diagnostics"),
+        SettingsSection::Permissions => t(locale, "权限与诊断", "Permissions"),
+        SettingsSection::About => t(locale, "关于", "About"),
     }
 }
 

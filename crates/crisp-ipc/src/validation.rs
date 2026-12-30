@@ -99,6 +99,21 @@ fn name(value: &str) -> bool {
     label(value, MAX_NAME_BYTES)
 }
 
+fn shortcut_list(value: &str, limit: usize) -> bool {
+    value.len() <= MAX_SHORTCUT_ALIASES * (limit + SHORTCUT_SEPARATOR.len())
+        && value
+            .split(SHORTCUT_SEPARATOR)
+            .enumerate()
+            .all(|(i, stroke)| i < MAX_SHORTCUT_ALIASES && label(stroke, limit))
+}
+
+fn valid_global_binding(binding: &HotkeyBindingDto) -> bool {
+    binding
+        .shortcut
+        .as_deref()
+        .is_none_or(|s| shortcut_list(s, 64) && s.bytes().all(|c| (0x20..0x7f).contains(&c)))
+}
+
 fn path(value: &str) -> bool {
     label(value, MAX_PATH_BYTES)
 }
@@ -106,7 +121,7 @@ fn path(value: &str) -> bool {
 fn valid_org_request(request: &HistoryOrgRequest) -> bool {
     use HistoryOrgRequest::*;
     match request {
-        ListFolders | ListSnippets | QueuePopNext | QueueClear | QueueStatus => true,
+        ListFolders | ListTags | ListSnippets | QueuePopNext | QueueClear | QueueStatus => true,
         CreateFolder {
             parent_id,
             name: title,
@@ -165,6 +180,9 @@ fn validate_hits(hits: &[HistoryHitDto]) -> io::Result<()> {
 fn validate_org_response(response: &HistoryOrgResponse) -> io::Result<()> {
     use HistoryOrgResponse::*;
     let valid = match response {
+        Tags(items) => {
+            items.len() <= MAX_ORG_ITEMS && items.iter().all(|(tag, count)| name(tag) && *count > 0)
+        }
         Folders(items) => {
             items.len() <= MAX_ORG_ITEMS
                 && items.iter().all(|f| {
@@ -396,7 +414,34 @@ impl UiPreferencesDto {
     pub fn validate(&self) -> io::Result<()> {
         require(
             self.hidden_tools.len() <= MAX_HIDDEN_TOOLS
-                && self.hidden_tools.iter().all(|tool| name(tool)),
+                && self.hidden_tools.iter().all(|tool| name(tool))
+                && self.controls.toolbar.len() <= MAX_HIDDEN_TOOLS
+                && self
+                    .controls
+                    .toolbar
+                    .iter()
+                    .enumerate()
+                    .all(|(i, (id, _))| {
+                        name(id)
+                            && id.len() <= 48
+                            && !self.controls.toolbar[..i]
+                                .iter()
+                                .any(|(other, _)| other == id)
+                    })
+                && self.controls.shortcuts.len() <= MAX_WINDOW_SHORTCUTS
+                && self
+                    .controls
+                    .shortcuts
+                    .iter()
+                    .enumerate()
+                    .all(|(i, (id, chord))| {
+                        name(id)
+                            && id.len() <= 48
+                            && !self.controls.shortcuts[..i]
+                                .iter()
+                                .any(|(other, _)| other == id)
+                            && chord.as_ref().is_none_or(|s| shortcut_list(s, 48))
+                    }),
             "invalid hidden tools",
         )
     }
@@ -417,6 +462,7 @@ impl Message {
         }
         match self {
             Self::CaptureRecall { offset } => require(*offset < 256, "invalid recall offset")?,
+            Self::ReopenCapture(event) => require(event.0 != 0, "invalid capture event")?,
             Self::ExportPdfRequest {
                 inputs,
                 output,
@@ -520,6 +566,9 @@ impl Message {
             }
             Self::PinOpen(pin) => validate_pin(pin)?,
             Self::PinRestore { pin, .. } => validate_pin(pin)?,
+            Self::HistoryAction(HistoryActionDto::CopyTransformed { event_id, .. }) => {
+                require(valid_event(*event_id), "invalid transform event")?;
+            }
             Self::HistorySearch(search) => {
                 if !(1..=MAX_HITS).contains(&usize::from(search.limit))
                     || search.query.len() > MAX_QUERY_BYTES
@@ -538,6 +587,13 @@ impl Message {
                     validate_spans(&hit.ocr_highlights)?;
                 }
             }
+            Self::DetectPii { job_id, region } => require(
+                *job_id != 0
+                    && valid_rect(*region)
+                    && region.size.width >= 2
+                    && region.size.height >= 2,
+                "invalid PII selection",
+            )?,
             Self::VisionRequest { languages, .. } if languages.len() > MAX_LANGUAGES => {
                 return Err(invalid("too many vision languages"));
             }
@@ -637,12 +693,15 @@ impl Message {
             Self::RecordStartOptions(options) => require(
                 valid_rect(options.region)
                     && (1..=60).contains(&options.fps)
+                    && (!options.capture_audio || options.format.is_mp4())
                     && options.countdown_secs <= MAX_COUNTDOWN_SECS
                     && options.output_path.as_deref().is_none_or(path),
                 "invalid recording options",
             )?,
-            Self::RecordPreviewReady(preview) => require(
+            Self::RecordPreviewReady(preview) | Self::RecordPreviewWithAudio(preview) => require(
                 (1..=MAX_PREVIEW_FRAMES).contains(&preview.timestamps_ms.len())
+                    && (!matches!(self, Self::RecordPreviewWithAudio(_))
+                        || preview.format.is_mp4())
                     && preview.total_frames as usize == preview.timestamps_ms.len()
                     && preview.duration_ms > 0
                     && preview.width > 0
@@ -675,13 +734,61 @@ impl Message {
                     && frame.countdown_secs <= MAX_COUNTDOWN_SECS,
                 "invalid live region frame",
             )?,
+            Self::TranslationModelsRequest(input) => require(
+                matches!(
+                    input.provider.as_str(),
+                    "openai" | "responses" | "messages" | "ollama"
+                ) && label(&input.endpoint, 4096)
+                    && (!input.use_saved_key || input.key.is_none())
+                    && (input.provider != "ollama"
+                        || (!input.use_saved_key && input.key.is_none()))
+                    && input
+                        .key
+                        .as_deref()
+                        .is_none_or(TranslationKeyDto::valid_key),
+                "invalid model lookup",
+            )?,
+            Self::TranslationModels(list) => require(
+                list.ids.len() <= crisp_core::translation::MAX_MODELS
+                    && list
+                        .ids
+                        .iter()
+                        .all(|s| crisp_core::translation::valid_model(s)),
+                "invalid translation model list",
+            )?,
+            Self::TranslationKey(input) => require(
+                matches!(
+                    input.provider.as_str(),
+                    "openai" | "responses" | "messages" | "deepl"
+                ) && label(&input.endpoint, 4096)
+                    && input.model.as_deref().is_none_or(|s| label(s, 256))
+                    && (!matches!(input.provider.as_str(), "responses" | "messages")
+                        || input.model.is_some())
+                    && TranslationKeyDto::valid_key(&input.key),
+                "invalid translation credential",
+            )?,
             Self::TranslationConfig(options) => require(
                 options.provider.as_deref().is_none_or(|s| label(s, 32))
-                    && options.endpoint.as_deref().is_none_or(|s| label(s, 4096))
-                    && options.model.as_deref().is_none_or(|s| label(s, 256))
-                    && options.api_key_env.as_deref().is_none_or(|s| label(s, 256))
-                    && options.api_key_file.as_deref().is_none_or(path)
-                    && options.pack_dir.as_deref().is_none_or(path)
+                    && options
+                        .endpoint
+                        .as_deref()
+                        .is_none_or(|s| s.is_empty() || label(s, 4096))
+                    && options
+                        .model
+                        .as_deref()
+                        .is_none_or(|s| s.is_empty() || label(s, 256))
+                    && options
+                        .api_key_env
+                        .as_deref()
+                        .is_none_or(|s| s.is_empty() || label(s, 256))
+                    && options
+                        .api_key_file
+                        .as_deref()
+                        .is_none_or(|s| s.is_empty() || path(s))
+                    && options
+                        .pack_dir
+                        .as_deref()
+                        .is_none_or(|s| s.is_empty() || path(s))
                     && !(options.api_key_env.is_some() && options.api_key_file.is_some()),
                 "invalid translation settings",
             )?,
@@ -772,26 +879,13 @@ impl Message {
                 require(valid_sync_response(response), "invalid sync response")?;
             }
             Self::HotkeysUpdate(bindings) => require(
-                bindings.len() <= MAX_HOTKEYS
-                    && bindings.iter().all(|b| {
-                        b.shortcut.as_deref().is_none_or(|s| {
-                            !s.is_empty()
-                                && s.len() <= 64
-                                && s.bytes().all(|c| (0x20..0x7f).contains(&c))
-                        })
-                    }),
+                bindings.len() <= MAX_HOTKEYS && bindings.iter().all(valid_global_binding),
                 "invalid hotkey bindings",
             )?,
             Self::HotkeysState(state) => require(
                 state.bindings.len() <= MAX_HOTKEYS
                     && state.errors.len() <= MAX_HOTKEYS
-                    && state.bindings.iter().all(|b| {
-                        b.shortcut.as_deref().is_none_or(|s| {
-                            !s.is_empty()
-                                && s.len() <= 64
-                                && s.bytes().all(|c| (0x20..0x7f).contains(&c))
-                        })
-                    })
+                    && state.bindings.iter().all(valid_global_binding)
                     && state.errors.iter().all(|e| e.len() <= MAX_PREVIEW_BYTES),
                 "invalid hotkeys state",
             )?,
@@ -805,6 +899,8 @@ impl Message {
             | Self::FullScreenDrawOpen
             | Self::FullScreenDrawClose
             | Self::ScrollCaptureStop
+            | Self::ShortcutRecorder { .. }
+            | Self::ScrollMode { .. }
             | Self::RecordPause
             | Self::RecordResume
             | Self::RecordPreviewDiscard

@@ -12,7 +12,7 @@ use crate::element::{Cmd, Content, ReplayPath};
 use crate::layout::NONE;
 use crate::style::{BorderStyle, Style};
 use crate::theme::Theme;
-use crate::ui::Shapes;
+use crate::ui::draw_stroked_icon;
 
 /// What painting reads from a theme. Everything else is resolved into styles while building, so
 /// damage compares these for a node built under a scoped theme.
@@ -967,13 +967,9 @@ fn replay(
             let baseline = baseline_of(frame, at.1 + oy, &m, m.ascent + m.descent);
             frame.text(font, (at.0 + ox, baseline), s, color, clip);
         }
-        Cmd::Icon { name, rect, color } => {
-            // Snap to physical pixels: sharper lines and one shared mask per icon.
-            let scale = frame.scale();
-            let snap = |v: f32| round_half_up(v * scale) / scale;
-            let rect = Rect::new(snap(rect.x + ox), snap(rect.y + oy), rect.w, rect.h);
-            let shapes = Shapes::of(name, rect, scale);
-            frame.stroke(shapes.as_slice(), shapes.width(), color, clip);
+        Cmd::Icon { name, rect, color, stroke } => {
+            let rect = Rect::new(rect.x + ox, rect.y + oy, rect.w, rect.h);
+            draw_stroked_icon(frame, name, rect, stroke, color, clip);
         }
         Cmd::Path { index, .. } => {
             if let Some(draw) = replay_path {

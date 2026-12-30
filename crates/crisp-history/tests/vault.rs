@@ -172,6 +172,7 @@ fn vault_covers_history_search_wal_originals_thumbnails_and_settings() -> Result
     let mut h = History::open_vault(root, password)?;
     let loaded = h.get(id)?.unwrap();
     assert_eq!(loaded.tags, [tag]);
+    assert_eq!(h.tag_counts(1)?, [(tag.to_owned(), 1)]);
     assert_eq!(loaded.native[1].payload, Payload::Inline(inline.to_vec()));
     let Payload::Blob { hash, .. } = loaded.native[0].payload else {
         panic!()

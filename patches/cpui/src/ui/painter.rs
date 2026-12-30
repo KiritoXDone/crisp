@@ -321,7 +321,12 @@ impl<'p> Painter<'p> {
     /// ```
     pub fn icon(&mut self, name: IconName, rect: Rect, color: Color) {
         let rect = Rect::new(rect.x, rect.y, rect.w, rect.w);
-        self.cmds.push(Cmd::Icon { name, rect, color });
+        self.cmds.push(Cmd::Icon {
+            name,
+            rect,
+            color,
+            stroke: 0.0,
+        });
     }
 
     /// Draws one line of text in `font`, with its top left at `at`.

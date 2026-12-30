@@ -117,6 +117,11 @@ impl Menu {
             (4, 12, "Scroll Capture"),
             (5, 13, "Record Region"),
             (6, 4, "Translate Screen Region"),
+            (7, 3, "Recall Last Capture"),
+            (8, 7, "Top Staging Shelf"),
+            (9, 8, "Collage Studio"),
+            (10, 5, "Whiteboard / Draw"),
+            (11, 10, "Settings && Permissions..."),
         ] {
             let mut label = title.to_owned();
             if let Some(key) = keys.iter().find(|spec| spec.id == id) {
@@ -129,7 +134,13 @@ impl Menu {
                 ModifyMenuW(
                     self.0,
                     tag,
-                    MF_BYCOMMAND | MF_STRING,
+                    MF_BYCOMMAND
+                        | MF_STRING
+                        | if state.capture_disabled && matches!(tag, 1 | 2 | 12) {
+                            MF_GRAYED
+                        } else {
+                            0
+                        },
                     tag as usize,
                     wide.as_ptr(),
                 )
@@ -462,6 +473,7 @@ fn hidden_window_rejects_stale_commands_and_releases_callbacks() {
     .unwrap();
     let confirmed = TrayMenuState {
         history_count: u64::MAX,
+        capture_disabled: false,
         history_paused: true,
     };
     let generation = current.generation;

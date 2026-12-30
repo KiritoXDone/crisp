@@ -26,8 +26,18 @@ Both fit the 8 MiB limit.
 
 ## Signing and archiving
 
-The script and release CI use an **ad hoc** signature. It provides local
-integrity checks but no verified publisher identity or notarization.
+The script and release CI default to **ad hoc** signing. This checks local
+integrity without verifying the publisher or providing notarization.
+A changed ad hoc executable has a different [code identity](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements).
+For local upgrades, set `CRISP_CODESIGN_IDENTITY` to the same installed
+Apple Development signing identity on each build. An invalid identity fails the build.
+
+If Screen Recording already shows Crisp enabled after an ad hoc update,
+quit and reopen the installed copy and use **Settings → Permissions → Check again**.
+If access is still unavailable, remove only Crisp from the Screen Recording
+list in System Settings, add the installed copy again and follow the system
+prompt. This leaves Accessibility and other applications untouched.
+
 For Developer ID distribution, re-sign the finished bundle with a Developer ID
 Application identity, the hardened runtime and a secure timestamp. Submit it
 for notarization and staple the ticket before making the final archive.

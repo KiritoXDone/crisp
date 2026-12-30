@@ -24,7 +24,8 @@ Ship **one multi-call executable `crisp`** (`≤ 8 MiB` stripped per native arch
 ```text
 crisp                             → start agent or activate existing instance
 crisp agent                       → native resident daemon (tray, hotkeys, capture, clipboard, SQLite, IPC)
-crisp ui                          → disposable CPUI process (overlay, editor, pins, history, shelf, collage, settings)
+crisp ui                          → open Clipboard History or first-run setup via the agent
+crisp ui --interactive            → disposable CPUI process (overlay, editor, pins, history, shelf, collage, settings)
 crisp worker vision               → native OS OCR / external signed OCR packs, QR/barcode, PII, table-to-MD, translate
 crisp worker media                → LZ4 disk-spool recording, live ink, lossless trim, GIF/APNG/WebP, optional HW MP4
 crisp worker sync                 → opt-in encrypted LAN-first + Tailscale clipboard sync
@@ -33,12 +34,12 @@ crisp clip | pin | ocr | translate | prefs | sync | mcp | status | ping | pressu
 ```
 
 ### Feature & Packaging Rules
-- **Cargo defaults:** `default = ["vision", "media"]`; `sync` and `hardware-mp4` are optional Cargo features.
-- **Official prebuilt release packages** (`release/{macos,windows,linux}/build_*`) compile with `CRISP_RELEASE_FEATURES=sync` (override to `""` for sync-free builds) so users get opt-in encrypted sync out of the box with **zero** runtime memory or listeners until explicitly enabled — while every platform executable stays **≤ 8 MiB**.
+- **Cargo defaults:** `default = ["vision", "media"]`; `sync`, `hardware-mp4` and `linux-ffmpeg` are optional Cargo features.
+- **Official prebuilt release packages** (`release/{macos,windows,linux}/build_*`) default to `CRISP_RELEASE_FEATURES=sync,hardware-mp4` on macOS and `sync` on Windows and Linux so users get opt-in encrypted sync out of the box with **zero** runtime memory or listeners until explicitly enabled — while every platform executable stays **≤ 8 MiB**.
 
 ### Lifecycle Rules
 - **Cold Idle (`agent` only):** Zero CPUI, zero font caches, zero capture buffers.
-- **Warm Idle (`agent + ui`):** `crisp ui` stays warm for **25 s** after the last visible window/pin closes, retains **zero** full-resolution capture buffers, and exits within **≤ 2 s** under OS memory pressure (`DISPATCH_SOURCE_TYPE_MEMORYPRESSURE` / `CreateMemoryResourceNotification` / Linux PSI). Open pins count as active UI.
+- **Warm Idle (`agent + ui`):** `crisp ui` stays warm for **25 s** after the last visible window/pin closes, retains **zero** full-resolution capture buffers, and exits within **≤ 2 s** under OS memory pressure (`DISPATCH_SOURCE_TYPE_MEMORYPRESSURE` / `CreateMemoryResourceNotification` / Linux PSI). Visible windows, pins and work in progress stay active. OS pressure sends `EvictWhenIdle` and skips the remaining warm period once idle. Only manual `crisp pressure` forces eviction.
 - **Workers:** `vision` exits after **25 s** idle; `media` exits immediately upon job completion; `sync` runs only while sync is enabled and exits when disabled/stopped. Heavy third-party runtimes (e.g., ONNX PaddleOCR / Bergamot) ship as separately installed external packs, never linked into the core binary.
 - **Hotkey Capture Sequence (macOS/Win/Linux):**
   1. Agent catches hotkey/CLI trigger and immediately snapshots frontmost app identity (PID, bundle ID/exe, window handle), cursor, and monitor topology.
@@ -64,7 +65,7 @@ crisp/
 │   ├── crisp-clipboard/           # multi-format engine, Wayland/X11/macOS/Win backends, smart terminal projection
 │   ├── crisp-capture/             # capture sessions, ranked window detection, disk-backed bidirectional stitcher
 │   ├── crisp-document/            # non-destructive AnnotationDocument, 256px BGRA tile LRU, secure redaction export
-│   ├── crisp-ui/                  # Winc-styled CPUI host, 5K overlays, pins, 2-pane history, shelf, collage, settings
+│   ├── crisp-ui/                  # Winc-styled CPUI host, 5K overlays, pins, history, shelf, collage, settings
 │   ├── crisp-vision/              # Apple Vision, Windows WinRT OCR, signed external packs, QR, PII, tables, translate
 │   ├── crisp-media/               # live recording, live ink, LZ4 spool & lossless trim, GIF/APNG/WebP, opt HW MP4
 │   └── crisp-sync/                # paired-device X25519 + ChaCha20-Poly1305 multi-route LAN / Tailscale sync
@@ -80,6 +81,8 @@ crisp/
 │   ├── windows/                   # build_zip.ps1, crisp.exe.manifest, crisp.rc/.ico, scoop/, winget/
 │   └── linux/                     # build_tarball.sh, build_appimage.sh, .desktop, .svg, AppStream metainfo
 └── tools/
+    ├── desktop/                   # isolated GUI and prototype regression tests
+    ├── sync/                      # paired-agent acceptance tests
     ├── benchmarks/                # suite.py, handoff.py, test_benchmarks.py, spike345_* harnesses
     └── vscode/                    # lightweight VS Code / Cursor integrated-terminal path paste extension
 ```
@@ -118,9 +121,15 @@ crisp/
   - **Size & Ergonomics Refinements:** `Container::place_dyn` trampoline, type-erased `Runner<Box<dyn App>>` event loop, `cpui_icons` re-export, and `Alt/Option` modifier propagation for pin controls.
 - **Winc UI Surface Invariants (`crisp-ui`):**
   - Four Winc themes (`Daylight`, `RicePaper`, `NightSail`, `DistantHills`) with bilingual (`en` / `zh-CN`) UI.
-  - **Clipboard History:** Floating two-pane Winc card layout (no persistent 3rd sidebar, no grid toggle, no unrelated studio jumps, no top preview tabs); visual-first left feed with date grouping, `46×34` thumbnails/swatches, unified scope pills + `Groups` popover; content-first right inspector with strictly manual-only inline text transforms, inline `🏷` / `ⓘ` drawers, adaptive bottom action bar, and 25 px status bar.
-  - **Top Staging Shelf:** Displays bounded agent-provided PNG thumbnails for direct drag-out and Collage.
-  - **Capture Capsule:** Defaults to 8 core tools + 6 core actions (14 controls, zero duplication with `⋯`); users can toggle all 13 annotation tools and pin extended actions in Settings.
+  - Keep the native windows, [interactive prototype](docs/design/crisp.html), [design guide](docs/design/README.md) and [architecture](docs/ARCHITECTURE.md) in sync.
+  - **Window controls** follow Winc. Respect macOS title bar insets. Windows and Linux use one 52-point row with CPUI controls in Settings, History, onboarding, the launcher, Collage and recording preview. Put search at the top of the rail except when the desktop places controls on the left. Honor the Linux Settings portal's button order and route close through the native close handler.
+  - **Desktop launch** opens Clipboard History after first-run setup is acknowledged. Explicit agent mode stays in the background. Keep the launcher optional within the clipboard window. Reopen recent screenshots by their original capture event IDs.
+  - **Clipboard History** opens with a collapsible sidebar (fixed categories above tags) and single-line entries grouped by date. Selecting an entry opens a split list and preview with Content and Info tabs. Use one title-bar preview toggle and Esc to collapse, keeping the selected entry in view. Wrap long strings within the preview. Apply transforms only on request. Preserve original color values unless the user explicitly selects a conversion. Copy the full result from the agent using the event ID and transform. Preserve selection by event ID across refreshes and reordering.
+  - **Shortcuts** share one scoped command registry for settings, conflict detection, dispatch and hints, including all 18 numbered copy commands. While a search field has focus, Delete and Backspace edit the field even when empty.
+  - **Destructive actions** require explicit confirmation for deleting a history entry, clearing the staging shelf or discarding an unexported recording. Esc cancels confirmation. A refreshed list must never redirect deletion to another item.
+  - **Capture toolbar** defaults to 8 tools and 6 actions. Each item can be reordered, moved to `⋯` or hidden while remaining bindable. For GUI PNG saves, use the system picker and keep edits until the agent confirms the chosen destination.
+  - **Capabilities** reflect the running build, service and permissions. Offer manual scrolling without input injection. Offer automatic scrolling only after a successful probe. Record silently by default. Offer system output only for MP4 after checking the audio source and encoders. Never select microphone input or silently discard a requested audio track. Keep pause, trim and retry on the video timeline.
+  - **Top Staging Shelf** displays bounded agent-provided PNG thumbnails for direct drag-out and Collage.
 - *Linux `DragOut`:* Implemented in `crisp-platform` (X11 XDND / Wayland `wl_data_device.start_drag`).
 
 ---
@@ -128,14 +137,15 @@ crisp/
 ## 6. Clipboard, Search, Smart Paste, Sync & Security Invariants
 
 - **Data Model:** Separate `HistoryEvent` (id, timestamp, origin, source_app, privacy_policy, provenance) from `NativeRepresentation[]` (registered format names, item order, transfer semantics, blob ref) and `DerivedRepresentation[]` (searchable text, portable HTML/plain text, thumbnail, OCR spans + bounding boxes).
-- **Platform Clipboard Backends:** Native macOS `NSPasteboard`, Windows Win32 (`CF_DIB`/`CF_DIBV5` thumbnail decoding + focus/paste-back via `SendInput`), pure-Rust `#![forbid(unsafe_code)]` Wayland (`ext-data-control-v1` / `zwlr-data-control-v1`) with X11 (`XFixes` + `image/bmp`) fallback.
+- **Platform clipboard backends** use macOS `NSPasteboard`, Windows Win32 (`CF_DIB`/`CF_DIBV5` thumbnail decoding), and pure-Rust `#![forbid(unsafe_code)]` Wayland (`ext-data-control-v1` / `zwlr-data-control-v1`) with X11 (`XFixes` + `image/bmp`) fallback.
+- **Clipboard History is copy-only.** The user pastes in the destination app. Never reactivate a previous window, inject input, or request Accessibility permission for clipboard history. This also applies to shortcuts, snippets, the queue, `HistoryActionDto::Paste` and `crisp clip paste`. Keep the native UI and design prototype consistent. Show the total only on the All row in the sidebar. Keep history free of bottom bars. Place shortcuts and settings beside search, contextual actions in the split toolbar and exceptional recording states in the title bar. Use transient overlays for action feedback. **Copy** leaves the panel open. **Copy & close** closes it only after a successful write.
 - **Hybrid CJK Search (SQLite FTS5):** Word tokenizer **+** CJK unigram/bigram indexing (NEVER trigram-only, which breaks 1–2 char Chinese queries like `图`, `截图`, `微信`) + optional trigram + OCR span bbox index + keyset pagination + bounded SQLite page cache (`512 KiB–1 MiB` resident).
-- **Smart Terminal Path Paste:** Use **Ownership-Aware Foreground Clipboard Projection** — NEVER per-reader delayed rendering and NEVER global keylogging or speculative `Cmd/Ctrl+V` replay.
+- For **Smart Terminal Path Paste**, use **Ownership-Aware Foreground Clipboard Projection** to select clipboard formats. Never use per-reader delayed rendering, global keylogging or `Cmd/Ctrl+V` replay.
   - Re-project ONLY while Crisp still owns the exact clipboard generation token.
   - `Terminal` (Ghostty, iTerm2, Terminal.app, Windows Terminal, Alacritty, Kitty, WezTerm, Claude Code/Codex CLI): project `PNG + native image + plain-text temp PNG path` (private `0700` dir, random name, 24h TTL, WSL path translation on Win).
   - `Cursor / VS Code` integrated terminal: prefer optional `tools/vscode` (`terminalFocus` + `sendText(path, false)`) or confirmed AX/UIA focus; otherwise strictly `ImageOnly`.
   - `WeChat / Feishu / Slack / Chrome / Cursor Chat / Unknown`: strictly `ImageOnly` (zero path leakage).
-  - Always provide explicit `Paste Image` and `Paste Path` actions everywhere.
+  - Always provide explicit `Copy Image` and `Copy Path` actions that write to the system clipboard.
 - **Privacy & Secure Redaction:**
   - Honor local history exclusion and cloud/LAN sync exclusion separately (`ExcludeClipboardContentFromMonitorProcessing` vs `CanUploadToCloudClipboard=0`, `org.nspasteboard.ConcealedType` / `TransientType`, and Linux `x-kde-passwordManagerHint` across X11 and Wayland).
   - Blur/Mosaic are cosmetic; **Secure Redaction** (including 1-click local PII detection) is reversible during edit, then **irreversibly flattens sanitized pixels, regenerates thumbnails, and strips original OCR text & sensitive metadata** on export.
@@ -200,5 +210,6 @@ Remaining gates before promoting from `v0.1.0-rc.1` preview to `v0.1.0` GA:
   release/macos/build_app.sh
   codesign --verify --deep --strict target/release/Crisp.app
   ```
+- **Desktop regression checks:** Follow [tools/desktop/README.md](tools/desktop/README.md) for isolated, platform-specific tests. Distinguish actual desktop, compatibility layer, injected input and synthetic media results.
 - **Unsafe Code:** Confine `unsafe` strictly to `crisp-platform`, `crisp-ipc`, and scoped OS interop modules; every `unsafe` block MUST have a concise `// SAFETY:` justification.
 - **No Silent Degradation or Benchmark Cheating:** Report exact hardware, build profile, and full-process-tree memory when quoting numbers. Keep commits focused, clean, and well-tested.

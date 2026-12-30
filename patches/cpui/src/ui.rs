@@ -71,7 +71,7 @@ pub use drag::DropTarget;
 pub use feedback::{Alert, Badge, Empty, Kbd, Spinner, Tone};
 pub use floating_panel::FloatingPanel;
 pub use form::{Field, Form};
-pub(crate) use icon::Shapes;
+pub use icon::draw_stroked_icon;
 pub use icon::{Icon, IconCategory, IconName, IconSource};
 pub use image::ImageError;
 #[cfg(windows)]

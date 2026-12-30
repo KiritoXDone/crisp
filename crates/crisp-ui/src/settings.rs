@@ -2,117 +2,290 @@
 use crate::theme;
 pub(crate) use crate::theme::appearance;
 use crate::{
-    editor::{TOOLS, Tool, quick_actions},
+    editor::{Tool, Watermark, capsule},
     i18n::{self, Locale, SettingsSection, t},
 };
-use cpui::{IconName, Options, Shortcut, Ui};
+use cpui::{IconName, Options, Ui};
 use crisp_core::{Availability, PlatformCapabilities};
 use crisp_ipc::{
-    ActionRuleDto, MAX_HIDDEN_TOOLS, Message, SettingsRequest, SettingsResponse,
-    SyncControlRequest as SyncRequest, SyncControlResponse as SyncReply, SyncRoutePeerDto,
-    TranslationSettingsDto, UiLanguageDto, UiPreferencesDto, UiThemeDto,
+    ActionRuleDto, Message, SettingsRequest, SettingsResponse, SyncControlRequest as SyncRequest,
+    SyncControlResponse as SyncReply, SyncRoutePeerDto, ToolbarPosition, TranslationSettingsDto,
+    UiLanguageDto, UiPreferencesDto, UiThemeDto,
 };
 use crisp_platform::{Native, PermissionPane, Platform, open_permission_settings};
 use std::{io, time::Duration};
 
-#[derive(Default)]
-pub(crate) struct ScreenPermission {
-    lost_focus: bool,
-    notice: Option<&'static str>,
+// Probe the installed OCR provider only in translation settings or diagnostics. No vision
+// runtime is loaded by the resident agent or linked into the UI crate.
+static OCR_PROBE: std::sync::OnceLock<fn() -> Availability> = std::sync::OnceLock::new();
+
+#[cfg(feature = "vision")]
+pub fn install_ocr_probe(probe: fn() -> Availability) {
+    OCR_PROBE.get_or_init(|| probe);
 }
 
-impl ScreenPermission {
-    // Both views already have a fresh snapshot when opened. Recheck once when
-    // returning from System Settings, without polling on every frame.
-    pub(crate) fn refresh(&mut self, focused: bool, caps: &mut PlatformCapabilities) {
-        if focused && self.lost_focus {
-            *caps = Native.capabilities();
-            self.notice = None;
-        }
-        self.lost_focus = !focused;
-    }
+mod permissions;
+use permissions::Permissions;
 
-    pub(crate) fn show(&mut self, ui: &mut Ui<'_>, access: Availability, label: &str) {
-        if access != Availability::NeedsPermission {
+// Keep the header, rail and scroll viewport the same size in every state.
+// Long responses are only shown when the user asks to read them.
+fn feedback(ui: &mut Ui<'_>, l: Locale, problem: Option<&str>, notice: &str, session_only: bool) {
+    ui.row().w(28).h(28).items_center().children(|ui| {
+        if problem.is_none() && notice.is_empty() && !session_only {
             return;
         }
-        if ui.button(label).small().clicked() {
-            self.notice = Some(permission_notice(
-                crate::locale(ui),
-                open_permission_settings(PermissionPane::ScreenRecording),
-            ));
-        }
-        if let Some(notice) = self.notice {
-            ui.text(notice).muted().w_fill();
-        }
-    }
-}
-
-fn permission_notice(l: Locale, result: io::Result<()>) -> &'static str {
-    match result {
-        Ok(()) => t(
-            l,
-            "请在系统设置中授权 Crisp，然后返回。",
-            "Allow Crisp in System Settings, then return here.",
-        ),
-        Err(e) if e.kind() == io::ErrorKind::Unsupported => t(
-            l,
-            "当前平台不支持打开隐私设置。",
-            "Opening privacy settings is unsupported on this platform.",
-        ),
-        Err(_) => t(
-            l,
-            "无法打开系统设置，请手动检查权限。",
-            "Could not open System Settings. Check permissions manually.",
-        ),
-    }
+        let (label, icon) = if problem.is_some() {
+            (
+                t(l, "查看错误详情", "View error details"),
+                IconName::Warning,
+            )
+        } else {
+            (t(l, "查看状态详情", "View status details"), IconName::Info)
+        };
+        let trigger = ui
+            .button(label)
+            .icon(icon)
+            .icon_only()
+            .tooltip(label)
+            .small()
+            .ghost()
+            .response();
+        ui.popover(&trigger).w(260).children(|ui| {
+            ui.scroll().w_fill().max_h(180).gap(8).children(|ui| {
+                if let Some(text) = problem.or((!notice.is_empty()).then_some(notice)) {
+                    ui.text(text).w_fill().text_sm().selectable();
+                }
+                if session_only {
+                    description(
+                        ui,
+                        t(
+                            l,
+                            "更改仅在当前会话有效",
+                            "Changes apply to this session only",
+                        ),
+                    );
+                }
+            });
+        });
+    });
 }
 
 fn card<R>(ui: &mut Ui<'_>, content: impl FnOnce(&mut Ui<'_>) -> R) -> R {
+    let bg = crate::palette(ui).rail_bg;
     ui.column()
         .w_fill()
         .p(14)
         .gap(10)
-        .bg_surface()
-        .bordered()
-        .rounded_lg()
+        .bg(bg)
+        .rounded(10)
         .children(content)
 }
 
-const SECTIONS: [(SettingsSection, IconName); 6] = [
-    (SettingsSection::Appearance, IconName::Palette),
+const SECTIONS: [(SettingsSection, IconName); 10] = [
+    (SettingsSection::General, IconName::Settings),
+    (SettingsSection::Appearance, IconName::Contrast),
     (SettingsSection::Shortcuts, IconName::Keyboard),
+    (SettingsSection::Capture, IconName::Crop),
+    (SettingsSection::Clipboard, IconName::Clipboard),
     (SettingsSection::Translation, IconName::Globe),
     (SettingsSection::Rules, IconName::ListOrdered),
     (SettingsSection::Sync, IconName::Sync),
     (SettingsSection::Permissions, IconName::ShieldCheck),
+    (SettingsSection::About, IconName::Info),
 ];
 
-fn title(l: Locale, section: SettingsSection) -> &'static str {
-    match section {
-        SettingsSection::Appearance => t(l, "外观与语言", "Appearance & Language"),
-        SettingsSection::Sync => t(l, "设备同步", "LAN & Tailscale Sync"),
-        SettingsSection::Permissions => t(l, "权限与诊断", "Permissions & Diagnostics"),
-        _ => i18n::section_name(l, section),
-    }
+fn group_title(ui: &mut Ui<'_>, title: &str) {
+    let dim = crate::palette(ui).dim;
+    ui.row().w_fill().h(42).pl(14).pt(19).children(|ui| {
+        ui.text(title).text_size(12).text_color(dim);
+    });
 }
 
+const INSET: f32 = 14.;
+
+// Winc v0.4.0 winc-theme::SETTINGS_NAV_W and SETTINGS_BOTTOM.
+const NAV_WIDTH: f32 = 200.;
+const SCROLL_BOTTOM: f32 = 24.;
+
+fn row_group<'u, 'a>(ui: &'u mut Ui<'a>) -> cpui::Container<'u, 'a> {
+    let bg = crate::palette(ui).rail_bg;
+    ui.column().w_fill().gap(0).rounded(10).bg(bg)
+}
+
+fn rows(ui: &mut Ui<'_>, contents: impl FnOnce(&mut Ui<'_>)) {
+    row_group(ui).px(INSET).children(contents);
+}
+
+fn segments<V: PartialEq>(
+    ui: &mut Ui<'_>,
+    label: &str,
+    value: &mut V,
+    choices: impl FnOnce(&mut cpui::SegmentedUi<'_, '_, '_, V>),
+) -> bool {
+    let p = crate::palette(ui);
+    let theme = theme::segment_style(ui, p.rail_bg);
+    ui.with_theme(theme, |ui| {
+        ui.segmented(value)
+            .small()
+            .outlined_track(2., theme::slide())
+            .aria_label(label)
+            .children(choices)
+    })
+}
+
+// The caption and thumbnail activate one choice. Only the thumbnail has a
+// ring, with one point of group background separating it from the image.
+fn theme_tile(ui: &mut Ui<'_>, preset: UiThemeDto, label: &str, selected: bool) -> bool {
+    let current = crate::palette(ui);
+    let p = theme::palette_for(preset, false);
+    let theme = cpui::Theme {
+        control_height_sm: 24.,
+        foreground: if selected {
+            ui.theme().foreground
+        } else {
+            ui.theme().muted_foreground
+        },
+        muted: current.rail_bg,
+        actions: ui.theme().actions.map(|a| cpui::ActionColors {
+            ghost_hover: current.rail_bg,
+            ..a
+        }),
+        motion: 0.,
+        ..ui.theme()
+    };
+    ui.with_theme(theme, |ui| {
+        ui.column().w_fill().gap(0).pb(24).children(|ui| {
+            let caption = ui
+                .row()
+                .absolute()
+                .inset_x(0)
+                .bottom(0)
+                .children(|ui| ui.button(label).ghost().small().w_fill().response());
+            let (_, thumb) = ui
+                .column()
+                .w_fill()
+                .p(1)
+                .rounded(7)
+                .bg(theme.muted)
+                .when(selected, |s| s.ring(1.5, current.accent))
+                .when(!selected && caption.hovered(), |s| s.ring(1.5, current.dim))
+                .when(!selected, |s| s.hover(|s| s.ring(1.5, current.dim)))
+                .children_with_response(|ui| {
+                    ui.row()
+                        .w_fill()
+                        .aspect_ratio(1.6)
+                        .bg(p.frame_bg)
+                        .rounded(6)
+                        .border(0.5, p.hairline)
+                        .gap(3)
+                        .p(4)
+                        .children(|ui| {
+                            ui.column()
+                                .w(24)
+                                .h_fill()
+                                .rounded(4)
+                                .bg(p.rail_bg)
+                                .gap(5)
+                                .p(4)
+                                .children(|ui| {
+                                    for i in 0..3 {
+                                        ui.row()
+                                            .w_fill()
+                                            .h(4)
+                                            .rounded(2)
+                                            .bg(if i == 0 { p.accent } else { p.hairline })
+                                            .children(|_| {});
+                                    }
+                                });
+                            ui.column()
+                                .fill()
+                                .rounded(4)
+                                .bg(p.card_bg)
+                                .p(5)
+                                .gap(5)
+                                .children(|ui| {
+                                    ui.row()
+                                        .w_fill()
+                                        .h(5)
+                                        .rounded(2)
+                                        .bg(p.accent)
+                                        .children(|_| {});
+                                    ui.column()
+                                        .fill()
+                                        .rounded(3)
+                                        .bg(p.rail_bg)
+                                        .p(4)
+                                        .gap(4)
+                                        .children(|ui| {
+                                            for _ in 0..2 {
+                                                ui.row()
+                                                    .h(3)
+                                                    .w_fill()
+                                                    .bg(p.hairline)
+                                                    .rounded(2)
+                                                    .children(|_| {});
+                                            }
+                                        });
+                                });
+                        });
+                });
+            caption.clicked() || thumb.clicked()
+        })
+    })
+}
+
+fn option_row(ui: &mut Ui<'_>, title: &str, detail: &str, control: impl FnOnce(&mut Ui<'_>)) {
+    ui.row()
+        .w_fill()
+        .min_h(if detail.is_empty() { 40 } else { 54 })
+        .py(6)
+        .gap(12)
+        .items_center()
+        .children(|ui| {
+            ui.column().w_fill().gap(3).children(|ui| {
+                ui.text(title);
+                if !detail.is_empty() {
+                    description(ui, detail);
+                }
+            });
+            control(ui);
+        });
+}
+
+fn caption(ui: &mut Ui<'_>, label: &str) {
+    ui.text(label).muted().text_size(12);
+}
+
+fn description(ui: &mut Ui<'_>, label: &str) {
+    ui.text(label).w_fill().muted().text_size(12);
+}
+
+mod about;
 mod hotkeys;
+mod search;
 mod sync;
+mod translation;
+mod welcome;
 
 pub struct SettingsView {
     section: SettingsSection,
+    about: about::About,
+    search: String,
+    toolbar_item: &'static str,
+    clipboard_status: Option<crisp_ipc::ClipboardStatusDto>,
+    service: crate::ClipboardService,
+    setup: Option<welcome::Setup>,
     hotkeys: hotkeys::Shortcuts,
-    translation: TranslationDraft,
+    translation: translation::Panel,
     translation_error: Option<String>,
     pub(crate) translation_request: Option<u64>,
-    translation_lines: String,
     pub preferences: UiPreferencesDto,
     pub(crate) session_only: bool,
     pub capabilities: PlatformCapabilities,
-    permission: ScreenPermission,
+    permission: Permissions,
     pub warm_idle: Duration,
     pub rules: Vec<ActionRuleDto>,
+    rules_loaded: bool,
     pub status: Option<SyncReply>,
     /// Latest non-secret status or configuration returned by the vision worker.
     pub translation_info: Option<String>,
@@ -125,17 +298,23 @@ impl SettingsView {
     pub fn new(capabilities: PlatformCapabilities, warm_idle: Duration) -> Self {
         Self {
             section: SettingsSection::Appearance,
+            about: about::About::default(),
+            search: String::new(),
+            toolbar_item: "action:save",
+            clipboard_status: None,
+            service: Default::default(),
+            setup: None,
             hotkeys: Default::default(),
-            translation: TranslationDraft::default(),
+            translation: translation::Panel::default(),
             translation_error: None,
             translation_request: None,
-            translation_lines: String::new(),
             preferences: UiPreferencesDto::default(),
             session_only: false,
             capabilities,
-            permission: ScreenPermission::default(),
+            permission: Permissions::default(),
             warm_idle,
             rules: vec![],
+            rules_loaded: false,
             status: None,
             translation_info: None,
             peers: vec![],
@@ -146,8 +325,9 @@ impl SettingsView {
 
     pub fn options() -> Options {
         Options::new("Crisp settings")
-            .size(780, 580)
+            .size(800, 560)
             .min_size(640, 460)
+            .decorations(!crate::CLIENT_CAPTIONS)
             .integrated_title_bar(true)
             .centered()
     }
@@ -170,40 +350,38 @@ impl SettingsView {
         id
     }
 
-    fn safe_status(&self, text: String) -> String {
-        if credential_like(&text) {
-            t(
-                i18n::resolve_locale(self.preferences.language),
-                "状态包含疑似凭据，已隐藏",
-                "Status hidden because it may contain credentials",
-            )
-            .into()
-        } else {
-            text
-        }
-    }
-
     pub fn handle(&mut self, message: Message) {
         match message {
+            Message::ClipboardStatusResponse(status) => {
+                self.service = crate::ClipboardService::Ready;
+                self.clipboard_status = Some(status);
+            }
+            Message::ClipboardMonitorOffline { status, disabled } => {
+                self.service = crate::ClipboardService::offline(disabled);
+                self.clipboard_status = Some(status);
+            }
+            Message::HistoryActionResult(result) => {
+                if let Some(status) = &mut self.clipboard_status {
+                    status.paused = result.paused;
+                }
+                self.notice = result.message;
+            }
             Message::HotkeysState(state) => self.hotkeys.apply(state),
             Message::UiPreferencesState(prefs) => self.preferences = prefs,
-            Message::TranslationInfo(info) => {
-                let info = self.safe_status(info);
-                if self.translation_error.take().as_ref() == Some(&self.notice) {
-                    self.notice.clear();
-                }
-                self.translation_lines = status_lines(&info);
-                self.translation_info = Some(info);
+            Message::TranslationModels(_) => self.apply_models(&message),
+            Message::TranslationError(_) if self.translation.loading_models() => {
+                self.apply_models(&message)
             }
-            Message::TranslationError(error) => {
-                let error = self.safe_status(error);
-                self.translation_error = Some(error.clone());
-                self.notice = error;
+            Message::TranslationInfo(info) => self.apply_translation(info),
+            Message::TranslationError(error) => self.translation_failure(error),
+            Message::SettingsResponse(SettingsResponse::ActionRules(rules)) => {
+                self.rules = rules;
+                self.rules_loaded = true;
             }
-            Message::SettingsResponse(SettingsResponse::ActionRules(rules)) => self.rules = rules,
             Message::SyncControlResponse(reply) => self.handle_sync(reply),
             Message::SettingsResponse(SettingsResponse::Ack(text)) => self.notice = text,
             Message::Error(code) => {
+                self.retry_setup();
                 self.notice = format!(
                     "{} ({code:?})",
                     t(
@@ -227,322 +405,821 @@ impl SettingsView {
         Message::UpdateUiPreferences(self.preferences.clone())
     }
 
-    pub fn toggle_tool(&mut self, tool: Tool) -> Option<Message> {
-        if tool == Tool::Select {
-            return None;
-        }
-        let visible = tool.visible(&self.preferences);
-        let mut entries = self.preferences.hidden_tools.clone();
-        entries.retain(|entry| {
-            !entry.eq_ignore_ascii_case(tool.label())
-                && !tool
-                    .extended_id()
-                    .is_some_and(|id| entry.eq_ignore_ascii_case(id))
-        });
-        match tool.extended_id() {
-            Some(id) if !visible => entries.push(id.into()),
-            None if visible => entries.push(tool.label().to_ascii_lowercase()),
-            _ => {}
-        }
-        self.toolbar_preferences(entries)
+    pub(crate) fn recording_shortcut(&self) -> bool {
+        self.setup.is_none()
+            && self.section == SettingsSection::Shortcuts
+            && self.hotkeys.receiving_keys()
     }
 
-    fn toolbar_preferences(&mut self, entries: Vec<String>) -> Option<Message> {
-        if entries.len() > MAX_HIDDEN_TOOLS {
-            self.notice = t(
-                i18n::resolve_locale(self.preferences.language),
-                "已达工具栏设置上限",
-                "Toolbar preference limit reached",
+    pub(crate) fn customize_toolbar(&mut self) {
+        self.setup = None;
+        self.search.clear();
+        self.hotkeys.cancel();
+        self.section = SettingsSection::Capture;
+    }
+
+    pub fn toggle_tool(&mut self, tool: Tool) -> Option<Message> {
+        if self.preferences.controls.toolbar.is_empty() && tool != Tool::Select {
+            // Older CLI flags remain effective until the ordered toolbar is saved.
+            let visible = tool.visible(&self.preferences);
+            let mut entries = self.preferences.hidden_tools.clone();
+            entries.retain(|key| {
+                !key.eq_ignore_ascii_case(tool.label())
+                    && !tool
+                        .extended_id()
+                        .is_some_and(|id| key.eq_ignore_ascii_case(id))
+            });
+            match tool.extended_id() {
+                Some(id) if !visible => entries.push(id.into()),
+                None if visible => entries.push(tool.label().to_ascii_lowercase()),
+                _ => {}
+            }
+            if entries.len() > crisp_ipc::MAX_HIDDEN_TOOLS {
+                return None;
+            }
+            self.preferences.hidden_tools = entries;
+            return Some(Message::UpdateUiPreferences(self.preferences.clone()));
+        }
+        let mut items = capsule::layout(&self.preferences);
+        let item = items
+            .iter_mut()
+            .find(|(b, ..)| *b == capsule::Button::SelectTool(tool))?;
+        item.2 = if item.2 == ToolbarPosition::Bar {
+            ToolbarPosition::Hidden
+        } else {
+            ToolbarPosition::Bar
+        };
+        Some(self.set_toolbar(items))
+    }
+
+    fn set_toolbar(
+        &mut self,
+        items: Vec<(capsule::Button, &'static str, ToolbarPosition)>,
+    ) -> Message {
+        self.preferences.controls.toolbar = items
+            .into_iter()
+            .map(|(_, id, pos)| (id.to_owned(), pos))
+            .collect();
+        Message::UpdateUiPreferences(self.preferences.clone())
+    }
+
+    pub(crate) fn showing_clipboard(&self) -> bool {
+        self.setup.is_none()
+            && self.search.trim().is_empty()
+            && matches!(
+                self.section,
+                SettingsSection::Clipboard | SettingsSection::Permissions
             )
-            .into();
-            return None;
+    }
+
+    fn navigation(
+        &mut self,
+        ui: &mut Ui<'_>,
+        l: Locale,
+        inline_search: bool,
+        colors: &theme::WincPalette,
+    ) {
+        let placeholder = t(l, "搜索设置", "Search settings");
+        // A popup or IME consumes Escape before the search field. Clear the
+        // query before text_input can drop focus and lose the first Escape.
+        if !self.search.is_empty()
+            && ui.input().preedit.is_empty()
+            && ui.key_pressed(cpui::Key::Escape)
+        {
+            ui.take_key(cpui::Key::Escape);
+            self.search.clear();
         }
-        if self.preferences.hidden_tools == entries {
-            return None;
+        // navigation_search includes 3 pt below its input.
+        ui.column()
+            .w_fill()
+            .gap(0)
+            .pb(if inline_search { 5 } else { 7 })
+            .when(inline_search, |s| s.pl(2))
+            .children(|ui| {
+                let search = theme::navigation_search(ui, &mut self.search, placeholder);
+                if ui.shortcut_pressed(cpui::Shortcut::command('f'))
+                    && (self.section != SettingsSection::Shortcuts
+                        || !self.search.trim().is_empty())
+                {
+                    ui.focus(&search);
+                }
+            });
+        let mut selected = self.search.trim().is_empty().then_some(self.section);
+        let theme = theme::navigation_style(ui);
+        ui.with_theme(theme, |ui| {
+            ui.column().w_fill().gap(3).children(|ui| {
+                for (section, icon) in SECTIONS {
+                    let label = i18n::section_name(l, section);
+                    ui.key(section as u8, |ui| {
+                        ui.sidebar_item(&mut selected, Some(section), label)
+                            .icon(theme::glyph(icon))
+                            .hover_background(colors.hover);
+                    });
+                }
+            });
+        });
+        if let Some(section) = selected {
+            self.section = section;
+            if !self.search.trim().is_empty() {
+                self.search.clear();
+                ui.clear_focus();
+            }
         }
-        self.preferences.hidden_tools = entries;
-        Some(Message::UpdateUiPreferences(self.preferences.clone()))
+    }
+
+    fn enter_section(&mut self, before: SettingsSection, refocused: bool) -> Option<Message> {
+        let mut message = None;
+        if before != self.section {
+            if before == SettingsSection::Translation {
+                self.translation.dismiss_models();
+            }
+            if before == SettingsSection::Permissions {
+                self.permission.leave();
+            }
+            self.hotkeys.cancel();
+            self.notice.clear();
+            message = match self.section {
+                SettingsSection::Shortcuts => Some(Message::HotkeysRequest),
+                SettingsSection::Clipboard => Some(Message::ClipboardStatusRequest),
+                _ => None,
+            };
+        }
+        if before != self.section || refocused {
+            match self.section {
+                SettingsSection::Translation if self.translation_request.is_none() => {
+                    self.probe_ocr();
+                    message = Some(Message::TranslationStatus);
+                }
+                SettingsSection::Permissions => {
+                    self.permission.enter();
+                    self.probe_ocr();
+                    message = Some(Message::ClipboardStatusRequest);
+                }
+                _ => {}
+            }
+        }
+        message
+    }
+
+    fn probe_ocr(&mut self) {
+        if !cfg!(feature = "vision") {
+            self.capabilities.offline_ocr = Availability::Unsupported;
+        } else if let Some(probe) = OCR_PROBE.get() {
+            self.capabilities.offline_ocr = probe();
+        }
     }
 
     pub fn show(&mut self, ui: &mut Ui<'_>) -> Option<Message> {
-        self.permission
-            .refresh(ui.window_focused(), &mut self.capabilities);
+        let refocused = ui.window_focused() && self.permission.lost_focus;
+        self.permission.lost_focus = !ui.window_focused();
+        if refocused {
+            self.capabilities = Native.capabilities();
+        }
         theme::apply_theme(ui, self.preferences.theme);
         let l = i18n::apply_language(ui, self.preferences.language);
-        let palette = theme::palette_for(self.preferences.theme, ui.theme().is_dark());
+        if self.setup.is_some() {
+            if refocused {
+                self.permission.enter();
+            }
+            return self.welcome(ui, l);
+        }
+        let p = crate::palette(ui);
         let bar = ui.title_bar_insets();
+        let client = theme::client_title_bar(bar);
+        let captions = theme::captions(ui);
+        let inline_search = client && captions.left.is_empty();
         let mut message = None;
-        ui.column().fill().gap(0).children(|ui| {
-            ui.row().fill().gap(0).children(|ui| {
-                let before = self.section;
-                ui.column()
-                    .w(184)
-                    .h_fill()
-                    .bg(palette.rail_bg)
-                    .gap(2)
-                    .px(8)
-                    .pb(16)
-                    .children(|ui| {
-                        ui.column()
+        let rail = NAV_WIDTH - 1.;
+        ui.row().fill().bg(p.card_bg).gap(0).children(|ui| {
+            let before = self.section;
+            let was_searching = !self.search.trim().is_empty();
+            ui.column()
+                .w(rail)
+                .h_fill()
+                .bg(p.rail_bg)
+                .gap(0)
+                .px(if inline_search { 8 } else { 10 })
+                .when(inline_search, |s| s.pt(12))
+                .pb(12)
+                .children(|ui| {
+                    if !inline_search {
+                        ui.row()
+                            .h(if client { 52. } else { bar.height.max(46.) })
                             .w_fill()
-                            .pt(bar.height.max(12.))
+                            .pl(2)
+                            .items_center()
                             .drag_window()
-                            .children(|ui| {
-                                theme::panel_header(
-                                    ui,
-                                    IconName::Settings,
-                                    t(l, "设置", "Settings"),
-                                    "",
-                                    |_| {},
-                                )
-                            });
-                        for (section, icon) in SECTIONS {
-                            let name = match section {
-                                SettingsSection::Appearance => t(l, "外观与语言", "Appearance"),
-                                SettingsSection::Translation => t(l, "翻译源", "Translation"),
-                                SettingsSection::Permissions => t(l, "权限与诊断", "Permissions"),
-                                _ => i18n::section_name(l, section),
-                            };
-                            ui.sidebar_item(&mut self.section, section, name)
-                                .icon(icon)
-                                .tooltip(title(l, section));
-                        }
-                        if self.section != SettingsSection::Permissions {
+                            .children(|ui| captions.left.show(ui, l));
+                    }
+                    self.navigation(ui, l, inline_search, &p);
+                    ui.spacer();
+                    if self.section != SettingsSection::Permissions {
+                        self.permission
+                            .sidebar(ui, l, &mut self.capabilities, refocused);
+                    }
+                });
+            ui.column().w(1).h_fill().bg(p.hairline).children(|_| {});
+            let searching = !self.search.trim().is_empty();
+            if !searching {
+                message = self.enter_section(before, refocused || was_searching);
+            } else if !was_searching {
+                self.hotkeys.cancel();
+            }
+            let section = self.section;
+            ui.column().fill().gap(0).children(|ui| {
+                ui.row()
+                    .w_fill()
+                    .h(if client { 52. } else { bar.height.max(46.) })
+                    .pl(20)
+                    .pr(bar.right.max(12.))
+                    .gap(4)
+                    .items_center()
+                    .drag_window()
+                    .children(|ui| {
+                        ui.text(t(l, "设置", "Settings")).muted();
+                        ui.icon(IconName::ChevronRight).size(13).text_color(p.dim);
+                        if searching {
+                            ui.text(t(l, "搜索", "Search"));
                             ui.spacer();
-                            self.permission.show(
-                                ui,
-                                self.capabilities.screen_capture,
-                                t(l, "打开隐私设置", "Open Privacy Settings"),
-                            );
+                            captions.right.show(ui, l);
+                            return;
                         }
-                    });
-                ui.column()
-                    .w(1)
-                    .h_fill()
-                    .bg(palette.hairline)
-                    .children(|_| {});
-                if before != self.section {
-                    self.hotkeys.cancel();
-                    message = match self.section {
-                        SettingsSection::Translation => Some(Message::TranslationStatus),
-                        SettingsSection::Shortcuts => Some(Message::HotkeysRequest),
-                        _ => None,
-                    };
-                }
-                let section = self.section;
-                ui.column().fill().gap(0).children(|ui| {
-                    ui.row()
-                        .w_fill()
-                        .min_h(bar.height.max(52.))
-                        .pl(18)
-                        .pr(bar.right.max(18.))
-                        .items_center()
-                        .drag_window()
-                        .children(|ui| {
-                            ui.heading(title(l, section));
+                        ui.text(i18n::section_name(l, section));
+                        let problem = self.permission.problem(l).or_else(|| match section {
+                            SettingsSection::Shortcuts => self.hotkeys.problem(),
+                            SettingsSection::Translation => self.translation_error.as_deref(),
+                            _ => None,
                         });
-                    ui.key(section as u8, |ui| {
+                        feedback(ui, l, problem, &self.notice, self.session_only);
+                        if section == SettingsSection::Shortcuts {
+                            ui.spacer();
+                            self.hotkeys.search(ui, l, !captions.right.is_empty());
+                        } else if section == SettingsSection::Translation {
+                            ui.spacer();
+                            if crate::icon_button(
+                                ui,
+                                IconName::Refresh,
+                                t(l, "刷新翻译状态", "Refresh translation status"),
+                                false,
+                                self.translation_request.is_some(),
+                            ) {
+                                self.probe_ocr();
+                                message = Some(Message::TranslationStatus);
+                            }
+                        } else if section == SettingsSection::Clipboard {
+                            ui.spacer();
+                            if let Some(status) = &self.clipboard_status {
+                                ui.text(format!(
+                                    "{} {}",
+                                    status.total_events,
+                                    t(l, "条记录", "entries")
+                                ))
+                                .muted()
+                                .text_sm();
+                            }
+                            if crate::icon_button(
+                                ui,
+                                IconName::Refresh,
+                                t(l, "刷新剪贴板状态", "Refresh clipboard status"),
+                                false,
+                                false,
+                            ) {
+                                message = Some(Message::ClipboardStatusRequest);
+                            }
+                            if crate::icon_button(
+                                ui,
+                                IconName::ExternalLink,
+                                t(l, "打开剪贴板历史", "Open clipboard history"),
+                                false,
+                                false,
+                            ) {
+                                message = Some(Message::HistoryOpen);
+                            }
+                        } else if !captions.right.is_empty() {
+                            ui.spacer();
+                        }
+                        captions.right.show(ui, l);
+                    });
+                if searching {
+                    let target = ui.key("search-results", |ui| {
                         ui.scroll()
                             .fill()
-                            .px(18)
-                            .pb(18)
-                            .gap(12)
-                            .children(|ui| match section {
-                                SettingsSection::Appearance => self.appearance(ui, l, &mut message),
-                                SettingsSection::Shortcuts => {
-                                    self.hotkeys.show(ui, l, &mut message);
-                                    self.toolbar(ui, l, &mut message);
-                                    shortcuts(ui, l);
-                                }
-                                SettingsSection::Translation => {
-                                    self.translation(ui, l, &mut message)
-                                }
-                                SettingsSection::Rules => self.rules(ui, l, &mut message),
-                                SettingsSection::Sync => self.sync(ui, l, &mut message),
-                                SettingsSection::Permissions => self.permissions(ui, l),
-                            });
+                            .px(20)
+                            .pb(SCROLL_BOTTOM)
+                            .gap(0)
+                            .children(|ui| self.search_results(ui, l, &mut message))
                     });
+                    if let Some(next) = target {
+                        self.section = next;
+                        self.search.clear();
+                        ui.clear_focus();
+                        message = self.enter_section(section, true);
+                    }
+                    return;
+                }
+                ui.key(section as u8, |ui| {
+                    if section == SettingsSection::Shortcuts {
+                        self.hotkeys
+                            .show(ui, l, &mut self.preferences, &mut message);
+                        return;
+                    }
+                    ui.scroll()
+                        .fill()
+                        .px(20)
+                        .pb(SCROLL_BOTTOM)
+                        .gap(10)
+                        .when(
+                            matches!(
+                                section,
+                                SettingsSection::General
+                                    | SettingsSection::Clipboard
+                                    | SettingsSection::About
+                                    | SettingsSection::Translation
+                            ),
+                            |s| s.pt(4).gap(0),
+                        )
+                        .children(|ui| match section {
+                            SettingsSection::General => self.general(ui, l, &mut message),
+                            SettingsSection::Appearance => self.appearance(ui, l, &mut message),
+                            SettingsSection::Shortcuts => unreachable!(),
+                            SettingsSection::Capture => self.toolbar(ui, l, &mut message),
+                            SettingsSection::Clipboard => self.clipboard(ui, l, &mut message),
+                            SettingsSection::Translation => self.translation(ui, l, &mut message),
+                            SettingsSection::Rules => self.rules(ui, l, &mut message),
+                            SettingsSection::Sync => self.sync(ui, l, &mut message),
+                            SettingsSection::Permissions => self.permissions(ui, l),
+                            SettingsSection::About => self.about(ui, l),
+                        });
                 });
             });
-            let idle = format!(
-                "{} · {} s",
-                t(l, "热待机", "Warm idle"),
-                self.warm_idle.as_secs_f32()
-            );
-            let notice = if !self.notice.is_empty() {
-                &self.notice
-            } else if self.session_only {
-                t(
-                    l,
-                    "外观更改仅在当前会话有效",
-                    "Appearance changes apply to this session only",
-                )
-            } else {
-                title(l, self.section)
-            };
-            theme::status_bar(ui, palette, &[notice], &[&idle]);
         });
         message
     }
 
-    fn appearance(&mut self, ui: &mut Ui<'_>, l: Locale, message: &mut Option<Message>) {
-        card(ui, |ui| {
-            ui.text(t(l, "主题", "Theme")).font_semibold();
-            let colors = ui.theme();
-            ui.flow().w_fill().gap(6).children(|ui| {
-                for preset in [
-                    UiThemeDto::System,
-                    UiThemeDto::Light,
-                    UiThemeDto::Dark,
-                    UiThemeDto::RicePaper,
-                    UiThemeDto::DistantHills,
-                ] {
-                    let selected = self.preferences.theme == preset;
-                    let (button, tile) = ui
-                        .row()
-                        .items_center()
-                        .gap(2)
-                        .pl(7)
-                        .pr(2)
-                        .py(3)
-                        .rounded_md()
-                        .border(
-                            1,
-                            if selected {
-                                colors.accent
-                            } else {
-                                colors.border
-                            },
-                        )
-                        .when(selected, |r| r.bg(colors.selection))
-                        .hover(|s| s.border(1, colors.accent))
-                        .children_with_response(|ui| {
-                            ui.column()
-                                .w(16)
-                                .h(16)
-                                .rounded_full()
-                                .border(1, colors.border_strong)
-                                .bg(theme::palette_for(preset, colors.is_dark()).swatch)
-                                .children(|_| {});
-                            ui.button(i18n::theme_name(l, preset))
-                                .small()
-                                .ghost()
-                                .clicked()
-                        });
-                    if (button || tile.clicked()) && !selected {
-                        *message = Some(self.set_theme(preset));
+    fn general(&mut self, ui: &mut Ui<'_>, l: Locale, message: &mut Option<Message>) {
+        ui.row().w_fill().h(24).items_center().children(|ui| {
+            caption(ui, t(l, "语言", "Language"));
+        });
+        rows(ui, |ui| self.language_row(ui, l, message));
+        self.startup(ui, l, message);
+    }
+
+    fn language_row(&mut self, ui: &mut Ui<'_>, l: Locale, message: &mut Option<Message>) {
+        let language_label = t(l, "界面语言", "Language");
+        let mut language = self.preferences.language;
+        let languages = [
+            (UiLanguageDto::System, t(l, "跟随系统", "System")),
+            (UiLanguageDto::ZhCn, "简体中文"),
+            (UiLanguageDto::En, "English"),
+        ];
+        option_row(ui, language_label, "", |ui| {
+            if crate::CLIENT_CAPTIONS {
+                let current = languages.iter().find(|(id, _)| *id == language).unwrap().1;
+                let trigger = ui
+                    .button(current)
+                    .small()
+                    .ghost()
+                    .icon_end(IconName::ChevronUpDown)
+                    .aria_label(t(l, "界面语言", "Interface language"))
+                    .response();
+                ui.dropdown_menu(&trigger)
+                    .align(cpui::Align::End)
+                    .children(|ui| {
+                        for (id, label) in languages {
+                            if ui.menu_item(label).clicked() {
+                                language = id;
+                            }
+                        }
+                    });
+            } else {
+                segments(ui, language_label, &mut language, |group| {
+                    for (id, label) in languages {
+                        group.item(id, label);
                     }
-                }
+                });
+            }
+        });
+        if language != self.preferences.language {
+            *message = Some(self.set_language(language));
+        }
+    }
+
+    fn startup(&mut self, ui: &mut Ui<'_>, l: Locale, message: &mut Option<Message>) {
+        group_title(ui, t(l, "启动与引导", "Startup"));
+        rows(ui, |ui| {
+            self.toggle_row(ui, l, search::Item::Global, message);
+            ui.separator();
+            self.toggle_row(ui, l, search::Item::Pause, message);
+            ui.separator();
+            option_row(
+                ui,
+                t(l, "权限和功能引导", "Permissions and features"),
+                "",
+                |ui| {
+                    if ui
+                        .button(t(l, "重新打开引导", "Open setup"))
+                        .icon(IconName::ExternalLink)
+                        .small()
+                        .clicked()
+                    {
+                        self.begin_setup();
+                    }
+                },
+            );
+        });
+    }
+
+    fn clipboard(&mut self, ui: &mut Ui<'_>, l: Locale, message: &mut Option<Message>) {
+        let status = self.clipboard_status.as_ref();
+        let mut enabled = status.is_some_and(|s| !s.paused);
+        let label = t(l, "记录剪贴板内容", "Record clipboard history");
+        rows(ui, |ui| {
+            option_row(
+                ui,
+                label,
+                t(
+                    l,
+                    "将复制的内容保存在本机。暂停后仍可搜索和复制已有记录。",
+                    "Save items on this device. Pausing keeps existing entries available.",
+                ),
+                |ui| {
+                    if status.is_none() {
+                        ui.text(t(l, "读取中…", "Loading…")).muted().text_sm();
+                    } else if self.service != crate::ClipboardService::Ready {
+                        ui.text(self.service.label(l, false)).muted().text_sm();
+                    } else if ui.switch(&mut enabled, "").aria_label(label).changed() {
+                        *message = Some(Message::HistoryAction(
+                            crisp_ipc::HistoryActionDto::SetPaused(!enabled),
+                        ));
+                    }
+                },
+            );
+        });
+        group_title(ui, t(l, "历史记录", "History"));
+        let mut compact = self.preferences.controls.compact_history;
+        rows(ui, |ui| {
+            self.toggle_row(ui, l, search::Item::Startup, message);
+            ui.separator();
+            let density = t(l, "列表密度", "History density");
+            option_row(ui, density, "", |ui| {
+                let trigger = ui
+                    .button(if compact {
+                        t(l, "紧凑", "Compact")
+                    } else {
+                        t(l, "标准", "Standard")
+                    })
+                    .small()
+                    .ghost()
+                    .icon_end(IconName::ChevronUpDown)
+                    .aria_label(density)
+                    .response();
+                ui.dropdown_menu(&trigger)
+                    .align(cpui::Align::End)
+                    .children(|ui| {
+                        if ui.menu_item(t(l, "标准", "Standard")).clicked() {
+                            compact = false;
+                        }
+                        if ui.menu_item(t(l, "紧凑", "Compact")).clicked() {
+                            compact = true;
+                        }
+                    });
             });
             ui.separator();
-            ui.row().w_fill().items_center().gap(6).children(|ui| {
-                let label = t(l, "界面语言", "Language");
-                ui.text(label).w_fill();
-                let mut language = self.preferences.language;
-                if ui
-                    .segmented(&mut language)
-                    .aria_label(label)
-                    .small()
-                    .children(|group| {
-                        group.item(UiLanguageDto::System, t(l, "跟随系统", "System"));
-                        group.item(UiLanguageDto::ZhCn, "简体中文");
-                        group.item(UiLanguageDto::En, "English");
-                    })
-                {
-                    *message = Some(self.set_language(language));
-                }
+            self.toggle_row(ui, l, search::Item::Hints, message);
+        });
+        if compact != self.preferences.controls.compact_history {
+            self.preferences.controls.compact_history = compact;
+            *message = Some(Message::UpdateUiPreferences(self.preferences.clone()));
+        }
+
+        group_title(ui, t(l, "智能粘贴", "Smart paste"));
+        rows(ui, |ui| {
+            option_row(
+                ui,
+                t(l, "终端", "Terminals"),
+                t(
+                    l,
+                    "仅在识别到终端且图片仍由 Crisp 管理时提供临时路径。",
+                    "A temporary path is available only for images still owned by Crisp in recognized terminals.",
+                ),
+                |ui| {
+                    ui.text(t(l, "图片和 PNG 路径", "Image and PNG path"))
+                        .muted();
+                },
+            );
+            ui.separator();
+            option_row(
+                ui,
+                t(l, "聊天和未知应用", "Chats and unknown apps"),
+                "",
+                |ui| {
+                    ui.text(t(l, "仅图片", "Image only")).muted();
+                },
+            );
+        });
+        if let Some(s) = self.clipboard_status.as_ref()
+            && s.smart_paste_owned
+        {
+            let label = match s.projection {
+                crisp_core::ClipboardProjectionMode::ImageOnly => t(
+                    l,
+                    "当前剪贴板仅提供图片。",
+                    "The clipboard currently provides an image only.",
+                ),
+                crisp_core::ClipboardProjectionMode::Terminal => t(
+                    l,
+                    "当前剪贴板可向终端提供 PNG 路径。",
+                    "The clipboard can currently provide a PNG path to the terminal.",
+                ),
+                crisp_core::ClipboardProjectionMode::FileManager => t(
+                    l,
+                    "当前目标为文件管理器。",
+                    "The current target is a file manager.",
+                ),
+            };
+            ui.row()
+                .w_fill()
+                .px(14)
+                .pt(8)
+                .children(|ui| description(ui, label));
+        }
+    }
+
+    fn mode_row(&mut self, ui: &mut Ui<'_>, l: Locale, message: &mut Option<Message>) {
+        ui.row().w_fill().items_center().gap(3).children(|ui| {
+            let label = t(l, "显示模式", "Mode");
+            ui.text(label).w_fill();
+            let mut mode = match self.preferences.theme {
+                UiThemeDto::RicePaper => UiThemeDto::Light,
+                UiThemeDto::DistantHills => UiThemeDto::Dark,
+                other => other,
+            };
+            if segments(ui, label, &mut mode, |group| {
+                group
+                    .item(UiThemeDto::System, t(l, "跟随系统", "System"))
+                    .min_w(68.);
+                group
+                    .item(UiThemeDto::Light, t(l, "浅色", "Light"))
+                    .min_w(44.);
+                group
+                    .item(UiThemeDto::Dark, t(l, "深色", "Dark"))
+                    .min_w(44.);
+            }) {
+                *message = Some(self.set_theme(mode));
+            }
+        });
+    }
+
+    fn density_row(&mut self, ui: &mut Ui<'_>, l: Locale, message: &mut Option<Message>) {
+        let mut compact = self.preferences.controls.compact_history;
+        ui.row().w_fill().items_center().children(|ui| {
+            let label = t(l, "剪贴板列表密度", "History density");
+            ui.text(label).w_fill();
+            segments(ui, label, &mut compact, |g| {
+                g.item(false, t(l, "标准", "Standard"));
+                g.item(true, t(l, "紧凑", "Compact"));
             });
+        });
+        if compact != self.preferences.controls.compact_history {
+            self.preferences.controls.compact_history = compact;
+            *message = Some(Message::UpdateUiPreferences(self.preferences.clone()));
+        }
+    }
+
+    fn theme_grid(&mut self, ui: &mut Ui<'_>, l: Locale, message: &mut Option<Message>) {
+        ui.grid_cols(4).w_fill().gap(12).children(|ui| {
+            for preset in [
+                UiThemeDto::Light,
+                UiThemeDto::RicePaper,
+                UiThemeDto::Dark,
+                UiThemeDto::DistantHills,
+            ] {
+                let selected = self.preferences.theme == preset;
+                if theme_tile(ui, preset, i18n::theme_name(l, preset), selected) && !selected {
+                    *message = Some(self.set_theme(preset));
+                }
+            }
+        });
+    }
+
+    fn appearance(&mut self, ui: &mut Ui<'_>, l: Locale, message: &mut Option<Message>) {
+        let c = ui.theme();
+        caption(ui, t(l, "主题", "Theme"));
+        card(ui, |ui| {
+            self.mode_row(ui, l, message);
+            ui.separator();
+            self.theme_grid(ui, l, message);
+        });
+        caption(ui, t(l, "列表与提示", "Lists and hints"));
+        card(ui, |ui| {
+            self.density_row(ui, l, message);
+            let mut hints = !self.preferences.controls.hide_key_hints;
+            ui.separator();
+            ui.row().w_fill().items_center().children(|ui| {
+                let label = t(l, "显示快捷键提示", "Show shortcut hints");
+                ui.text(label).w_fill();
+                ui.switch(&mut hints, "").aria_label(label);
+            });
+            if hints == self.preferences.controls.hide_key_hints {
+                self.preferences.controls.hide_key_hints = !hints;
+                *message = Some(Message::UpdateUiPreferences(self.preferences.clone()));
+            }
+            ui.row()
+                .w_fill()
+                .h(if self.preferences.controls.compact_history {
+                    40
+                } else {
+                    52
+                })
+                .items_center()
+                .p(8)
+                .gap(8)
+                .rounded(8)
+                .bg(c.surface)
+                .children(|ui| {
+                    ui.icon(IconName::Image).size(16).text_color(c.accent);
+                    ui.text(t(l, "截图 · 示例", "Screenshot · Preview"))
+                        .w_fill();
+                    if hints {
+                        theme::keycap(ui, "↵");
+                    }
+                });
         });
     }
 
     fn toolbar(&mut self, ui: &mut Ui<'_>, l: Locale, message: &mut Option<Message>) {
+        use ToolbarPosition::*;
+        let mut items = capsule::layout(&self.preferences);
+        rows(ui, |ui| {
+            self.toggle_row(ui, l, search::Item::Capture, message)
+        });
+        caption(ui, t(l, "截图工具栏", "Capture toolbar"));
+        let mut changed = false;
         card(ui, |ui| {
-            let actions = quick_actions(l);
             ui.row().w_fill().items_center().children(|ui| {
-                ui.text(t(l, "编辑器工具栏", "Editor toolbar"))
-                    .w_fill()
-                    .font_semibold();
-                if ui
-                    .button(t(l, "重置工具栏", "Reset toolbar"))
-                    .small()
-                    .icon(IconName::Refresh)
-                    .clicked()
-                {
-                    let mut entries = self.preferences.hidden_tools.clone();
-                    entries.retain(|entry| {
-                        !actions.iter().any(|(id, _)| entry == id)
-                            && !TOOLS.iter().any(|(tool, label)| {
-                                entry.eq_ignore_ascii_case(label)
-                                    || tool
-                                        .extended_id()
-                                        .is_some_and(|id| entry.eq_ignore_ascii_case(id))
-                            })
-                    });
-                    *message = self.toolbar_preferences(entries);
+                ui.text(t(l, "选择一个工具或操作", "Choose a tool or action"))
+                    .w_fill();
+                if crate::icon_button(
+                    ui,
+                    IconName::RotateCcw,
+                    t(l, "重置工具栏", "Reset toolbar"),
+                    false,
+                    false,
+                ) {
+                    self.preferences.controls.toolbar.clear();
+                    self.preferences.hidden_tools.clear();
+                    *message = Some(Message::UpdateUiPreferences(self.preferences.clone()));
                 }
             });
-            for (extended, title) in [
-                (false, t(l, "核心标注工具", "Core annotation tools")),
-                (true, t(l, "扩展标注工具", "Extended annotation tools")),
-            ] {
-                ui.text(title).text_sm().muted();
-                ui.grid_cols(2).w_fill().gap(6).children(|ui| {
-                    for (tool, _) in TOOLS {
-                        if tool.extended_id().is_some() != extended {
+            for tools in [true, false] {
+                ui.flow().w_fill().gap(2).children(|ui| {
+                    for &(button, id, pos) in &items {
+                        if matches!(button, capsule::Button::SelectTool(_)) != tools {
                             continue;
                         }
-                        let mut visible = tool.visible(&self.preferences);
-                        if ui
-                            .switch(&mut visible, i18n::tool_label(l, tool))
-                            .tooltip(tool.shortcut().to_ascii_uppercase())
-                            .disabled(tool == Tool::Select)
-                            .changed()
-                        {
-                            *message = self.toggle_tool(tool);
+                        let mut theme = ui.theme();
+                        if pos == Hidden {
+                            theme.foreground = theme.muted_foreground;
+                        }
+                        if ui.with_theme(theme, |ui| {
+                            crate::icon_button(
+                                ui,
+                                button.icon(Watermark::Off),
+                                button.label(l),
+                                self.toolbar_item == id,
+                                false,
+                            )
+                        }) {
+                            self.toolbar_item = id;
                         }
                     }
                 });
             }
-            ui.text(t(l, "快捷动作按钮", "Extended quick actions"))
-                .text_sm()
-                .muted();
-            ui.grid_cols(2).w_fill().gap(6).children(|ui| {
-                for (id, label) in actions {
-                    let mut pinned = self
-                        .preferences
-                        .hidden_tools
-                        .iter()
-                        .any(|entry| entry == id);
-                    if ui.switch(&mut pinned, label).changed() {
-                        let mut entries = self.preferences.hidden_tools.clone();
-                        entries.retain(|entry| entry != id);
-                        if pinned {
-                            entries.push(id.into());
-                        }
-                        *message = self.toolbar_preferences(entries);
+            ui.separator();
+            if let Some(index) = items.iter().position(|(_, id, _)| *id == self.toolbar_item) {
+                let (button, _, mut position) = items[index];
+                ui.row().w_fill().items_center().gap(4).children(|ui| {
+                    ui.icon(button.icon(Watermark::Off)).size(16);
+                    ui.text(button.label(l)).w_fill().truncate();
+                    if segments(ui, t(l, "显示位置", "Position"), &mut position, |g| {
+                        g.item(Bar, t(l, "外放", "Toolbar"));
+                        g.item(Menu, t(l, "更多", "More"));
+                        g.item(Hidden, t(l, "隐藏", "Hidden"));
+                    }) {
+                        items[index].2 = position;
+                        changed = true;
                     }
-                }
-            });
-            ui.text(t(
-                l,
-                "这些动作始终可从 ⋯ 菜单使用。",
-                "These actions are always available in the ⋯ menu.",
-            ))
-            .text_sm()
-            .muted()
-            .w_fill();
+                    for (delta, icon, label) in [
+                        (-1, IconName::ArrowLeft, t(l, "前移", "Move earlier")),
+                        (1, IconName::ArrowRight, t(l, "后移", "Move later")),
+                    ] {
+                        let next = (1..items.len())
+                            .map(|n| index.saturating_add_signed(delta * n as isize))
+                            .take_while(|&i| i != index && i < items.len())
+                            .find(|&i| items[i].2 == position);
+                        if crate::icon_button(
+                            ui,
+                            icon,
+                            label,
+                            false,
+                            position == Hidden || next.is_none(),
+                        ) && let Some(other) = next
+                        {
+                            items.swap(index, other);
+                            changed = true;
+                        }
+                    }
+                });
+            }
+            description(
+                ui,
+                t(
+                    l,
+                    "外放的按钮直接显示在选区下方。「更多」收进 ⋯。隐藏只移除按钮，快捷键仍然可用。",
+                    "Toolbar buttons appear next to the selection. More moves them to ⋯. Hiding keeps their shortcuts active.",
+                ),
+            );
         });
+        if changed {
+            *message = Some(self.set_toolbar(items));
+        }
+        caption(ui, t(l, "实时预览", "Live preview"));
+        let bar = capsule::Toolbar::new(&self.preferences);
+        let p = crate::palette(ui);
+        card(ui, |ui| {
+            ui.flow()
+                .w_fill()
+                .bg(p.card_bg)
+                .rounded(9)
+                .p(4)
+                .gap(2)
+                .children(|ui| {
+                    for &b in &bar.bar {
+                        ui.column()
+                            .w(24)
+                            .h(26)
+                            .items_center()
+                            .justify_center()
+                            .children(|ui| {
+                                let ink = if b == capsule::Button::Copy {
+                                    p.accent
+                                } else {
+                                    ui.theme().foreground
+                                };
+                                ui.icon(b.icon(Watermark::Off)).size(16).text_color(ink);
+                            });
+                    }
+                });
+            ui.row().w_fill().items_center().gap(7).children(|ui| {
+                ui.text(t(l, "更多", "More")).muted().text_sm();
+                ui.flow().w_fill().gap(7).children(|ui| {
+                    for b in &bar.menu {
+                        ui.icon(b.icon(Watermark::Off)).size(15);
+                    }
+                });
+            });
+        });
+        description(
+            ui,
+            t(
+                l,
+                "保存 PNG 时由系统对话框选择位置。安全遮盖在导出时永久移除被盖住的像素。",
+                "Choose a location in the Save PNG dialog. Secure redaction permanently removes the covered pixels on export.",
+            ),
+        );
     }
 
     fn rules(&self, ui: &mut Ui<'_>, l: Locale, message: &mut Option<Message>) {
-        if ui
-            .button(t(l, "加载规则", "Load rules"))
-            .icon(IconName::Refresh)
-            .small()
-            .clicked()
-        {
-            *message = Some(Message::SettingsRequest(SettingsRequest::ListActionRules));
-        }
+        rows(ui, |ui| {
+            let detail = if self.rules_loaded && self.rules.is_empty() {
+                t(
+                    l,
+                    "本机还没有保存的规则。",
+                    "No rules saved on this device.",
+                )
+            } else {
+                t(
+                    l,
+                    "查看已保存的规则、触发条件和执行操作。",
+                    "Review saved triggers and actions on this device.",
+                )
+            };
+            option_row(
+                ui,
+                t(l, "本机动作规则", "Local action rules"),
+                detail,
+                |ui| {
+                    if ui
+                        .button(t(l, "加载规则", "Load rules"))
+                        .icon(IconName::Refresh)
+                        .small()
+                        .clicked()
+                    {
+                        *message = Some(Message::SettingsRequest(SettingsRequest::ListActionRules));
+                    }
+                },
+            );
+        });
         for rule in &self.rules {
             card(ui, |ui| {
                 ui.row().w_fill().items_center().children(|ui| {
@@ -557,20 +1234,61 @@ impl SettingsView {
     }
 
     fn permissions(&mut self, ui: &mut Ui<'_>, l: Locale) {
+        self.permission.update(ui, &mut self.capabilities);
         card(ui, |ui| {
-            for ((en, access), zh) in self.matrix().into_iter().zip([
-                "屏幕截取",
-                "全屏覆盖层",
-                "剪贴板监听",
-                "全局快捷键",
-                "智能终端粘贴",
-                "离线文字识别",
-            ]) {
+            let paused = self.clipboard_status.as_ref().is_some_and(|s| s.paused);
+            let disabled = t(l, "已停用", "Disabled");
+            let offline = matches!(
+                self.service,
+                crate::ClipboardService::Disabled | crate::ClipboardService::Unavailable
+            );
+            let labels = [
+                self.preferences
+                    .controls
+                    .disable_capture
+                    .then_some(disabled),
+                None,
+                Some(self.service.label(l, paused)),
+                self.preferences
+                    .controls
+                    .disable_global_shortcuts
+                    .then_some(disabled),
+                offline.then_some(disabled),
+                (!cfg!(feature = "vision")).then_some(t(
+                    l,
+                    "此版本未包含",
+                    "Not included in this build",
+                )),
+            ];
+            for (((en, access), zh), state) in self
+                .matrix()
+                .into_iter()
+                .zip([
+                    "屏幕截取",
+                    "全屏覆盖层",
+                    "剪贴板监听",
+                    "全局快捷键",
+                    "智能终端粘贴",
+                    "离线文字识别",
+                ])
+                .zip(labels)
+            {
                 ui.row().w_fill().items_center().children(|ui| {
                     ui.text(t(l, zh, en)).w_fill();
-                    ui.badge(i18n::availability_label(l, access))
-                        .when(access == Availability::Available, |b| b.success())
-                        .when(access == Availability::NeedsPermission, |b| b.warning());
+                    ui.badge(state.unwrap_or_else(|| i18n::availability_label(l, access)))
+                        .when(state.is_none() && access == Availability::Available, |b| {
+                            b.success()
+                        })
+                        .when(
+                            state.is_none() && access == Availability::NeedsPermission,
+                            |b| b.warning(),
+                        );
+                });
+            }
+            if cfg!(target_os = "macos") {
+                ui.row().w_fill().items_center().children(|ui| {
+                    ui.text(t(l, "辅助功能", "Accessibility")).w_fill();
+                    Permissions::status(ui, l, self.permission.accessibility);
                 });
             }
             ui.separator();
@@ -590,9 +1308,10 @@ impl SettingsView {
                     .small()
                     .clicked()
                 {
-                    self.notice = permission_notice(l, open_permission_settings(pane)).into();
+                    self.permission.request(ui, pane);
                 }
             }
+            self.permission.check_again(ui, l, &mut self.capabilities);
         });
         card(ui, |ui| {
             ui.text(format_args!(
@@ -614,60 +1333,6 @@ impl SettingsView {
         self.translation_error = Some(error.into());
         self.notice = error.into();
     }
-
-    fn translation(&mut self, ui: &mut Ui<'_>, l: Locale, message: &mut Option<Message>) {
-        if let Some(error) = &self.translation_error {
-            ui.alert(error).danger().icon(IconName::Warning);
-        }
-        card(ui, |ui| {
-            ui.row().w_fill().items_center().children(|ui| {
-                ui.text(t(l, "翻译服务状态", "Provider status"))
-                    .w_fill()
-                    .font_semibold();
-                if ui
-                    .button(t(l, "刷新", "Refresh"))
-                    .icon(IconName::Refresh)
-                    .small()
-                    .clicked()
-                {
-                    *message = Some(Message::TranslationStatus);
-                }
-            });
-            if self.translation_info.is_some() {
-                ui.scroll()
-                    .w_fill()
-                    .h(88)
-                    .bg_muted()
-                    .rounded_md()
-                    .p(6)
-                    .children(|ui| {
-                        ui.text(&self.translation_lines)
-                            .w_fill()
-                            .text_sm()
-                            .selectable();
-                    });
-            } else {
-                ui.text(t(l, "尚未收到状态", "No status received"))
-                    .muted()
-                    .text_sm();
-            }
-        });
-        card(ui, |ui| {
-            if let Some(request) = self.translation.form(ui, l) {
-                match request {
-                    Ok(settings) => {
-                        *message = Some(Message::TranslationConfig(settings));
-                        self.translation_error = None;
-                        self.notice.clear();
-                    }
-                    Err(error) => {
-                        self.invalid_translation(error);
-                        *message = None;
-                    }
-                }
-            }
-        });
-    }
 }
 
 fn detail(ui: &mut Ui<'_>, name: &str, value: &str) {
@@ -686,375 +1351,6 @@ fn enabled_badge(ui: &mut Ui<'_>, l: Locale, on: bool) {
     ui.badge(text).when(on, |b| b.success());
 }
 
-fn shortcuts(ui: &mut Ui<'_>, l: Locale) {
-    for (title, rows) in [
-        (
-            t(l, "启动器与历史记录", "Launcher & history"),
-            &[
-                (
-                    t(l, "启动器 · 最近截屏", "Launcher · Recall last"),
-                    Shortcut::command('r').shift().to_string(),
-                ),
-                (
-                    t(l, "启动器 · 暂存架", "Launcher · Staging shelf"),
-                    Shortcut::command('l').shift().to_string(),
-                ),
-                (t(l, "粘贴", "Paste"), "Enter".into()),
-                (t(l, "粘贴纯文本", "Paste plain text"), "Shift+Enter".into()),
-            ][..],
-        ),
-        (
-            t(l, "编辑器", "Editor"),
-            &[
-                (t(l, "复制图片", "Copy image"), "Enter".into()),
-                (t(l, "撤销", "Undo"), Shortcut::command('z').to_string()),
-                (
-                    t(l, "屏幕翻译", "Translate screen"),
-                    Shortcut::new('c').alt().to_string(),
-                ),
-                (t(l, "取消", "Cancel"), "Esc".into()),
-            ][..],
-        ),
-    ] {
-        card(ui, |ui| {
-            ui.text(title).font_semibold();
-            for (name, key) in rows {
-                ui.row().w_fill().items_center().children(|ui| {
-                    ui.text(name).w_fill();
-                    theme::keycap(ui, key);
-                });
-            }
-        });
-    }
-}
-
-// Format worker JSON for display only. Never turn effective settings (which may
-// include environment overrides) back into a configuration patch. Leave quoted
-// paths, escapes, the language pair and unknown non-JSON responses intact.
-fn status_lines(raw: &str) -> String {
-    let value = raw.trim();
-    if !value.starts_with('{') || !value.ends_with('}') || value == "{}" {
-        return raw.into();
-    }
-    let mut lines = String::new();
-    let mut quoted = false;
-    let mut escaped = false;
-    let mut depth = 0usize;
-    let mut array = false;
-    for c in value.chars() {
-        if quoted {
-            if c != '"' || escaped {
-                lines.push(c);
-            }
-            if escaped {
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else if c == '"' {
-                quoted = false;
-            }
-            continue;
-        }
-        match c {
-            '"' => quoted = true,
-            '{' if depth < 2 => {
-                if depth > 0 {
-                    lines.push_str("\n    ");
-                }
-                depth += 1;
-            }
-            '}' if depth > 0 => depth -= 1,
-            ',' if array => lines.push_str(", "),
-            ',' => lines.push_str(if depth == 2 { "\n    " } else { "\n" }),
-            ':' => lines.push_str("  ·  "),
-            '[' if !array => array = true,
-            ']' if array => array = false,
-            '[' | ']' => return raw.into(),
-            '{' | '}' => return raw.into(),
-            _ if !c.is_whitespace() => lines.push(c),
-            _ => {}
-        }
-    }
-    if quoted || array || depth != 0 {
-        raw.into()
-    } else {
-        lines
-    }
-}
-
-// Check the raw input as well as status/error text. Paths, JSON values
-// and URLs can all contain tokens. A key reference is safe, its value is not.
-fn credential_like(raw: &str) -> bool {
-    let lower = raw.to_ascii_lowercase();
-    if lower.contains("bearer ") || lower.contains("basic ") || lower.contains("ya29.") {
-        return true;
-    }
-    for (i, c) in lower.match_indices(['=', ':']) {
-        let key =
-            lower[..i].trim_end_matches(|ch: char| ch.is_whitespace() || matches!(ch, '"' | '\''));
-        if [
-            "key",
-            "token",
-            "secret",
-            "password",
-            "authorization",
-            "credential",
-        ]
-        .iter()
-        .any(|name| key.ends_with(name))
-            && (c == "=" || !lower[i + 1..].starts_with("//"))
-        {
-            return true;
-        }
-    }
-    const TOKENS: &[&str] = &[
-        "sk-",
-        "sk_",
-        "rk-",
-        "gsk_",
-        "xai-",
-        "pplx-",
-        "ghp_",
-        "gho_",
-        "ghu_",
-        "ghs_",
-        "ghr_",
-        "github_pat_",
-        "glpat-",
-        "xoxb-",
-        "xoxp-",
-        "hf_",
-        "aiza",
-    ];
-    lower
-        .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
-        .any(|part| {
-            if TOKENS
-                .iter()
-                .any(|prefix| part.starts_with(prefix) && part.len() > prefix.len())
-                || (part.len() == 20 && (part.starts_with("akia") || part.starts_with("asia")))
-            {
-                return true;
-            }
-            // DeepL uses a UUID, optionally followed by :fx.
-            part.len() == 36
-                && part.bytes().enumerate().all(|(i, c)| {
-                    if matches!(i, 8 | 13 | 18 | 23) {
-                        c == b'-'
-                    } else {
-                        c.is_ascii_hexdigit()
-                    }
-                })
-        })
-}
-
-fn valid_model(name: &str) -> bool {
-    name.len() <= 256
-        && name.split(['/', ':']).all(|part| {
-            part.as_bytes()
-                .first()
-                .is_some_and(u8::is_ascii_alphanumeric)
-                && part
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-        })
-}
-
-#[derive(Default)]
-struct TranslationDraft {
-    provider: Option<&'static str>,
-    endpoint: String,
-    model: String,
-    pack_dir: String,
-    api_key_env: String,
-    api_key_file: String,
-}
-
-fn field_input(ui: &mut Ui<'_>, field: &mut String, label: &str, hint: &str) -> bool {
-    ui.row().w_fill().items_center().gap(6).children(|ui| {
-        ui.text(label).w(120).text_sm();
-        ui.text_input(field)
-            .w_fill()
-            .small()
-            .aria_label(label)
-            .placeholder(hint)
-            .clearable()
-            .max_length(4096)
-            .changed()
-    })
-}
-
-impl TranslationDraft {
-    fn form(
-        &mut self,
-        ui: &mut Ui<'_>,
-        l: Locale,
-    ) -> Option<Result<TranslationSettingsDto, &'static str>> {
-        ui.text(t(
-            l,
-            "更改翻译源 · 留空保留原设置",
-            "Provider changes · Leave blank to keep current values",
-        ))
-        .font_semibold()
-        .w_fill();
-        ui.flow().w_fill().gap(4).children(|ui| {
-            for provider in ["auto", "apple", "bergamot", "ollama", "openai", "deepl"] {
-                let selected = self.provider == Some(provider);
-                if ui
-                    .button(provider)
-                    .small()
-                    .when(selected, |b| b.primary())
-                    .clicked()
-                {
-                    self.provider = (!selected).then_some(provider);
-                    self.endpoint.clear();
-                    self.model.clear();
-                    self.api_key_env.clear();
-                    self.api_key_file.clear();
-                }
-            }
-        });
-        ui.text(t(
-            l,
-            "切勿输入 API 密钥。仅通过 IPC 发送环境变量名或权限为 0600 的密钥文件路径。",
-            "Never enter an API key. Use a variable name or a 0600 key file path. Only the reference is sent over IPC.",
-        )).w_fill().text_sm().muted();
-        if field_input(
-            ui,
-            &mut self.endpoint,
-            t(l, "服务地址", "Endpoint"),
-            "https://…",
-        ) {
-            // Never resubmit a previous server's key reference to a new endpoint.
-            self.api_key_env.clear();
-            self.api_key_file.clear();
-        }
-        for (field, label, hint) in [
-            (&mut self.model, t(l, "模型", "Model"), "gpt-4o-mini"),
-            (
-                &mut self.pack_dir,
-                t(l, "语言包目录", "Pack directory"),
-                "/path/to/pack",
-            ),
-            (
-                &mut self.api_key_env,
-                t(l, "密钥环境变量名", "API key env name"),
-                "OPENAI_API_KEY",
-            ),
-            (
-                &mut self.api_key_file,
-                t(l, "密钥文件路径", "Key file path"),
-                "/path/to/key",
-            ),
-        ] {
-            field_input(ui, field, label, hint);
-        }
-        ui.flow().w_fill().gap(8).children(|ui| {
-            let save = ui
-                .button(t(l, "保存配置", "Save configuration"))
-                .small()
-                .icon(IconName::Save)
-                .primary()
-                .clicked();
-            let reset = ui
-                .button(t(l, "恢复默认设置", "Reset to defaults"))
-                .small()
-                .icon(IconName::RotateCcw)
-                .clicked();
-            if reset {
-                *self = Self::default();
-                Some(Ok(TranslationSettingsDto {
-                    reset: true,
-                    ..Default::default()
-                }))
-            } else {
-                save.then(|| self.settings(l))
-            }
-        })
-    }
-
-    fn settings(&self, l: Locale) -> Result<TranslationSettingsDto, &'static str> {
-        let optional = |s: &str| (!s.trim().is_empty()).then(|| s.trim().to_owned());
-        let settings = TranslationSettingsDto {
-            provider: self.provider.map(str::to_owned),
-            endpoint: optional(&self.endpoint),
-            model: optional(&self.model),
-            pack_dir: optional(&self.pack_dir),
-            api_key_env: optional(&self.api_key_env),
-            api_key_file: optional(&self.api_key_file),
-            reset: false,
-        };
-        if settings.api_key_env.is_some() && settings.api_key_file.is_some() {
-            return Err(t(
-                l,
-                "环境变量名与密钥文件路径只能填一项",
-                "Choose either a variable name or a key file path",
-            ));
-        }
-        if settings.api_key_env.as_deref().is_some_and(|s| {
-            s.len() > 256
-                || s.as_bytes()[0].is_ascii_digit()
-                || !s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-        }) {
-            return Err(t(
-                l,
-                "请输入环境变量名，例如 OPENAI_API_KEY",
-                "Enter a variable name such as OPENAI_API_KEY",
-            ));
-        }
-        if [&settings.api_key_file, &settings.pack_dir]
-            .into_iter()
-            .flatten()
-            .any(|s| !std::path::Path::new(s).is_absolute() || s.contains("://"))
-        {
-            return Err(t(
-                l,
-                "请输入密钥文件或语言包目录的绝对路径",
-                "Enter an absolute key file or pack directory path",
-            ));
-        }
-        if settings.endpoint.as_deref().is_some_and(|s| {
-            !s.strip_prefix("https://")
-                .or_else(|| s.strip_prefix("http://"))
-                .is_some_and(|rest| !rest.is_empty() && !rest.starts_with(['/', ':']))
-                || s.contains(['@', '?', '#', '\\', '='])
-                || s.chars().any(char::is_whitespace)
-        }) {
-            return Err(t(
-                l,
-                "请输入不含凭据或查询参数的 HTTP(S) 地址",
-                "Use an HTTP(S) endpoint without credentials or query parameters",
-            ));
-        }
-        for field in [
-            &settings.endpoint,
-            &settings.model,
-            &settings.pack_dir,
-            &settings.api_key_env,
-            &settings.api_key_file,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if field.len() > 4096 || field.chars().any(char::is_control) || credential_like(field) {
-                return Err(t(
-                    l,
-                    "请检查字段长度和内容，切勿输入密钥",
-                    "Check field length and content. Never enter API keys",
-                ));
-            }
-        }
-        if settings.model.as_ref().is_some_and(|m| !valid_model(m)) {
-            return Err(t(
-                l,
-                "请输入有效的模型名称，例如 org/model:tag（最多 256 字节）",
-                "Use a model name like org/model:tag (up to 256 bytes)",
-            ));
-        }
-        Ok(settings)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1066,83 +1362,6 @@ mod tests {
         fn ui(&mut self, ui: &mut Ui<'_>) {
             assert!(self.0.show(ui).is_none());
         }
-    }
-
-    #[test]
-    fn translation_rejects_credentials_in_each_field_and_redacts_replies() {
-        for token in [
-            "KEY=sk-test",
-            "sk-ant-secret",
-            "ghp_secret",
-            "AIzaExample",
-            "gsk_secret",
-            "pplx-secret",
-            "AKIAIOSFODNN7EXAMPLE",
-            "ya29.secret",
-            "Bearer token",
-            "12345678-90ab-cdef-0123-456789abcdef:fx",
-        ] {
-            let dir = std::env::temp_dir()
-                .join(token)
-                .to_string_lossy()
-                .into_owned();
-            for form in [
-                TranslationDraft {
-                    model: token.into(),
-                    ..Default::default()
-                },
-                TranslationDraft {
-                    pack_dir: dir.clone(),
-                    ..Default::default()
-                },
-                TranslationDraft {
-                    api_key_file: dir,
-                    ..Default::default()
-                },
-                TranslationDraft {
-                    api_key_env: token.into(),
-                    ..Default::default()
-                },
-                TranslationDraft {
-                    endpoint: format!("https://example.org/{token}"),
-                    ..Default::default()
-                },
-            ] {
-                assert!(form.settings(Locale::En).is_err(), "{token}");
-            }
-            let mut view = SettingsView::new(Default::default(), Duration::ZERO);
-            view.handle(Message::TranslationInfo(format!(
-                r#"{{"model":"{token}"}}"#
-            )));
-            view.handle(Message::TranslationError(token.into()));
-            assert!(!view.notice.contains(token));
-            assert!(!view.translation_lines.contains(token));
-            assert!(!view.translation_info.unwrap().contains(token));
-        }
-        for model in [
-            "my model",
-            "a=b",
-            "../test",
-            "org//model",
-            "name:",
-            "http://example.test",
-        ] {
-            assert!(!valid_model(model));
-        }
-        assert!(valid_model("org/llama3.2:8b-instruct_q4"));
-        assert!(!credential_like("OPENAI_API_KEY"));
-        assert!(!credential_like(
-            r#"{"api_key_env":"OPENAI_API_KEY","api_key_file":null,"pack_dir":"/packs/asia-east"}"#
-        ));
-        assert!(credential_like(r#"{"api_key":"private"}"#));
-        assert!(
-            TranslationDraft {
-                pack_dir: "relative/pack".into(),
-                ..Default::default()
-            }
-            .settings(Locale::En)
-            .is_err()
-        );
     }
 
     #[test]
@@ -1171,13 +1390,7 @@ mod tests {
                 .any(|(_, n)| n.label() == Some("Open Privacy Settings"));
             assert_eq!(button, screen_capture == NeedsPermission);
             assert_eq!(panel.0.capabilities, caps);
-            assert!(panel.0.permission.notice.is_none());
+            assert!(panel.0.permission.problem(Locale::En).is_none());
         }
-    }
-
-    #[test]
-    fn unsupported_privacy_link_has_an_explicit_notice() {
-        let notice = permission_notice(Locale::En, Err(io::ErrorKind::Unsupported.into()));
-        assert!(notice.contains("unsupported"));
     }
 }

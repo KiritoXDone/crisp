@@ -3,6 +3,33 @@
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - 2026-12-30
+
+### Added
+
+- First-run setup lets you review permissions and choose whether to enable screen capture, clipboard monitoring, and global shortcuts.
+- Open Clipboard History on launch. Browse single-line entries by date, filter by category or tag, and open a split preview. The optional launcher can reopen a recent screenshot by its original history entry.
+- Reorder the capture toolbar, move actions into the overflow menu, or hide them. Search shortcuts by command or key, record alternate bindings, and resolve conflicts within each window.
+- Choose a translation protocol, enter a custom base URL and API key, and fetch a searchable model list on demand. You can still enter the model ID manually. Automatic translation stays local.
+- Start scrolling capture and region recording from the desktop. Pause, resume, annotate, preview, and trim recordings before export. The macOS package supports MP4 with optional system output audio. Windows and Linux packages include GIF, WebP, and APNG.
+
+### Changed
+
+- Clipboard actions copy the complete selected item or transformation. **Copy & close** waits until the clipboard write succeeds. Paste in the destination app yourself.
+- Selection-based sensitive text detection sends only the selected pixels to the local worker. Apply opaque masks as one undoable edit. Mosaic and blur remain cosmetic effects.
+- Linux and Windows use integrated window controls. On macOS the PNG save dialog stays attached to its editor.
+
+### Fixed
+
+- Save PNG with Cmd+S or Ctrl+S. Canceling the dialog or failing to write keeps the selection and edits available for retry. A successful save no longer leaves a progress panel on screen.
+- Scrolling capture retains the final partial movement when you stop between samples. It preserves page margins that can contain longer lines later in the document.
+- Crop-relative mosaic and blur previews match the exported pixels. Memory pressure no longer interrupts visible edits or pending worker results.
+- The Windows executable manifest supports both x64 and ARM64. On macOS, permission checks refresh after authorization and cold panel launches initialize accessibility before requesting focus.
+
+### Upgrade notes
+
+Quit the running copy before opening the new build. The macOS downloads are ad hoc signed. If screen capture is unavailable after updating, use **Settings → Permissions → Check again** and follow the system prompt for the installed app.
+
 ## [0.2.0-rc.1] - 2026-12-29
 
 ### Added
@@ -114,4 +141,6 @@ Windows and Linux packages and ran the extracted executables with `--help`.
 Live desktop smoke testing is ongoing on both platforms. The Linux ARM64
 VM and Xvfb results in the report cover a separate environment.
 
+[0.2.0]: https://github.com/KiritoXDone/crisp/releases/tag/v0.2.0
+[0.2.0-rc.1]: https://github.com/KiritoXDone/crisp/releases/tag/v0.2.0-rc.1
 [0.1.0]: https://github.com/KiritoXDone/crisp/releases/tag/v0.1.0

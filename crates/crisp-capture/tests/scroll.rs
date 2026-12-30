@@ -362,3 +362,46 @@ fn edge_graphic_moving_with_the_document_is_retained() {
     stitch.read_row(45, &mut row).unwrap();
     assert_eq!(&row[..8], &[30; 8]);
 }
+
+#[test]
+fn one_third_scroll_keeps_text_margins_and_a_later_wide_line() {
+    let page = |start: u32| {
+        let mut pixels = viewport(start);
+        for y in 0..VIEW.height {
+            for x in 0..VIEW.width {
+                let document_y = y + start;
+                let white =
+                    document_y % 5 < 2 || (document_y < VIEW.height + 40 && !(6..74).contains(&x));
+                let rgba = if white {
+                    [248, 248, 248, 255]
+                } else {
+                    content(x, document_y)
+                };
+                let pos = y as usize * STRIDE + x as usize * 4;
+                pixels[pos..pos + 4].copy_from_slice(&rgba);
+            }
+        }
+        pixels
+    };
+    let mut stitch = ScrollStitcher::new(frame(&page(0))).unwrap();
+    let mut row = vec![0; VIEW.width as usize * 4];
+    let mut furthest = 0;
+    for offset in [VIEW.height / 3, VIEW.height / 3, 53, 22] {
+        furthest = furthest.max(offset);
+        let pixels = page(offset);
+        stitch.push(frame(&pixels)).unwrap();
+        assert_eq!(stitch.chrome(), Some(Chrome::default()));
+        assert_eq!(
+            stitch.size(),
+            SizeU32 {
+                width: VIEW.width,
+                height: VIEW.height + furthest
+            }
+        );
+        for y in 0..VIEW.height {
+            stitch.read_row(y + offset, &mut row).unwrap();
+            let pos = y as usize * STRIDE;
+            assert_eq!(&row, &pixels[pos..pos + row.len()]);
+        }
+    }
+}

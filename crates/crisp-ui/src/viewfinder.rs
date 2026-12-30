@@ -1,5 +1,5 @@
-//! A click-through live capture boundary. Only the pre-roll number is ever
-//! drawn over the source. Reserve the pause label above the outside stroke.
+//! A click-through live capture boundary. Keep even the countdown outside
+//! the source so a delayed compositor frame cannot enter the recording.
 use crate::{
     i18n::{Locale, t},
     overlay::{scaled, subtract},
@@ -16,6 +16,8 @@ pub struct Viewfinder {
     scale: f32,
     locale: Locale,
     placement: Option<(Rect, Rect)>,
+    #[cfg(target_os = "linux")]
+    layer_output: Option<u32>,
 }
 
 impl Viewfinder {
@@ -25,6 +27,8 @@ impl Viewfinder {
             scale: scale.numerator.get() as f32 / scale.denominator.get() as f32,
             locale: Locale::En,
             placement: None,
+            #[cfg(target_os = "linux")]
+            layer_output: None,
         }
     }
 
@@ -63,7 +67,40 @@ impl Viewfinder {
             .resizable(false)
             .always_on_top(true)
             .click_through(true);
+        #[cfg(target_os = "linux")]
+        if let (Some(output), Some((region, _))) = (self.layer_output, self.placement) {
+            return window.layer_panel(
+                output,
+                (region.x - dx as f32 / self.scale).round() as i32,
+                (region.y - dy as f32 / self.scale).round() as i32,
+            );
+        }
         window.physical_position(x, y)
+    }
+
+    // Wayland toplevels cannot be positioned by the client. Both surfaces
+    // need output-local layer coordinates before the first frame is mapped.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn on_output(mut self, output: u32, bounds: RectI32) -> Self {
+        let r = self.region();
+        let region = Rect::new(
+            (r.origin.x - bounds.origin.x) as f32,
+            (r.origin.y - bounds.origin.y) as f32,
+            r.size.width as f32,
+            r.size.height as f32,
+        );
+        let work = Rect::new(0., 0., bounds.size.width as f32, bounds.size.height as f32);
+        self.placement = Some((scaled(region, self.scale), scaled(work, self.scale)));
+        self.layer_output = Some(output);
+        self
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn hud_layer(&self, options: Options) -> Options {
+        if let (Some(output), Some((x, y))) = (self.layer_output, self.hud_position(options.size)) {
+            return options.layer_panel(output, x.round() as i32, y.round() as i32);
+        }
+        options
     }
 
     // The signed physical desktop and Quartz use different origins on
@@ -113,9 +150,26 @@ impl Viewfinder {
     // user has already dragged into place.
     pub(crate) fn hud_position(&self, (w, h): (f32, f32)) -> Option<(f32, f32)> {
         let (r, work) = self.placement?;
+        Some(Self::outside(r, work, (w, h)))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn controls_only(&self, work: Rect, options: Options) -> Options {
+        let r = self.region();
+        let region = Rect::new(
+            r.origin.x as f32,
+            r.origin.y as f32,
+            r.size.width as f32,
+            r.size.height as f32,
+        );
+        let (x, y) = Self::outside(scaled(region, self.scale), work, options.size);
+        options.position(x, y)
+    }
+
+    fn outside(r: Rect, work: Rect, (w, h): (f32, f32)) -> (f32, f32) {
         let x = (r.x + (r.w - w) * 0.5).clamp(work.x, (work.right() - w).max(work.x));
         let y = (r.y + (r.h - h) * 0.5).clamp(work.y, (work.bottom() - h).max(work.y));
-        Some(if r.bottom() + h + 8. <= work.bottom() {
+        if r.bottom() + h + 8. <= work.bottom() {
             (x, r.bottom() + 8.)
         } else if r.y - h - 8. >= work.y {
             (x, r.y - h - 8.)
@@ -125,7 +179,7 @@ impl Viewfinder {
             (r.x - w - 8., y)
         } else {
             (x, (work.bottom() - h - 8.).max(work.y))
-        })
+        }
     }
 
     pub(crate) fn draw(&self, f: &mut Frame<'_>, area: Rect) {
@@ -161,23 +215,14 @@ impl Viewfinder {
                 f.rect(Rect::new(x, v, 3., h), accent);
             }
         }
-        let (text, y, height, font) = if state.countdown_secs > 0 {
-            (
-                state.countdown_secs.to_string(),
-                r.y + r.h * 0.5 - 29.,
-                58.,
-                Font::mono(34.),
-            )
+        let text = if state.countdown_secs > 0 {
+            state.countdown_secs.to_string()
         } else if state.paused {
-            (
-                t(self.locale, "已暂停", "Paused").to_owned(),
-                1.,
-                20.,
-                Font::ui(12.),
-            )
+            t(self.locale, "已暂停", "Paused").to_owned()
         } else {
             return;
         };
+        let (y, height, font) = (1., 20., Font::ui(12.));
         let width = f.measure(font, &text);
         let pill_w = (width + 26.).max(height).min(area.w);
         let pill = Rect::new((area.w - pill_w) * 0.5, y, pill_w, height);

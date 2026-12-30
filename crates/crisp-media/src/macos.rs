@@ -39,6 +39,27 @@ use objc2_video_toolbox::{
 
 use crate::{AudioFormat, AudioSamples, Error, HardwareVideoEncoder, Result};
 
+#[link(name = "AudioToolbox", kind = "framework")]
+unsafe extern "C" {
+    fn AudioFormatGetPropertyInfo(
+        property: u32,
+        specifier_size: u32,
+        specifier: *const u32,
+        size: *mut u32,
+    ) -> i32;
+}
+
+pub(super) fn audio_supported() -> bool {
+    let aac = u32::from_be_bytes(*b"aac ");
+    let mut bytes = 0;
+    // SAFETY: kAudioFormatProperty_Encoders reads one AudioFormatID and
+    // returns the size of the matching AudioClassDescription array.
+    unsafe {
+        AudioFormatGetPropertyInfo(u32::from_be_bytes(*b"aven"), 4, &aac, &mut bytes) == 0
+            && bytes > 0
+    }
+}
+
 type Settings = NSDictionary<NSString, AnyObject>;
 
 fn hardware_only() -> Retained<Settings> {
@@ -370,13 +391,22 @@ impl Stream {
         })
     }
 
-    fn wait_ready(&self, input: &AVAssetWriterInput) -> Result<()> {
+    // When both tracks have pending data AVFoundation can stop accepting
+    // either one until the other has advanced. Wait only if both are full.
+    fn wait_ready(
+        &self,
+        input: &AVAssetWriterInput,
+        other: Option<&AVAssetWriterInput>,
+    ) -> Result<bool> {
         let start = Instant::now();
-        // SAFETY: Both objects are retained throughout the synchronous wait.
+        // SAFETY: The writer and its inputs are retained throughout the wait.
         unsafe {
             while !input.isReadyForMoreMediaData() {
                 if self.writer.status() != AVAssetWriterStatus::Writing {
                     return Err(failure(&self.writer));
+                }
+                if other.is_some_and(|track| track.isReadyForMoreMediaData()) {
+                    return Ok(false);
                 }
                 if start.elapsed() > Duration::from_secs(30) {
                     return Err(Error::Video("encoder stalled".into()));
@@ -384,12 +414,35 @@ impl Stream {
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
-        Ok(())
+        Ok(true)
+    }
+
+    pub(super) fn audio_first(&self, behind: bool) -> Result<bool> {
+        let audio = &self.audio.as_ref().ok_or(Error::Unsupported)?.input;
+        if behind {
+            self.wait_ready(audio, Some(&self.video))
+        } else {
+            Ok(!self.wait_ready(&self.video, Some(audio))?)
+        }
+    }
+
+    pub(super) fn finish_input(&self, audio: bool) {
+        // SAFETY: Offline export calls this once when one track runs out.
+        // Its last append has returned and no further samples will be sent.
+        unsafe {
+            if audio {
+                if let Some(track) = &self.audio {
+                    track.input.markAsFinished();
+                }
+            } else {
+                self.video.markAsFinished();
+            }
+        }
     }
 
     pub(super) fn push_video(&mut self, time: i64, bgra: &[u8], stride: u32) -> Result<()> {
         autoreleasepool(|_| {
-            self.wait_ready(&self.video)?;
+            self.wait_ready(&self.video, None)?;
             // SAFETY: A single producer submits validated rows at increasing
             // timestamps to the adaptor's own pixel buffer pool.
             unsafe {
@@ -412,7 +465,7 @@ impl Stream {
     pub(super) fn push_audio(&mut self, samples: AudioSamples<'_>) -> Result<()> {
         autoreleasepool(|_| {
             let audio = self.audio.as_ref().ok_or(Error::Unsupported)?;
-            self.wait_ready(&audio.input)?;
+            self.wait_ready(&audio.input, None)?;
             let buffer = audio.buffer(samples)?;
             // SAFETY: A ready, retained sample matches this input's PCM format.
             if !unsafe { audio.input.appendSampleBuffer(&buffer) } {
@@ -435,10 +488,7 @@ impl Stream {
                     return Err(failure(&self.writer));
                 }
                 self.writer.endSessionAtSourceTime(CMTime::new(end, 1000));
-                self.video.markAsFinished();
-                if let Some(audio) = &self.audio {
-                    audio.input.markAsFinished();
-                }
+                // finishWriting also marks any remaining inputs as finished.
                 self.writer.finishWritingWithCompletionHandler(&completed);
             }
             drop(completed);

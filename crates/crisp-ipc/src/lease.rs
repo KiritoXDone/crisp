@@ -1,5 +1,5 @@
 use crate::{LeaseKey, Snapshot, SnapshotDesc, invalid};
-use crisp_core::{Generation, SnapshotId};
+use crisp_core::{Generation, RectI32, SizeU32, SnapshotId};
 use std::{collections::HashMap, io};
 
 #[derive(Default)]
@@ -94,6 +94,53 @@ impl Leases {
             return Err(invalid("invalid forwarded lease"));
         }
         lease.snapshot.duplicate(generation)
+    }
+
+    /// Publish only the requested physical pixels to the next peer. A
+    /// descriptor with shorter dimensions alone would still expose the rest
+    /// of the underlying file/section (including the source row padding).
+    pub fn forward_region(
+        &mut self,
+        key: LeaseKey,
+        generation: Generation,
+        region: RectI32,
+    ) -> io::Result<Snapshot> {
+        let snapshot = self.forward(key, generation)?;
+        let desc = snapshot.desc();
+        let canvas = RectI32 {
+            origin: desc.physical_origin,
+            size: SizeU32 {
+                width: desc.width,
+                height: desc.height,
+            },
+        };
+        if canvas.intersection(region) != Some(region) {
+            return Err(invalid("selection outside snapshot"));
+        }
+        // Validated by Snapshot::create: every row and every byte offset
+        // within this rectangle fits in the original mapping.
+        let bpp = desc.format.bytes_per_pixel();
+        let stride = region.size.width * bpp;
+        if region == canvas && stride == desc.stride {
+            return Ok(snapshot);
+        }
+        let input = snapshot.read_only()?;
+        let x = region.origin.x.abs_diff(canvas.origin.x) as usize * bpp as usize;
+        let y = region.origin.y.abs_diff(canvas.origin.y) as usize;
+        let cropped = SnapshotDesc {
+            width: region.size.width,
+            height: region.size.height,
+            physical_origin: region.origin,
+            stride,
+            byte_len: u64::from(stride) * u64::from(region.size.height),
+            ..desc
+        };
+        Snapshot::create(cropped, |output| {
+            let rows = input.pixels().chunks_exact(desc.stride as usize).skip(y);
+            for (src, dst) in rows.zip(output.chunks_exact_mut(stride as usize)) {
+                dst.copy_from_slice(&src[x..x + stride as usize]);
+            }
+        })
     }
 
     pub fn count(&self) -> usize {

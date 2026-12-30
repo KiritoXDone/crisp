@@ -104,6 +104,13 @@ pub fn live(args: &[&str]) -> io::Result<Message> {
                 let mut flags = rest;
                 while !flags.is_empty() {
                     flags = match flags {
+                        ["--audio", more @ ..] => {
+                            if !format.is_mp4() {
+                                return Err(io::Error::other("--audio requires H.264 or HEVC MP4"));
+                            }
+                            opts.capture_audio = true;
+                            more
+                        }
                         ["--preview", more @ ..] => {
                             opts.preview_before_save = true;
                             more
@@ -145,4 +152,33 @@ pub fn live(args: &[&str]) -> io::Result<Message> {
         },
         _ => return Err(io::Error::other(crate::USAGE)),
     })
+}
+
+#[test]
+fn recording_audio_is_explicit_and_cannot_be_requested_for_silent_formats() {
+    let parse = |name, flags: &[&str]| {
+        let mut args = vec![
+            "record", "start", name, "-", "30", "-100", "12", "640", "480",
+        ];
+        args.extend_from_slice(flags);
+        live(&args)
+    };
+    for name in ["mp4", "h264", "hevc"] {
+        let Message::RecordStartOptions(silent) = parse(name, &[]).unwrap() else {
+            panic!("expected recording options");
+        };
+        assert!(!silent.capture_audio);
+        let Message::RecordStartOptions(with_audio) =
+            parse(name, &["--preview", "--audio", "--countdown", "3"]).unwrap()
+        else {
+            panic!("expected recording options");
+        };
+        assert!(with_audio.capture_audio && with_audio.preview_before_save);
+        assert_eq!(with_audio.countdown_secs, 3);
+        assert_eq!(with_audio.format, silent.format);
+        assert_eq!(with_audio.region, silent.region);
+    }
+    for name in ["gif", "webp", "apng"] {
+        assert!(parse(name, &["--audio"]).is_err());
+    }
 }

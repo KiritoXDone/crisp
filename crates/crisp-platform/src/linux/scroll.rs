@@ -10,7 +10,7 @@ use x11rb::{
     protocol::{xproto::*, xtest},
 };
 
-pub(crate) fn send(point: PointI32, button: u8, detents: u32) -> Result<(), CaptureError> {
+pub(crate) fn send(point: PointI32, wheel: Option<(u8, u32)>) -> Result<(), CaptureError> {
     let unsupported = || CaptureError::Unavailable(Availability::Unsupported);
     let (conn, screen, outputs) = x11().map_err(|_| unsupported())?;
     if !xtest::get_version(&conn, 2, 2)
@@ -18,6 +18,10 @@ pub(crate) fn send(point: PointI32, button: u8, detents: u32) -> Result<(), Capt
     {
         return Err(unsupported());
     }
+    // Probe XTEST even for a zero delta. Do not warp the pointer on a probe.
+    let Some((button, detents)) = wheel else {
+        return Ok(());
+    };
     let root = conn.setup().roots[screen].root;
     let (x, y) = x11_point(point, outputs.iter().map(|d| d.bounds))?;
     inject(&conn, root, x, y, button, detents).map_err(io::Error::other)?;
@@ -86,10 +90,12 @@ fn x11_wheel_delivers_pairs_and_restores_the_pointer() -> Result<(), Box<dyn std
         return Ok(());
     };
     if !xtest::get_version(&conn, 2, 2).is_ok_and(|query| query.reply().is_ok()) {
-        assert!(matches!(
-            scroll_wheel(output.bounds.origin, 120),
-            Err(CaptureError::Unavailable(Availability::Unsupported))
-        ));
+        for delta in [0, 120] {
+            assert!(matches!(
+                scroll_wheel(output.bounds.origin, delta),
+                Err(CaptureError::Unavailable(Availability::Unsupported))
+            ));
+        }
         return Ok(());
     }
     let root = conn.setup().roots[screen].root;
@@ -116,6 +122,8 @@ fn x11_wheel_delivers_pairs_and_restores_the_pointer() -> Result<(), Box<dyn std
     };
     let original = position()?;
     let point = output.bounds.origin;
+    scroll_wheel(point, 0).unwrap();
+    assert_eq!(position()?, original);
     scroll_wheel(point, 1).unwrap();
     scroll_wheel(point, -240).unwrap();
     let restored = position()?;

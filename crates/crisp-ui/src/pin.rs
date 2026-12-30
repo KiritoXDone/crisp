@@ -60,7 +60,7 @@ pub enum Preview {
 #[derive(Debug, PartialEq)]
 pub enum PinCommand {
     Reannotate,
-    SavePng,
+    SavePng(String),
     Send(Message),
 }
 
@@ -69,10 +69,12 @@ pub struct PinWindowState {
     painted_selection: Vec<usize>,
     accent: Color,
     copied_until: Option<Duration>,
+    saved_until: Option<Instant>,
     anchor: Option<(f64, f64)>,
     translations: Vec<TranslatedBlockDto>,
     preview: Preview,
     command: Option<PinCommand>,
+    save_png: crate::png_save::PngSave,
     png: Option<PreparedCommit>,
     edit: Option<Box<annotate::QuickEdit>>,
     panel_open: bool,
@@ -82,6 +84,7 @@ pub struct PinWindowState {
     copied_color: Option<[u8; 3]>,
     workspace: String,
     workspaces: Vec<String>,
+    workspace_save: bool,
     target: String,
     scan: Option<std::sync::mpsc::Receiver<io::Result<Message>>>,
     pub(crate) notice: String,
@@ -161,10 +164,12 @@ impl PinWindowState {
             painted_selection: vec![],
             accent: crate::theme::daylight().accent,
             copied_until: None,
+            saved_until: None,
             anchor: None,
             translations: vec![],
             preview: Preview::Original,
             command: None,
+            save_png: Default::default(),
             png: None,
             edit: None,
             panel_open: false,
@@ -174,6 +179,7 @@ impl PinWindowState {
             copied_color: None,
             workspace: String::new(),
             workspaces: vec![],
+            workspace_save: false,
             target: "en".into(),
             notice: String::new(),
             scan: None,
@@ -589,7 +595,15 @@ impl PinWindowState {
         opts.size(size.0, size.1).centered()
     }
 
-    pub(crate) fn declare(&mut self, ui: &mut Ui<'_>, tag: u32) {
+    pub(crate) fn finish_png_save(&mut self, l: crate::i18n::Locale, ok: bool) {
+        self.saved_until = ok.then(|| Instant::now() + Duration::from_secs(2));
+        self.notice.clear();
+        if !ok {
+            self.notice = crate::i18n::t(l, "PNG 保存失败", "Could not save PNG").into();
+        }
+    }
+
+    pub(crate) fn declare(&mut self, ui: &mut Ui<'_>, tag: u32, keys: crate::commands::Keys<'_>) {
         if let Some(deadline) = self.restore_at {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -606,7 +620,7 @@ impl PinWindowState {
             ui.focus_window();
         }
         let prior_zoom = self.zoom;
-        if self.keyboard(ui, image) {
+        if !self.save_png.pending() && self.keyboard(ui, image, keys) {
             self.set_click_through(false);
             ui.set_click_through(false);
             ui.close_window();
@@ -621,16 +635,21 @@ impl PinWindowState {
                 .scale(self.zoom)
                 .opacity(self.opacity)
                 .children(|ui| {
-                    file::card(ui, file, &mut self.notice);
+                    file::card(ui, file, &mut self.notice, keys);
                 });
             return;
         }
-        if !self.panel_open
+        let workspace = ui.is_dialog_open(controls::WORKSPACE);
+        if !workspace
+            && !self.panel_open
             && !self.is_annotating()
             && self.live_text
             && ui.input().preedit.is_empty()
             && !self.selected.is_empty()
-            && (ui.shortcut_pressed(Shortcut::command('c')) || ui.key_pressed(Key::Copy))
+            && keys.hit(
+                "selection",
+                ui.shortcut_pressed(Shortcut::command('c')) || ui.key_pressed(Key::Copy),
+            )
         {
             self.copy_selection(ui);
         }
@@ -649,7 +668,7 @@ impl PinWindowState {
                 .is_some_and(|(x, y)| Rect::new(0., 0., width, height).contains(x, y));
         self.annotation_input(ui, None);
         let wheel = self.wheel(ui);
-        let active = !self.click_through && (hovered || self.panel_open);
+        let active = !workspace && !self.click_through && (hovered || self.panel_open);
         self.show_badges = active && !self.is_annotating();
         let picking = active && !self.panel_open && ui.input().alt && !ui.input().command;
         let mut sample = None;
@@ -780,7 +799,13 @@ impl PinWindowState {
             self.clear_selection();
         }
         let declared_revision = self.revision;
-        let close = active && self.controls(ui, lang, image, scan_ready);
+        let close = active && self.controls(ui, lang, image, scan_ready, keys);
+        self.workspace_dialog(ui, lang);
+        if let Some(path) = self.save_png.show(ui, lang, &mut self.notice) {
+            self.command = Some(PinCommand::SavePng(path));
+            ui.waker().wake();
+        }
+        self.save_feedback(ui, lang);
         if (active || self.copied_until.is_some())
             && !self.click_through
             && !self.panel_open
@@ -1097,7 +1122,7 @@ fn draw_translation(frame: &mut Frame<'_>, rect: Rect, text: &str) {
 
 impl App for PinWindowState {
     fn ui(&mut self, ui: &mut Ui<'_>) {
-        self.declare(ui, 0);
+        self.declare(ui, 0, Default::default());
     }
     fn paint(&mut self, _: u32, frame: &mut Frame<'_>, rect: Rect) {
         self.draw(frame, rect);

@@ -83,7 +83,7 @@ fn refuses_exposed_or_linked_keys_and_linked_trust_files() -> Result<()> {
 fn legacy_routes_migrate_atomically_and_invalid_edits_do_not_replace_pins() -> Result<()> {
     use crisp_sync::{DeviceIdentity, RouteKind, RouteSource};
     let root = tempfile::tempdir()?;
-    let dir = root.path();
+    let dir = &root.path().join("state");
     let me = SyncStateDir::open(dir)?.identity().id();
     let other = DeviceIdentity::generate()?;
     let id = other.id();

@@ -56,8 +56,12 @@ fn attach(window: &Window) -> Option<(Connection, WlSurface)> {
     Some((connection, surface))
 }
 
-/// Exports `window` if it is a Wayland window; `None` otherwise or if the compositor cannot.
+/// Exports an XDG toplevel when the compositor supports xdg-foreign.
 pub(super) fn export(window: &Window) -> Option<Exported> {
+    use winit::platform::wayland::WindowExtWayland;
+    // Exporting any other wl_surface role (including a layer overlay) is a
+    // fatal protocol error. The portal accepts an empty parent in that case.
+    window.xdg_toplevel()?;
     let (connection, surface) = attach(window)?;
     let (globals, mut queue) = registry_queue_init::<Handle>(&connection).ok()?;
     let exporter: ZxdgExporterV2 = globals.bind(&queue.handle(), 1..=1, ()).ok()?;

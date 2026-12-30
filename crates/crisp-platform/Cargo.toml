@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[features]
+linux-pulse = []
+system-audio = ["dep:windows"]
+
 [dependencies]
 crisp-core.workspace = true
 crisp-ipc.workspace = true
@@ -28,6 +32,10 @@ rustix = { version = "1.1", features = ["event", "fs", "net", "process"] }
 
 [target.'cfg(windows)'.dependencies]
 memmap2.workspace = true
+windows = { version = "0.62.2", optional = true, default-features = false, features = [
+    "Win32_Media_Audio", "Win32_System_Com_StructuredStorage", "Win32_System_Variant",
+    "Win32_System_Performance",
+] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Threading",
     "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_Accessibility",

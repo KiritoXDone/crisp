@@ -1,11 +1,13 @@
-//! The D-Bus subset used by the Screenshot portal. One private connection
-//! owns both the method call and its asynchronous Request.Response signal.
+//! Private desktop portal connections. Each call and its signals share one bus socket.
 use super::{INVALID, Socket};
 use std::io::{self, Read, Write};
 
 const BUS: &str = "org.freedesktop.DBus";
 const DESKTOP: &str = "org.freedesktop.portal.Desktop";
 const SCREENSHOT: &str = "org.freedesktop.portal.Screenshot";
+const SETTINGS: &str = "org.freedesktop.portal.Settings";
+const PREFERENCES: &str = "org.gnome.desktop.wm.preferences";
+const BUTTON_LAYOUT: &str = "button-layout";
 const REQUEST: &str = "org.freedesktop.portal.Request";
 const ROOT: &str = "/org/freedesktop/portal/desktop";
 
@@ -183,7 +185,7 @@ pub(super) struct Portal {
 }
 
 impl Portal {
-    pub fn probe(mut socket: Socket) -> io::Result<Self> {
+    fn hello(socket: &mut Socket) -> io::Result<String> {
         let uid = rustix::process::geteuid().as_raw().to_string();
         let mut auth = b"\0AUTH EXTERNAL ".to_vec();
         for b in uid.bytes() {
@@ -200,8 +202,8 @@ impl Portal {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         socket.write_all(b"BEGIN\r\n")?;
-        call(&mut socket, 1, BUS, "Hello", "", &[])?;
-        let hello = reply(&mut socket, 1, "s")?;
+        call(socket, 1, BUS, "Hello", "", &[])?;
+        let hello = reply(socket, 1, "s")?;
         let unique = Reader::new(&hello.body)
             .string(false)?
             .strip_prefix(':')
@@ -215,6 +217,11 @@ impl Portal {
         {
             return Err(INVALID.into());
         }
+        Ok(unique)
+    }
+
+    pub fn probe(mut socket: Socket) -> io::Result<Self> {
+        let unique = Self::hello(&mut socket)?;
         // This checks the actual portal interface without requesting a screenshot.
         let mut args = vec![];
         string(&mut args, SCREENSHOT);
@@ -301,6 +308,85 @@ impl Portal {
             }
             if confirmed && let Some(body) = signal {
                 return response(&body);
+            }
+        }
+    }
+}
+
+fn layout_value(mut r: Reader<'_>) -> io::Result<&str> {
+    // ReadOne and SettingChanged return v(s). Legacy Read wraps it in v(v(s)).
+    let mut sig = r.string(true)?;
+    if sig == "v" {
+        sig = r.string(true)?;
+    }
+    if sig != "s" {
+        return Err(INVALID.into());
+    }
+    let layout = r.string(false)?;
+    if r.pos != r.data.len() {
+        return Err(INVALID.into());
+    }
+    Ok(layout)
+}
+
+pub(super) fn watch_layout(mut socket: Socket, changed: &mut dyn FnMut(&str)) -> io::Result<()> {
+    use rustix::event::{PollFd, PollFlags, poll};
+    use std::time::{Duration, Instant};
+
+    Portal::hello(&mut socket)?;
+    // Subscribe before the snapshot so a change after the read cannot be lost.
+    let mut args = vec![];
+    string(
+        &mut args,
+        &format!(
+            "type='signal',sender='{DESKTOP}',path='{ROOT}',interface='{SETTINGS}',member='SettingChanged',arg0='{PREFERENCES}',arg1='{BUTTON_LAYOUT}'"
+        ),
+    );
+    call(&mut socket, 2, BUS, "AddMatch", "s", &args)?;
+    let subscribed = match reply(&mut socket, 2, "") {
+        Ok(_) => true,
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => false,
+        Err(e) => return Err(e),
+    };
+    args.clear();
+    string(&mut args, PREFERENCES);
+    string(&mut args, BUTTON_LAYOUT);
+    call(&mut socket, 3, SETTINGS, "ReadOne", "ss", &args)?;
+    let initial = match reply(&mut socket, 3, "v") {
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+            call(&mut socket, 4, SETTINGS, "Read", "ss", &args)?;
+            reply(&mut socket, 4, "v")?
+        }
+        other => other?,
+    };
+    if !initial.sender.starts_with(':') {
+        return Err(INVALID.into());
+    }
+    changed(layout_value(Reader::new(&initial.body))?);
+    if !subscribed {
+        return Ok(());
+    }
+    let owner = initial.sender;
+    loop {
+        // Idle subscriptions sleep indefinitely. Once bytes arrive the complete
+        // message must fit the same size and time bounds as a short portal call.
+        match poll(&mut [PollFd::new(&socket.stream, PollFlags::IN)], None) {
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(e) => return Err(e.into()),
+            Ok(_) => (),
+        }
+        socket.deadline = Instant::now() + Duration::from_secs(1);
+        let m = Message::read(&mut socket)?;
+        if m.kind == 4
+            && m.sender == owner
+            && m.path == ROOT
+            && m.interface == SETTINGS
+            && m.member == "SettingChanged"
+            && m.signature == "ssv"
+        {
+            let mut args = Reader::new(&m.body);
+            if args.string(false)? == PREFERENCES && args.string(false)? == BUTTON_LAYOUT {
+                changed(layout_value(args)?);
             }
         }
     }

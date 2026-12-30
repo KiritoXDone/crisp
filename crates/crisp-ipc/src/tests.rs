@@ -11,6 +11,82 @@ fn frame(message: Message) -> Frame {
 }
 
 #[test]
+fn pii_request_and_forwarded_mapping_contain_only_the_named_selection() {
+    use crisp_core::{PointI32, RectI32, SizeU32};
+    let d = SnapshotDesc {
+        physical_origin: PointI32 { x: -4, y: -1 },
+        width: 5,
+        height: 4,
+        stride: 24,
+        byte_len: 96,
+        ..probe::descriptor(Generation(9))
+    };
+    let region = RectI32 {
+        origin: PointI32 { x: -1, y: 1 },
+        size: SizeU32 {
+            width: 2,
+            height: 2,
+        },
+    };
+    let request = |job_id, region| frame(Message::DetectPii { job_id, region });
+    let mut buf = vec![];
+    request(9, region).write(&mut buf).unwrap();
+    assert_eq!(Frame::read(&buf[..]).unwrap(), request(9, region));
+    assert!(request(0, region).write(&mut vec![]).is_err());
+    let mut tiny = region;
+    tiny.size.width = 1;
+    assert!(request(9, tiny).write(&mut vec![]).is_err());
+    tiny = region;
+    tiny.size.height = 1;
+    assert!(request(9, tiny).write(&mut vec![]).is_err());
+    let mut leases = Leases::default();
+    leases
+        .issue_for(
+            3,
+            Snapshot::create(d, |pixels| {
+                for (i, byte) in pixels.iter_mut().enumerate() {
+                    *byte = i as u8;
+                }
+            })
+            .unwrap(),
+        )
+        .unwrap();
+    let next = Generation(10);
+    assert!(leases.forward_region(d.key(), next, region).is_err());
+    leases.mapped(d.key()).unwrap();
+    assert!(
+        leases
+            .forward_region(d.key(), d.generation, region)
+            .is_err()
+    );
+    let mut outside = region;
+    outside.origin.x += 1;
+    assert!(leases.forward_region(d.key(), next, outside).is_err());
+    let crop = leases.forward_region(d.key(), next, region).unwrap();
+    assert_eq!(
+        crop.desc(),
+        SnapshotDesc {
+            generation: next,
+            width: 2,
+            height: 2,
+            stride: 8,
+            byte_len: 16,
+            physical_origin: region.origin,
+            ..d
+        }
+    );
+    assert_eq!(leases.request_id(d.key()), Some(3));
+    leases.release(d.key()).unwrap();
+    assert!(leases.forward_region(d.key(), next, region).is_err());
+    assert_eq!(
+        crop.read_only().unwrap().pixels(),
+        &[
+            60, 61, 62, 63, 64, 65, 66, 67, 84, 85, 86, 87, 88, 89, 90, 91
+        ]
+    );
+}
+
+#[test]
 fn exact_wire_layout_and_message_roundtrips() {
     let desc = probe::descriptor(Generation(9));
     let ping = frame(Message::Ping);

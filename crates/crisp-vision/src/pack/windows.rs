@@ -20,7 +20,7 @@ use windows_sys::{
 
 // A temporary root can be shared. Create the actual staging directory with
 // a protected owner-only DACL inherited by both the helper and the image.
-pub(super) fn private_directory(root: &Path) -> io::Result<PathBuf> {
+pub(crate) fn private_directory(root: &Path) -> io::Result<PathBuf> {
     let path = root.join("private");
     let name: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
     let mut descriptor = null_mut();

@@ -4,7 +4,7 @@ mod pixels;
 mod timeline;
 
 use crate::{
-    editor::FORMATS,
+    editor::record_formats,
     i18n::{Locale, t},
     icon_button, locale,
     overlay::Overlay,
@@ -19,7 +19,9 @@ use std::time::Duration;
 
 pub struct TrimPreview {
     meta: RecordPreviewDto,
+    has_audio: bool,
     format: RecordFormat,
+    formats: Vec<(RecordFormat, &'static str)>,
     start: u64,
     end: u64,
     index: u32,
@@ -31,6 +33,8 @@ pub struct TrimPreview {
     viewport: (u32, u32),
     pub(crate) exporting: bool,
     pub(crate) discarded: bool,
+    confirming_discard: bool,
+    pub(crate) reopened: bool,
     error: Option<String>,
 }
 
@@ -46,8 +50,21 @@ fn clock(ms: u64) -> String {
 impl TrimPreview {
     /// The IPC decoder has validated the non-empty, sorted frame index.
     pub fn new(meta: RecordPreviewDto) -> Self {
+        Self::from_recording(meta, false)
+    }
+
+    pub(crate) fn from_recording(meta: RecordPreviewDto, has_audio: bool) -> Self {
+        let mut formats = record_formats(crisp_core::SizeU32 {
+            width: meta.width,
+            height: meta.height,
+        });
+        if has_audio {
+            formats.retain(|(format, _)| format.is_mp4());
+        }
         Self {
             format: meta.format,
+            formats,
+            has_audio,
             start: 0,
             end: meta.duration_ms,
             meta,
@@ -60,6 +77,8 @@ impl TrimPreview {
             viewport: (812, 420),
             exporting: false,
             discarded: false,
+            confirming_discard: false,
+            reopened: false,
             error: None,
         }
     }
@@ -68,6 +87,7 @@ impl TrimPreview {
         Options::new("Crisp recording")
             .size(840, 620)
             .min_size(620, 420)
+            .decorations(!crate::CLIENT_CAPTIONS)
             .integrated_title_bar(true)
             .centered()
     }
@@ -83,6 +103,14 @@ impl TrimPreview {
     }
     pub fn seeking(&self) -> bool {
         self.pending.is_some()
+    }
+
+    pub(crate) fn request_discard(&mut self) {
+        if !self.exporting && !self.discarded {
+            self.playing = None;
+            self.drag = None;
+            self.confirming_discard = true;
+        }
     }
 
     fn time(&self) -> u64 {
@@ -199,11 +227,12 @@ impl TrimPreview {
         })
     }
 
-    fn transport(&mut self, ui: &mut Ui<'_>, l: Locale) {
+    fn transport(&mut self, ui: &mut Ui<'_>, l: Locale, keys: crate::commands::Keys<'_>) {
         let now = ui.elapsed();
-        let space = !self.exporting && ui.take_key(Key::Space);
-        let left = !self.exporting && ui.key_pressed(Key::Left);
-        let right = !self.exporting && ui.key_pressed(Key::Right);
+        let active = !self.exporting && !self.confirming_discard;
+        let space = active && keys.hit("play", ui.take_key(Key::Space));
+        let left = active && keys.hit("prev", ui.key_pressed(Key::Left));
+        let right = active && keys.hit("next", ui.key_pressed(Key::Right));
         ui.row().w_fill().gap(6).items_center().children(|ui| {
             if icon_button(
                 ui,
@@ -246,6 +275,26 @@ impl TrimPreview {
                 ui.request_repaint_after(delay);
             }
             ui.text(clock(self.time())).font_semibold();
+            for (which, id, icon, label) in [
+                (
+                    timeline::Drag::Start,
+                    "start",
+                    IconName::CollapseLeft,
+                    t(l, "设为起点", "Set start"),
+                ),
+                (
+                    timeline::Drag::End,
+                    "end",
+                    IconName::CollapseRight,
+                    t(l, "设为终点", "Set end"),
+                ),
+            ] {
+                if icon_button(ui, icon, label, false, self.exporting)
+                    || (!self.exporting && keys.on(id))
+                {
+                    self.trim_to(which, self.time());
+                }
+            }
             ui.spacer();
             ui.text(format!(
                 "{} – {} · {:.1}s",
@@ -259,9 +308,23 @@ impl TrimPreview {
     }
 
     pub fn show(&mut self, ui: &mut Ui<'_>, tag: u32) -> Option<Message> {
+        self.with_keys(ui, tag, Default::default())
+    }
+
+    pub(crate) fn with_keys(
+        &mut self,
+        ui: &mut Ui<'_>,
+        tag: u32,
+        keys: crate::commands::Keys<'_>,
+    ) -> Option<Message> {
         if self.discarded {
             return None;
         }
+        let keys = if self.confirming_discard {
+            Default::default()
+        } else {
+            keys
+        };
         let l = locale(ui);
         let palette = crate::palette(ui);
         let mut command = None;
@@ -276,86 +339,150 @@ impl TrimPreview {
                     t(l, "录屏预览", "Recording preview"),
                     "",
                     |ui| {
+                        if self.has_audio {
+                            ui.badge(t(l, "含系统音频", "System audio"));
+                        }
                         ui.badge(format!(
                             "{} × {} · {} FPS",
                             self.meta.width, self.meta.height, self.meta.fps
                         ));
                     },
                 );
-                ui.column().fill().px(14).pb(12).gap(8).children(|ui| {
-                    let area = ui
-                        .custom_area(tag, Sizing::FILL, Sizing::FILL)
-                        .opaque()
-                        .revision(self.image.revision)
-                        .response()
-                        .rect();
-                    let scale = ui.scale_factor();
-                    let size = (
-                        (area.w * scale).round() as u32,
-                        (area.h * scale).round() as u32,
-                    );
-                    if size.0 > 0 && size.1 > 0 && size != self.viewport {
-                        self.viewport = size;
-                        self.displayed = None;
-                    }
-                    ui.column()
-                        .w_fill()
-                        .gap(3)
-                        .disabled(self.exporting)
-                        .children(|ui| {
-                            self.transport(ui, l);
-                            self.timeline(ui, l);
-                        });
-                    if let Some(error) = &self.error {
-                        let danger = ui.theme().danger;
-                        ui.text(error).text_color(danger).w_fill().text_sm();
-                    }
-                    ui.row().w_fill().items_center().gap(8).children(|ui| {
-                        ui.select(&mut self.format, &FORMATS)
-                            .small()
-                            .disabled(self.exporting)
-                            .aria_label(t(l, "格式", "Format"));
-                        if self.exporting {
-                            ui.spinner();
-                            ui.text(t(l, "正在导出…", "Exporting…"));
-                        } else if self.image.revision == 0 && self.error.is_none() {
-                            ui.spinner();
+                ui.column()
+                    .fill()
+                    .mx(6)
+                    .mb(6)
+                    .rounded(10)
+                    .bg(palette.card_bg)
+                    .p(10)
+                    .gap(8)
+                    .children(|ui| {
+                        let area = ui
+                            .custom_area(tag, Sizing::FILL, Sizing::FILL)
+                            .opaque()
+                            .revision(self.image.revision)
+                            .response()
+                            .rect();
+                        let scale = ui.scale_factor();
+                        let size = (
+                            (area.w * scale).round() as u32,
+                            (area.h * scale).round() as u32,
+                        );
+                        if size.0 > 0 && size.1 > 0 && size != self.viewport {
+                            self.viewport = size;
+                            self.displayed = None;
                         }
-                        ui.spacer();
-                        if ui
-                            .button(t(l, "丢弃", "Discard"))
-                            .small()
-                            .ghost()
+                        ui.column()
+                            .w_fill()
+                            .gap(3)
                             .disabled(self.exporting)
-                            .clicked()
-                        {
-                            self.discarded = true;
-                            command = Some(Message::RecordPreviewDiscard);
-                            ui.close_window();
+                            .children(|ui| {
+                                self.transport(ui, l, keys);
+                                self.timeline(ui, l);
+                            });
+                        if let Some(error) = &self.error {
+                            let danger = ui.theme().danger;
+                            ui.text(error).text_color(danger).w_fill().text_sm();
                         }
-                        for (label, icon, action) in [
-                            (
-                                t(l, "复制路径", "Copy Path"),
-                                IconName::Link,
-                                Action::CopyPath,
-                            ),
-                            (t(l, "置顶", "Pin"), IconName::Pin, Action::Pin),
-                            (t(l, "保存", "Save"), IconName::Save, Action::SavePng(None)),
-                        ] {
+                        ui.row().w_fill().items_center().gap(8).children(|ui| {
+                            if !self.formats.is_empty() {
+                                ui.select(&mut self.format, &self.formats)
+                                    .small()
+                                    .disabled(self.exporting)
+                                    .aria_label(t(l, "格式", "Format"));
+                            }
+                            let can_export =
+                                self.formats.iter().any(|(value, _)| *value == self.format);
+                            if self.formats.is_empty() {
+                                ui.text(t(l, "MP4 编码器不可用", "MP4 encoder unavailable"))
+                                    .text_sm();
+                            } else if !can_export {
+                                ui.text(t(l, "请选择可用格式", "Choose an available format"))
+                                    .text_sm();
+                            } else if self.exporting {
+                                ui.spinner();
+                                ui.text(t(l, "正在导出…", "Exporting…"));
+                            } else if self.image.revision == 0 && self.error.is_none() {
+                                ui.spinner();
+                            }
+                            ui.spacer();
                             if ui
-                                .button(label)
-                                .icon(icon)
+                                .button(t(l, "丢弃", "Discard"))
+                                .icon(IconName::Trash)
+                                .icon_only()
+                                .tooltip(t(l, "丢弃", "Discard"))
                                 .small()
-                                .when(matches!(action, Action::SavePng(_)), |b| b.primary())
+                                .ghost()
                                 .disabled(self.exporting)
                                 .clicked()
+                                || (!self.exporting && keys.on("discard"))
                             {
-                                command = Some(self.export(action));
+                                self.request_discard();
                             }
-                        }
+                            for (id, (label, icon, action)) in
+                                ["path", "pin", "save"].into_iter().zip([
+                                    (
+                                        t(l, "复制路径", "Copy Path"),
+                                        IconName::Link,
+                                        Action::CopyPath,
+                                    ),
+                                    (t(l, "置顶", "Pin"), IconName::Pin, Action::Pin),
+                                    (t(l, "保存", "Save"), IconName::Save, Action::SavePng(None)),
+                                ])
+                            {
+                                if ui
+                                    .button(label)
+                                    .icon(icon)
+                                    .icon_only()
+                                    .tooltip(label)
+                                    .ghost()
+                                    .small()
+                                    .when(matches!(action, Action::SavePng(_)), |b| b.primary())
+                                    .disabled(
+                                        !can_export || self.exporting || self.confirming_discard,
+                                    )
+                                    .clicked()
+                                    || (can_export
+                                        && !self.exporting
+                                        && !self.confirming_discard
+                                        && keys.on(id))
+                                {
+                                    command = Some(self.export(action));
+                                }
+                            }
+                        });
                     });
-                });
             });
+        if self.confirming_discard {
+            // AppKit also sends close requests to inactive windows. Give the
+            // confirmation keyboard focus once so Escape can cancel the close.
+            #[cfg(target_os = "macos")]
+            if !ui.window_focused() && !ui.is_dialog_open("discard-recording") {
+                ui.focus_window();
+            }
+            ui.open_dialog("discard-recording");
+            if ui
+                .alert_dialog(
+                    "discard-recording",
+                    t(l, "放弃这次录制？", "Discard this recording?"),
+                )
+                .description(t(
+                    l,
+                    "未导出的录制将无法恢复。",
+                    "This unexported recording cannot be recovered.",
+                ))
+                .confirm(t(l, "确认放弃", "Confirm discard"))
+                .danger()
+                .confirmed()
+            {
+                self.discarded = true;
+                ui.close_window();
+                return Some(Message::RecordPreviewDiscard);
+            }
+            if ui.dialog_dismissed("discard-recording") {
+                self.confirming_discard = false;
+            }
+        }
         command.or_else(|| self.next_seek())
     }
 

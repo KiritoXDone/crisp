@@ -506,7 +506,10 @@ impl View {
             if let Some(output) = options.layer_overlay
                 && event_loop.supports_layer_shell()
             {
-                attributes = attributes.with_layer_overlay(output);
+                attributes = match (output, options.layer_offset) {
+                    (Some(output), Some((x, y))) => attributes.with_layer_panel(output, x, y),
+                    _ => attributes.with_layer_overlay(output),
+                };
             }
             let executable = || {
                 let path = std::env::args_os().next()?;
@@ -648,6 +651,9 @@ impl View {
         }
         // Placed before it shows, so as not to show where it was first.
         if let Some((x, y)) = output.window_position.filter(|_| !MOBILE) {
+            // An explicit first-frame position supersedes the initial centering
+            // request. Otherwise show() moves the window back over its source.
+            self.center = false;
             let (monitors, primary) = (window.available_monitors(), window.primary_monitor());
             let position = screens::position_at(monitors, primary, (x, y));
             platform::move_window(&window, position, self.shown);
@@ -702,6 +708,10 @@ impl View {
             if self.click_through || output.release_keyboard {
                 self.release_tool_keyboard();
             } else if output.focus_window {
+                #[cfg(target_os = "macos")]
+                if !self.tool_keyboard {
+                    platform::prepare_panel_focus(&window);
+                }
                 platform::tool_keyboard(&window, true);
                 self.tool_keyboard = true;
             }
@@ -817,6 +827,16 @@ impl View {
         }
         let parent = self.parent.as_ref().and_then(|(_, parent)| parent.upgrade());
         platform::show_window(window, self.options.focused, parent.as_deref());
+        #[cfg(target_os = "macos")]
+        if std::mem::take(&mut self.options.initial_hover)
+            && self.ctx.input.pointer.is_none()
+            && let Some((x, y)) = platform::pointer_in_view(window)
+        {
+            let zoom = self.ctx.zoom();
+            self.ctx.input.pointer = Some((x / zoom, y / zoom));
+            self.ctx.pointer_outside = false;
+            self.redraw();
+        }
         if std::mem::take(&mut self.focus_on_show) {
             platform::focus_window(window, None);
         }
@@ -956,6 +976,8 @@ impl View {
         let maximized =
             !MOBILE && self.window().is_some_and(|window| platform::is_maximized(window));
         self.ctx.set_window_maximized(maximized);
+        self.ctx.window_fullscreen = self.options.integrated_title_bar
+            && self.window().is_some_and(|window| platform::is_fullscreen(window));
     }
 
     /// Sends a decoration change to the window. A window that is full screen takes it when it
@@ -1743,6 +1765,14 @@ fn named_key(key: NamedKey) -> Option<Key> {
         NamedKey::F10 => Key::F10,
         NamedKey::F11 => Key::F11,
         NamedKey::F12 => Key::F12,
+        NamedKey::F13 => Key::F13,
+        NamedKey::F14 => Key::F14,
+        NamedKey::F15 => Key::F15,
+        NamedKey::F16 => Key::F16,
+        NamedKey::F17 => Key::F17,
+        NamedKey::F18 => Key::F18,
+        NamedKey::F19 => Key::F19,
+        NamedKey::F20 => Key::F20,
         _ => return None,
     })
 }

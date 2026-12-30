@@ -1,0 +1,145 @@
+# Crisp desktop regression tests
+
+Use an isolated desktop for native input tests. Each driver creates a new profile. Do not run two tests against the same desktop at the same time. Keep the application installed on your workstation separate from the binary under test.
+
+| Check | What must succeed | Evidence |
+|---|---|---|
+| [Linux desktop](linux_smoke.sh) | Finish setup, copy the selected record twice through a reorder, retain the edit on cancellation and write failure, save the exact crop, reopen a moved export from history, and restart paused | Screenshots, decoded crop, worker and driver logs |
+| [Windows desktop](windows-smoke.ps1) | Capture with the registered hotkey, draw black and custom masks, undo and redo, cancel, reject an invalid extension, then save a 512 × 288 PNG through the native chooser. Record and export a separate 320 × 180 GIF | Win32 log, Windows Imaging Component and System.Drawing pixel comparisons |
+| [macOS editor](macos_smoke.py) | Reopen the same edit after cancellation. Run the keyboard check on an unlocked test desktop to exercise first-picker focus, Escape, a chosen directory and Return | ImageIO pixel comparison, editor lease and picker logs |
+| [Linux recording](linux_audio_smoke.py) | Decode video and audio across a pause, trim, retry, and loss of the source. A white frame or a silent track fails the test | Per-frame timing and RGB, stereo samples, active monitor and output checks |
+| [Prototype](design.test.cjs) | Exercise shortcut scopes, clipboard actions, layout and capability changes in the offline HTML | Node test output |
+| [Paired agents](../sync/verify_peer.py) | Pair, transfer a PNG, reject unwanted transfers, unpair, and close listeners | Reported byte count and endpoint checks |
+
+## Model picker and partial scroll regressions
+
+```sh
+cargo test --locked -p crisp-ui --test winc_workbench model_picker
+cargo test --locked -p crisp-vision --test models
+cargo test --locked -p crisp --bin crisp interactive_settings
+cargo test --locked -p crisp --bin crisp scroll_stop_includes
+```
+
+The first test drives CPUI offscreen. It covers opening the picker, local search, keyboard and pointer selection, dismissing stale replies, retry and manual entry. The HTTP tests use local TCP servers with disposable credentials. The settings integration test exchanges frames over the actual private UI, agent and vision channels. It verifies that lookup works without writing the draft. No cloud account is needed.
+
+The scroll test queues Stop immediately after Start in a disposable worker and checks the decoded PNG. CI uses deterministic rows. To replay real captures, use three lossless PNGs from the same static document at one scale. Capture the initial viewport as `start.png`, scroll by one third of its height and capture `third.png`. Capture the whole range independently as `full-third.png`. Keep the width and upper-left page origin unchanged for the reference and exclude live cursors and scrollbars. Use a viewport height divisible by three.
+
+```sh
+CRISP_QA_SCROLL_SAMPLES=/absolute/path/to/captures cargo test --locked -p crisp --bin crisp scroll_stop_includes -- --nocapture
+```
+
+This verifies frame handling, IPC, stitching and PNG output. Record desktop screen acquisition and input coverage separately. The replay file input exists only in test builds.
+
+## Linux
+
+Use a non-root Ubuntu 24.04 session with no running Crisp agent. The desktop tests need the default socket to enable the real clipboard service. They check it before starting and run their own Xvfb, D-Bus, Openbox or Sway, home directory and clipboard. The Sway client connects directly to Wayland. The outer X server supplies its virtual keyboard and pointer.
+
+```sh
+sudo apt-get install --no-install-recommends dbus-x11 python3-pil python3-dbus python3-gi zenity fonts-dejavu-core \
+    fonts-noto-cjk xvfb xauth xdotool x11-utils x11-xserver-utils libxkbcommon-x11-0 \
+    openbox xclip xcompmgr hsetroot sway swaybg wl-clipboard grim
+archive=$(release/linux/build_tarball.sh)
+pkg=$(mktemp -d)
+tar -xzf "$archive" -C "$pkg"
+bash tools/desktop/linux_smoke.sh x11 "$pkg/bin/crisp"
+bash tools/desktop/linux_smoke.sh x11-composited "$pkg/bin/crisp"
+bash tools/desktop/linux_smoke.sh wayland "$pkg/bin/crisp"
+bash tools/desktop/linux_smoke.sh wayland-2x "$pkg/bin/crisp"
+```
+
+The scripts retain evidence in `target/desktop-qa/linux/{x11,x11-composited,wayland}`. A third argument selects another evidence directory. All three sessions must allow title dragging, corner resizing and closing the active panel. Openbox also verifies the absence of an external frame, minimize, maximize, restore and double-click. Sway verifies that full screen hides the controls. A fixture on a separate session bus supplies GNOME's button layout and changes it while the real window is open. The close button must move and remain clickable without restarting the UI.
+
+Draw one black mask, enter a custom color through the palette and draw another mask. Undo must clear just the second mask. Redo must restore its color. Cancel the chooser, then deliberately save to a read-only directory. The original selection, both masks and the editor process must survive. Decode the successful retry and compare every PNG pixel, including alpha and the edges of both masks. The launcher must still open that capture after its exported file has moved.
+
+All three sessions also close and reopen setup, open Collage from the launcher, and record an off-centre region through the countdown. The driver clicks Pause, changes the desktop color, resumes and stops. It then closes the preview, cancels discard with Esc and saves the GIF. Decode every frame and require exactly the two expected solid colors in order. Check the red recording border and amber pause border outside the crop on Sway and composited X11. On plain X11 the border must be absent. The decoded GIF catches misplaced controls and a countdown that survives into the first recorded frame.
+
+The additional `wayland-2x` run isolates the recording path at 2880 × 1800 with 200% scaling. The same 320 × 180 logical selection must produce a 640 × 360 GIF.
+
+Two opt-in tests need their own X server. The first reads both corners of the display into a buffer with padded rows. Missing capture access fails an explicit run. The second replaces the clipboard and checks large incremental transfers and ownership changes.
+
+```sh
+xvfb-run -a cargo test --locked -p crisp-platform --test frame capture_edges_into_reused_padded_rows -- --ignored --exact
+xvfb-run -a cargo test --locked -p crisp-clipboard --lib linux::roundtrip_x11_direct_incr_and_foreign_ownership -- --ignored --exact
+```
+
+For system audio, install the target development headers **before** compiling. The test starts an isolated X11 session without a compositor and a local PulseAudio server with two virtual outputs. The default recording source is a decoy. A synthetic stereo signal changes channels while the desktop changes color during a pause. The test checks each decoded frame and 50 ms windows of decoded audio. Expected negative cases include an occupied path and a disconnected playback monitor.
+
+```sh
+sudo apt-get install --no-install-recommends ffmpeg libpulse-dev pulseaudio pulseaudio-utils xvfb x11-xserver-utils
+cargo build -p crisp --features linux-ffmpeg --locked
+python3 -B tools/desktop/linux_audio_smoke.py target/debug/crisp
+```
+
+## macOS
+
+### Settings and editor on the built-in display
+
+With an external primary display and a separate, extended built-in screen, run
+
+```sh
+python3 -B tools/desktop/macos_panels.py
+python3 -B tools/desktop/macos_panels.py --editor
+```
+
+Pass one or more of `light`, `dark`, `rice-paper` and `distant-hills` to limit the run.
+The [driver](macos_panels.m) positions a hidden, click-through NSPanel before its first presentation. It fails if the panel would appear on the primary screen, the display layout changes or the test takes focus. It dispatches local AppKit events to the [native views](macos_panels.rs). No agent runs and no system hotkeys are registered.
+
+The test reads only its CPUI surface. It checks navigation, pointer entry from the middle and both rounded ends, the inline Edit link and the full rounded highlight after 500 ms, pointer exit and the selected sidebar row. The `edit-link.png` frame isolates the inline action from the background check. It excludes the search caret and fading scrollbar from frame equality. Inspect PNGs under `target/desktop-qa/macos/settings/<theme>/`. The frames omit system window controls. This check does not exercise keyboard focus or the system save picker.
+
+The editor case uses a synthetic image on a 2× built-in display. It clicks the redaction tool, switches to Mosaic, Gaussian blur and back, drags black, white and custom masks, then clicks the shield. Three fixture detections exercise exclusion, clipping and a fully contained hit. Local ⌘Z and ⇧⌘Z must remove and restore both accepted hits together. ImageIO checks the live selection interiors and every pixel of the sanitized PNG under `target/desktop-qa/macos/editor/`. The separate `native_redaction_worker_sees_only_the_selected_column_and_returns_no_ocr_text` integration test exercises Apple Vision.
+
+### Editor on an isolated desktop
+
+Use an AppKit session, the project SDK and Python 3. The editor driver is linked only into a dedicated Cargo profile. Its mouse events target its own window. The test uses a synthetic 1536 × 920 fixture, private data and IPC directories and an agent with clipboard monitoring off.
+
+```sh
+python3 -B tools/desktop/macos_smoke.py
+python3 -B tools/desktop/macos_smoke.py --confirm
+python3 -B tools/desktop/macos_smoke.py --keyboard
+cargo run --locked -p crisp-ui --example interactive_probe
+```
+
+The first command decodes the CLI export with macOS ImageIO, opens **More → Save PNG** and cancels twice. Both cancellations must leave the editor alive with its capture and no new file. The other two picker checks require an unlocked, isolated session. Keep the terminal instructions visible alongside the dialog, or run the command over SSH from a second display.
+
+- With `--confirm`, the driver cancels once. In the reopened picker, set the filename to `手动保存 01`. Use ⌘⇧G to select the temporary directory printed by the test, check the visible folder and click Save.
+- With `--keyboard`, leave another application in front before the test starts. Without clicking, type `crispfocus` in the first picker. Wait for the driver to read it back, press Esc and wait for the second picker. Enter `crispfocus` again, choose the printed folder with ⌘⇧G and press Return to save. Exercise ⌘A and ⌘V with a disposable clipboard when checking native editing shortcuts.
+
+Both confirmation modes require the chosen file at that exact path, compare all 1,413,120 pixels and check for a released capture. The driver never sets the name or directory on a running panel. AppKit can report the new values on its local proxy while still saving to the old destination. The profile and output directory are temporary. See `target/desktop-qa/macos/agent.log` for the panel trace.
+
+For release acceptance, use a fresh Mac guest with clipboard sharing off. Install the signed bundle under test. Confirm setup prompts only after a click, deny screen recording once, then retry. Check that Crisp appears in the privacy list, grant screen recording, and leave Accessibility off. Reopen the app and type directly into clipboard search. With a known two-color background and a cold UI process, trigger a real capture, select a region and open ⌘S. Cancel, retry, check a filename collision against a disposable sentinel and save to a new filename. Repeat from a cold UI via **More → Save PNG**. Compare the pixels, the unchanged sentinel and the released lease. Record both colors with a pause, click the native close button, press Esc once and export. Check every decoded frame for the control bar or border.
+
+Use the same desktop to check the link between settings and the editor. Try assigning **Save PNG** to ⌘Z and verify that Undo keeps its binding. Assign ⇧⌘S, move **Save PNG** from **More** to the toolbar, reorder it, hide it and restart the agent. Its button must be absent in both places. Confirm ⌘S leaves the editor open and ⇧⌘S saves the same pixels through the system picker. Keep OS notifications outside the known test region. A notification shadow changes the expected pixels.
+
+In a disposable clipboard history, select a test entry and request deletion. Copy a different string from another process while the confirmation is open. Escape must cancel the pending deletion and **Copy** must still return the selected entry. Repeat with another incoming string and confirm deletion. Check by searching for each test string that only the original entry disappeared.
+
+For MP4, export a silent recording and confirm it has no audio stream. In the guest, play a known stereo test signal with a distinct frequency on each channel. Enable system output, record several seconds with a pause and a background change, then trim both ends. Repeat for H.264 and HEVC when available. Decode the files and check every frame, increasing presentation timestamps, the 48 kHz stereo AAC signal on both sides of the pause and matching track durations. The automated four-second encoder regression also trims a silent lead-in and checks which channel is active at each end when FFmpeg is available. Short clips can finish before AVFoundation's input queues fill.
+
+The window probe sends real host messages, including a memory-pressure hint during editing. Live ScreenCaptureKit capture, system audio permissions, multiple displays, P3 color and input methods require an authorized desktop. Record those results independently. To check sample conversion and native MP4 encoders without reading the user's desktop, enable the optional output decoders and run the full tests.
+
+```sh
+CRISP_TEST_FFPROBE="$(command -v ffprobe)" CRISP_TEST_FFMPEG="$(command -v ffmpeg)" \
+  cargo test --workspace --locked --all-features
+```
+
+## Windows
+
+Use an unlocked, disposable Windows VM with one display, 100% scaling, at least 1024 × 768 pixels, no shared clipboard and no existing Crisp process. In a Visual Studio Developer PowerShell with C++ tools and the Windows SDK, point the script to the extracted package.
+
+```powershell
+.\tools\desktop\windows-smoke.ps1 -IsolatedDesktop -Exe .\package\crisp.exe
+.\tools\desktop\windows-smoke.ps1 -IsolatedDesktop -Exe .\package\crisp.exe -RecordGif
+```
+
+Each invocation prints its own temporary directory with the log and exported file. The driver uses the Windows input APIs and a job object for cleanup. The PNG test covers a white area with black and a black area with `#1A7BCE`. Both masks must survive the failed save, and both decoders must match every pixel and its alpha after retry.
+
+The GIF run changes the background only during pause, resumes, stops, cancels discard and exports. Both decoders must see white followed by black with no controls inside the frame. A Wine run checks compatibility with that environment. Record native MSVC, DPI, compositor, keyboard registration, clipboard and WASAPI results separately.
+
+## Offline prototype and sync
+
+```sh
+node --test tools/desktop/design.test.cjs
+cargo build --locked -p crisp --features sync
+python3 -B tools/sync/verify_peer.py target/debug/crisp
+```
+
+The design test uses a temporary profile in a locally installed Chromium browser. Set `CRISP_DESIGN_BROWSER` to override discovery. A skipped browser check supplies no visual evidence. The sync harness runs on a Mac with Swift. It defaults to two loopback agents. For a trusted Linux VM, follow the address and transport example at the top of the [script](../sync/verify_peer.py). Compare the distinct interface addresses in the report. Physical LAN discovery and Tailscale failover require separate acceptance.

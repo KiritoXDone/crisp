@@ -134,6 +134,8 @@ def desktop_icons(svg: str, ico: Path, png: Path) -> None:
     frames = [image.resize(size, Image.Resampling.BICUBIC) for size in sizes]
     image.save(ico, sizes=sizes, append_images=frames)
     frames[-1].save(png)  # Use the ICO's 256×256 frame for Linux thumbnails.
+    # Use the same full-bleed artwork for the native About pane on every OS.
+    frames[sizes.index((128, 128))].save(PACKAGING / "common/icons/crisp-128.png")
 
 
 def main() -> None:

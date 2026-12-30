@@ -107,6 +107,22 @@ impl Agent {
         serde_json::from_str(&self.run(args)).unwrap()
     }
 
+    fn request(&self, message: crisp_ipc::Message) -> crisp_ipc::Message {
+        use crisp_ipc::{Channel, Frame};
+        let stream = Channel::connect(self.dir.path().join("agent.sock")).unwrap();
+        let request = Frame {
+            request_id: 1,
+            session_id: crisp_core::SessionId(0),
+            message,
+        };
+        request.write(&stream).unwrap();
+        let reply =
+            crisp_ipc::read_until(&stream, Instant::now() + Duration::from_secs(10)).unwrap();
+        assert_eq!(reply.request_id, request.request_id);
+        assert_eq!(reply.session_id, request.session_id);
+        reply.message
+    }
+
     #[track_caller]
     fn fails(&self, args: &[&str]) -> String {
         let out = self.command(args).output().unwrap();
@@ -667,6 +683,71 @@ fn studio_layouts_and_split_match_physical_dimensions() {
 }
 
 #[test]
+fn chosen_png_destination_survives_the_ui_agent_round_trip() {
+    use crisp_ipc::{CaptureCommitAction, Message};
+    let agent = Agent::start();
+    let source = agent.dir.path().join("source.png");
+    png_size(&source, 173, 108);
+    let output = agent.dir.path().join("截图 1.png");
+    let save = |dest: &std::path::Path| {
+        agent.request(Message::ImportPng {
+            path: source.to_str().unwrap().into(),
+            action: CaptureCommitAction::SavePng(Some(dest.to_str().unwrap().into())),
+        })
+    };
+    // Submit each new import immediately, with no sleep or status barrier
+    // between a successful reply and reuse of the interactive host.
+    let paths: Vec<_> = (2..=9)
+        .map(|i| agent.dir.path().join(format!("截图 {i}.png")))
+        .collect();
+    let replies: Vec<_> = paths.iter().map(|dest| save(dest)).collect();
+    let last = save(&output);
+    for (dest, reply) in paths.iter().zip(replies) {
+        let Message::OverlayResult(result) = reply else {
+            panic!("back-to-back save failed: {reply:?}")
+        };
+        assert_eq!(result.saved_path.as_deref(), dest.to_str());
+        assert_eq!(dimensions(dest), (173, 108));
+    }
+    let Message::OverlayResult(result) = last else {
+        panic!("PNG save failed: {last:?}")
+    };
+    assert_eq!(result.saved_path.as_deref(), output.to_str());
+    assert_eq!(dimensions(&output), (173, 108));
+    assert!(!agent.dir.path().join("data/captures").exists());
+    // A concurrent writer must never be overwritten, even after a successful picker.
+    std::fs::write(&output, b"another app").unwrap();
+    assert_eq!(
+        save(&output),
+        Message::Error(crisp_ipc::ErrorCode::InvalidRequest)
+    );
+    assert_eq!(std::fs::read(&output).unwrap(), b"another app");
+}
+
+#[test]
+fn full_transform_is_published_to_an_isolated_system_pasteboard() {
+    use crisp_ipc::{HistoryActionDto, Message, TextTransformKind};
+    let mut agent = Agent::start();
+    let text = format!("{}\n📷   完整结尾", "word ".repeat(4100));
+    agent.copy(&text, false);
+    until(|| agent.json(&["clip", "status"])["total_events"] == 1);
+    let id = agent.json(&["clip", "list"])["hits"][0]["event_id"]
+        .as_u64()
+        .unwrap();
+    let response = agent.request(Message::HistoryAction(HistoryActionDto::CopyTransformed {
+        event_id: crisp_core::EventId(id),
+        transform: TextTransformKind::SingleLine,
+    }));
+    assert!(matches!(response, Message::HistoryActionResult(r) if r.ok));
+    let copied = agent.board.read().unwrap();
+    assert_eq!(
+        copied.plain_text(&[]).unwrap().unwrap(),
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    );
+    assert_eq!(agent.json(&["clip", "status"])["total_events"], 1);
+}
+
+#[test]
 fn recall_maps_the_saved_capture_without_reopening_export_files() {
     let a = Agent::start();
     assert!(a.fails(&["recall"]).contains("No readable capture"));
@@ -1195,6 +1276,10 @@ mod routes {
     }
 
     fn exchange(a: &mut Agent, b: &mut Agent, text: &str, width: u32, addr: &str, tail: bool) {
+        let previous = b.json(&["clip", "status"])["total_events"]
+            .as_u64()
+            .unwrap();
+        let generation = b.board.change_count().unwrap();
         let path = a.dir.path().join("routes.png");
         png_size(&path, width, 11);
         let png = std::fs::read(path).unwrap();
@@ -1214,15 +1299,22 @@ mod routes {
             .write(&ClipboardSnapshot { native }, None)
             .unwrap()
             .unwrap();
-        until(|| {
-            let snapshot = b.board.read().unwrap();
-            data.iter().all(|(name, bytes)| {
+        // AppKit increments changeCount before it finishes publishing the
+        // new items. A read mid-replacement can invalidate the old UTIs.
+        // The receiving agent serializes status requests with sync_remote,
+        // so its next reply is a barrier for the native write.
+        until(|| b.board.change_count().unwrap() != generation);
+        assert_eq!(b.json(&["clip", "status"])["total_events"], previous + 1);
+        let snapshot = b.board.read().unwrap();
+        for (name, bytes) in data {
+            assert!(
                 snapshot
                     .native
                     .iter()
-                    .any(|r| r.format == *name && r.bytes.as_ref() == *bytes)
-            })
-        });
+                    .any(|r| r.format == name && r.bytes.as_ref() == bytes),
+                "missing or inaccurate {name} after {text}"
+            );
+        }
         let peers = a.json(&["sync", "peers"]);
         let peer = &peers["Peers"][0];
         assert_eq!(peer["active_route"], addr, "{peers}");

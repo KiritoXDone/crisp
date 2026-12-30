@@ -137,13 +137,32 @@ pub struct HistorySearchResultsDto {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HistoryActionDto {
-    Paste { event_id: EventId, plain_text: bool },
-    CopyPath { event_id: EventId },
-    ToggleFavorite { event_id: EventId },
-    TogglePin { event_id: EventId },
-    Delete { event_id: EventId },
+    Paste {
+        event_id: EventId,
+        plain_text: bool,
+    },
+    CopyPath {
+        event_id: EventId,
+    },
+    ToggleFavorite {
+        event_id: EventId,
+    },
+    TogglePin {
+        event_id: EventId,
+    },
+    Delete {
+        event_id: EventId,
+    },
     SetPaused(bool),
     PruneExpired,
+    Copy {
+        event_id: EventId,
+    },
+    /// Apply the chosen transform to the full stored text. No preview bytes are input.
+    CopyTransformed {
+        event_id: EventId,
+        transform: TextTransformKind,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,6 +188,8 @@ pub enum VisionJobKind {
     OcrAndPii,
     TableToMarkdown,
     Full,
+    /// Redaction assistant. No recognized text or labels leave the worker.
+    PiiOnly,
 }
 
 /// All vision boxes use normalized top-left coordinates and positive extents.
@@ -244,6 +265,7 @@ pub struct McpCallResultDto {
 pub const MAX_NAME_BYTES: usize = 256;
 pub const MAX_PATH_BYTES: usize = 32 * 1024;
 pub const MAX_PREVIEW_BYTES: usize = 16 * 1024;
+pub const HISTORY_PREVIEW_CHARS: usize = 512;
 pub const MAX_TEXT_BYTES: usize = 256 * 1024;
 pub const MAX_ORG_ITEMS: usize = 1024;
 pub const MAX_ACTION_RULES: usize = 256;
@@ -296,6 +318,7 @@ pub enum TextTransformKind {
     Uppercase,
     Lowercase,
     TitleCase,
+    SingleLine,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -338,6 +361,7 @@ pub enum HistoryOrgRequest {
         query: String,
         limit: u16,
     },
+    ListTags,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -356,6 +380,8 @@ pub enum HistoryOrgResponse {
     QueueNext(Option<EventId>),
     SemanticHits(#[serde(deserialize_with = "bounded_vec::<_, _, MAX_HITS>")] Vec<HistoryHitDto>),
     Ack(String),
+    /// Tag names and counts of unexpired entries, independent of the search page.
+    Tags(#[serde(deserialize_with = "bounded_vec::<_, _, MAX_ORG_ITEMS>")] Vec<(String, u64)>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -381,6 +407,12 @@ pub enum RecordFormat {
     Mp4Hevc,
 }
 
+impl RecordFormat {
+    pub fn is_mp4(self) -> bool {
+        matches!(self, Self::Mp4H264 | Self::Mp4Hevc)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordStartOptionsDto {
     pub region: RectI32,
@@ -392,7 +424,7 @@ pub struct RecordStartOptionsDto {
     pub countdown_secs: u8,
     /// Keep the LZ4 spool for interactive preview and trimming on stop.
     pub preview_before_save: bool,
-    /// Request system/microphone audio for hardware MP4 streaming when supported.
+    /// Explicit opt-in to system output audio. Never use microphone input.
     pub capture_audio: bool,
 }
 
@@ -595,6 +627,12 @@ pub enum SyncControlResponse {
 pub const MAX_BATCH_INPUTS: usize = 256;
 pub const MAX_PDF_INPUTS: usize = 256;
 pub const MAX_HIDDEN_TOOLS: usize = 32;
+pub const MAX_WINDOW_SHORTCUTS: usize = 256;
+/// The original single-string format is also a one-element key list. A
+/// stroke contains no whitespace, a local two-stroke chord uses one space.
+/// No stroke (including a literal pipe key) can contain two pipe characters.
+pub const SHORTCUT_SEPARATOR: &str = " || ";
+pub const MAX_SHORTCUT_ALIASES: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PdfPageSizeDto {
@@ -646,9 +684,101 @@ pub struct UiPreferencesDto {
     pub hidden_tools: Vec<String>,
     #[serde(default)]
     pub language: UiLanguageDto,
+    #[serde(default, skip_serializing_if = "UiControlsDto::is_default")]
+    pub controls: UiControlsDto,
+}
+
+/// Empty collections retain the platform defaults, including legacy hidden_tools.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiControlsDto {
+    pub setup_complete: bool,
+    #[serde(default)]
+    pub disable_capture: bool,
+    pub pause_on_start: bool,
+    pub disable_global_shortcuts: bool,
+    pub compact_history: bool,
+    pub hide_key_hints: bool,
+    #[serde(deserialize_with = "bounded_vec::<_, _, MAX_HIDDEN_TOOLS>")]
+    pub toolbar: Vec<(String, ToolbarPosition)>,
+    #[serde(deserialize_with = "bounded_vec::<_, _, MAX_WINDOW_SHORTCUTS>")]
+    // Stable window.command id and ordered shortcuts, or an explicit unbind.
+    pub shortcuts: Vec<(String, Option<String>)>,
+}
+
+impl UiControlsDto {
+    fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToolbarPosition {
+    Bar,
+    Menu,
+    Hidden,
+}
+
+// A credential may be encoded on the private postcard channel only.
+fn private_field<S: serde::Serializer, T: Serialize>(
+    value: &T,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    if serializer.is_human_readable() {
+        return Err(serde::ser::Error::custom("private translation credential"));
+    }
+    value.serialize(serializer)
+}
+
+/// Fetch models without applying the form. The worker may consult its saved
+/// credential only for an exact match of protocol and translation URL.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TranslationModelsRequestDto {
+    pub provider: String,
+    pub endpoint: String,
+    pub use_saved_key: bool,
+    #[serde(serialize_with = "private_field")]
+    pub key: Option<String>,
+}
+impl std::fmt::Debug for TranslationModelsRequestDto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TranslationModelsRequestDto([redacted])")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TranslationModelsDto {
+    #[serde(deserialize_with = "bounded_vec::<_, _, {crisp_core::translation::MAX_MODELS}>")]
+    pub ids: Vec<String>,
+    pub truncated: bool,
+}
+
+/// One-way credential write on the private UI → agent → vision channel.
+/// The endpoint and model are stored atomically with the new credential.
+/// This must not be included in settings replies, CLI arguments, or traces.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TranslationKeyDto {
+    pub provider: String,
+    pub endpoint: String,
+    pub model: Option<String>,
+    #[serde(serialize_with = "private_field")]
+    pub key: String,
+}
+
+impl std::fmt::Debug for TranslationKeyDto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TranslationKeyDto([redacted])")
+    }
+}
+
+impl TranslationKeyDto {
+    pub fn valid_key(key: &str) -> bool {
+        !key.is_empty() && key.len() <= 8192 && key.bytes().all(|b| b.is_ascii_graphic())
+    }
 }
 
 /// A settings patch may refer to a key but never carries credentials.
+/// For optional fields other than the provider, omission keeps the saved
+/// value and an empty string explicitly clears it. Key references are exclusive.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TranslationSettingsDto {
     pub reset: bool,
@@ -660,6 +790,7 @@ pub struct TranslationSettingsDto {
     pub pack_dir: Option<String>,
 }
 
+pub const RECENT_CAPTURES: u16 = 6;
 pub const MAX_HOTKEYS: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -670,12 +801,38 @@ pub enum HotkeyActionDto {
     ScrollCapture,
     RecordRegion,
     QuickTranslate,
+    RecallLast,
+    Shelf,
+    Collage,
+    Draw,
+    Settings,
+}
+
+impl HotkeyActionDto {
+    /// Default system bindings add Cmd/Ctrl + Alt to this letter.
+    pub fn default_letter(self) -> Option<char> {
+        Some(match self {
+            Self::CaptureRegion => 'A',
+            Self::CaptureFullDisplay => 'S',
+            Self::ClipboardHistory => 'V',
+            Self::ScrollCapture => 'L',
+            Self::RecordRegion => 'R',
+            _ => return None,
+        })
+    }
+
+    pub fn requires_capture(self) -> bool {
+        matches!(
+            self,
+            Self::CaptureRegion | Self::CaptureFullDisplay | Self::ScrollCapture
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HotkeyBindingDto {
     pub action: HotkeyActionDto,
-    /// Canonical shortcut string (e.g. "Cmd+Alt+A", "Ctrl+Shift+R"), or None when unbound.
+    /// Canonical system accelerators joined with SHORTCUT_SEPARATOR, or None when unbound.
     pub shortcut: Option<String>,
 }
 

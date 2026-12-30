@@ -47,6 +47,12 @@ jobs:
         run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy --no-self-update
       - run: cargo fmt --all -- --check
       - run: node --test tools/vscode/extension.test.js
+      - name: Exercise prototype actions and responsive layouts
+        if: runner.os == 'Linux'
+        run: |
+          export CRISP_DESIGN_BROWSER=$(command -v google-chrome)
+          test -x "$CRISP_DESIGN_BROWSER"
+          node --test tools/desktop/design.test.cjs
       - name: Check release scripts and preflight
         run: |
           for script in release/*/*.sh; do
@@ -123,7 +129,7 @@ jobs:
           echo 'LIBSQLITE3_SYS_USE_PKG_CONFIG=1' >> "$GITHUB_ENV"
       - name: Install a virtual X11 display and fonts
         if: runner.os == 'Linux'
-        run: sudo apt-get install -y --no-install-recommends xvfb xauth libxkbcommon-x11-0 fonts-dejavu-core
+        run: sudo apt-get install -y --no-install-recommends xvfb xauth libxkbcommon-x11-0 fonts-dejavu-core libpulse-dev
       - name: Check all targets and feature combinations
         run: |
           cargo check --workspace --all-targets --locked
@@ -134,15 +140,36 @@ jobs:
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo clippy --workspace --all-targets --no-default-features --locked -- -D warnings
           cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-      # The graphical end-to-end suites are macOS-only and use private pasteboards.
-      # The portable lifecycle tests use synthetic frames. Xvfb also exercises XRandR.
+      # The macOS workflows use private pasteboards. Xvfb also exercises XRandR.
       - name: Run workspace tests
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
             xvfb-run -a -s "-screen 0 1280x720x24 -noreset" cargo test --workspace --locked
+            xvfb-run -a cargo test --locked -p crisp-platform --test frame capture_edges_into_reused_padded_rows -- --ignored --exact
+            xvfb-run -a cargo test --locked -p crisp-clipboard --lib linux::roundtrip_x11_direct_incr_and_foreign_ownership -- --ignored --exact
           else
             cargo test --workspace --locked
           fi
+      - name: Exercise isolated sync agents with real loopback sockets
+        run: |
+          cargo test --locked -p crisp --features sync --test lifecycle --test workflows_e2e -- sync_discovery paired_loopback_sync
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            python3 -B tools/sync/verify_peer.py target/debug/crisp
+          fi
+      - name: Check recording controls and media capability changes
+        run: cargo test --locked -p crisp-ui --all-features --test editor losing_mp4_support
+      - name: Check native audio packets, recording, trim and export retries
+        if: runner.os == 'macOS'
+        run: |
+          cargo test --locked -p crisp-platform --features system-audio --lib core_media_packets
+          cargo test --locked -p crisp --features hardware-mp4 --bin crisp system_audio_survives
+          cargo test --locked -p crisp-media --features hardware-mp4 --test mp4
+      - name: Record and decode a private X11 desktop and PulseAudio output
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends ffmpeg pulseaudio pulseaudio-utils x11-xserver-utils
+          cargo build --locked -p crisp --features linux-ffmpeg
+          python3 -B tools/desktop/linux_audio_smoke.py target/debug/crisp
 
   size-budget:
     strategy:
@@ -226,6 +253,15 @@ jobs:
             trap - EXIT
           )
 
+          # Use the exact binary being distributed. Run serially because the
+          # graphical agent owns the user's default IPC endpoint during a test.
+          sudo apt-get install -y --no-install-recommends dbus-x11 python3-pil python3-dbus python3-gi zenity fonts-dejavu-core \
+            fonts-noto-cjk xvfb xauth xdotool x11-utils x11-xserver-utils libxkbcommon-x11-0 \
+            openbox xclip xcompmgr hsetroot sway swaybg wl-clipboard grim
+          for desktop in x11 x11-composited wayland wayland-2x; do
+            timeout 180 bash tools/desktop/linux_smoke.sh "$desktop" "$tar_dir/bin/crisp"
+          done
+
           deb=$(release/linux/build_deb.sh "$tarball")
           dpkg-deb --info "$deb"
           deb_dir=$(mktemp -d "$RUNNER_TEMP/deb.XXXXXX")
@@ -270,7 +306,7 @@ jobs:
           sleep 10
           kill -0 "$pid"
           xwininfo -root -tree
-          window=$(xwininfo -root -children | awk '/^[[:space:]]*0x[[:xdigit:]]+ "Crisp"/ {print $1; exit}')
+          window=$(xwininfo -root -children | awk '/^[[:space:]]*0x[[:xdigit:]]+ "Crisp settings"/ {print $1; exit}')
           test -n "$window"
           xwininfo -id "$window" | grep -F 'Map State: IsViewable'
           # Stay up past AppImageHub's 11-second early-exit threshold.
@@ -325,6 +361,14 @@ jobs:
 
           $dist = [IO.Directory]::CreateDirectory("$PWD/target/release/dist").FullName
           Copy-Item -LiteralPath @($zip, $installer) -Destination $dist -Force
+      - name: Retain Linux desktop evidence on failure
+        if: failure() && runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-${{ matrix.os }}
+          path: target/desktop-qa/linux/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Upload the gated packages for release
         if: inputs.upload-packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -15,7 +15,7 @@ use crate::{Error, Result, validate_frame};
 const KEY_INTERVAL: u64 = 30;
 const RECORD_BYTES: usize = 20;
 
-fn scratch_file() -> Result<File> {
+pub(super) fn scratch_file() -> Result<File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;

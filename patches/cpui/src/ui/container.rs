@@ -1255,6 +1255,31 @@ impl<'u, 'a> Container<'u, 'a> {
         self.place(f, true)
     }
 
+    /// Like [children_with_response](Self::children_with_response), with the hit
+    /// already known while declaring the contents. Keep an inline action visible
+    /// when the pointer moves from the row onto that action. Use the exact ids
+    /// from the hit-tested layout, not coordinates underneath a popup or clip.
+    pub fn children_with_hover<R>(
+        mut self,
+        f: impl FnOnce(&mut Ui<'a>, bool) -> R,
+    ) -> (R, Response) {
+        self.place(
+            |ui| {
+                let mut parts: Vec<crate::Id> = ui.local_mut("hover-parts", Vec::new, std::mem::take);
+                let hot = !ui.disabled
+                    && !ui.inert
+                    && ui.ctx.hovered().is_some_and(|id| id == ui.parent || parts.contains(&id));
+                let start = ui.ctx.widgets.len();
+                let result = f(ui, hot);
+                parts.clear();
+                parts.extend(ui.ctx.widgets[start..].iter().map(|&(id, _)| id));
+                ui.local_mut("hover-parts", Vec::new, |slot| *slot = parts);
+                result
+            },
+            true,
+        )
+    }
+
     /// The container takes the pointer if `respond` or it has an interaction look.
     fn place<R>(&mut self, f: impl FnOnce(&mut Ui<'a>) -> R, respond: bool) -> (R, Response) {
         self.placed = true;
@@ -1319,7 +1344,7 @@ impl<'u, 'a> Container<'u, 'a> {
                 ui.nested(id, |ui| f(ui));
                 ui.subtree_scale = outer_scale;
                 ui.ctx.tree.close();
-                if self.drag_window && !disabled {
+                if self.drag_window && !disabled && !ui.ctx.window_fullscreen {
                     let ctx = &mut *ui.ctx;
                     let inside = ctx.widgets[widgets + 1..].iter().map(|&(w, _)| w);
                     ctx.title_bar_widgets.extend(inside);

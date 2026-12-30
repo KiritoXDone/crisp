@@ -267,3 +267,122 @@ fn http_request_excludes_nested_fences_and_spaced_paths() {
     assert_eq!(result.blocks[0].translated, lines[..6].join("\n"));
     assert_eq!(result.blocks[1].translated, prose);
 }
+
+#[test]
+fn custom_protocols_use_the_persisted_destination_model_headers_and_final_text() {
+    use crisp_vision::{ProviderKind, TranslationConfig};
+    for (kind, path, reply) in [
+        (
+            ProviderKind::Responses,
+            "/gateway/v1/responses",
+            json!({"status":"completed","output":[
+                {"type":"reasoning","summary":[]},
+                {"type":"message","role":"assistant","content":[{"type":"output_text","text":"译"},{"type":"output_text","text":"文"}]}
+            ]}),
+        ),
+        (
+            ProviderKind::Messages,
+            "/gateway/v1/messages",
+            json!({"stop_reason":"end_turn","content":[
+                {"type":"thinking","thinking":"ignored"},
+                {"type":"text","text":"译"},{"type":"text","text":"文"}
+            ]}),
+        ),
+        (
+            ProviderKind::OpenAi,
+            "/gateway/v1/chat/completions",
+            json!({"choices":[{"message":{"content":"译文"}}]}),
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (transport, server) = mock(path, ok(reply));
+        TranslationConfig::store_api_key(
+            root.path(),
+            kind,
+            &transport.endpoint,
+            Some("demo/model"),
+            "private-translation-key",
+        )
+        .unwrap();
+        let config = TranslationConfig::read(root.path()).unwrap();
+        let provider = config.resolve(root.path()).unwrap();
+        let text = provider.translate("original", Some("en"), "zh").unwrap();
+        assert_eq!(text, "译文");
+        let (headers, body) = server.join().unwrap();
+        assert_eq!(body["model"], "demo/model");
+        assert_eq!(body["stream"], false);
+        assert!(!body.to_string().contains("private-translation-key"));
+        assert_eq!(headers.matches("private-translation-key").count(), 1);
+        if kind == ProviderKind::Messages {
+            assert!(headers.contains("x-api-key: private-translation-key\r\n"));
+            assert!(headers.contains("anthropic-version: 2023-06-01\r\n"));
+            assert!(!headers.contains("Authorization:"));
+            assert!(body["system"].as_str().unwrap().contains("[[CRISP_0]]"));
+            assert!(body["max_tokens"].as_u64().unwrap() > 0);
+            assert_eq!(body["messages"][0]["content"], "original");
+        } else {
+            assert!(headers.contains("Authorization: Bearer private-translation-key\r\n"));
+            assert!(!headers.contains("x-api-key:") && !headers.contains("anthropic-version:"));
+        }
+        if kind == ProviderKind::Responses {
+            assert_eq!(body["input"], "original");
+            assert_eq!(body["store"], false);
+            assert!(
+                body["instructions"]
+                    .as_str()
+                    .unwrap()
+                    .contains("[[CRISP_0]]")
+            );
+            assert!(body.get("messages").is_none());
+        }
+        if kind == ProviderKind::OpenAi {
+            assert_eq!(body["messages"][1]["content"], "original");
+        }
+    }
+}
+
+#[test]
+fn custom_protocols_reject_incomplete_or_secret_bearing_outputs() {
+    use crisp_vision::{ProviderKind, TranslationConfig};
+    for (kind, path, reply) in [
+        (
+            ProviderKind::Responses,
+            "/responses",
+            json!({"status":"incomplete","output_text":"partial"}),
+        ),
+        (
+            ProviderKind::Responses,
+            "/responses",
+            json!({"output":[{"type":"reasoning","content":[{"type":"output_text","text":"partial"}]}]}),
+        ),
+        (
+            ProviderKind::Messages,
+            "/messages",
+            json!({"stop_reason":"max_tokens","content":[{"type":"text","text":"partial"}]}),
+        ),
+        (
+            ProviderKind::Messages,
+            "/messages",
+            json!({"content":[{"type":"text","text":"private-"},{"type":"text","text":"translation-key"}]}),
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (http, server) = mock(path, ok(reply));
+        let config = TranslationConfig::store_api_key(
+            root.path(),
+            kind,
+            &http.endpoint,
+            Some("demo"),
+            "private-translation-key",
+        )
+        .unwrap();
+        let error = config
+            .resolve(root.path())
+            .unwrap()
+            .translate("input", None, "zh")
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(!error.to_string().contains("private-translation-key"));
+        server.join().unwrap();
+    }
+}

@@ -87,9 +87,25 @@ pub enum Key {
     F11,
     /// F12.
     F12,
+    /// F13.
+    F13,
+    /// F14.
+    F14,
+    /// F15.
+    F15,
+    /// F16.
+    F16,
+    /// F17.
+    F17,
+    /// F18.
+    F18,
+    /// F19.
+    F19,
+    /// F20.
+    F20,
 }
 
-const KEY_NAMES: [(&str, Key); 29] = [
+const KEY_NAMES: [(&str, Key); 37] = [
     ("backspace", Key::Backspace),
     ("delete", Key::Delete),
     ("insert", Key::Insert),
@@ -117,6 +133,14 @@ const KEY_NAMES: [(&str, Key); 29] = [
     ("f10", Key::F10),
     ("f11", Key::F11),
     ("f12", Key::F12),
+    ("f13", Key::F13),
+    ("f14", Key::F14),
+    ("f15", Key::F15),
+    ("f16", Key::F16),
+    ("f17", Key::F17),
+    ("f18", Key::F18),
+    ("f19", Key::F19),
+    ("f20", Key::F20),
     ("esc", Key::Escape),
     ("return", Key::Enter),
 ];
@@ -423,6 +447,14 @@ fn key_label(key: Key) -> &'static str {
         Key::F10 => ("F10", "F10"),
         Key::F11 => ("F11", "F11"),
         Key::F12 => ("F12", "F12"),
+        Key::F13 => ("F13", "F13"),
+        Key::F14 => ("F14", "F14"),
+        Key::F15 => ("F15", "F15"),
+        Key::F16 => ("F16", "F16"),
+        Key::F17 => ("F17", "F17"),
+        Key::F18 => ("F18", "F18"),
+        Key::F19 => ("F19", "F19"),
+        Key::F20 => ("F20", "F20"),
     };
     if self::apple() { apple } else { other }
 }
@@ -517,7 +549,7 @@ impl Shortcut {
     /// Parses modifier keys and a key joined by `-`, such as `mod-shift-s`, ignoring case.
     ///
     /// `mod` is Command on macOS and iOS and Control elsewhere. `cmd` only exists on macOS and iOS.
-    /// The others are `ctrl`, `alt` and `shift`. Keys are characters, `f1` to `f12`, `enter`,
+    /// The others are `ctrl`, `alt` and `shift`. Keys are characters, `f1` to `f20`, `enter`,
     /// `escape`, `tab`, `space`, `backspace`, `delete`, `insert`, `up`, `down`, `left`, `right`,
     /// `home`, `end`, `pageup` and `pagedown`. Returns `None` for an unknown modifier or key.
     ///

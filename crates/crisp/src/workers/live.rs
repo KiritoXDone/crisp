@@ -1,5 +1,7 @@
 //! Capture directly into a reusable mapping in the disposable process. Only
 //! progress and control traffic reach the coordinator until a preview seek.
+#[cfg(feature = "media")]
+mod audio;
 use crisp_core::{Availability, PixelFormat, RectI32};
 use crisp_ipc::{self as ipc, ErrorCode, Frame, Message};
 use crisp_platform::{CaptureError, Native, Platform, RegionFrameCapturer};
@@ -31,6 +33,8 @@ struct Source {
     region: RectI32,
     pixels: memmap2::MmapMut,
     stride: u32,
+    #[cfg(test)]
+    viewports: Option<std::fs::File>,
 }
 impl Source {
     fn new(region: RectI32) -> io::Result<Self> {
@@ -46,6 +50,9 @@ impl Source {
                     refresh_hz: None,
                 },
                 region,
+                viewports: std::env::var_os("CRISP_TEST_VIEWPORTS")
+                    .map(std::fs::File::open)
+                    .transpose()?,
                 stride: region.size.width * 4,
                 pixels: memmap2::MmapMut::map_anon(
                     region.size.byte_len(PixelFormat::Bgra8).unwrap(),
@@ -71,11 +78,16 @@ impl Source {
             region,
             stride: region.size.width * 4,
             pixels: memmap2::MmapMut::map_anon(len)?,
+            #[cfg(test)]
+            viewports: None,
         })
     }
     fn grab(&mut self) -> io::Result<()> {
         #[cfg(test)]
         if self.display.id == 0 {
+            if let Some(file) = &mut self.viewports {
+                return std::io::Read::read_exact(file, &mut self.pixels);
+            }
             for pixel in self.pixels.as_chunks_mut::<4>().0 {
                 *pixel = [pixel[0].wrapping_add(1), 77, 31, 255];
             }
@@ -88,6 +100,15 @@ impl Source {
     fn frame(&self) -> io::Result<crisp_capture::BgraFrame<'_>> {
         crisp_capture::BgraFrame::new(self.region.size, self.stride as usize, &self.pixels)
             .ok_or(io::ErrorKind::InvalidInput.into())
+    }
+
+    fn scroll(&self, point: crisp_core::PointI32, delta: i32) -> Result<(), CaptureError> {
+        #[cfg(test)]
+        if self.display.id == 0 {
+            // A synthetic capture must never inject input into the real desktop.
+            return Err(CaptureError::Unavailable(Availability::NeedsPermission));
+        }
+        crisp_platform::scroll_wheel(point, delta)
     }
 }
 
@@ -216,9 +237,7 @@ fn scroll(control: &Control<'_>, region: RectI32, auto_scroll: bool) -> io::Resu
         y: region.origin.y + (region.size.height / 2) as i32,
     };
     let mut automatic = auto_scroll;
-    if automatic {
-        crisp_platform::scroll_wheel(point, 0).map_err(capture_error)?;
-    }
+    let mut reported_mode = None;
     let mut frames = 1u32;
     let mut misses = 0;
     loop {
@@ -234,13 +253,19 @@ fn scroll(control: &Control<'_>, region: RectI32, auto_scroll: bool) -> io::Resu
             } else {
                 -((region.size.height / 3).clamp(1, 1024) as i32)
             };
-            if let Err(e) = crisp_platform::scroll_wheel(point, delta) {
+            if let Err(e) = source.scroll(point, delta) {
                 eprintln!("wheel unavailable, scroll manually: {e:?}");
                 automatic = false;
             }
         }
-        match control.wait(Instant::now() + Duration::from_millis(250))? {
-            Some(Message::ScrollCaptureStop) => break,
+        if reported_mode != Some(automatic) {
+            control.send(Message::ScrollMode {
+                auto_scroll: automatic,
+            })?;
+            reported_mode = Some(automatic);
+        }
+        let finishing = match control.wait(Instant::now() + Duration::from_millis(250))? {
+            Some(Message::ScrollCaptureStop) => true,
             Some(Message::Cancel | Message::Shutdown | Message::MemoryPressure) => {
                 return Ok(Message::ScrollCaptureStatus {
                     active: false,
@@ -250,8 +275,11 @@ fn scroll(control: &Control<'_>, region: RectI32, auto_scroll: bool) -> io::Resu
                 });
             }
             Some(_) => return Err(io::ErrorKind::Interrupted.into()),
-            None => {}
-        }
+            None => false,
+        };
+        // Stop may arrive between the user's final movement and the next
+        // sampling tick. Take one last view without sending another wheel
+        // event. Only newly exposed rows can increase the stitched height.
         source.grab()?;
         match stitch.push(source.frame()?) {
             Ok(crisp_capture::StitchUpdate::Moved { .. }) => {
@@ -263,6 +291,9 @@ fn scroll(control: &Control<'_>, region: RectI32, auto_scroll: bool) -> io::Resu
                 automatic = false;
             }
             Err(e) => return Err(io::Error::other(e)),
+        }
+        if finishing {
+            break;
         }
         if misses >= 3 {
             automatic = false;
@@ -300,9 +331,9 @@ fn record(control: &Control<'_>, opts: &ipc::RecordStartOptionsDto) -> io::Resul
         .as_ref()
         .ok_or(io::ErrorKind::InvalidInput)?;
     let size = opts.region.size;
-    if opts.capture_audio
-        || super::media::codec(opts.format)
-            .is_some_and(|codec| codec.availability(size) != Availability::Available)
+    if (opts.capture_audio
+        && (!crisp_media::system_audio_encoding_available() || !opts.format.is_mp4()))
+        || (opts.format.is_mp4() && !super::media::mp4_available(opts.format, size))
     {
         return Err(io::ErrorKind::Unsupported.into());
     }
@@ -343,6 +374,12 @@ fn record(control: &Control<'_>, opts: &ipc::RecordStartOptionsDto) -> io::Resul
         })?;
     }
 
+    // Do not open a system output stream while counting down. Stream startup
+    // may take time, so only start the recording clock after it succeeds.
+    let mut audio = opts
+        .capture_audio
+        .then(|| audio::Recording::start(source.display.id))
+        .transpose()?;
     let interval = Duration::from_secs_f64(1. / f64::from(opts.fps));
     let mut running_since = Some(Instant::now());
     let mut elapsed = Duration::ZERO;
@@ -366,6 +403,9 @@ fn record(control: &Control<'_>, opts: &ipc::RecordStartOptionsDto) -> io::Resul
             last = stamp;
             next = now + interval;
             if now >= update {
+                if let Some(audio) = &audio {
+                    audio.check()?;
+                }
                 control.send(Message::RecordStatus {
                     active: true,
                     frames: spool.frame_count() as u32,
@@ -393,9 +433,18 @@ fn record(control: &Control<'_>, opts: &ipc::RecordStartOptionsDto) -> io::Resul
         match command {
             Message::RecordPause | Message::RecordResume => {
                 if command == Message::RecordPause {
+                    if running_since.is_some()
+                        && let Some(audio) = &mut audio
+                    {
+                        audio.pause(active)?;
+                    }
                     running_since = None;
                     elapsed = active;
                 } else if running_since.is_none() {
+                    if let Some(audio) = &mut audio {
+                        audio.resume(source.display.id, elapsed)?;
+                    }
+                    let now = Instant::now();
                     running_since = Some(now);
                     next = now;
                     update = now;
@@ -417,11 +466,19 @@ fn record(control: &Control<'_>, opts: &ipc::RecordStartOptionsDto) -> io::Resul
         }
     };
     drop(source);
+    let mut track = audio.map(|a| a.finish(duration_ms)).transpose()?;
     spool.set_end_ms(duration_ms).map_err(io::Error::other)?;
     if opts.preview_before_save {
-        return preview(control, &mut spool, opts, output);
+        return preview(control, &mut spool, track.as_mut(), opts, output);
     }
-    super::media::save(&mut spool, output, opts.format, trim_start, trim_end)?;
+    super::media::save(
+        &mut spool,
+        track.as_mut(),
+        output,
+        opts.format,
+        trim_start,
+        trim_end,
+    )?;
     Ok(stopped(
         spool.frame_count() as u32,
         duration_ms,
@@ -433,6 +490,7 @@ fn record(control: &Control<'_>, opts: &ipc::RecordStartOptionsDto) -> io::Resul
 fn preview(
     control: &Control<'_>,
     spool: &mut crisp_media::FrameSpool,
+    mut track: Option<&mut crisp_media::AudioSpool>,
     opts: &ipc::RecordStartOptionsDto,
     output: &str,
 ) -> io::Result<Message> {
@@ -449,7 +507,7 @@ fn preview(
                 .timestamp_ms,
         );
     }
-    control.send(Message::RecordPreviewReady(ipc::RecordPreviewDto {
+    let meta = ipc::RecordPreviewDto {
         total_frames: frames,
         duration_ms,
         width: size.width,
@@ -458,7 +516,12 @@ fn preview(
         format: opts.format,
         default_output_path: output.to_owned(),
         timestamps_ms: times,
-    }))?;
+    };
+    control.send(if track.is_some() {
+        Message::RecordPreviewWithAudio(meta)
+    } else {
+        Message::RecordPreviewReady(meta)
+    })?;
     // Only one worker lease is outstanding. A new immutable handle is
     // published from the spool's reusable decode buffer on each seek.
     let mut lease = None;
@@ -497,7 +560,13 @@ fn preview(
                 lease = None;
             }
             Some(Message::RecordPreviewExport(req)) => {
-                match super::media::export_preview(spool, output, opts.format, &req) {
+                match super::media::export_preview(
+                    spool,
+                    track.as_deref_mut(),
+                    output,
+                    opts.format,
+                    &req,
+                ) {
                     Ok((count, duration, path)) => return Ok(stopped(count, duration, Some(path))),
                     Err(e) => control.send(error(e))?,
                 }

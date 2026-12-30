@@ -24,7 +24,7 @@ class ReleaseTests(unittest.TestCase):
         self.write(self.meta, "<component/>")
         self.manifest = "release/windows/crisp.exe.manifest"
         self.write(self.manifest, '<assembly xmlns="urn:schemas-microsoft-com:asm.v1">'
-                   '<assemblyIdentity version="1.2.3.0"/></assembly>')
+                   '<assemblyIdentity version="1.2.3.0" processorArchitecture="*"/></assembly>')
         self.info = "release/macos/Info.plist"
         self.plist = dict(CFBundleVersion="1.2.3", CFBundleShortVersionString="1.2.3")
         self.write(self.info, plistlib.dumps(self.plist).decode())
@@ -79,6 +79,8 @@ class ReleaseTests(unittest.TestCase):
             (self.info, plistlib.dumps({"CFBundleVersion": "1.2.3"}).decode(), "CFBundleShortVersionString"),
             (self.manifest, '<assembly xmlns="urn:schemas-microsoft-com:asm.v1">'
              '<assemblyIdentity version="1.2.3.1"/></assembly>', "assemblyIdentity"),
+            (self.manifest, '<assembly xmlns="urn:schemas-microsoft-com:asm.v1">'
+             '<assemblyIdentity version="1.2.3.0" processorArchitecture="amd64"/></assembly>', "processorArchitecture"),
             (self.scoop, '{"version":"1.2.4"}', "Scoop"),
             (self.scoop, '{"version":"1.2.3","architecture":{"64bit":{"url":"old"},"arm64":{"url":"old"}}}', "Scoop 64bit download"),
             (self.scoop, '{"version":"1.2.3","architecture":{"64bit":{"url":"https://github.com/KiritoXDone/crisp/releases/download/v1.2.3/crisp-windows-x86_64.zip"},"arm64":{"url":"old"}}}', "Scoop arm64 download"),

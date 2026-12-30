@@ -73,6 +73,8 @@ impl ApplicationName {
 pub struct PlatformSpecificWindowAttributes {
     #[cfg(wayland_platform)]
     pub layer_overlay: Option<Option<u32>>,
+    #[cfg(wayland_platform)]
+    pub layer_offset: Option<(i32, i32)>,
     pub name: Option<ApplicationName>,
     pub activation_token: Option<ActivationToken>,
     #[cfg(x11_platform)]
@@ -100,6 +102,8 @@ impl Default for PlatformSpecificWindowAttributes {
             activation_token: None,
             #[cfg(wayland_platform)]
             layer_overlay: None,
+            #[cfg(wayland_platform)]
+            layer_offset: None,
             #[cfg(x11_platform)]
             x11: X11WindowAttributes {
                 visual_id: None,

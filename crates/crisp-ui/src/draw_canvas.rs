@@ -413,18 +413,27 @@ impl DrawCanvas {
     }
 
     pub(crate) fn show(&mut self, ui: &mut Ui<'_>, tag: u32) -> Option<Message> {
+        self.with_keys(ui, tag, Default::default())
+    }
+
+    pub(crate) fn with_keys(
+        &mut self,
+        ui: &mut Ui<'_>,
+        tag: u32,
+        keys: crate::commands::Keys<'_>,
+    ) -> Option<Message> {
         let now = Instant::now();
         let request = self.tick(now);
         if ui.input().pressed && !ui.input().cancel && !self.click_through() {
             ui.focus_window();
         }
-        if ui.key_pressed(Key::Escape) {
+        if ui.key_pressed(Key::Escape) || keys.on("done") {
             ui.close_window();
         }
-        if ui.key_pressed(Key::Undo) {
+        if keys.hit("undo", ui.key_pressed(Key::Undo)) {
             self.undo();
         }
-        if ui.key_pressed(Key::Redo) {
+        if keys.hit("redo", ui.key_pressed(Key::Redo)) {
             self.redo();
         }
         if let Some(path) = ui
@@ -439,8 +448,12 @@ impl DrawCanvas {
                 }
                 Err(e) => self.notice = e.to_string(),
             }
-        } else if let [key @ b'1'..=b'4'] = ui.input().text.as_bytes() {
-            self.choose(*key - b'0', ui);
+        } else {
+            for (i, id) in ["screen", "white", "black", "slide"].iter().enumerate() {
+                if keys.hit(id, ui.input().text.as_bytes() == [b'1' + i as u8]) {
+                    self.choose(i as u8 + 1, ui);
+                }
+            }
         }
         ui.set_click_through(self.click_through());
         if self.snapshot_pending
@@ -514,14 +527,14 @@ impl DrawCanvas {
                             .gap(3)
                             .items_center()
                             .justify_center()
-                            .children(|ui| self.tools(ui, locale(ui)));
+                            .children(|ui| self.tools(ui, locale(ui), keys));
                     });
                 });
         }
         request
     }
 
-    fn tools(&mut self, ui: &mut Ui<'_>, l: Locale) {
+    fn tools(&mut self, ui: &mut Ui<'_>, l: Locale, keys: crate::commands::Keys<'_>) {
         for (number, icon, name) in [
             (1, IconName::Monitor, t(l, "1 屏幕", "1 Screen")),
             (2, IconName::Sun, t(l, "2 白板", "2 Whiteboard")),
@@ -533,9 +546,9 @@ impl DrawCanvas {
             }
         }
         ui.vertical_separator();
-        for (tool, _) in TOOLS {
+        for (tool, id) in TOOLS {
             let (icon, label) = tool.button(l);
-            if icon_button(ui, icon, label, self.tool == tool, false) {
+            if icon_button(ui, icon, label, self.tool == tool, false) || keys.on(id) {
                 self.tool = tool;
             }
         }
@@ -548,24 +561,18 @@ impl DrawCanvas {
             (0x252731, t(l, "墨黑", "Black")),
         ] {
             let active = self.color.unwrap_or_else(|| self.tool.default_color()) == rgb;
-            let swatch = cpui::Theme {
-                radius: 16.,
-                radius_sm: 16.,
-                ..ui.theme().with_accent(Color::hex(rgb))
+            let icon = if active {
+                IconName::Check
+            } else {
+                IconName::Circle
             };
-            if ui.with_theme(swatch, |ui| {
-                ui.button(name)
-                    .icon(if active {
-                        IconName::Check
-                    } else {
-                        IconName::Circle
-                    })
-                    .small()
-                    .icon_only()
-                    .tooltip(name)
-                    .primary()
-                    .clicked()
-            }) {
+            if theme::swatch(
+                ui,
+                name,
+                Color::hex(rgb),
+                icon,
+                ui.theme().control_height_sm,
+            ) {
                 self.color = Some(rgb);
             }
         }
@@ -588,7 +595,16 @@ impl DrawCanvas {
         ) {
             self.redo();
         }
-        if icon_button(ui, IconName::Trash, t(l, "清空", "Clear"), false, false) {
+        let clear = t(l, "清空", "Clear");
+        if icon_button(ui, IconName::Trash, clear, false, false) || keys.on("clear") {
+            ui.open_dialog("clear");
+        }
+        if ui
+            .alert_dialog("clear", t(l, "清空所有笔迹？", "Clear all strokes?"))
+            .confirm(t(l, "确认清空", "Confirm clear"))
+            .danger()
+            .confirmed()
+        {
             self.clear();
         }
         if icon_button(
@@ -597,7 +613,8 @@ impl DrawCanvas {
             t(l, "2.6 秒淡出", "Fade after 2.6 s"),
             self.fade,
             false,
-        ) {
+        ) || keys.on("fade")
+        {
             self.fade = !self.fade;
         }
         if icon_button(
@@ -606,7 +623,8 @@ impl DrawCanvas {
             t(l, "穿透 15 秒", "Pass through for 15 s"),
             self.click_through(),
             false,
-        ) {
+        ) || keys.on("pass")
+        {
             self.set_click_through(true);
             ui.request_repaint();
         }
@@ -615,8 +633,9 @@ impl DrawCanvas {
             IconName::Camera,
             t(l, "复制快照", "Copy snapshot"),
             true,
-            false,
-        ) {
+            keys.capture_disabled(),
+        ) || (keys.on("snapshot") && !keys.capture_disabled())
+        {
             self.quick_snapshot();
             ui.request_repaint();
         }

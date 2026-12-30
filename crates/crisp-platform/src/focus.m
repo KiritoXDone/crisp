@@ -2,6 +2,7 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
 #import <signal.h>
+#import <stdatomic.h>
 
 void *crisp_watch_foreground(void (^notify)(uint32_t, const char *, const char *)) {
     @autoreleasepool {
@@ -86,6 +87,23 @@ bool crisp_ax_trusted(void) {
 
 bool crisp_open_permission_settings(bool accessibility) {
     @autoreleasepool {
+        // The first system prompt has its own Open Settings button. Opening
+        // the pane at the same time hides that prompt behind other windows.
+        // A previous build's prompt does not belong to this executable. In
+        // particular, installing a different ad hoc build changes its TCC
+        // identity. Only suppress repeat prompts in this UI process.
+        static atomic_bool requested[2];
+        bool granted = accessibility ? AXIsProcessTrusted() : CGPreflightScreenCaptureAccess();
+        if (!granted && !atomic_exchange(&requested[accessibility], true)) {
+            if (accessibility) {
+                NSDictionary *options = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES};
+                AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options);
+            } else {
+                CGRequestScreenCaptureAccess();
+            }
+            return true;
+        }
+        // macOS can suppress repeat prompts, especially after a denial.
         NSString *pane = accessibility
             ? @"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
             : @"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";

@@ -156,12 +156,16 @@ crisp translate --live
 crisp translate config --provider ollama --model llama3.2
 crisp translate config --provider openai --endpoint http://127.0.0.1:1234/v1/chat/completions --model local-model
 crisp translate config --reset --provider openai --api-key-env OPENAI_API_KEY --model gpt-4o-mini
+crisp translate config --provider responses --endpoint https://gateway.example/v1/responses --model my-model --api-key-env TRANSLATE_KEY
+crisp translate config --provider messages --endpoint https://gateway.example/v1/messages --model my-model --api-key-env TRANSLATE_KEY
 crisp translate config --provider deepl --api-key-file "$HOME/.config/crisp/deepl.key"
 crisp translate config --reset
 ```
 
 - **Offline by default:** `auto` tries Apple Translation (macOS 15+), then an installed Bergamot pack, then the bundled English–Chinese glossary. Fenced code blocks remain local; inline code, identifiers, paths, and URLs are masked and restored.
-- **Opt-in HTTP providers:** Config is saved atomically (`0600`) in `<data_dir>/translate.json` without persisting raw API keys. Remote endpoints require HTTPS unless `"allow_insecure_http": true` is explicitly set. Agent launch env overrides: `CRISP_TRANSLATE_PROVIDER`, `CRISP_TRANSLATE_ENDPOINT`, `CRISP_TRANSLATE_MODEL`, `CRISP_TRANSLATE_API_KEY`, `CRISP_TRANSLATE_API_KEY_FILE`, `CRISP_TRANSLATE_PACK_DIR`.
+- **Custom services** use a complete `--endpoint` in the CLI. The desktop form takes a base URL such as `https://gateway.example/v1` and appends the protocol route. Both `responses` and `messages` require a model. Use the model field for a manual ID or open the picker to query the current connection. Responses, Messages and Chat Completions look up `/models` under the base URL. Ollama uses `/api/tags`. Opening Settings or running `translate status` leaves the model service untouched.
+- **Credentials** can be supplied to the CLI by environment variable name or private file path. The desktop form accepts a masked API key. Saving writes the key to a separate private file and stores only a reference in `<data_dir>/translate.json`. Unix file permissions are `0600`. Moving to another endpoint requires a new key. The desktop form requires HTTPS for remote services and allows loopback HTTP. A legacy config can explicitly set `"allow_insecure_http": true` for translation. Model lookup always requires HTTPS outside loopback.
+- **Agent launch overrides** include `CRISP_TRANSLATE_PROVIDER`, `CRISP_TRANSLATE_ENDPOINT`, `CRISP_TRANSLATE_MODEL`, `CRISP_TRANSLATE_API_KEY`, `CRISP_TRANSLATE_API_KEY_FILE` and `CRISP_TRANSLATE_PACK_DIR`.
 - **Optional Bergamot offline pack:** Place a trusted executable adapter, models, and `manifest.json` in `<data_dir>/packs/translate/` (or set `--pack-dir PATH`):
 
 ```json
@@ -183,6 +187,14 @@ crisp record start webp region.webp 24 100 100 960 720
 crisp record status
 crisp record stop --trim 100 -
 
+# Opt in to system output for this recording only.
+crisp record start h264 region.mp4 30 100 100 960 720 --audio --preview
+crisp record pause
+crisp record resume
+crisp record stop
+# Use the returned timestamps and duration. This example assumes at least 2 s.
+crisp record export h264 trimmed.mp4 0 2000
+
 # File-based exports (up to 4,096 equal-size PNGs; lossless LZ4 spool + timeline trim)
 crisp media gif preview.gif 100 a.png b.png c.png
 crisp media apng animation.png 100 a.png b.png c.png --trim 100 270
@@ -190,7 +202,17 @@ crisp media webp animation.webp 100 a.png b.png c.png
 crisp worker media apng standalone.png 100 a.png b.png
 ```
 
-Build with `cargo build --release --features hardware-mp4` for optional `h264` and `hevc` MP4 output on supported macOS hardware encoders (even frame dimensions required).
+MP4 requires even frame dimensions and a usable encoder. Build and run the agent with the same features as the CLI.
+
+| System | Cargo feature | MP4 video | Source for `--audio` |
+|---|---|---|---|
+| macOS | `hardware-mp4` (packaged) | Native H.264 or HEVC | ScreenCaptureKit with screen and system audio permission |
+| Windows | `hardware-mp4` (optional build) | Media Foundation H.264 or HEVC, subject to hardware support | WASAPI loopback on the playback device |
+| Linux | `linux-ffmpeg` (optional build) | System `/usr/bin/ffmpeg` with libx264 | Local PulseAudio or PipeWire-Pulse playback monitor |
+
+For Linux audio, install the PulseAudio development headers before building, for example `libpulse-dev` on Ubuntu. Runtime support requires libpulse, an output monitor and AAC encoding. The external encoder uses a fixed system path. Standard Linux and Windows packages ship the animation formats.
+
+Audio is off by default. `--audio` records system output only and is rejected for GIF, APNG and WebP. Pausing excludes both tracks. A recording with audio can only be exported to MP4. The preview shows video frames without playing audio. If export fails, retry with another filename or run `crisp record discard` to release the session.
 
 ## Optional LAN-First & Tailscale Clipboard Sync (`--features sync`)
 
@@ -220,5 +242,5 @@ Platform packaging guides live under [`release/macos/README.md`](../release/maco
 
 ```sh
 python3 -B release/common/test_verify_release.py
-python3 release/common/verify_release.py --tag v0.1.0
+python3 release/common/verify_release.py --tag v0.2.0
 ```

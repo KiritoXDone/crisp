@@ -120,6 +120,7 @@ struct Pending {
     client: Client,
     start: Instant,
     request: u64,
+    evict_when_idle: bool,
 }
 
 struct Agent {
@@ -137,11 +138,15 @@ struct Agent {
     stats: Status,
     data: PathBuf,
     db: Option<crisp_history::History>,
+    last_history_ms: i64,
     maintenance: Option<thread::JoinHandle<Option<crisp_history::History>>>,
     vault: bool,
     image_rules_loaded: bool,
     clipboard: Option<Clipboard>,
+    monitor_disabled: bool,
     paused: bool,
+    setup_pending: bool,
+    capture_disabled: bool,
     grants: mcp::Grants,
     desktop: interactive::Desktop,
     tray: Option<crisp_platform::TrayHandle>,
@@ -156,16 +161,20 @@ impl Agent {
             events,
             data,
             db: None,
+            last_history_ms: 0,
             maintenance: None,
             vault: false,
             image_rules_loaded: false,
             paused: false,
+            setup_pending: false,
+            capture_disabled: false,
             grants: Default::default(),
             desktop: Default::default(),
             tray: None,
             hotkeys: Default::default(),
             delayed: None,
             clipboard: None,
+            monitor_disabled: false,
             ui: None,
             pending: None,
             vision: Default::default(),
@@ -180,6 +189,34 @@ impl Agent {
                 ..Status::default()
             },
         }
+    }
+
+    fn start_desktop(&mut self, desktop_launch: bool, hotkeys: bool) -> io::Result<()> {
+        let prefs = match self.preferences() {
+            Ok(Message::UiPreferencesState(prefs)) => prefs,
+            Err(e) => {
+                eprintln!("invalid desktop preferences: {e}");
+                Default::default()
+            }
+            _ => unreachable!(),
+        };
+        self.capture_disabled = prefs.controls.disable_capture;
+        self.setup_pending = desktop_launch && !prefs.controls.setup_complete;
+        if self.setup_pending || prefs.controls.pause_on_start {
+            self.history_request(&Message::HistoryAction(ipc::HistoryActionDto::SetPaused(
+                true,
+            )))?;
+        }
+        if self.capture_disabled {
+            self.changed();
+        }
+        if hotkeys {
+            self.enable_hotkeys(self.setup_pending || prefs.controls.disable_global_shortcuts);
+        }
+        if desktop_launch {
+            self.open_history()?;
+        }
+        Ok(())
     }
 
     fn status(&self) -> Message {
@@ -256,6 +293,21 @@ impl Agent {
         ui.negotiate(config, events)?;
         ui.snapshot(snapshot)?;
         Ok(start)
+    }
+
+    fn reclaim_idle(&mut self) {
+        // Only the desktop knows about all windows and unsaved edits. Never
+        // reap it on a timer for an OS hint, even if a modal dialog is open.
+        if let Some(host) = &self.desktop.host {
+            let _ = host.send(0, Message::EvictWhenIdle);
+        }
+        if let Some(pending) = &mut self.pending {
+            pending.evict_when_idle = true;
+        } else {
+            self.stop_ui(Some(Message::MemoryPressure));
+        }
+        self.reclaim_idle_vision();
+        // Media jobs, delayed captures and enabled sync are active work.
     }
 
     fn stop_all(&mut self, reason: Message) {
@@ -354,6 +406,7 @@ impl Agent {
                         client,
                         start,
                         request: self.generation.0,
+                        evict_when_idle: false,
                     });
                     return true;
                 }
@@ -390,7 +443,9 @@ impl Agent {
             #[cfg(not(feature = "sync"))]
             Message::SyncControlRequest(_) => Message::Error(ErrorCode::Unsupported),
             Message::CaptureWithMode(ipc::CaptureMode::DelayedMs(ms)) => {
-                if self.delayed.is_some() {
+                if self.capture_disabled {
+                    Message::Error(ErrorCode::Unsupported)
+                } else if self.delayed.is_some() {
                     Message::Error(ErrorCode::Busy)
                 } else {
                     self.delayed =
@@ -497,7 +552,11 @@ impl Agent {
                 ui.leases.release(key)?;
                 self.stats.released += 1;
                 self.stats.last_release_ns = elapsed_ns;
-                self.pending.take().unwrap().client.reply(self.status());
+                let pending = self.pending.take().unwrap();
+                if pending.evict_when_idle {
+                    self.stop_ui(Some(Message::MemoryPressure));
+                }
+                pending.client.reply(self.status());
             }
             _ => return Err(io::Error::other("unexpected reply")),
         }
@@ -605,6 +664,7 @@ impl Agent {
                             .and_then(|db| db.count().map_err(io::Error::other))
                         {
                             Ok(history_count) => tray.update(crisp_platform::TrayMenuState {
+                                capture_disabled: self.capture_disabled,
                                 history_paused: self.paused,
                                 history_count,
                             }),
@@ -651,7 +711,7 @@ impl Agent {
                 }
                 Event::Disconnected(session) if Some(session) == media => self.stop_media(None),
                 Event::Reply(session, frame) if Some(session) == media => self.media_reply(frame),
-                Event::Pressure => self.stop_all(Message::MemoryPressure),
+                Event::Pressure => self.reclaim_idle(),
                 Event::Disconnected(session) if self.vision.session() == Some(session) => {
                     self.stop_vision(None)
                 }
@@ -743,7 +803,7 @@ fn data_dir() -> io::Result<PathBuf> {
     path.ok_or_else(|| io::Error::other("set CRISP_DATA_DIR"))
 }
 
-pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
+pub fn run(listener: ControlListener, mut args: &[&str], desktop_launch: bool) -> io::Result<()> {
     let mut vault = false;
     let mut with_tray = false;
     let mut with_hotkeys = false;
@@ -839,11 +899,10 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
             vault,
             tray,
             clipboard,
+            monitor_disabled: !monitor,
             ..Agent::new(config, events, data)
         };
-        if with_tray || with_hotkeys {
-            agent.enable_hotkeys();
-        }
+        agent.start_desktop(desktop_launch, with_tray || with_hotkeys)?;
         let result = agent.serve(receiver, pending);
         agent.stop_all(Message::Shutdown);
         agent.finish_maintenance()?;

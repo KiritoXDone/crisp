@@ -662,8 +662,14 @@ pub struct Options {
     pub focused: bool,
     /// Persistent native non-activating overlay policy.
     pub nonactivating: bool,
+    /// Sample the pointer once after placement, before the first mouse move.
+    #[cfg(target_os = "macos")]
+    pub initial_hover: bool,
     /// Wayland layer shell overlay, optionally on a specific native output.
     pub layer_overlay: Option<Option<u32>>,
+    /// A fixed-size layer panel's logical offset from the output's top left.
+    #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
+    pub layer_offset: Option<(i32, i32)>,
     /// Show the window when it opens. See [`Options::visible`].
     pub visible: bool,
     /// Leave the window out of the taskbar. See [`Options::skip_taskbar`].
@@ -715,7 +721,11 @@ impl Default for Options {
             click_through: false,
             focused: true,
             nonactivating: false,
+            #[cfg(target_os = "macos")]
+            initial_hover: false,
             layer_overlay: None,
+            #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
+            layer_offset: None,
             visible: true,
             skip_taskbar: false,
             parent: None,
@@ -740,6 +750,18 @@ impl Options {
     /// Otherwise use ordinary xdg-shell. A missing target output fails to open.
     pub fn layer_overlay(mut self, output: Option<u32>) -> Options {
         self.layer_overlay = Some(output);
+        #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
+        {
+            self.layer_offset = None;
+        }
+        self
+    }
+
+    /// Keep the requested size and anchor the layer to one Wayland output.
+    #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
+    pub fn layer_panel(mut self, output: u32, x: i32, y: i32) -> Options {
+        self.layer_overlay = Some(Some(output));
+        self.layer_offset = Some((x, y));
         self
     }
 

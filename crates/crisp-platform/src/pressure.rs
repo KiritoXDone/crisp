@@ -34,10 +34,8 @@ pub fn watch_pressure(
         .read(true)
         .write(true)
         .open("/proc/pressure/memory")?;
-    // Use `full` (all non-idle tasks stalled) with a 2 s window so benign
-    // background page-cache reclaim does not evict active captures while
-    // genuine OS memory pressure still triggers within the 2 s budget
-    // without requiring root privileges.
+    // The 2 s window supports unprivileged PSI triggers. Treat notifications
+    // as hints to reclaim idle memory even if the stall was transient.
     psi.write_all(b"full 200000 2000000\0")?;
     std::thread::Builder::new()
         .name("memory-psi".into())

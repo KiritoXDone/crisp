@@ -4,15 +4,19 @@
 mod beautify;
 pub(crate) use beautify::PRESETS;
 pub use beautify::{BeautifyBar, Watermark};
-mod capsule;
-pub(crate) use capsule::quick_actions;
+pub(crate) mod capsule;
 mod color;
 mod export;
 pub use export::PreparedCommit;
 mod probe;
 mod record;
 pub use probe::ElementProbe;
-pub(crate) use record::FORMATS;
+pub(crate) use record::record_formats;
+#[cfg(any(
+    feature = "hardware-mp4",
+    all(target_os = "linux", feature = "linux-ffmpeg")
+))]
+pub use record::{install_audio_probe, install_mp4_probe};
 mod translate;
 mod view;
 pub(crate) use color::srgb as p3_to_srgb;
@@ -62,9 +66,10 @@ pub enum Tool {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditorOutcome {
+    Customize,
     Commit(CaptureCommitAction),
     AutoRedactPii,
-    StartScroll(RectI32),
+    StartScroll { region: RectI32, auto_scroll: bool },
     StartRecord(crisp_ipc::RecordStartOptionsDto),
     QuickTranslate,
     Cancel,
@@ -116,7 +121,7 @@ impl CaptureIntent {
 
 pub struct EditorOverlay {
     intent: CaptureIntent,
-    record: Option<crisp_ipc::RecordStartOptionsDto>,
+    live: Option<record::Launch>,
     translation: translate::Translation,
     pub beautify: BeautifyBar,
     source: Overlay,
@@ -133,8 +138,8 @@ pub struct EditorOverlay {
     shift: bool,
     gesture: Option<Gesture>,
     tool: Tool,
-    visible_tools: Vec<(Tool, &'static str)>,
-    pinned: u8,
+    toolbar: capsule::Toolbar,
+    toolbar_revision: u64,
     theme: UiThemeDto,
     language: Option<crisp_ipc::UiLanguageDto>,
     locale: Locale,
@@ -143,12 +148,18 @@ pub struct EditorOverlay {
     style_options: bool,
     text: TextEntry,
     style: Style,
+    // Store the chosen sRGB value separately from pen/highlighter settings.
+    mask_rgb: u32,
+    mask_input: Option<String>,
+    implicit_selection: bool,
     format: ColorFormat,
     copied_until: Option<Duration>,
+    tooltip_at: Option<(capsule::Button, Duration)>,
     started: Instant,
     dirty: Vec<Rect>,
     painted: Option<view::Hud>,
     outcome: Option<EditorOutcome>,
+    pub(crate) save_png: crate::png_save::PngSave,
     pub(crate) notice: String,
     pub(crate) exporting: bool,
 }
@@ -206,7 +217,7 @@ impl EditorOverlay {
         );
         let mut editor = Self {
             intent: CaptureIntent::Standard,
-            record: None,
+            live: None,
             translation: Default::default(),
             beautify: BeautifyBar::default(),
             image_editor: source.synthetic(),
@@ -223,11 +234,8 @@ impl EditorOverlay {
             shift: false,
             gesture: None,
             tool: Tool::Select,
-            visible_tools: TOOLS
-                .into_iter()
-                .filter(|(tool, _)| tool.extended_id().is_none())
-                .collect(),
-            pinned: 0,
+            toolbar: capsule::Toolbar::new(&UiPreferencesDto::default()),
+            toolbar_revision: 0,
             theme: UiThemeDto::System,
             language: None,
             locale: Locale::En,
@@ -236,12 +244,17 @@ impl EditorOverlay {
             style_options: false,
             text: TextEntry::default(),
             style: Style::default(),
+            mask_rgb: 0,
+            mask_input: None,
+            implicit_selection: false,
             format: ColorFormat::Hex,
             copied_until: None,
+            tooltip_at: None,
             started: Instant::now(),
             dirty: vec![],
             painted: None,
             outcome: None,
+            save_png: Default::default(),
             notice: String::new(),
             exporting: false,
         };
@@ -274,7 +287,7 @@ impl EditorOverlay {
 
     pub fn set_capture_intent(&mut self, intent: CaptureIntent) {
         if self.intent != intent {
-            self.record = None;
+            self.live = None;
             self.clear_translation();
             self.notice.clear();
             self.more = false;
@@ -350,6 +363,26 @@ impl EditorOverlay {
     pub fn selection(&self) -> Option<RectI32> {
         self.session.selection()
     }
+    /// A suggested window or the fallback canvas for a drawing shortcut
+    /// is not consent to run recognition on the whole display.
+    pub(crate) fn redaction_region(&self) -> Option<RectI32> {
+        let region = self.selection()?;
+        (!self.implicit_selection
+            && self.candidate().is_none()
+            && self.gesture.is_none()
+            && region.size.width > 1
+            && region.size.height > 1
+            && self.document.canvas().intersection(region) == Some(region))
+        .then_some(region)
+    }
+
+    pub(crate) fn require_redaction_region(&mut self) -> Option<RectI32> {
+        self.redaction_region().or_else(|| {
+            self.notice = i18n::t(self.locale, "请先框选区域", "Select an area first").into();
+            None
+        })
+    }
+
     pub fn candidate(&self) -> Option<Candidate> {
         self.session.candidate()
     }
@@ -481,13 +514,19 @@ impl EditorOverlay {
     }
 
     pub fn select_monitor(&mut self) {
+        self.implicit_selection = false;
         self.lock(self.document.canvas());
     }
 
     pub fn nudge(&mut self, direction: Direction, shift: bool) -> Option<RectI32> {
         if self.gesture.is_none() {
             self.last_click = None;
-            self.session.nudge(direction, shift)
+            let before = self.selection();
+            let suggested = self.implicit_selection || self.candidate().is_some();
+            let after = self.session.nudge(direction, shift);
+            // A clamped arrow key must not authorize a scan of an implicit full screen.
+            self.implicit_selection = suggested && before == after;
+            after
         } else {
             self.selection()
         }
@@ -497,16 +536,12 @@ impl EditorOverlay {
         self.theme = prefs.theme;
         self.language = Some(prefs.language);
         self.locale = i18n::resolve_locale(prefs.language);
-        self.visible_tools.clear();
-        self.visible_tools
-            .extend(TOOLS.into_iter().filter(|&(tool, _)| tool.visible(prefs)));
-        // Visibility is only a toolbar preference. Keep keyboard/programmatic
-        // tool selection and any pending stroke intact across preference pushes.
-        self.pinned = capsule::pinned_actions(prefs);
+        self.toolbar = capsule::Toolbar::new(prefs);
+        self.toolbar_revision = self.toolbar_revision.wrapping_add(1);
     }
 
     pub fn visible_tools(&self) -> &[(Tool, &'static str)] {
-        &self.visible_tools
+        &self.toolbar.tools
     }
 
     pub fn tool(&self) -> Tool {
@@ -518,9 +553,11 @@ impl EditorOverlay {
             return;
         }
         if tool != Tool::Select && (self.selection().is_none() || self.candidate().is_some()) {
+            self.implicit_selection = true;
             self.lock(self.selection().unwrap_or(self.document.canvas()));
         }
         self.tool = tool;
+        self.mask_input = None;
         self.last_click = None;
         self.more = false;
         self.beautify.open = false;
@@ -528,16 +565,37 @@ impl EditorOverlay {
     }
 
     pub fn set_color(&mut self, [r, g, b]: [u8; 3]) {
-        let c = self
-            .source
-            .space()
-            .ui_color(Color::hex(u32::from_be_bytes([0, r, g, b])));
-        self.style.color = [
+        let rgb = u32::from_be_bytes([0, r, g, b]);
+        if self.tool == Tool::RedactBox {
+            self.mask_rgb = rgb;
+        } else {
+            self.style.color = self.paint_color(rgb);
+        }
+    }
+
+    fn paint_color(&self, rgb: u32) -> [u8; 4] {
+        let c = self.source.space().ui_color(Color::hex(rgb));
+        [
             (c.b * 255.).round() as u8,
             (c.g * 255.).round() as u8,
             (c.r * 255.).round() as u8,
             255,
-        ];
+        ]
+    }
+
+    pub(crate) fn mask_style(&self) -> Style {
+        Style {
+            color: self.paint_color(self.mask_rgb),
+            ..self.style
+        }
+    }
+
+    fn active_style(&self) -> Style {
+        if self.tool == Tool::RedactBox {
+            self.mask_style()
+        } else {
+            self.style
+        }
     }
 
     pub fn set_stroke_width(&mut self, width: u16) {
@@ -729,6 +787,7 @@ impl EditorOverlay {
         }
         match self.gesture.take() {
             Some(Gesture::Select { click, .. }) => {
+                self.implicit_selection = false;
                 if click {
                     self.session.lock_hover();
                 } else {
@@ -921,40 +980,64 @@ impl EditorOverlay {
         Ok(())
     }
 
-    fn redact(&mut self, bounds: RectI32) -> Result<(), doc::Error> {
-        self.add(
-            bounds,
-            Primitive::RedactBox {
-                enabled: true,
-                label: None,
-            },
-            Style {
-                color: [0, 0, 0, 255],
-                ..self.style
-            },
-        )
+    fn mask() -> Primitive {
+        Primitive::RedactBox {
+            enabled: true,
+            label: None,
+        }
     }
 
-    /// Vision results refer to this lease's full snapshot, never to loupe or window coordinates.
-    pub fn auto_redact(&mut self, boxes: &[PiiBoxDto]) -> Result<(), doc::Error> {
-        let canvas = self.document.canvas();
-        let edge = |offset: i32, size: u32, v: f64, upper: bool| {
-            let x = v.clamp(0., 1.) * f64::from(size);
-            offset
-                .checked_add_unsigned(if upper { x.ceil() } else { x.floor() } as u32)
-                .unwrap()
-        };
-        for b in boxes {
-            let x = edge(canvas.origin.x, canvas.size.width, b.x, false);
-            let y = edge(canvas.origin.y, canvas.size.height, b.y, false);
-            let width = edge(canvas.origin.x, canvas.size.width, b.x + b.w, true).abs_diff(x);
-            let height = edge(canvas.origin.y, canvas.size.height, b.y + b.h, true).abs_diff(y);
-            self.redact(RectI32 {
-                origin: PointI32 { x, y },
-                size: SizeU32 { width, height },
-            })?;
+    fn redact(&mut self, bounds: RectI32) -> Result<(), doc::Error> {
+        if let Some(inside) = self.selection().and_then(|r| bounds.intersection(r)) {
+            self.add(inside, Self::mask(), self.mask_style())?;
         }
         Ok(())
+    }
+
+    /// Map full-snapshot detections to the current, committed selection.
+    pub fn auto_redact(&mut self, boxes: &[PiiBoxDto]) -> Result<usize, doc::Error> {
+        self.auto_redact_region(self.document.canvas(), self.mask_style(), boxes)
+    }
+
+    /// Worker results are normalized to the original request's crop. Never
+    /// reinterpret them relative to a later crop or an overlay's logical size.
+    pub(crate) fn auto_redact_region(
+        &mut self,
+        source: RectI32,
+        mut style: Style,
+        boxes: &[PiiBoxDto],
+    ) -> Result<usize, doc::Error> {
+        let Some(clip) = self.redaction_region().and_then(|r| source.intersection(r)) else {
+            return Ok(0);
+        };
+        style.color[3] = 255;
+        let axis = |offset: i32, size: u32, start: f64, extent: f64| {
+            let end = start + extent;
+            if !start.is_finite() || !end.is_finite() || extent <= 0. || start >= 1. || end <= 0. {
+                return None;
+            }
+            let lo = (start.max(0.) * f64::from(size)).floor() as u32;
+            let hi = (end.min(1.) * f64::from(size)).ceil() as u32;
+            Some((offset.checked_add_unsigned(lo)?, hi.checked_sub(lo)?))
+        };
+        let batch: Vec<_> = boxes
+            .iter()
+            .filter_map(|b| {
+                let (x, width) = axis(source.origin.x, source.size.width, b.x, b.w)?;
+                let (y, height) = axis(source.origin.y, source.size.height, b.y, b.h)?;
+                let bounds = RectI32 {
+                    origin: PointI32 { x, y },
+                    size: SizeU32 { width, height },
+                };
+                Some((bounds.intersection(clip)?, Self::mask(), style))
+            })
+            .collect();
+        let count = batch.len();
+        if count > 0 {
+            let change = self.document.apply(Command::AddBatch(batch))?;
+            self.coverage_damage(change);
+        }
+        Ok(count)
     }
 
     fn add(
@@ -987,8 +1070,8 @@ impl EditorOverlay {
     }
 
     pub fn undo(&mut self) {
-        // This editor inserts one layer per delta. Read its path before
-        // undo transfers ownership of that layer back to the history.
+        // Outline tools add one layer. A mask batch uses the document's
+        // complete damage, including any changes to filter halos.
         let strips = self.outline_damage();
         if let Some(change) = self.document.undo() {
             if let Some(strips) = strips {

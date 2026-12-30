@@ -36,6 +36,19 @@ impl History {
         )? != 0)
     }
 
+    /// Count live entries without loading their text, thumbnails or representations.
+    pub fn tag_counts(&self, limit: usize) -> Result<Vec<(String, u64)>> {
+        Ok(self
+            .db
+            .prepare_cached(
+                "SELECT name, count(*) FROM tags JOIN events USING(event_id)
+                 WHERE expiry_ms IS NULL OR expiry_ms > unixepoch('subsec') * 1000
+                 GROUP BY name ORDER BY name LIMIT ?",
+            )?
+            .query_map([limit], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn set_tags(&mut self, event: EventId, names: &[&str]) -> Result<()> {
         self.write(|db| {
             let tx = db.transaction()?;

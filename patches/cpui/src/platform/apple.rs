@@ -186,6 +186,34 @@ fn ns_view(window: &Window) -> Option<&AnyObject> {
     Some(unsafe { handle.ns_view.cast().as_ref() })
 }
 
+/// Initialize the panel's own AX root before AppKit asks for focus. On a
+/// cold nonactivating panel the first focus query can otherwise still hold
+/// AccessKit's adapter when the requested tree update runs.
+#[cfg(target_os = "macos")]
+pub(crate) fn prepare_panel_focus(window: &Window) {
+    if let Some(view) = ns_view(window) {
+        // SAFETY: the live NSView implements accessibilityChildren on the
+        // AppKit thread. The returned autoreleased array is not retained.
+        let _: *mut AnyObject = unsafe { msg_send![view, accessibilityChildren] };
+    }
+}
+
+/// Winit's flipped content view uses the same top-left coordinates as CPUI.
+#[cfg(target_os = "macos")]
+pub(crate) fn pointer_in_view(window: &Window) -> Option<(f32, f32)> {
+    let view = ns_view(window)?;
+    // SAFETY: the view belongs to the live window and these public AppKit
+    // methods run on the main thread. A nil source view means window space.
+    unsafe {
+        let native: *mut AnyObject = msg_send![view, window];
+        let point: CGPoint = msg_send![native.as_ref()?, mouseLocationOutsideOfEventStream];
+        let p: CGPoint = msg_send![view, convertPoint: point, fromView: std::ptr::null::<AnyObject>()];
+        let bounds: CGRect = msg_send![view, bounds];
+        let (x, y) = (p.x - bounds.x, p.y - bounds.y);
+        (x >= 0.0 && x < bounds.w && y >= 0.0 && y < bounds.h).then_some((x as f32, y as f32))
+    }
+}
+
 /// Shows `window` in front of the others without making it the key window, for one opened without
 /// taking the keyboard: winit shows a window by making it key.
 #[cfg(target_os = "macos")]

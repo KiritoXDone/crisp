@@ -11,7 +11,7 @@ use objc2::{
 use objc2_app_kit::{
     NSPasteboard, NSPasteboardContentsOptions, NSPasteboardItem, NSPasteboardWriting,
 };
-use objc2_foundation::{NSArray, NSData, NSString};
+use objc2_foundation::{NSArray, NSData, NSString, NSUUID};
 use std::io;
 
 pub struct MacPasteboard {
@@ -36,8 +36,11 @@ impl MacPasteboard {
 
     /// The owner of a unique board must outlive any named clients.
     pub fn unique() -> Self {
+        // AppKit's pasteboardWithUniqueName can return the same name to
+        // concurrent callers. Give each owner its own cross-process UUID.
+        let name = NSUUID::UUID().UUIDString();
         Self {
-            board: NSPasteboard::pasteboardWithUniqueName(),
+            board: NSPasteboard::pasteboardWithName(&name),
             release_on_drop: true,
         }
     }

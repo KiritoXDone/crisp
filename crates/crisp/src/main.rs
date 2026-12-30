@@ -13,7 +13,7 @@ use std::{env, io, process::ExitCode, time::Duration};
 
 const USAGE: &str = "Usage: crisp [COMMAND]
   agent [--vault] [--tray] [--hotkeys] [--warm-idle-ms N] [--data-dir PATH] [--no-clipboard]
-  ui [--managed|--interactive]
+  ui                              Open clipboard history (setup on first launch)
   capture                         Synthetic 5K transport probe
   capture --live [--mode region|monitor|all|delay-ms N]
   capture --file INPUT.png --action copy|path|pin|ocr|save
@@ -45,18 +45,20 @@ const USAGE: &str = "Usage: crisp [COMMAND]
   translate --live | translate [--provider NAME] TARGET TEXT [--side-by-side]
   translate status | translate config [--reset] [--provider NAME] [--endpoint URL]
     [--model NAME] [--api-key-file PATH | --api-key-env VAR] [--pack-dir PATH]
-    Providers: auto, apple, bergamot, ollama, openai, deepl, glossary
+    Providers: auto, apple, bergamot, ollama, openai, responses, messages, deepl, glossary
   math TEXT [--svg]
   ocr INPUT.png
   media gif|apng|webp|h264|hevc OUTPUT FRAME_MS INPUT.png ... [--trim START_MS END_MS]
-  record select | record start FORMAT OUTPUT|- FPS X Y W H [--countdown N] [--preview]
+  record select | record start FORMAT OUTPUT|- FPS X Y W H [--countdown N] [--preview] [--audio]
+    --audio captures system output only (supported MP4 encoders, off by default)
   record status|pause|resume|stop [--trim START_MS END_MS]
   record export FORMAT OUTPUT|- START_MS END_MS | record discard
   scroll select | scroll start X Y W H [--auto] | scroll status|stop
   worker vision [--idle-ms N] | worker media [FORMAT OUTPUT FRAME_MS INPUT.png ...]
   worker sync
   Vault uses CRISP_VAULT_PASSPHRASE or CRISP_VAULT_PASSPHRASE_FILE
-  Sync requires --features sync and MP4 requires --features hardware-mp4
+  Sync requires --features sync. MP4 uses --features hardware-mp4 (macOS/Windows)
+  or --features linux-ffmpeg (Linux, external H.264 software encoder).
   mcp [grant|revoke capture|history|ocr]
   ping | status | pressure | shutdown";
 
@@ -106,7 +108,7 @@ fn windows_tray(runtime_dir: Option<&std::ffi::OsStr>) -> bool {
     runtime_dir.is_none()
 }
 
-fn launch() -> io::Result<()> {
+fn launch(open_ui: bool) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     let tray = env::current_exe()
         .is_ok_and(|exe| bundle_launch(&exe, env::var_os("CRISP_RUNTIME_DIR").is_some()));
@@ -114,9 +116,24 @@ fn launch() -> io::Result<()> {
     let tray = windows_tray(env::var_os("CRISP_RUNTIME_DIR").as_deref());
     #[cfg(not(any(target_os = "macos", windows)))]
     let tray = false;
+    let desktop = open_ui
+        || tray
+        || (cfg!(target_os = "linux")
+            && env::var_os("CRISP_RUNTIME_DIR").is_none()
+            && (env::var_os("DISPLAY").is_some() || env::var_os("WAYLAND_DISPLAY").is_some()));
     match ControlListener::bind() {
-        Ok(listener) => agent::run(listener, if tray { &["--tray"] } else { &[] }),
-        Err(e) if e.kind() == io::ErrorKind::AddrInUse => cli::run(if tray {
+        Ok(listener) => agent::run(
+            listener,
+            if tray {
+                &["--tray"]
+            } else if desktop {
+                &["--hotkeys"]
+            } else {
+                &[]
+            },
+            desktop,
+        ),
+        Err(e) if e.kind() == io::ErrorKind::AddrInUse => cli::run(if desktop {
             Message::HistoryOpen
         } else {
             Message::Activate
@@ -128,10 +145,35 @@ fn launch() -> io::Result<()> {
 fn dispatch(args: &[&str]) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     let args = finder_args(args);
+    #[cfg(any(
+        feature = "vision",
+        feature = "hardware-mp4",
+        all(target_os = "linux", feature = "linux-ffmpeg")
+    ))]
+    if matches!(args, ["ui", "--interactive" | "--managed"]) {
+        #[cfg(feature = "vision")]
+        crisp_ui::settings::install_ocr_probe(|| crisp_vision::capabilities().ocr);
+        #[cfg(any(
+            feature = "hardware-mp4",
+            all(target_os = "linux", feature = "linux-ffmpeg")
+        ))]
+        crisp_ui::editor::install_mp4_probe(workers::mp4_available);
+        #[cfg(any(
+            feature = "hardware-mp4",
+            all(target_os = "linux", feature = "linux-ffmpeg")
+        ))]
+        crisp_ui::editor::install_audio_probe(|| {
+            crisp_platform::system_audio_availability() == crisp_core::Availability::Available
+                && crisp_media::system_audio_encoding_available()
+        });
+    }
     match args {
-        [] => launch(),
-        ["agent", options @ ..] => agent::run(ControlListener::bind()?, options),
-        ["ui"] => crisp_ui::run().map_err(|e| io::Error::other(e.to_string())),
+        [] => launch(false),
+        ["agent", options @ ..] => agent::run(ControlListener::bind()?, options, false),
+        ["ui"] => match env::var("CRISP_OVERLAY") {
+            Ok(mode) => crisp_ui::run_overlay(&mode).map_err(io::Error::other),
+            Err(_) => launch(true),
+        },
         ["ui", "--interactive"] => crisp_ui::run_interactive_host().map_err(io::Error::other),
         ["ui", "--managed"] => match crisp_ui::run_managed() {
             Err(e)

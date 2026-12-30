@@ -45,6 +45,15 @@ const MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS: Guid = guid(0xa634a91c_822b_41b9_
 const VIDEO_ENCODER: Guid = guid(0xf79eac7d_e545_4387_bdee_d647d7bde42a);
 const HARDWARE_URL: Guid = guid(0x2fb866ac_b078_4942_ab6c_003d05cda674);
 const SINK_WRITER_EX: Guid = guid(0x588d72ab_5bc1_496a_8714_b70617141b25);
+const AUDIO_ENCODER: Guid = guid(0x91c64bd0_f91e_4d8c_9276_db248279d975);
+const AUDIO: Guid = guid(0x73647561_0000_0010_8000_00aa00389b71);
+const PCM: Guid = guid(0x00000001_0000_0010_8000_00aa00389b71);
+const AAC: Guid = guid(0x00001610_0000_0010_8000_00aa00389b71);
+const AUDIO_BYTES_PER_SECOND: Guid = guid(0x1aab75c8_cfef_451c_ab95_ac034b8e1731);
+const AUDIO_BITS_PER_SAMPLE: Guid = guid(0xf2deb57f_40fa_4764_aa33_ed4f2d1ff669);
+const AUDIO_BLOCK_ALIGNMENT: Guid = guid(0x322de230_9eeb_43bd_ab7a_ff412251541d);
+const AUDIO_CHANNELS: Guid = guid(0x37e48bf5_645e_4c5b_89de_ada9e29b696a);
+const AUDIO_SAMPLE_RATE: Guid = guid(0x5faeeae7_0290_4c31_9e8a_c534f68d9dba);
 
 fn subtype(codec: HardwareVideoEncoder) -> Guid {
     match codec {
@@ -330,21 +339,22 @@ impl Mf {
         }
     }
 
-    fn has_encoder(&self, codec: HardwareVideoEncoder) -> bool {
-        let output = RegisterType {
-            major: VIDEO,
-            subtype: subtype(codec),
-        };
+    fn has_encoder(
+        &self,
+        category: Guid,
+        flags: u32,
+        input: Option<RegisterType>,
+        output: RegisterType,
+    ) -> bool {
         let mut list = ptr::null_mut();
         let mut count = 0;
         // SAFETY: MFTEnumEx returns a CoTaskMem array of count owned IMFActivate
         // pointers. Release every entry before freeing the array, even on a match.
         unsafe {
-            const MFT_ENUM_FLAG_HARDWARE: u32 = 4;
             let hr = (self.enumerate)(
-                VIDEO_ENCODER,
-                MFT_ENUM_FLAG_HARDWARE,
-                ptr::null(),
+                category,
+                flags,
+                input.as_ref().map_or(ptr::null(), ptr::from_ref),
                 &output,
                 &mut list,
                 &mut count,
@@ -377,10 +387,68 @@ fn frame_bytes(size: SizeU32) -> Option<u32> {
 }
 
 pub(super) fn supported(codec: HardwareVideoEncoder, size: SizeU32) -> bool {
-    frame_bytes(size).is_some() && Mf::start().is_ok_and(|mf| mf.has_encoder(codec))
+    const HARDWARE: u32 = 4;
+    frame_bytes(size).is_some()
+        && Mf::start().is_ok_and(|mf| {
+            mf.has_encoder(
+                VIDEO_ENCODER,
+                HARDWARE,
+                None,
+                RegisterType {
+                    major: VIDEO,
+                    subtype: subtype(codec),
+                },
+            )
+        })
+}
+
+pub(super) fn audio_supported() -> bool {
+    // The Windows AAC encoder is normally a synchronous software MFT.
+    const SYNC_ASYNC_HARDWARE_SORTED: u32 = 1 | 2 | 4 | 64;
+    Mf::start().is_ok_and(|mf| {
+        mf.has_encoder(
+            AUDIO_ENCODER,
+            SYNC_ASYNC_HARDWARE_SORTED,
+            Some(RegisterType {
+                major: AUDIO,
+                subtype: PCM,
+            }),
+            RegisterType {
+                major: AUDIO,
+                subtype: AAC,
+            },
+        )
+    })
 }
 
 impl Mf {
+    fn audio_type(&self, format: AudioFormat, subtype: Guid) -> Result<Com<Attributes>> {
+        if !matches!(format.sample_rate, 44_100 | 48_000) || !matches!(format.channels, 1 | 2) {
+            return Err(Error::Unsupported);
+        }
+        let channels = u32::from(format.channels);
+        // SAFETY: IMFMediaType has the IMFAttributes prefix. All data passed
+        // into the setters is copied before the calls return.
+        unsafe {
+            let media = Com::<Attributes>::create(|out| (self.media_type)(out))?;
+            let raw = media.raw();
+            let table = media.table();
+            check((table.set_guid)(raw, &MAJOR_TYPE, &AUDIO))?;
+            check((table.set_guid)(raw, &SUBTYPE, &subtype))?;
+            check((table.set_u32)(raw, &AUDIO_BITS_PER_SAMPLE, 16))?;
+            check((table.set_u32)(raw, &AUDIO_SAMPLE_RATE, format.sample_rate))?;
+            check((table.set_u32)(raw, &AUDIO_CHANNELS, channels))?;
+            let rate = if subtype == PCM {
+                check((table.set_u32)(raw, &AUDIO_BLOCK_ALIGNMENT, channels * 2))?;
+                format.sample_rate * channels * 2
+            } else {
+                16_000 // AAC-LC, 128 kbit/s. MP4 uses raw AAC access units.
+            };
+            check((table.set_u32)(raw, &AUDIO_BYTES_PER_SECOND, rate))?;
+            Ok(media)
+        }
+    }
+
     fn video_type(&self, size: SizeU32, format: Guid) -> Result<Com<Attributes>> {
         let pair = |a: u32, b: u32| (u64::from(a) << 32) | u64::from(b);
         // SAFETY: IMFMediaType starts with IMFAttributes. The local GUIDs and
@@ -419,7 +487,8 @@ impl Mf {
         path: &Path,
         size: SizeU32,
         codec: HardwareVideoEncoder,
-    ) -> Result<(Com<Sink>, u32)> {
+        audio: Option<AudioFormat>,
+    ) -> Result<(Com<Sink>, u32, Option<AudioStream>)> {
         let mut url: Vec<_> = path.as_os_str().encode_wide().collect();
         if url.contains(&0) {
             return Err(Error::Video("invalid MP4 path".into()));
@@ -439,21 +508,20 @@ impl Mf {
             let writer = Com::<Sink>::create(|out| {
                 (self.sink)(url.as_ptr(), ptr::null_mut(), attrs.raw(), out)
             })?;
-            let mut index = 0;
-            check((writer.table().add_stream)(
-                writer.raw(),
-                output.raw(),
-                &mut index,
-            ))?;
-            check((writer.table().set_input)(
-                writer.raw(),
-                index,
-                input.raw(),
-                ptr::null_mut(),
-            ))?;
+            let index = writer.add_track(input, output)?;
+            let audio = if let Some(format) = audio {
+                let input = self.audio_type(format, PCM)?;
+                let output = self.audio_type(format, AAC)?;
+                Some(AudioStream {
+                    index: writer.add_track(input, output)?,
+                    format,
+                })
+            } else {
+                None
+            };
             writer.require_hardware(index)?;
             check((writer.table().begin)(writer.raw()))?;
-            Ok((writer, index))
+            Ok((writer, index, audio))
         }
     }
 
@@ -467,6 +535,28 @@ impl Mf {
         crate::validate_frame(size.width, size.height, stride, bgra.len())?;
         let bytes = frame_bytes(size).ok_or(Error::Geometry)?;
         let row = size.width as usize * 4;
+        self.sample(bytes, bgra, row, stride as usize, time)
+    }
+
+    fn sample(
+        &self,
+        bytes: u32,
+        src: &[u8],
+        row: usize,
+        stride: usize,
+        time: i64,
+    ) -> Result<Com<Sample>> {
+        if bytes == 0 || row == 0 || row > stride || !(bytes as usize).is_multiple_of(row) {
+            return Err(Error::Geometry);
+        }
+        let rows = bytes as usize / row;
+        if (rows - 1)
+            .checked_mul(stride)
+            .and_then(|offset| offset.checked_add(row))
+            .is_none_or(|end| end > src.len())
+        {
+            return Err(Error::Geometry);
+        }
         // SAFETY: Lock a fresh IMFMediaBuffer, bound all writes by its actual
         // capacity and unlock before attaching it to the new IMFSample.
         unsafe {
@@ -482,11 +572,7 @@ impl Mf {
             ))?;
             let valid = !data.is_null() && capacity >= bytes;
             if valid {
-                for (y, src) in bgra
-                    .chunks(stride as usize)
-                    .take(size.height as usize)
-                    .enumerate()
-                {
+                for (y, src) in src.chunks(stride).take(rows).enumerate() {
                     ptr::copy_nonoverlapping(src.as_ptr(), data.add(y * row), row);
                 }
             }
@@ -504,6 +590,26 @@ impl Mf {
 }
 
 impl Com<Sink> {
+    fn add_track(&self, input: Com<Attributes>, output: Com<Attributes>) -> Result<u32> {
+        let mut index = 0;
+        // SAFETY: Both attributes were created as IMFMediaType. AddStream
+        // initializes the index before SetInputMediaType uses it.
+        unsafe {
+            check((self.table().add_stream)(
+                self.raw(),
+                output.raw(),
+                &mut index,
+            ))?;
+            check((self.table().set_input)(
+                self.raw(),
+                index,
+                input.raw(),
+                ptr::null_mut(),
+            ))?;
+        }
+        Ok(index)
+    }
+
     // Enabling hardware transforms only permits them. Inspect the selected
     // encoder itself so an inserted color converter or a software fallback
     // cannot be mistaken for a hardware video encoder.
@@ -544,11 +650,17 @@ fn ticks(ms: i64) -> Result<i64> {
     ms.checked_mul(10_000).ok_or(Error::FormatLimit)
 }
 
+struct AudioStream {
+    format: AudioFormat,
+    index: u32,
+}
+
 pub(super) struct Stream {
     // Release samples and sink before shutdown, unloading and CoUninitialize.
     pending: Option<(Com<Sample>, i64)>,
     writer: Com<Sink>,
     index: u32,
+    audio: Option<AudioStream>,
     size: SizeU32,
     mf: Mf,
 }
@@ -561,15 +673,16 @@ impl Stream {
         audio: Option<AudioFormat>,
         _live: bool,
     ) -> Result<Self> {
-        if audio.is_some() {
+        if audio.is_some() && !audio_supported() {
             return Err(Error::Unsupported);
         }
         let mf = Mf::start()?;
-        let (writer, index) = mf.writer(path, size, codec)?;
+        let (writer, index, audio) = mf.writer(path, size, codec, audio)?;
         Ok(Self {
             pending: None,
             writer,
             index,
+            audio,
             size,
             mf,
         })
@@ -606,8 +719,38 @@ impl Stream {
         Ok(())
     }
 
-    pub(super) fn push_audio(&mut self, _: AudioSamples<'_>) -> Result<()> {
-        Err(Error::Unsupported)
+    pub(super) fn push_audio(&mut self, samples: AudioSamples<'_>) -> Result<()> {
+        let audio = self.audio.as_ref().ok_or(Error::Unsupported)?;
+        let count = samples.interleaved.len() / usize::from(audio.format.channels);
+        let ticks = |frame: u64| {
+            i64::try_from(u128::from(frame) * 10_000_000 / u128::from(audio.format.sample_rate))
+                .map_err(|_| Error::FormatLimit)
+        };
+        let start = ticks(samples.start_frame)?;
+        let end = ticks(
+            samples
+                .start_frame
+                .checked_add(count as u64)
+                .ok_or(Error::FormatLimit)?,
+        )?;
+        let bytes = u32::try_from(std::mem::size_of_val(samples.interleaved))
+            .map_err(|_| Error::FormatLimit)?;
+        // SAFETY: A slice of initialized i16 PCM on little-endian Windows is
+        // valid as bytes through the synchronous copy into the MF buffer.
+        let pcm = unsafe {
+            std::slice::from_raw_parts(samples.interleaved.as_ptr().cast(), bytes as usize)
+        };
+        let sample = self.mf.sample(bytes, pcm, pcm.len(), pcm.len(), start)?;
+        // SAFETY: The writer owns an initialized audio track at this index.
+        // The sample remains valid for both synchronous calls.
+        unsafe {
+            check((sample.table().set_duration)(sample.raw(), end - start))?;
+            check((self.writer.table().write)(
+                self.writer.raw(),
+                audio.index,
+                sample.raw(),
+            ))
+        }
     }
 
     pub(super) fn finish(mut self, end: i64) -> Result<()> {

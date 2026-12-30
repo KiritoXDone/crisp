@@ -2,6 +2,11 @@
 mod live;
 #[cfg(feature = "media")]
 mod media;
+#[cfg(any(
+    feature = "hardware-mp4",
+    all(target_os = "linux", feature = "linux-ffmpeg")
+))]
+pub(crate) use media::mp4_available;
 #[cfg(feature = "sync")]
 mod sync;
 #[cfg(feature = "vision")]

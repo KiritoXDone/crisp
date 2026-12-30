@@ -6,6 +6,7 @@ rust-version.workspace = true
 
 # Keep AVFoundation and VideoToolbox out of the default agent's load commands.
 [features]
+linux-ffmpeg = []
 hardware-mp4 = [
     "dep:block2", "dep:objc2", "dep:objc2-av-foundation", "dep:objc2-core-foundation",
     "dep:objc2-core-media", "dep:objc2-core-video", "dep:objc2-foundation", "dep:objc2-video-toolbox",

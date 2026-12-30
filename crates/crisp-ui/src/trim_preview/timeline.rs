@@ -11,7 +11,7 @@ pub(super) enum Drag {
 const PAD: f32 = 10.;
 
 impl TrimPreview {
-    fn trim_to(&mut self, drag: Drag, ms: u64) {
+    pub(super) fn trim_to(&mut self, drag: Drag, ms: u64) {
         let times = &self.meta.timestamps_ms;
         let i = times.partition_point(|&t| t < ms);
         let bound = times.get(i).copied().unwrap_or(self.meta.duration_ms);

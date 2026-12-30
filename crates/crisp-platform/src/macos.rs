@@ -1,3 +1,4 @@
+pub(super) mod audio;
 pub(super) mod hotkeys;
 pub(super) mod preview;
 pub(super) mod window;
@@ -66,7 +67,7 @@ pub fn host_status() -> Option<HostStatus> {
     }
 }
 
-fn preflight() -> Availability {
+pub(super) fn preflight() -> Availability {
     // SAFETY: No arguments, and preflight never requests permission.
     match unsafe { crisp_preflight() } {
         1 => Availability::Available,
@@ -243,6 +244,8 @@ impl Platform for Native {
     fn capabilities(&self) -> PlatformCapabilities {
         PlatformCapabilities {
             screen_capture: preflight(),
+            clipboard_monitor: Availability::Available,
+            offline_ocr: Availability::Available,
             global_hotkeys: Availability::Available,
             smart_terminal_paste: Availability::Available,
             fullscreen_overlay: if self.displays().is_ok() {
@@ -250,7 +253,6 @@ impl Platform for Native {
             } else {
                 Availability::Unsupported
             },
-            ..Default::default()
         }
     }
     fn displays(&self) -> io::Result<Vec<DisplayInfo>> {

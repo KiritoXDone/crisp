@@ -59,6 +59,14 @@ fn environment_applies_only_when_loading_for_execution() {
             config.pack_dir.as_deref(),
             Some(std::path::Path::new("fixture-pack"))
         );
+        let status = TranslationConfig::settings_status(dir.path()).unwrap();
+        assert_eq!(status["config"]["provider"], "openai");
+        assert_eq!(status["config"]["model"], "fixture");
+        assert_eq!(status["saved_config"]["provider"], "auto");
+        assert!(status["saved_config"]["model"].is_null());
+        assert!(status["saved_config"]["api_key_env"].is_null());
+        assert!(!status.to_string().contains("secret-value"));
+        assert_eq!(status["http_probe"], false);
         assert_eq!(config.resolve(dir.path()).unwrap().name(), "openai");
         assert_eq!(
             TranslationConfig::read(dir.path()).unwrap().provider,
@@ -83,4 +91,88 @@ fn environment_applies_only_when_loading_for_execution() {
         .status()
         .unwrap();
     assert!(status.success());
+}
+
+#[test]
+fn desktop_keys_survive_reload_rotate_and_are_removed_without_touching_external_files() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let external = dir.join("user-key");
+    fs::write(&external, "user-managed").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&external, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    TranslationConfig {
+        provider: ProviderKind::OpenAi,
+        api_key_file: Some(external.clone()),
+        ..Default::default()
+    }
+    .save(dir)
+    .unwrap();
+    let store = |key: &str| {
+        TranslationConfig::store_api_key(
+            dir,
+            ProviderKind::OpenAi,
+            "https://api.example.test/v1/chat/completions",
+            Some("demo"),
+            key,
+        )
+    };
+    store("first-demo-key").unwrap();
+    let saved = TranslationConfig::read(dir).unwrap();
+    let first = saved.api_key_file.as_ref().unwrap();
+    assert_ne!(first, &external);
+    assert!(saved.resolve(dir).is_ok());
+    assert_eq!(fs::read_to_string(first).unwrap(), "first-demo-key");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            first.metadata().unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            first
+                .parent()
+                .unwrap()
+                .metadata()
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+    }
+    let json = fs::read_to_string(dir.join("translate.json")).unwrap();
+    assert!(!json.contains("first-demo-key"));
+    assert!(store("not a key").is_err());
+    assert!(
+        TranslationConfig::store_api_key(
+            dir,
+            ProviderKind::OpenAi,
+            "http://other.test",
+            None,
+            "second-demo-key"
+        )
+        .is_err()
+    );
+    assert!(first.exists());
+    assert_eq!(
+        fs::read_to_string(dir.join("translate.json")).unwrap(),
+        json
+    );
+    let second = store("second-demo-key").unwrap().api_key_file.unwrap();
+    assert_ne!(first, &second);
+    assert!(!first.exists());
+    assert_eq!(fs::read_to_string(&second).unwrap(), "second-demo-key");
+    assert!(
+        !fs::read_to_string(dir.join("translate.json"))
+            .unwrap()
+            .contains("second-demo-key")
+    );
+    TranslationConfig::default().save(dir).unwrap();
+    assert!(!second.exists());
+    assert_eq!(fs::read_to_string(external).unwrap(), "user-managed");
 }

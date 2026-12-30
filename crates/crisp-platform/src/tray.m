@@ -14,6 +14,7 @@ typedef struct { unichar key; uint32_t flags; } Shortcut;
 @property(nonatomic) uint64_t generation;
 @property(nonatomic) uint64_t count;
 @property(nonatomic) bool paused;
+@property(nonatomic) bool captureDisabled;
 @property(nonatomic) bool tracking;
 @end
 
@@ -42,7 +43,8 @@ static void stopTray(void) {
     item.keyEquivalentModifierMask =
         (hint.flags & 1 ? NSEventModifierFlagCommand : 0) |
         (hint.flags & 2 ? NSEventModifierFlagOption : 0) |
-        (hint.flags & 4 ? NSEventModifierFlagShift : 0);
+        (hint.flags & 4 ? NSEventModifierFlagShift : 0) |
+        (hint.flags & 8 ? NSEventModifierFlagControl : 0);
 }
 
 - (void)setShortcut:(Shortcut)shortcut tag:(NSInteger)tag {
@@ -62,6 +64,9 @@ static void stopTray(void) {
 
 - (void)updateState {
     NSMenu *menu = self.item.menu;
+    [menu itemWithTag:Region].enabled = !self.captureDisabled;
+    [menu itemWithTag:FullDisplay].enabled = !self.captureDisabled;
+    [menu itemWithTag:Scroll].enabled = !self.captureDisabled;
     [menu itemWithTag:Pause].state = self.paused ? NSControlStateValueOn : NSControlStateValueOff;
     [menu itemWithTag:History].title =
         [NSString stringWithFormat:@"Clipboard History (%llu)", self.count];
@@ -155,11 +160,12 @@ uint64_t crisp_tray_create(bool paused, uint64_t count, TrayCallback notify) {
     }
 }
 
-void crisp_tray_update(uint64_t generation, bool paused, uint64_t count) {
+void crisp_tray_update(uint64_t generation, bool paused, uint64_t count, bool captureDisabled) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (tray.generation != generation) return;
         tray.paused = paused;
         tray.count = count;
+        tray.captureDisabled = captureDisabled;
         if (tray.tracking) [tray updateState];
     });
 }

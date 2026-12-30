@@ -82,6 +82,7 @@ mod tests {
                     action,
                     state: TrayMenuState {
                         history_paused: true,
+                        capture_disabled: false,
                         history_count: 0,
                     },
                 },
@@ -127,6 +128,7 @@ mod tests {
             let state = TrayMenuState {
                 history_paused,
                 history_count: 17,
+                capture_disabled: false,
             };
             assert_eq!(
                 action(TrayEvent {

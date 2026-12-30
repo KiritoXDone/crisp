@@ -93,6 +93,11 @@ pub fn hotkeys(args: &[&str]) -> io::Result<Message> {
                 "scrollcapture" | "scroll" => ScrollCapture,
                 "recordregion" | "record" => RecordRegion,
                 "quicktranslate" | "translate" => QuickTranslate,
+                "recall" => RecallLast,
+                "shelf" => Shelf,
+                "collage" => Collage,
+                "draw" => Draw,
+                "settings" => Settings,
                 _ => return Err(io::Error::other("unknown hotkey action")),
             };
             Message::HotkeysUpdate(vec![ipc::HotkeyBindingDto {
@@ -159,7 +164,14 @@ fn apply_preferences(prefs: &mut ipc::UiPreferencesDto, mut args: &[&str]) -> io
                 {
                     return Err(io::Error::other("expected a hideable toolbar label"));
                 }
-                if !prefs
+                if let Some((_, position)) = prefs
+                    .controls
+                    .toolbar
+                    .iter_mut()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(tool))
+                {
+                    *position = ipc::ToolbarPosition::Hidden;
+                } else if !prefs
                     .hidden_tools
                     .iter()
                     .any(|item| item.eq_ignore_ascii_case(tool))
@@ -381,6 +393,11 @@ pub fn run(message: Message) -> io::Result<()> {
             serde_json::json!({"paused":paused,"countdown_secs":countdown_secs,"duration_ms":duration_ms})
         ),
         Message::RecordPreviewReady(meta) => println!("{}", serde_json::to_string(&meta)?),
+        Message::RecordPreviewWithAudio(meta) => {
+            let mut preview = serde_json::to_value(meta)?;
+            preview["capture_audio"] = true.into();
+            println!("{preview}");
+        }
         Message::RecordStatus {
             frames,
             duration_ms,

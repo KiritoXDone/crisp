@@ -26,6 +26,7 @@ fn embedded_nul_cannot_be_published_as_windows_text() {
         assert_eq!(board.change_count().unwrap(), 0);
         assert!(transform(value, &[]).is_err());
         assert!(apply_transform(value, TitleCase).is_err());
+        assert!(apply_transform(value, SingleLine).is_err());
     }
     assert!(apply_transform("a%00b", UrlDecode).is_err());
     assert!(apply_transform("YQBi", Base64Decode).is_err());
@@ -39,6 +40,7 @@ fn all_portable_actions_and_decoding_failures() {
         (PlainText, "<b>hi</b> &amp; 你好", "hi & 你好"),
         (JsonPretty, r#"{"x":1}"#, "{\n  \"x\": 1\n}"),
         (JsonMinify, "[1, 2]", "[1,2]"),
+        (SingleLine, "  [draft]\t图\n\u{3000}end  ", "[draft] 图 end"),
         (UrlEncode, "a+b ", "a%2Bb%20"),
         (UrlDecode, "a%2Bb%20", "a+b "),
         (Base64Encode, "hello", "aGVsbG8="),

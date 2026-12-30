@@ -9,17 +9,45 @@ use std::{
 const OWNER: &str = ":1.8";
 
 fn send(peer: &mut UnixStream, reply: u32, sender: &str, path: &str, sig: &str, body: &[u8]) {
-    let mut data = vec![b'l', if reply == 0 { 4 } else { 2 }, 0, 1];
+    frame(
+        peer,
+        if reply == 0 { 4 } else { 2 },
+        reply,
+        sender,
+        path,
+        sig,
+        body,
+    );
+}
+
+fn frame(
+    peer: &mut UnixStream,
+    kind: u8,
+    reply: u32,
+    sender: &str,
+    path: &str,
+    sig: &str,
+    body: &[u8],
+) {
+    let mut data = vec![b'l', kind, 0, 1];
     data.extend((body.len() as u32).to_le_bytes());
     data.extend(99u32.to_le_bytes());
     data.extend([0; 4]);
     if reply != 0 {
         data.extend([5, 1, b'u', 0]);
         data.extend(reply.to_le_bytes());
+        if kind == 3 {
+            field(&mut data, 4, "org.freedesktop.DBus.Error.UnknownMethod");
+        }
     } else {
         field(&mut data, 1, path);
-        field(&mut data, 2, REQUEST);
-        field(&mut data, 3, "Response");
+        let (interface, member) = if sig == "ssv" {
+            (SETTINGS, "SettingChanged")
+        } else {
+            (REQUEST, "Response")
+        };
+        field(&mut data, 2, interface);
+        field(&mut data, 3, member);
     }
     field(&mut data, 7, sender);
     if !sig.is_empty() {
@@ -42,7 +70,7 @@ fn probe() -> (Socket, UnixStream) {
     (Socket::new(client, Duration::from_secs(2)).unwrap(), server)
 }
 
-fn handshake(peer: &mut UnixStream) {
+fn hello(peer: &mut UnixStream) {
     let mut auth = vec![];
     while !auth.ends_with(b"\r\n") {
         let mut b = [0];
@@ -59,6 +87,10 @@ fn handshake(peer: &mut UnixStream) {
     assert_eq!(hello.interface, BUS);
     assert_eq!(hello.member, "Hello");
     send(peer, 1, BUS, "", "s", b"\x05\0\0\0:1.92\0");
+}
+
+fn handshake(peer: &mut UnixStream) {
+    hello(peer);
     let get = Message::read(peer).unwrap();
     assert_eq!(get.path, ROOT);
     assert_eq!(get.member, "Get");
@@ -67,6 +99,120 @@ fn handshake(peer: &mut UnixStream) {
     assert_eq!(args.string(false).unwrap(), SCREENSHOT);
     assert_eq!(args.string(false).unwrap(), "version");
     send(peer, 2, OWNER, "", "v", &[1, b'u', 0, 0, 2, 0, 0, 0]);
+}
+
+fn settings_request(peer: &mut UnixStream, subscribe: bool) {
+    hello(peer);
+    let sub = Message::read(peer).unwrap();
+    assert_eq!(sub.interface, BUS);
+    assert_eq!(sub.member, "AddMatch");
+    let rule = Reader::new(&sub.body).string(false).unwrap();
+    for filter in [
+        "member='SettingChanged'",
+        "arg0='org.gnome.desktop.wm.preferences'",
+        "arg1='button-layout'",
+    ] {
+        assert!(rule.contains(filter), "{rule}");
+    }
+    if subscribe {
+        send(peer, 2, BUS, "", "", &[]);
+    } else {
+        frame(peer, 3, 2, BUS, "", "", &[]);
+    }
+    let get = Message::read(peer).unwrap();
+    assert_eq!(get.path, ROOT);
+    assert_eq!(get.member, "ReadOne");
+    assert_eq!(get.interface, "org.freedesktop.portal.Settings");
+    assert_eq!(get.signature, "ss");
+    let mut args = Reader::new(&get.body);
+    assert_eq!(
+        args.string(false).unwrap(),
+        "org.gnome.desktop.wm.preferences"
+    );
+    assert_eq!(args.string(false).unwrap(), "button-layout");
+}
+
+#[test]
+fn settings_observe_only_the_portal_owners_layout_without_probing_screenshot() {
+    let (client, mut server) = probe();
+    let mock = thread::spawn(move || {
+        settings_request(&mut server, true);
+        let mut initial = vec![];
+        signature(&mut initial, "s");
+        string(&mut initial, ":minimize,maximize,close");
+        send(&mut server, 3, OWNER, "", "v", &initial);
+        for (sender, path, namespace, key) in [
+            (":1.7", ROOT, PREFERENCES, BUTTON_LAYOUT),
+            (OWNER, "/other", PREFERENCES, BUTTON_LAYOUT),
+            (OWNER, ROOT, "org.other", BUTTON_LAYOUT),
+            (OWNER, ROOT, PREFERENCES, "other"),
+            (OWNER, ROOT, PREFERENCES, BUTTON_LAYOUT),
+        ] {
+            let mut body = vec![];
+            string(&mut body, namespace);
+            string(&mut body, key);
+            signature(&mut body, "s");
+            string(&mut body, "close,minimize:maximize");
+            send(&mut server, 0, sender, path, "ssv", &body);
+        }
+    });
+    let mut layouts = Vec::new();
+    let result = watch_layout(client, &mut |layout| layouts.push(layout.to_owned()));
+    mock.join().unwrap();
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+    assert_eq!(
+        layouts,
+        [":minimize,maximize,close", "close,minimize:maximize"]
+    );
+}
+
+#[test]
+fn legacy_settings_read_works_without_signals_and_missing_interfaces_return() {
+    for missing in [false, true] {
+        let (client, mut server) = probe();
+        let mock = thread::spawn(move || {
+            settings_request(&mut server, missing);
+            frame(&mut server, 3, 3, OWNER, "", "", &[]);
+            let old = Message::read(&mut server).unwrap();
+            assert_eq!(old.interface, SETTINGS);
+            assert_eq!(old.member, "Read");
+            if missing {
+                frame(&mut server, 3, 4, OWNER, "", "", &[]);
+            } else {
+                let mut body = vec![];
+                signature(&mut body, "v");
+                signature(&mut body, "s");
+                string(&mut body, "close:");
+                send(&mut server, 4, OWNER, "", "v", &body);
+            }
+            assert_eq!(server.read(&mut [0; 1]).unwrap(), 0);
+        });
+        let mut layouts = Vec::new();
+        let result = watch_layout(client, &mut |layout| layouts.push(layout.to_owned()));
+        mock.join().unwrap();
+        if missing {
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Unsupported);
+            assert!(layouts.is_empty());
+        } else {
+            result.unwrap();
+            assert_eq!(layouts, ["close:"]);
+        }
+    }
+}
+
+#[test]
+fn layout_values_reject_bad_variants_truncation_and_extra_bytes() {
+    let mut body = vec![];
+    signature(&mut body, "s");
+    string(&mut body, ":close");
+    for n in 0..body.len() {
+        assert!(layout_value(Reader::new(&body[..n])).is_err());
+    }
+    body.push(0);
+    assert!(layout_value(Reader::new(&body)).is_err());
+    body.pop();
+    body[1] = b'u';
+    assert!(layout_value(Reader::new(&body)).is_err());
 }
 
 #[test]

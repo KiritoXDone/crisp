@@ -54,6 +54,34 @@ pub(super) fn tag(
     db.set_tags(id, &tags)
 }
 
+/// Compute the same value for preview and publication. Only preview replies are bounded.
+pub(super) fn transformed_text(
+    event: &crisp_history::HistoryEvent,
+    transform: ipc::TextTransformKind,
+) -> crisp_history::Result<String> {
+    let mut text: Vec<_> = event
+        .derived
+        .iter()
+        .filter_map(|d| d.plain_text.as_deref())
+        .collect();
+    if text.is_empty() {
+        text.extend(
+            event
+                .derived
+                .iter()
+                .flat_map(|d| &d.ocr)
+                .map(|s| s.text.as_str()),
+        );
+    }
+    if text.is_empty() {
+        return Err(crisp_history::Error::Invalid("no text"));
+    }
+    Ok(crisp_clipboard::apply_transform(
+        &text.join("\n"),
+        super::rules::transform(transform),
+    )?)
+}
+
 impl Agent {
     pub(super) fn organize(&mut self, r: &Request, ui: bool) -> io::Result<Message> {
         use Request::*;
@@ -88,6 +116,16 @@ impl Agent {
             let ack = Response::Ack("ok".into());
             Ok(match r {
                 ListFolders => folders(db)?,
+                ListTags => {
+                    let mut tags = db.tag_counts(ipc::MAX_ORG_ITEMS)?;
+                    // A legacy rule may have assigned a tag that cannot be used as a filter.
+                    tags.retain(|(name, _)| {
+                        name.len() <= ipc::MAX_NAME_BYTES
+                            && !name.trim().is_empty()
+                            && !name.chars().any(char::is_control)
+                    });
+                    Response::Tags(tags)
+                }
                 CreateFolder { parent_id, name } => {
                     db.create_folder(*parent_id, name)?;
                     folders(db)?
@@ -150,28 +188,7 @@ impl Agent {
                     let event = db
                         .get(*event_id)?
                         .ok_or(crisp_history::Error::Invalid("missing event"))?;
-                    let text = event
-                        .derived
-                        .iter()
-                        .filter_map(|d| d.plain_text.as_deref())
-                        .collect::<Vec<_>>();
-                    let text = if text.is_empty() {
-                        event
-                            .derived
-                            .iter()
-                            .flat_map(|d| &d.ocr)
-                            .map(|s| s.text.as_str())
-                            .collect()
-                    } else {
-                        text
-                    };
-                    if text.is_empty() {
-                        return Err(crisp_history::Error::Invalid("no text"));
-                    }
-                    let value = crisp_clipboard::apply_transform(
-                        &text.join("\n"),
-                        super::rules::transform(*transform),
-                    )?;
+                    let value = transformed_text(&event, *transform)?;
                     let preview = value
                         .chars()
                         .scan(ipc::MAX_PREVIEW_BYTES, |left, c| {
@@ -207,4 +224,47 @@ impl Agent {
         }
         Ok(Message::HistoryOrgResponse(response))
     }
+}
+
+#[test]
+fn tag_counts_cover_all_live_pages_and_follow_edits() -> Result<(), Box<dyn std::error::Error>> {
+    use crisp_history::{NewEvent, Origin};
+    let root = super::history::private_tempdir()?;
+    let (events, _receiver) = std::sync::mpsc::sync_channel(2);
+    let mut agent = Agent::new(Default::default(), events, root.path().to_path_buf());
+    let db = agent.history()?;
+    let mut event = NewEvent::new(1, Origin::Capture);
+    let oldest = db.insert(&event)?;
+    db.set_tags(oldest, &["work", "截图", "work"])?;
+    for batch in vec![event.clone(); ipc::MAX_HITS].chunks(128) {
+        db.insert_batch(batch)?;
+    }
+    let recent = db.insert(&event)?;
+    event.expiry_ms = Some(2);
+    let expired = db.insert(&event)?;
+    db.set_tags(expired, &["work", "expired"])?;
+    let edit = Request::AddTag {
+        event_id: recent,
+        tag: "work".into(),
+    };
+    agent.organize(&edit, true)?;
+    let list = Message::HistoryOrgRequest(Request::ListTags);
+    assert_eq!(
+        agent.history_request(&list)?,
+        Message::HistoryOrgResponse(Response::Tags(vec![("work".into(), 2), ("截图".into(), 1)]))
+    );
+    assert_eq!(agent.history()?.tag_counts(1)?, [("work".into(), 2)]);
+    agent.organize(
+        &Request::RemoveTag {
+            event_id: oldest,
+            tag: "work".into(),
+        },
+        true,
+    )?;
+    agent.history()?.delete(recent)?;
+    assert_eq!(
+        agent.history_request(&list)?,
+        Message::HistoryOrgResponse(Response::Tags(vec![("截图".into(), 1)]))
+    );
+    Ok(())
 }

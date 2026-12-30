@@ -15,6 +15,7 @@ struct Job {
     deadline: Instant,
     reply: Option<Message>,
     complete: Completion,
+    evict_when_idle: bool,
 }
 
 #[derive(Default)]
@@ -37,6 +38,22 @@ impl Supervisor {
 }
 
 impl Agent {
+    pub(super) fn reclaim_idle_vision(&mut self) {
+        if let Some(job) = &mut self.vision.job {
+            job.evict_when_idle = true;
+        } else {
+            self.stop_vision(Some(Message::MemoryPressure));
+        }
+    }
+
+    fn complete_vision(&mut self, reply: Message) {
+        let job = self.vision.job.take().unwrap();
+        if job.evict_when_idle {
+            self.stop_vision(Some(Message::MemoryPressure));
+        }
+        (job.complete)(self, reply);
+    }
+
     pub fn stop_vision(&mut self, reason: Option<Message>) {
         let error = if reason.is_some() {
             ErrorCode::Cancelled
@@ -136,6 +153,7 @@ impl Agent {
             deadline: Instant::now() + Duration::from_secs(55),
             reply: None,
             complete,
+            evict_when_idle: false,
         });
     }
 
@@ -148,6 +166,7 @@ impl Agent {
         }
         match frame.message {
             Message::TranslationInfo(_)
+            | Message::TranslationModels(_)
             | Message::TranslationError(_)
             | Message::TranslateResponse { .. }
             | Message::MathResponse { .. }
@@ -155,8 +174,7 @@ impl Agent {
             | Message::Error(_)
                 if peer.leases.count() == 0 =>
             {
-                let job = self.vision.job.take().unwrap();
-                (job.complete)(self, frame.message);
+                self.complete_vision(frame.message);
             }
             Message::SnapshotMapped(key) => {
                 peer.leases.mapped(key)?;
@@ -174,8 +192,7 @@ impl Agent {
                 peer.leases.release(key)?;
                 self.stats.released += 1;
                 let reply = job.reply.take().ok_or_else(invalid)?;
-                let job = self.vision.job.take().unwrap();
-                (job.complete)(self, reply);
+                self.complete_vision(reply);
             }
             _ => return Err(invalid()),
         }

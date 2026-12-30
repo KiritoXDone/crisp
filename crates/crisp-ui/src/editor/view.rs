@@ -1,3 +1,4 @@
+use super::capsule::Trigger;
 use super::*;
 use crate::overlay::{scaled, subtract};
 use CaptureCommitAction::CopyImage;
@@ -22,8 +23,7 @@ pub const TOOLS: [(Tool, &str); 14] = [
     (Tool::RedactBox, "Redact"),
 ];
 impl Tool {
-    // Lowercase toolbar labels are the preference IDs. Always keep Select
-    // available so a user can return from drawing to changing the crop.
+    // Keep ids stable when display labels are translated.
     pub fn label(self) -> &'static str {
         TOOLS.iter().find(|(tool, _)| *tool == self).unwrap().1
     }
@@ -60,6 +60,14 @@ impl Tool {
     }
 
     pub fn visible(self, prefs: &UiPreferencesDto) -> bool {
+        if let Some((_, position)) = prefs
+            .controls
+            .toolbar
+            .iter()
+            .find(|(id, _)| id == self.label())
+        {
+            return *position == crisp_ipc::ToolbarPosition::Bar;
+        }
         let has = |name: &str| {
             prefs
                 .hidden_tools
@@ -82,8 +90,7 @@ pub(super) struct Hud {
     badge: Option<Rect>,
     capsules: Option<Capsules>,
     hot: Option<Rect>,
-    tools: u16,
-    pinned: u8,
+    toolbar_revision: u64,
     locale: Locale,
     chrome: Chrome,
     style: Style,
@@ -112,7 +119,7 @@ impl EditorOverlay {
         };
         let (x, y) = self.local(self.pointer);
         let (x, y) = (x / scale, y / scale);
-        let select_only = self.intent.select_only() || self.record.is_some();
+        let select_only = self.intent.select_only() || self.live.is_some();
         let hovering = self.candidate().is_some();
         let selected = !hovering && !selection.size.is_empty();
         let layer = self
@@ -183,14 +190,10 @@ impl EditorOverlay {
             badge,
             capsules,
             hot,
-            pinned: self.pinned,
-            tools: self
-                .visible_tools
-                .iter()
-                .fold(0, |mask, (tool, _)| mask | 1 << (*tool as u16)),
+            toolbar_revision: self.toolbar_revision,
             chrome: self.chrome,
             locale: self.locale,
-            style: self.style,
+            style: self.active_style(),
             tool: self.tool,
             beautify: (
                 self.beautify.open,
@@ -219,6 +222,19 @@ impl EditorOverlay {
             };
             for r in selection_damage(revealed(old), revealed(now)) {
                 dirty.push(self.rect(r));
+            }
+            // A changed crop can move mosaic cells or change blur samples even
+            // in the overlap, which selection_damage deliberately skips.
+            if let Some(common) = revealed(old).intersection(revealed(now)) {
+                for layer in self.document.query(common) {
+                    if matches!(
+                        layer.primitive,
+                        Primitive::Mosaic { .. } | Primitive::GaussianBlur { .. }
+                    ) && let Some(affected) = common.intersection(layer.bounds)
+                    {
+                        dirty.push(self.rect(affected));
+                    }
+                }
             }
             for r in [old.selection, now.selection] {
                 if !r.size.is_empty() {
@@ -257,7 +273,7 @@ impl EditorOverlay {
             let secondary = |h: Hud| h.capsules.and_then(|c| c.secondary).map(|r| r.rect);
             let menu = |h: Hud| h.capsules.and_then(|c| c.menu);
             let tools_changed =
-                old.tool != now.tool || old.tools != now.tools || old.pinned != now.pinned;
+                old.tool != now.tool || old.toolbar_revision != now.toolbar_revision;
             update(
                 primary(old),
                 primary(now),
@@ -268,7 +284,11 @@ impl EditorOverlay {
                 secondary(now),
                 tools_changed || old.style != now.style || old.beautify != now.beautify,
             );
-            update(menu(old), menu(now), old.locale != now.locale);
+            update(
+                menu(old),
+                menu(now),
+                tools_changed || old.locale != now.locale,
+            );
             update(old.hot, now.hot, false);
         }
         dirty
@@ -357,6 +377,19 @@ impl EditorOverlay {
         if self.exporting {
             return Ok(());
         }
+        if self.mask_input.is_some() {
+            if input.cancel
+                || input.secondary
+                || input.keys.contains(&Key::Escape)
+                || (input.pressed
+                    && input
+                        .pointer
+                        .is_some_and(|(x, y)| !self.mask_entry_rect(scale).contains(x, y)))
+            {
+                self.mask_input = None;
+            }
+            return Ok(());
+        }
         if input.cancel {
             if ui.window_focused() && self.intent == CaptureIntent::QuickTranslate {
                 self.outcome = Some(EditorOutcome::Cancel);
@@ -365,7 +398,8 @@ impl EditorOverlay {
             return Ok(());
         }
         if input.secondary || input.keys.contains(&Key::Escape) {
-            if self.record.take().is_some() {
+            if self.live.take().is_some() {
+                self.notice.clear();
                 self.set_capture_intent(CaptureIntent::Standard);
             } else if self.more {
                 self.more = false;
@@ -379,38 +413,51 @@ impl EditorOverlay {
             }
             return Ok(());
         }
-        if self.style_options || self.record.is_some() {
+        if self.style_options || self.live.is_some() {
             return Ok(());
         }
         if self.text.at.is_some() || self.translation.pending() {
             return Ok(());
         }
-        if self.gesture.is_none()
+        if ui.window_focused()
+            && self.gesture.is_none()
             && !self.more
             && !self.beautify.open
-            && ui.shortcut_pressed(Shortcut::new('c').alt())
+            && input.preedit.is_empty()
+            && let Some(Trigger::Action(button)) = self.toolbar.pressed
+            && (button == capsule::Button::Translate
+                || (!self.intent.select_only()
+                    && (matches!(
+                        button,
+                        capsule::Button::SelectTool(_)
+                            | capsule::Button::Pii
+                            | capsule::Button::Customize
+                            | capsule::Button::Cancel
+                    ) || self.selection().is_some_and(|r| !r.size.is_empty()))))
         {
-            self.toggle_translate();
+            self.activate_button(button);
             return Ok(());
         }
         if self.gesture.is_none() && !self.intent.select_only() && !self.more && !self.beautify.open
         {
-            if input.preedit.is_empty()
-                && !input.alt
-                && !input.command
-                && !input.shortcuts.is_empty()
-            {
-                for (tool, _) in TOOLS {
-                    if ui.shortcut_pressed(Shortcut::new(tool.shortcut())) {
-                        self.set_tool(tool);
-                        break;
-                    }
-                }
-            }
             for key in &input.keys {
                 match key {
-                    Key::Undo => self.undo(),
-                    Key::Redo => self.redo(),
+                    Key::Undo
+                        if self.toolbar.bound(
+                            Shortcut::command('z'),
+                            Trigger::Action(capsule::Button::Undo),
+                        ) =>
+                    {
+                        self.undo()
+                    }
+                    Key::Redo
+                        if self.toolbar.bound(
+                            Shortcut::command('z').shift(),
+                            Trigger::Action(capsule::Button::Redo),
+                        ) =>
+                    {
+                        self.redo()
+                    }
                     Key::Left => {
                         self.nudge(Direction::Left, input.shift);
                     }
@@ -423,7 +470,14 @@ impl EditorOverlay {
                     Key::Down => {
                         self.nudge(Direction::Down, input.shift);
                     }
-                    Key::Enter => self.outcome = Some(EditorOutcome::Commit(CopyImage)),
+                    Key::Enter
+                        if self.toolbar.bound(
+                            Shortcut::new(Key::Enter),
+                            Trigger::Action(capsule::Button::Copy),
+                        ) =>
+                    {
+                        self.outcome = Some(EditorOutcome::Commit(CopyImage))
+                    }
                     _ => {}
                 }
             }
@@ -474,15 +528,24 @@ impl EditorOverlay {
         if input.released {
             self.pointer_up(self.pointer)?;
         }
-        if input.preedit.is_empty() && !input.alt && !input.command {
-            if input.keys.contains(&Key::Tab) {
+        if input.preedit.is_empty() {
+            let plain = !input.alt && !input.command;
+            if self.toolbar.pressed == Some(Trigger::Cycle)
+                || (plain
+                    && input.keys.contains(&Key::Tab)
+                    && self.toolbar.bound(Shortcut::new(Key::Tab), Trigger::Cycle))
+            {
                 if self.gesture.is_none() && self.candidates().len() > 1 {
                     self.session.cycle_candidate(!input.shift);
                 } else {
                     self.cycle_color();
                 }
             }
-            if ui.shortcut_pressed(Shortcut::new('c')) || input.text.eq_ignore_ascii_case("c") {
+            if self.toolbar.pressed == Some(Trigger::Color)
+                || (plain
+                    && input.text.eq_ignore_ascii_case("c")
+                    && self.toolbar.bound(Shortcut::new('c'), Trigger::Color))
+            {
                 ui.copy_text(self.picked_color());
                 self.copied_until = Some(ui.elapsed() + Duration::from_millis(1100));
             }
@@ -508,21 +571,44 @@ impl EditorOverlay {
         } else if ui.input().pressed && !ui.input().cancel {
             ui.focus_window();
         }
+        // Tab cycles overlapping candidates. AppKit's nonactivating panel
+        // also needs keyboard delivery for Escape on a bare desktop.
+        let min_hover_candidates = if cfg!(target_os = "macos") { 1 } else { 2 };
         let previous_pointer = self.pointer;
-        let had_layers = self.candidates().len() > 1;
+        let had_hover_keys = self.candidates().len() >= min_hover_candidates;
         if self.poll_elements() {
             ui.request_repaint();
         }
-        if let Err(error) = self.interact(ui) {
+        if !self.exporting
+            && !self.save_png.pending()
+            && self.text.at.is_none()
+            && self.mask_input.is_none()
+            && !self.translation.pending()
+            && !self.style_options
+            && !self.beautify.open
+            && !self.more
+        {
+            self.toolbar.resolve(ui);
+        } else {
+            self.toolbar.pressed = None;
+        }
+        if !self.save_png.pending()
+            && let Err(error) = self.interact(ui)
+        {
             self.notice = error.to_string();
         }
-        // A non-activating panel needs keyboard delivery for Tab before the
-        // first press. Only the monitor being pointed at may request it.
+        if let Some(path) = self.save_png.show(ui, self.locale, &mut self.notice) {
+            self.outcome = Some(EditorOutcome::Commit(CaptureCommitAction::SavePng(Some(
+                path,
+            ))));
+        }
+        // Only the monitor being pointed at may request keyboard input.
         if !self.exporting
+            && !self.save_png.pending()
             && !ui.window_focused()
             && ui.input().pointer.is_some()
-            && self.candidates().len() > 1
-            && (!had_layers || self.pointer != previous_pointer)
+            && self.candidates().len() >= min_hover_candidates
+            && (!had_hover_keys || self.pointer != previous_pointer)
         {
             ui.focus_window();
         }
@@ -544,6 +630,19 @@ impl EditorOverlay {
             .revision(self.descriptor().generation.0)
             .damage(&damage)
             .track_pointer();
+        if !self.style_options
+            && self.mask_input.is_none()
+            && !self.exporting
+            && ui.input().pointer.is_some()
+            && let Some(caps) = self.hud(s).capsules
+        {
+            self.toolbar_tip(ui, caps);
+        } else {
+            self.tooltip_at = None;
+        }
+        if self.mask_input.is_some() {
+            self.mask_entry(ui, s);
+        }
         self.launch_bar(ui);
         if self.style_options {
             self.beautify.show(ui, self.viewport.w, self.locale);
@@ -596,6 +695,77 @@ impl EditorOverlay {
         }
     }
 
+    // Keep the editor out of the document and the toolbar's hit grid.
+    fn mask_entry_rect(&self, scale: f32) -> Rect {
+        let Some(caps) = self.hud(scale).capsules else {
+            return Rect::default();
+        };
+        let bar = caps.secondary.unwrap_or(caps.primary).rect;
+        let w = self.viewport.w.min(180.);
+        let h = 44.;
+        let x = (bar.x + (bar.w - w) * 0.5).clamp(0., self.viewport.w - w);
+        let y = caps.popover_y(self.viewport, h);
+        Rect::new(x, y, w, h)
+    }
+
+    fn mask_entry(&mut self, ui: &mut Ui<'_>, scale: f32) {
+        let rect = self.mask_entry_rect(scale);
+        let Some(text) = &mut self.mask_input else {
+            return;
+        };
+        let mut apply = None;
+        let mut cancel = false;
+        ui.overlay(Place::At(rect.x, rect.y))
+            .w(rect.w)
+            .h(rect.h)
+            .p(6)
+            .bg_surface()
+            .rounded_md()
+            .children(|ui| {
+                ui.row().w_fill().gap(4).items_center().children(|ui| {
+                    let response = ui
+                        .text_input(text)
+                        .w_fill()
+                        .autofocus()
+                        .placeholder(format!("#{:06X}", self.mask_rgb))
+                        .max_length(8)
+                        .response();
+                    if !response.focused() {
+                        ui.focus(&response);
+                    }
+                    let digits = text.strip_prefix('#').unwrap_or(text);
+                    let value = (digits.len() == 6
+                        && digits.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .then(|| u32::from_str_radix(digits, 16).ok())
+                    .flatten();
+                    let confirm = crate::icon_button(
+                        ui,
+                        cpui::IconName::Check,
+                        i18n::t(self.locale, "应用遮盖色", "Apply mask color"),
+                        false,
+                        value.is_none(),
+                    );
+                    if confirm || response.submitted() {
+                        apply = value;
+                    }
+                    cancel = crate::icon_button(
+                        ui,
+                        cpui::IconName::Close,
+                        i18n::t(self.locale, "取消", "Cancel"),
+                        false,
+                        false,
+                    );
+                });
+            });
+        if let Some(rgb) = apply {
+            self.mask_rgb = rgb;
+        }
+        if apply.is_some() || cancel {
+            self.mask_input = None;
+            ui.request_repaint();
+        }
+    }
+
     fn draw_tiles(&mut self, frame: &mut Frame<'_>, rect: Rect) -> Result<(), doc::Error> {
         if self.document.layers().is_empty() && self.filter_preview.is_none() {
             return Ok(());
@@ -610,6 +780,8 @@ impl EditorOverlay {
             .and_then(|doc| doc.layers().last())
             .map(|layer| scaled(self.rect(layer.bounds), scale));
         let canvas = self.document.canvas();
+        self.tiles
+            .set_filter_crop(self.selection().filter(|_| self.candidate().is_none()));
         let src = snapshot(&self.source, canvas)?;
         for ty in y / TILE_SIZE..(y + h as u32).min(d.height).div_ceil(TILE_SIZE) {
             for tx in x / TILE_SIZE..(x + w as u32).min(d.width).div_ceil(TILE_SIZE) {
@@ -652,7 +824,7 @@ impl EditorOverlay {
             return;
         };
         let s = frame.scale();
-        let [b, g, r, _] = self.style.color;
+        let [b, g, r, _] = self.active_style().color;
         let color = Color::hex(u32::from_be_bytes([0, r, g, b]));
         let width = f32::from(self.style.stroke_width) / s;
         let line = |a, b| {
@@ -661,10 +833,14 @@ impl EditorOverlay {
             cpui::Stroke::Line(x / s, y / s, u / s, v / s)
         };
         match self.tool {
-            Tool::RedactBox => frame.rect(
-                scaled(self.rect(inclusive(stroke.start, stroke.end)), s),
-                Color::hex(0),
-            ),
+            Tool::RedactBox => {
+                if let Some(r) = self
+                    .selection()
+                    .and_then(|r| r.intersection(inclusive(stroke.start, stroke.end)))
+                {
+                    frame.rect(scaled(self.rect(r), s), color);
+                }
+            }
             Tool::Mosaic | Tool::GaussianBlur => {}
             Tool::FreehandPen | Tool::Highlighter => {
                 let highlight = self.tool == Tool::Highlighter;

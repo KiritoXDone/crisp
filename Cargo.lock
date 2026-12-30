@@ -482,6 +482,7 @@ version = "0.4.3"
 dependencies = [
  "accesskit",
  "accesskit_winit",
+ "block2 0.6.2",
  "cpui-icons",
  "cpui-render",
  "encoding_rs",
@@ -559,7 +560,7 @@ dependencies = [
 
 [[package]]
 name = "crisp"
-version = "0.2.0-rc.1"
+version = "0.2.0"
 dependencies = [
  "crisp-capture",
  "crisp-clipboard",
@@ -580,7 +581,7 @@ dependencies = [
 
 [[package]]
 name = "crisp-capture"
-version = "0.2.0-rc.1"
+version = "0.2.0"
 dependencies = [
  "crisp-core",
  "memmap2",
@@ -591,7 +592,7 @@ dependencies = [
 
 [[package]]
 name = "crisp-clipboard"
-version = "0.2.0-rc.1"
+version = "0.2.0"
 dependencies = [
  "base64",
  "bytes",
@@ -612,14 +613,14 @@ dependencies = [
 
 [[package]]
 name = "crisp-core"
-version = "0.2.0-rc.1"
+version = "0.2.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "crisp-document"
-version = "0.2.0-rc.1"
+version = "0.2.0"
 dependencies = [
  "crisp-core",
  "flate2",
@@ -634,7 +635,7 @@ dependencies = [
 
 [[package]]
 name = "crisp-history"
-version = "0.2.0-rc.1"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "chacha20poly1305",
@@ -651,7 +652,7 @@ dependencies = [
 
 [[package]]
 name = "crisp-ipc"
-version = "0.2.0-rc.1"
+version = "0.2.0"
 dependencies = [
  "crisp-core",
  "getrandom 0.3.4",
@@ -665,7 +666,7 @@ dependencies = [
 
 [[package]]
 name = "crisp-media"
-version = "0.2.0-rc.1"
+version = "0.2.0"
 dependencies = [
  "block2 0.6.2",
  "color_quant",
@@ -689,7 +690,7 @@ dependencies = [
 
 [[package]]
 name = "crisp-platform"
-version = "0.2.0-rc.1"
+version = "0.2.0"
 dependencies = [
  "block2 0.6.2",
  "cc",
@@ -701,13 +702,14 @@ dependencies = [
  "smithay-client-toolkit",
  "tempfile",
  "wayland-client",
+ "windows",
  "windows-sys 0.61.2",
  "x11rb",
 ]
 
 [[package]]
 name = "crisp-sync"
-version = "0.2.0-rc.1"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "chacha20poly1305",
@@ -727,7 +729,7 @@ dependencies = [
 
 [[package]]
 name = "crisp-ui"
-version = "0.2.0-rc.1"
+version = "0.2.0"
 dependencies = [
  "cpui",
  "crisp-capture",
@@ -737,12 +739,13 @@ dependencies = [
  "crisp-platform",
  "memmap2",
  "png",
+ "serde_json",
  "tempfile",
 ]
 
 [[package]]
 name = "crisp-vision"
-version = "0.2.0-rc.1"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "cc",

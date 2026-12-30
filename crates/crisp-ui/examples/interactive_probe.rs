@@ -17,9 +17,24 @@ fn frame(request_id: u64, message: Message) -> Frame {
     }
 }
 
+// The window server can place or resize a pin between any two replies.
+fn pin_reply(channel: &mut ipc::Channel) -> io::Result<Frame> {
+    loop {
+        let reply = Frame::read(&mut *channel)?;
+        if reply.session_id != SessionId(9)
+            || reply.request_id != 3
+            || !matches!(reply.message, Message::PinLayout(_))
+        {
+            return Ok(reply);
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Exit {
     Idle,
+    PressureWhileEditing,
+    PressureWhileWarm,
     Pressure,
     Shutdown,
     Disconnect,
@@ -43,7 +58,12 @@ fn probe_host(end: Exit) -> io::Result<()> {
             message: Message::Hello(child.id())
         }
     );
-    frame(0, Message::Negotiated(400)).write(&mut channel)?;
+    let ttl = if matches!(end, Exit::Idle) {
+        400
+    } else {
+        25_000
+    };
+    frame(0, Message::Negotiated(ttl)).write(&mut channel)?;
     frame(
         1,
         Message::OverlayOpen {
@@ -75,6 +95,11 @@ fn probe_host(end: Exit) -> io::Result<()> {
         );
         descs.push(desc);
     }
+    if matches!(end, Exit::PressureWhileEditing) {
+        frame(0, Message::EvictWhenIdle).write(&mut channel)?;
+        frame(5, Message::Ping).write(&mut channel)?;
+        assert_eq!(Frame::read(&mut channel)?, frame(5, Message::Pong));
+    }
     let pin = frame(
         3,
         Message::PinOpen(PinOpenDto {
@@ -88,31 +113,35 @@ fn probe_host(end: Exit) -> io::Result<()> {
     pin.write(&mut channel)?;
     frame(1, Message::OverlayCancel).write(&mut channel)?;
     assert_eq!(
-        Frame::read(&mut channel)?,
+        pin_reply(&mut channel)?,
         frame(1, Message::SnapshotReleased(descs[0].key()))
     );
-    assert_eq!(Frame::read(&mut channel)?, frame(1, Message::OverlayClosed));
+    assert_eq!(pin_reply(&mut channel)?, frame(1, Message::OverlayClosed));
     thread::sleep(Duration::from_millis(550));
     frame(4, Message::Ping).write(&mut channel)?;
-    assert_eq!(Frame::read(&mut channel)?, frame(4, Message::Pong));
+    assert_eq!(pin_reply(&mut channel)?, frame(4, Message::Pong));
     let start = Instant::now();
     match end {
         Exit::Disconnect => drop(channel),
         Exit::Shutdown => frame(0, Message::Shutdown).write(&mut channel)?,
         Exit::Pressure => frame(0, Message::MemoryPressure).write(&mut channel)?,
-        Exit::Idle => {
+        Exit::Idle | Exit::PressureWhileEditing | Exit::PressureWhileWarm => {
             pin.reply(Message::PinClose(7)).write(&mut channel)?;
-            assert_eq!(Frame::read(&mut channel)?, pin.reply(Message::PinClose(7)));
+            assert_eq!(pin_reply(&mut channel)?, pin.reply(Message::PinClose(7)));
             assert_eq!(
-                Frame::read(&mut channel)?,
+                pin_reply(&mut channel)?,
                 frame(2, Message::SnapshotReleased(descs[1].key()))
             );
+            if matches!(end, Exit::PressureWhileWarm) {
+                frame(0, Message::EvictWhenIdle).write(&mut channel)?;
+            }
         }
     }
     let timeout = Duration::from_secs(2);
     loop {
         if let Some(status) = child.try_wait()? {
             assert!(status.success());
+            assert!(start.elapsed() <= timeout, "interactive exit exceeded 2 s");
             break;
         }
         if start.elapsed() > timeout {
@@ -128,11 +157,15 @@ fn probe_host(end: Exit) -> io::Result<()> {
     Ok(())
 }
 
-// Start the managed child with an auxiliary window as the first message.
+// Start the child with an auxiliary window as the first message.
 // No capture, actual recording, clipboard access or persistent storage.
 fn probe_view(messages: Vec<Message>) -> io::Result<()> {
     let mut command = Command::new(env::current_exe()?);
-    command.arg("managed");
+    command.arg(if matches!(messages.first(), Some(Message::WelcomeOpen)) {
+        "interactive"
+    } else {
+        "managed"
+    });
     let (mut child, mut channel) = ipc::spawn_ui(&mut command)?;
     ipc::set_timeout(&channel, Some(Duration::from_secs(5)))?;
     assert_eq!(
@@ -141,8 +174,29 @@ fn probe_view(messages: Vec<Message>) -> io::Result<()> {
     );
     frame(0, Message::Negotiated(250)).write(&mut channel)?;
     for message in messages {
+        let history = matches!(message, Message::HistoryOpen);
         frame(10, message).write(&mut channel)?;
+        if history {
+            // Wait for the first paint (organization queries) while the
+            // agent deliberately leaves the history results outstanding.
+            assert_eq!(
+                Frame::read(&mut channel)?.message,
+                Message::ClipboardStatusRequest
+            );
+            assert!(matches!(
+                Frame::read(&mut channel)?.message,
+                Message::HistorySearch(_)
+            ));
+            use ipc::HistoryOrgRequest::{ListFolders, ListTags, QueueStatus};
+            for query in [QueueStatus, ListFolders, ListTags] {
+                assert_eq!(
+                    Frame::read(&mut channel)?.message,
+                    Message::HistoryOrgRequest(query)
+                );
+            }
+        }
     }
+    frame(0, Message::EvictWhenIdle).write(&mut channel)?;
     thread::sleep(Duration::from_millis(450));
     frame(11, Message::Ping).write(&mut channel)?;
     assert_eq!(Frame::read(&mut channel)?, frame(11, Message::Pong));
@@ -165,11 +219,20 @@ fn main() -> io::Result<()> {
         Some("interactive") => crisp_ui::run_interactive_host().map_err(io::Error::other),
         Some("managed") => crisp_ui::run_managed(),
         _ => {
-            for end in [Exit::Idle, Exit::Pressure, Exit::Shutdown, Exit::Disconnect] {
+            for end in [
+                Exit::Idle,
+                Exit::PressureWhileEditing,
+                Exit::PressureWhileWarm,
+                Exit::Pressure,
+                Exit::Shutdown,
+                Exit::Disconnect,
+            ] {
                 probe_host(end)?;
             }
             println!("Checking auxiliary panels in isolation");
             for messages in [
+                vec![Message::WelcomeOpen],
+                vec![Message::HistoryOpen],
                 vec![Message::ShelfOpen, Message::ShelfState(vec![])],
                 vec![Message::FullScreenDrawOpen],
                 vec![Message::CollageOpen(vec![])],

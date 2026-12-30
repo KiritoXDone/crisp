@@ -12,6 +12,45 @@ pub use focus::{
 };
 mod frame;
 pub use frame::RegionFrameCapturer;
+
+/// Check permission without requesting access or starting a capture. On
+/// macOS a settings timer needs only TCC, not a full display enumeration.
+pub fn screen_capture_availability() -> Availability {
+    #[cfg(target_os = "macos")]
+    return macos::preflight();
+    #[cfg(not(target_os = "macos"))]
+    return Native.capabilities().screen_capture;
+}
+
+#[cfg(target_os = "macos")]
+pub use macos::audio::SystemAudioCapture;
+#[cfg(any(
+    all(windows, feature = "system-audio"),
+    all(target_os = "linux", feature = "linux-pulse")
+))]
+mod audio_worker;
+#[cfg(any(
+    all(windows, feature = "system-audio"),
+    all(target_os = "linux", feature = "linux-pulse")
+))]
+pub use audio_worker::SystemAudioCapture;
+
+/// Probe macOS screen authorization, WASAPI loopback, or the local PulseAudio
+/// default playback monitor. Never start a stream or access microphone input.
+pub fn system_audio_availability() -> Availability {
+    #[cfg(target_os = "macos")]
+    return macos::preflight();
+    #[cfg(all(windows, feature = "system-audio"))]
+    return windows::audio::availability();
+    #[cfg(crisp_has_pulse)]
+    return linux::audio::availability();
+    #[cfg(not(any(
+        target_os = "macos",
+        all(windows, feature = "system-audio"),
+        crisp_has_pulse
+    )))]
+    return Availability::Unsupported;
+}
 mod foreground;
 pub use foreground::{ForegroundWatcher, watch_foreground};
 mod hotkey;
@@ -42,7 +81,10 @@ pub use macos::{
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::portal::portal_screenshot;
+pub use linux::{
+    can_composite_viewfinder, is_wayland,
+    portal::{portal_screenshot, watch_window_button_layout},
+};
 #[cfg(all(test, target_os = "macos"))]
 mod linux {
     mod portal;

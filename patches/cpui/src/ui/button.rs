@@ -63,6 +63,7 @@ pub struct Button {
     icon: Option<IconSource>,
     icon_end: Option<IconSource>,
     icon_only: bool,
+    hover_foreground: Option<crate::Color>,
     loading: bool,
     focusable_when_disabled: bool,
     /// The action triggered on click and its first key.
@@ -98,6 +99,7 @@ impl<'a> Ui<'a> {
             icon: None,
             icon_end: None,
             icon_only: false,
+            hover_foreground: None,
             loading: false,
             focusable_when_disabled: false,
             action: None,
@@ -158,6 +160,11 @@ impl Element<'_, '_, Button> {
     /// ```
     pub fn ghost(self) -> Self {
         self.variant(ButtonVariant::Ghost)
+    }
+
+    /// Change the text and icon color with the button's hover background.
+    pub fn hover_foreground(self, color: crate::Color) -> Self {
+        self.with(|b| b.hover_foreground = Some(color))
     }
 
     /// A destructive action.
@@ -382,12 +389,14 @@ impl Widget for Button {
             ui.ctx.trigger(action);
         }
         let t = ui.ctx.theme;
-        let hover = ui.ctx.animate(id, 0, if response.hovered { 1.0 } else { 0.0 });
-        let clear = t.muted.alpha(0.0);
+        let hot = if response.hovered { 1.0 } else { 0.0 };
+        let hover = if t.actions.is_some() { hot } else { ui.ctx.animate(id, 0, hot) };
+        let ghost = t.actions.map_or(t.muted, |a| a.ghost_hover);
+        let clear = ghost.alpha(0.0);
         // (background, hover, pressed, text, border).
         let (bg, over, down, text, border) = match self.variant {
             ButtonVariant::Primary => (
-                t.accent,
+                t.actions.map_or(t.accent, |a| a.primary),
                 t.accent_hover,
                 t.accent_active,
                 t.accent_foreground,
@@ -402,7 +411,7 @@ impl Widget for Button {
             ),
             ButtonVariant::Secondary => (
                 t.secondary,
-                t.secondary.mix(t.secondary_foreground, 0.05),
+                t.actions.map_or_else(|| t.secondary.mix(t.secondary_foreground, 0.05), |a| a.secondary_hover),
                 t.secondary.mix(t.secondary_foreground, 0.1),
                 t.secondary_foreground,
                 None,
@@ -416,8 +425,8 @@ impl Widget for Button {
             ),
             ButtonVariant::Ghost => (
                 clear,
-                t.muted,
-                t.muted.mix(t.foreground, 0.06),
+                ghost,
+                ghost.mix(t.foreground, 0.06),
                 t.foreground,
                 None,
             ),
@@ -429,10 +438,20 @@ impl Widget for Button {
                 None,
             ),
         };
+        let text = self.hover_foreground.map_or(text, |over| {
+            if response.pressed { over } else { text.mix(over, hover) }
+        });
         let background = if response.pressed {
             down
         } else {
             bg.mix(over, hover)
+        };
+        let flat_disabled = t.actions.filter(|_| disabled && !self.loading);
+        let (background, text) = if let Some(a) = flat_disabled {
+            let plain = matches!(self.variant, ButtonVariant::Ghost | ButtonVariant::Link);
+            (if plain { clear } else { a.disabled }, a.disabled_foreground)
+        } else {
+            (background, text)
         };
         let (height, px, size) = (
             self.size.height(&t),
@@ -454,10 +473,18 @@ impl Widget for Button {
         if let Some(border) = border {
             style = style.border(1, border);
         }
-        style = style.dimmed(&t, disabled && !self.loading);
+        style = style.dimmed(&t, disabled && !self.loading && flat_disabled.is_none());
         style = style.focus_ring(&t, ring);
-        let icon_size = size + 2.0;
         let icon = if self.loading { None } else { self.icon };
+        let icon_size = if (self.icon_only || self.text.is_empty())
+            && matches!(icon, Some(IconSource::Stroked { .. }))
+        {
+            // The content clip follows the slot. Leave room for fixed pen
+            // widths even with small control text.
+            height.min(18.0)
+        } else {
+            size + 2.0
+        };
         let has_icon = self.loading || icon.is_some();
         let icon_only = self.icon_only && has_icon;
         debug_assert!(

@@ -34,16 +34,22 @@
 }
 @end
 
-int crisp_translate_https(const char *url, const char *auth, const char *body,
+int crisp_translate_https(const char *url, const char *const *headers, size_t header_count, const char *body,
                           double seconds, uint8_t *out, size_t capacity, size_t *length) {
     @autoreleasepool {
         NSURL *endpoint = [NSURL URLWithString:@(url)];
         if (!endpoint || ![endpoint.scheme isEqualToString:@"https"]) return -1;
         NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:endpoint];
-        request.HTTPMethod = @"POST";
-        request.HTTPBody = [NSData dataWithBytes:body length:strlen(body)];
-        [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
-        if (auth) [request setValue:@(auth) forHTTPHeaderField:@"Authorization"];
+        if (body) {
+            request.HTTPMethod = @"POST";
+            request.HTTPBody = [NSData dataWithBytes:body length:strlen(body)];
+            [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+        } else {
+            request.HTTPMethod = @"GET";
+        }
+        for (size_t i = 0; i < header_count; i++) {
+            [request setValue:@(headers[2*i + 1]) forHTTPHeaderField:@(headers[2*i])];
+        }
         CrispTranslationTask *delegate = [CrispTranslationTask new];
         delegate.body = [NSMutableData data];
         delegate.limit = capacity;

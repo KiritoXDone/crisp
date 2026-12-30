@@ -222,6 +222,12 @@ impl Overlay {
                 .min_size(744, 320)
                 .centered();
         }
+        // AppKit may deliver no mouse motion at all after a global hotkey.
+        // Only the live panel under the pointer should respond to Escape.
+        #[cfg(target_os = "macos")]
+        {
+            opts.initial_hover = true;
+        }
         let o = d.physical_origin;
         if windows {
             return opts.physical_position(o.x, o.y);

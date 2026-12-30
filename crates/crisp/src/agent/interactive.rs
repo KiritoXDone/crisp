@@ -27,6 +27,20 @@ struct Overlay {
     displays: Vec<SnapshotDesc>,
     consumed: bool,
     importer: Option<Client>,
+    saved_import: Option<OverlayResultDto>,
+}
+
+impl Overlay {
+    fn finish_import(self, error: ErrorCode) {
+        if let Some(client) = self.importer {
+            // A completed export remains successful even if the UI disconnected
+            // between receiving its result and acknowledging the close.
+            client.reply(
+                self.saved_import
+                    .map_or(Message::Error(error), Message::OverlayResult),
+            );
+        }
+    }
 }
 
 enum OverlayIntent {
@@ -142,6 +156,7 @@ impl Agent {
         }
         if let Some(tray) = self.tray {
             tray.update(crisp_platform::TrayMenuState {
+                capture_disabled: self.capture_disabled,
                 history_paused: self.paused,
                 history_count: self
                     .db
@@ -153,6 +168,7 @@ impl Agent {
     }
 
     pub fn stop_desktop(&mut self, reason: Option<Message>) {
+        self.shortcut_recorder(false);
         let mut desktop = std::mem::take(&mut self.desktop);
         if let Some(session) = desktop.session() {
             self.media_disconnected(session);
@@ -160,8 +176,8 @@ impl Agent {
         if desktop.pii_scan.is_some() {
             self.stop_vision(Some(Message::Shutdown));
         }
-        if let Some(client) = desktop.overlay.take().and_then(|o| o.importer) {
-            client.reply(Message::Error(ErrorCode::UiDisconnected));
+        if let Some(overlay) = desktop.overlay.take() {
+            overlay.finish_import(ErrorCode::UiDisconnected);
         }
         if let Some(host) = desktop.host {
             if host.reap(reason, self.config.pressure_eviction) {
@@ -201,10 +217,13 @@ impl Agent {
         Ok(self.desktop.host.as_mut().unwrap())
     }
 
-    pub fn open_history(&mut self) -> io::Result<Message> {
-        let id = self.next()?.0;
-        self.interactive()?.send(id, Message::HistoryOpen)?;
-        Ok(self.status())
+    pub(super) fn open_history(&mut self) -> io::Result<Message> {
+        // Reopening the application during setup must not bypass the user's choices.
+        self.open_view(if self.setup_pending {
+            &Message::WelcomeOpen
+        } else {
+            &Message::HistoryOpen
+        })
     }
 
     pub fn pin_event(
@@ -314,6 +333,14 @@ impl Agent {
         mode: CaptureMode,
         intent: OverlayIntent,
     ) -> Result<Message, ErrorCode> {
+        if self.capture_disabled
+            && matches!(
+                intent,
+                OverlayIntent::Select | OverlayIntent::ScrollSelect | OverlayIntent::Draw(_)
+            )
+        {
+            return Err(ErrorCode::Unsupported);
+        }
         if self.desktop.overlay.is_some() {
             return Err(ErrorCode::Busy);
         }
@@ -393,14 +420,47 @@ impl Agent {
     }
 
     pub(super) fn recall(&mut self, offset: u16) -> io::Result<Message> {
-        if self.desktop.overlay.is_some() {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
         let event = self
             .history()?
             .capture_at(offset)
             .map_err(io::Error::other)?
             .ok_or(io::ErrorKind::NotFound)?;
+        self.open_capture(event, offset)
+    }
+
+    fn recent_captures(&mut self) -> io::Result<Message> {
+        let ids = self
+            .history()?
+            .capture_ids(0, ipc::RECENT_CAPTURES)
+            .map_err(io::Error::other)?;
+        let hits = self.hits(ids)?;
+        Ok(Message::HistorySearchResults(
+            ipc::HistorySearchResultsDto {
+                total_events: hits.len() as u64,
+                hits,
+                next_cursor: None,
+                paused: self.paused,
+            },
+        ))
+    }
+
+    fn reopen_capture(&mut self, event: crisp_core::EventId) -> io::Result<Message> {
+        // An insertion or expiry can move every thumbnail before the click.
+        // The ordinal is only an editor hint. Load the original ID or fail.
+        let offset = self
+            .history()?
+            .capture_ids(0, 256)
+            .map_err(io::Error::other)?
+            .iter()
+            .position(|id| *id == event)
+            .ok_or(io::ErrorKind::NotFound)?;
+        self.open_capture(event, offset as u16)
+    }
+
+    fn open_capture(&mut self, event: crisp_core::EventId, offset: u16) -> io::Result<Message> {
+        if self.desktop.overlay.is_some() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         let frame = self.history_image(event)?.snapshot(self.next()?)?;
         self.open_overlay(
             Default::default(),
@@ -541,6 +601,7 @@ impl Agent {
             displays,
             consumed: false,
             importer: None,
+            saved_import: None,
         });
         Ok(())
     }
@@ -564,7 +625,18 @@ impl Agent {
             } else if let Some(overlay) = self.desktop.overlay.as_mut().filter(|o| o.id == id) {
                 overlay.consumed = false;
             }
-            let _ = self.desktop.send(id, reply.clone());
+            // The next ImportPng can arrive immediately after the client reads
+            // success. Wait for the matching OverlayClosed to free the slot.
+            // Interactive failures must still reach the editor for retry.
+            if self.desktop.send(id, reply.clone()).is_ok()
+                && client.is_some()
+                && let Some(overlay) = self.desktop.overlay.as_mut().filter(|o| o.id == id)
+                && let Message::OverlayResult(result) = reply
+            {
+                overlay.importer = client;
+                overlay.saved_import = Some(result);
+                return;
+            }
         }
         if let Some(client) = client {
             client.reply(reply);
@@ -738,6 +810,28 @@ impl Agent {
             return Err(io::ErrorKind::InvalidData.into());
         }
         match frame.message {
+            Message::RecentCaptures => {
+                let reply = self.recent_captures().unwrap_or_else(failure);
+                self.desktop.send(id, reply)?;
+            }
+            Message::LauncherAction(_) | Message::ReopenCapture(_) => {
+                let result = match frame.message {
+                    Message::ReopenCapture(event) => {
+                        self.reopen_capture(event).unwrap_or_else(failure)
+                    }
+                    Message::LauncherAction(action) => {
+                        self.desktop_request(&super::hotkeys::command(action))
+                    }
+                    _ => unreachable!(),
+                };
+                self.desktop.send(
+                    id,
+                    match result {
+                        Message::Error(_) => result,
+                        _ => Message::Pong,
+                    },
+                )?;
+            }
             Message::SnapshotMapped(key) | Message::SnapshotReleased(key) => {
                 // An encoder can release its lease after OverlayClosed.
                 let leases = &mut self.desktop.host.as_mut().unwrap().leases;
@@ -754,7 +848,21 @@ impl Agent {
                     self.preview_released(key)?;
                 }
             }
+            Message::ShortcutRecorder { active } => {
+                self.shortcut_recorder(active);
+                if !active && id != 0 {
+                    let reply = self
+                        .hotkey_request(&Message::HotkeysRequest)
+                        .unwrap_or_else(failure);
+                    self.desktop.send(id, reply)?;
+                }
+            }
             Message::HotkeysRequest | Message::HotkeysUpdate(_) => {
+                // The UI submits Save from the paint pass and releases the
+                // recorder on the next update. Probe OS ownership on Save.
+                if matches!(frame.message, Message::HotkeysUpdate(_)) {
+                    self.shortcut_recorder(false);
+                }
                 let reply = self.hotkey_request(&frame.message).unwrap_or_else(failure);
                 self.desktop.send(id, reply)?;
             }
@@ -780,10 +888,11 @@ impl Agent {
             Message::SyncControlRequest(_) => self
                 .desktop
                 .send(id, Message::Error(ErrorCode::Unsupported))?,
-            Message::SettingsRequest(_)
-            | Message::HistorySearch(_)
-            | Message::HistoryAction(_)
-            | Message::ClipboardStatusRequest => {
+            Message::ClipboardStatusRequest => {
+                let reply = self.desktop_clipboard_status().unwrap_or_else(failure);
+                self.desktop.send(id, reply)?;
+            }
+            Message::SettingsRequest(_) | Message::HistorySearch(_) | Message::HistoryAction(_) => {
                 let mut reply = self.history_request(&frame.message).unwrap_or_else(failure);
                 if let Message::HistoryAction(ipc::HistoryActionDto::Paste { event_id, .. }) =
                     frame.message
@@ -836,10 +945,8 @@ impl Agent {
                 )?;
             }
             Message::Error(code) => {
-                if self.desktop.overlay.as_ref().is_some_and(|o| o.id == id)
-                    && let Some(client) = self.desktop.overlay.take().and_then(|o| o.importer)
-                {
-                    client.reply(Message::Error(code));
+                if let Some(overlay) = self.desktop.overlay.take_if(|o| o.id == id) {
+                    overlay.finish_import(code);
                 }
             }
             Message::OverlayCommit(dto) => self.commit(session, id, dto)?,
@@ -847,12 +954,9 @@ impl Agent {
                 let overlay = self
                     .desktop
                     .overlay
-                    .take()
-                    .filter(|o| o.id == id)
+                    .take_if(|o| o.id == id)
                     .ok_or(io::ErrorKind::InvalidData)?;
-                if let Some(client) = overlay.importer {
-                    client.reply(Message::Error(ErrorCode::Cancelled));
-                }
+                overlay.finish_import(ErrorCode::Cancelled);
             }
             Message::PinOpenFile(file) => {
                 if let Err(e) = self.pin_file(&file) {
@@ -876,6 +980,8 @@ impl Agent {
             }
             Message::TranslationStatus
             | Message::TranslationConfig(_)
+            | Message::TranslationKey(_)
+            | Message::TranslationModelsRequest(_)
             | Message::TranslateRequest { .. }
             | Message::MathRequest { .. }
             | Message::MathSvgRequest(_) => {
@@ -888,11 +994,7 @@ impl Agent {
                     }),
                 );
             }
-            Message::VisionRequest {
-                job_id,
-                kind,
-                languages,
-            } => {
+            Message::DetectPii { job_id, region } => {
                 let key = self
                     .desktop
                     .overlay
@@ -910,25 +1012,38 @@ impl Agent {
                         },
                     );
                 }
-                self.desktop.pii_scan = Some(job_id);
                 let generation = self.next()?;
-                let snapshot = self
+                let snapshot = match self
                     .desktop
                     .host
                     .as_mut()
                     .unwrap()
                     .leases
-                    .forward(key, generation)?;
+                    .forward_region(key, generation, region)
+                {
+                    Ok(snapshot) => snapshot,
+                    Err(_) => {
+                        return self.desktop.send(
+                            id,
+                            Message::VisionError {
+                                job_id,
+                                code: ErrorCode::CaptureFailed,
+                            },
+                        );
+                    }
+                };
+                self.desktop.pii_scan = Some(job_id);
                 self.recognize(
                     snapshot,
-                    kind,
-                    languages,
+                    ipc::VisionJobKind::PiiOnly,
+                    vec![],
                     Box::new(move |agent, reply| {
                         if agent.desktop.session() != Some(session)
-                            || agent.desktop.pii_scan.take() != Some(job_id)
+                            || agent.desktop.pii_scan != Some(job_id)
                         {
                             return;
                         }
+                        agent.desktop.pii_scan = None;
                         let reply = match reply {
                             Message::VisionResponse(mut dto) => {
                                 dto.job_id = job_id;

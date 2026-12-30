@@ -281,7 +281,8 @@ impl<'a> Ui<'a> {
         role: accesskit::Role,
         f: impl FnOnce(&mut Ui<'a>) -> R,
     ) -> (R, MenuOutcome) {
-        let radius = self.ctx.theme.radius;
+        let t = self.ctx.theme;
+        let radius = t.radius + if t.menu_active.is_some() { 2.0 } else { 0.0 };
         let style = style(self.panel_style(4.0).gap(0).rounded(radius));
         let mut slot = None;
         let mut f = Some(f);
@@ -337,7 +338,9 @@ impl<'a> Ui<'a> {
             ui.widget(rows, node, true);
             let active = ui.menu.as_ref().and_then(|scope| scope.state.active);
             let rect = active.and_then(|row| content_rect(ui, rows, row));
-            indicator::show(ui, scope, active.zip(rect));
+            if ui.ctx.theme.menu_active.is_none() {
+                indicator::show(ui, scope, active.zip(rect));
+            }
             let result = f(ui);
             ui.ctx.tree.close();
             result
@@ -375,6 +378,17 @@ impl<'a> Ui<'a> {
         }
         let pointer = self.ctx.input.pointer;
         let moved = pointer != before.pointer;
+        // In a single-highlight menu use the same item for pointer, arrows and
+        // activation. A stationary pointer must not undo keyboard navigation.
+        if moved && self.ctx.theme.menu_active.is_some() && !self.ctx.input.down {
+            if let Some(id) = scope.hovered {
+                self.ctx.focus = Some(id);
+                self.ctx.focus_visible = false;
+            } else if inside && scope.focused.is_some() && self.ctx.focus == scope.focused {
+                self.ctx.focus = None;
+                scope.focused = None;
+            }
+        }
         // The pointer takes over when it moves onto a row; otherwise keyboard focus does.
         let active = match moved {
             true => scope.hovered.or(scope.focused),
@@ -493,7 +507,20 @@ impl<'a> Ui<'a> {
             scope.state.panel = None;
             scope.state.anchor = None;
         }
-        let color = if row.danger { t.danger } else { t.foreground };
+        // Pointer, keyboard and submenu navigation share one settled active row.
+        let active = t.menu_active.filter(|_| {
+            !disabled && ui.menu.as_ref().is_some_and(|m| m.state.active == Some(id))
+        });
+        let mut ink = t;
+        let color = if let Some((_, fg)) = active {
+            ink.accent = fg;
+            ink.muted_foreground = fg;
+            fg
+        } else if row.danger {
+            t.danger
+        } else {
+            t.foreground
+        };
         let mut style = Style::item(&t, 0.0).dimmed(&t, disabled);
         if row.description.is_some() {
             // Two lines need room above and below that one line gets from the row height.
@@ -505,6 +532,15 @@ impl<'a> Ui<'a> {
             ui.ctx.menu_items.push((id, node));
         }
         ui.nested(id, |ui| {
+            // Inset the painted band only. Its entire row remains clickable.
+            if let Some((fill, _)) = active {
+                let bg = if row.danger { t.danger } else { fill };
+                ui.leaf(
+                    Style::default().absolute().inset_x(0).inset_y(1).rounded(t.radius_sm).bg(bg),
+                    (0.0, 0.0),
+                    Content::Box,
+                );
+            }
             let icon_size = t.font_size + 2.0;
             if let Some(icon) = row.icon {
                 ui.menu_icons.1 = true;
@@ -520,7 +556,7 @@ impl<'a> Ui<'a> {
                 Some(description) => {
                     ui.open(Style::column().gap(1), Content::Box);
                     ui.text_leaf_range(row.text.clone(), t.font_size, color, false);
-                    let muted = t.muted_foreground;
+                    let muted = ink.muted_foreground;
                     ui.text_leaf_range(description, t.font_size_sm, muted, false);
                     ui.ctx.tree.close();
                 }
@@ -532,18 +568,18 @@ impl<'a> Ui<'a> {
             if let Some(shortcut) = row.shortcut {
                 // Apart from the longest text.
                 ui.leaf(Style::default().w(SHORTCUT_GAP), (0.0, 0.0), Content::Box);
-                let muted = t.muted_foreground;
+                let muted = ink.muted_foreground;
                 ui.text_leaf(shortcut, t.font_size_sm, muted, false);
             }
             if row.submenu.is_some() {
                 ui.leaf(Style::default().w(SHORTCUT_GAP), (0.0, 0.0), Content::Box);
-                ui.chevron(ARROW, 0.0);
+                ui.with_theme(ink, |ui| ui.chevron(ARROW, 0.0));
                 ui.part_of_parent();
             }
             // An item switched off keeps the room of its check, so that nothing moves.
             let check = row.checked == Some(true) || row.toggled == Some(true);
             if check {
-                check_mark(ui);
+                ui.with_theme(ink, check_mark);
             } else if row.toggled.is_some() {
                 let (w, h) = CHECK;
                 ui.leaf(Style::default().w(w).h(h), (0.0, 0.0), Content::Box);
@@ -753,7 +789,8 @@ impl<'a> Submenu<'_, 'a> {
                 align: Align::Start,
             }
             .following(response.id);
-            let radius = ui.ctx.theme.radius;
+            let t = ui.ctx.theme;
+            let radius = t.radius + if t.menu_active.is_some() { 2.0 } else { 0.0 };
             let style = ui.panel_style(4.0).gap(0).rounded(radius).min_w(MENU_MIN_WIDTH);
             let style = style.opacity(shown);
             let outcome = ui.inert_unless(open, |ui| {

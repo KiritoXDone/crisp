@@ -27,7 +27,10 @@ CI checks the extracted executable and AppImage SQLite library against 2.35.
 The release profile uses `panic = "abort"`. On x86_64, frame pointers reduce
 the size of unwind records. The linker omits the optional `.eh_frame_hdr`
 index when supported and keeps `.eh_frame`. Safe identical code folding is
-enabled when available.
+enabled when available. The script probes the configured linker and the
+LLD bundled with Rust. When the linker supports it, LLD strips debug metadata
+from the standard library before machine code generation. Every link path
+must meet the same 8 MiB executable limit.
 
 The tarball, DEB and RPM use the distribution's SQLite when it is 3.42+
 with FTS5 and serialization support. Ubuntu 22.04 ships SQLite 3.37, which
@@ -63,11 +66,11 @@ It needs no separate SQLite installation. All packages use the host's glibc,
 fontconfig, fonts and display libraries. On a minimal Ubuntu X11 installation,
 include `libxcursor1`, `libx11-xcb1`, `libxi6` and `libxkbcommon-x11-0`.
 
-With no arguments on X11 or Wayland, the AppImage opens the foreground
-`crisp ui` window. Arguments pass through unchanged. Run
-`./Crisp-x86_64.AppImage agent` (or `crisp agent` for a native package) before
-using capture or clipboard history. Without a display, invoking the AppImage
-with no arguments starts or activates the agent.
+On X11 or Wayland, launching the AppImage without arguments starts or
+activates the agent and opens first-run setup or Clipboard History. Arguments
+pass through unchanged. Use `./Crisp-x86_64.AppImage agent` to start only the
+background service. Without a display, launching with no arguments starts or
+activates the agent.
 
 ## Desktop sessions
 

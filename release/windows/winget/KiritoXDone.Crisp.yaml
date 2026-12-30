@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.9.0.schema.json
-# x64 and arm64 hashes match published v0.2.0-rc.1 SHA256SUMS.txt.
+# x64 and arm64 hashes match published v0.2.0 SHA256SUMS.txt.
 PackageIdentifier: KiritoXDone.Crisp
-PackageVersion: 0.2.0-rc.1
+PackageVersion: 0.2.0
 PackageLocale: en-US
 Publisher: KiritoXDone
 PublisherUrl: https://github.com/KiritoXDone
@@ -17,10 +17,10 @@ NestedInstallerFiles:
     PortableCommandAlias: crisp
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/KiritoXDone/crisp/releases/download/v0.2.0-rc.1/crisp-windows-x86_64.zip
-    InstallerSha256: 'D20A6BE2A2B6779BF8EE3B9C3454D23A6AF191B0D0A98664B5DB45859B5A4A4C'
+    InstallerUrl: https://github.com/KiritoXDone/crisp/releases/download/v0.2.0/crisp-windows-x86_64.zip
+    InstallerSha256: 'E8A0089CE2FA7E8E3D39C2B1CF76C953A7C4359E57799A2F06E563FABA58E320'
   - Architecture: arm64
-    InstallerUrl: https://github.com/KiritoXDone/crisp/releases/download/v0.2.0-rc.1/crisp-windows-arm64.zip
-    InstallerSha256: '931D9EC71B01969311E825CC8D01CF49E2D1FBEE781A42B75AB76A10AFC6BB1A'
+    InstallerUrl: https://github.com/KiritoXDone/crisp/releases/download/v0.2.0/crisp-windows-arm64.zip
+    InstallerSha256: '18C102B8F9242BF980433946A80017A298BF2930022BBF2342115DA402C6C213'
 ManifestType: singleton
 ManifestVersion: 1.9.0

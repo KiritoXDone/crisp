@@ -34,6 +34,7 @@ pub(crate) fn tile_bounds(crop: RectI32, x: u32, y: u32) -> Option<RectI32> {
 /// separately, so a preview cannot satisfy a settled full-quality request.
 pub struct VisibleTileCache {
     tiles: LruCache<TileKey, (Quality, Image)>,
+    filter_crop: Option<RectI32>,
 }
 
 impl VisibleTileCache {
@@ -41,6 +42,7 @@ impl VisibleTileCache {
         let slots = NonZeroUsize::new(byte_limit / TILE_BYTES).ok_or(Error::TileBudget)?;
         Ok(Self {
             tiles: LruCache::sparse(slots),
+            filter_crop: None,
         })
     }
 
@@ -52,6 +54,15 @@ impl VisibleTileCache {
     }
     pub fn clear(&mut self) {
         self.tiles.clear();
+    }
+
+    /// Match export sampling without cropping the editing canvas or adding
+    /// resize gestures to the annotation undo stack.
+    pub fn set_filter_crop(&mut self, crop: Option<RectI32>) {
+        if self.filter_crop != crop {
+            self.clear();
+            self.filter_crop = crop;
+        }
     }
 
     pub fn render_tile(
@@ -92,7 +103,7 @@ impl VisibleTileCache {
                 source,
                 quality,
             }
-            .render(bounds, true)?;
+            .render(bounds, true, self.filter_crop)?;
             self.tiles.put(key, (quality, image));
         }
         Ok(&self.tiles.get(&key).unwrap().1)

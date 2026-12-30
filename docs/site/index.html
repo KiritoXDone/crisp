@@ -880,8 +880,9 @@ h2 {
   min-height: 14px;
 }
 
-/* Stage Panel 2: Crisp x Winc Floating 2-Pane Clipboard History */
+/* Stage Panel 2: Crisp x Winc Clipboard and split preview History */
 .wb-winc {
+  position: relative;
   --wb-frame: #e9ebef;
   --wb-card: #fbfbfc;
   --wb-elev: #ffffff;
@@ -1315,8 +1316,8 @@ h2 {
 }
 .wb-kv small { font-size: 9.5px; color: var(--wb-dim); }
 
-.wb-pv-footer {
-  border-top: 1px solid var(--wb-border);
+.wb-pv-actions {
+  border-bottom: 1px solid var(--wb-border);
   background: var(--wb-elev);
   padding: 8px 10px;
   display: flex;
@@ -1340,7 +1341,7 @@ h2 {
 }
 .wb-btn-plain:hover { background: var(--wb-hover); }
 .wb-btn-plain[hidden] { display: none; }
-.wb-btn-paste {
+.wb-btn-copy-close {
   border: 0;
   background: var(--wb-accent);
   color: #ffffff;
@@ -1352,33 +1353,23 @@ h2 {
   align-items: center;
   gap: 6px;
 }
-.wb-btn-paste:hover { opacity: 0.9; }
-.wb-btn-paste kbd, .wb-btn-plain kbd { font: 500 10px/1 var(--mono); opacity: 0.78; }
+.wb-btn-copy-close:hover { opacity: 0.9; }
+.wb-btn-copy-close kbd, .wb-btn-plain kbd { font: 500 10px/1 var(--mono); opacity: 0.78; }
 
-.wb-quiet-status {
-  height: 25px;
-  padding: 0 11px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font: 400 10.5px/1 var(--mono);
-  color: var(--wb-soft);
-  gap: 10px;
-  overflow: hidden;
+.wb-toast {
+  position: absolute;
+  left: 16px;
+  bottom: 16px;
+  padding: 7px 12px;
+  max-width: calc(100% - 32px);
+  border-radius: 8px;
+  background: var(--wb-elev);
+  border: 1px solid var(--wb-border);
+  font: 400 12px/1.35 var(--ui);
+  color: var(--wb-fg);
+  pointer-events: none;
 }
-.wb-st-live {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  cursor: pointer;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  padding: 0;
-}
-.wb-st-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--wb-ok); }
-
+.wb-toast:empty { display: none; }
 .wb-statusbar {
   height: 24px;
   background: var(--u-rail);
@@ -2552,7 +2543,7 @@ h2 {
       <div class="hero-copy">
         <div class="hero-badge" data-frame>
           <svg viewBox="0 0 512 512" aria-hidden="true"><use href="#crisp-symbol" /></svg>
-          <strong>Crisp 0.1.0</strong>
+          <strong>Crisp 0.2.0</strong>
           <span>·</span>
           <span>GPL-3.0-or-later</span>
           <span class="hero-badge-extra">·</span>
@@ -2779,7 +2770,7 @@ h2 {
             </div>
           </div>
 
-          <!-- Panel 2: Crisp x Winc Floating 2-Pane Clipboard History -->
+          <!-- Panel 2: Crisp x Winc Clipboard and split preview History -->
           <div class="stage-panel" data-panel="history">
             <div class="wb-winc">
               <div class="wb-cmdbar">
@@ -2788,9 +2779,6 @@ h2 {
                   <input type="text" class="wb-search-input" id="wbSearch" placeholder="搜索剪贴板、OCR 文字或代码…" aria-label="Search clipboard history" />
                   <span class="wb-kbd-hint">⌘F</span>
                 </div>
-                <button type="button" class="wb-ico-btn" id="wbPauseBtn" title="暂停/恢复监听">
-                  <svg viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
-                </button>
               </div>
 
               <div class="wb-panes">
@@ -2844,9 +2832,7 @@ h2 {
                     </div>
                   </div>
 
-                  <div class="wb-pv-canvas" id="wbPvCanvas"></div>
-
-                  <div class="wb-pv-footer">
+                  <div class="wb-pv-actions">
                     <div class="wb-sec-acts">
                       <button type="button" class="wb-ico-btn" id="wbActPath" title="复制临时 PNG 路径">
                         <svg viewBox="0 0 24 24"><path d="m4 17 6-6-6-6M12 19h8"/></svg>
@@ -2866,16 +2852,14 @@ h2 {
                     </div>
                     <div class="wb-pri-acts">
                       <button type="button" class="wb-btn-plain" id="wbActPlain">复制文字 <kbd>⇧↵</kbd></button>
-                      <button type="button" class="wb-btn-paste" id="wbActPaste">粘贴 <kbd>↵</kbd></button>
+                      <button type="button" class="wb-btn-copy-close" id="wbCopyClose">复制并关闭 <kbd>↵</kbd></button>
                     </div>
                   </div>
+                  <div class="wb-pv-canvas" id="wbPvCanvas"></div>
                 </section>
               </div>
 
-              <div class="wb-quiet-status">
-                <button type="button" class="wb-st-live" id="wbStLive"><i class="wb-st-dot" id="wbStDot"></i><span id="wbStState">监听中 · 1,248 条</span></button>
-                <span id="wbStToast">↑↓ 选择 · ⌘1–9 直贴 · ↵ 粘贴</span>
-              </div>
+              <div class="wb-toast" id="wbStToast" role="status"></div>
             </div>
           </div>
 
@@ -3280,7 +3264,7 @@ h2 {
           </div>
           <div class="work-copy">
             <h3 data-i18n="f5.h">Ditto 级剪贴板与十万条毫秒检索</h3>
-            <p class="work-text" data-i18n="f5.p">完整留存多原生格式（含 Wayland data-control / X11 / Win32 / macOS），混合分词与中文单双字索引确保 1–2 字查询与 OCR 词框都能在毫秒内命中，配合 ⌘1–9 直贴、粘贴队列与本地规则。</p>
+            <p class="work-text" data-i18n="f5.p">完整留存多原生格式（含 Wayland data-control / X11 / Win32 / macOS），混合分词与中文单双字索引确保 1–2 字查询与 OCR 词框都能在毫秒内命中，配合 ⌘1–9 复制、粘贴队列与本地规则。</p>
           </div>
         </article>
 
@@ -3432,8 +3416,8 @@ h2 {
                   <code id="tpAccentHex">accent: #2563eb · selection: 11%</code>
                 </div>
                 <div class="tp-card">
-                  <strong data-i18n="tp.card2t">双栏悬浮剪贴板</strong>
-                  <span data-i18n="tp.card2d">悬浮双栏圆角卡片、收束分组浮层与 25 px 细状态栏，不直连 SQLite。</span>
+                  <strong data-i18n="tp.card2t">剪贴板与分栏预览</strong>
+                  <span data-i18n="tp.card2d">按日期浏览记录，展开分栏预览。常用操作集中在上方工具栏。</span>
                   <code id="tpSurfaceHex">bg: #f8f9fb · surface: #ffffff</code>
                 </div>
               </div>
@@ -3452,7 +3436,7 @@ h2 {
   <section id="download" class="download" data-section>
     <div class="wrap">
       <div class="dl-panel" data-frame>
-        <p class="kicker" data-i18n="dl.kicker" data-type>下载与构建 · Crisp 0.1.0 · GPL-3.0-or-later</p>
+        <p class="kicker" data-i18n="dl.kicker" data-type>下载与构建 · Crisp 0.2.0 · GPL-3.0-or-later</p>
         <h2 data-i18n="dl.h2" data-type>开始使用 Crisp。</h2>
 
         <ul class="dl-slots">
@@ -3513,7 +3497,7 @@ open target/release/Crisp.app</pre>
     </ul>
     <div class="foot-sign">
       <span>© 2026 KiritoXDone · GPL-3.0-or-later · Built with Rust &amp; CPUI</span>
-      <span>Crisp 0.1.0</span>
+      <span>Crisp 0.2.0</span>
     </div>
   </div>
 </footer>
@@ -3587,7 +3571,7 @@ open target/release/Crisp.app</pre>
       "f4.h": "不可逆脱敏与加密库",
       "f4.p": "区分装饰性模糊与安全脱敏：导出时彻底压平像素、清除原始 OCR 文本并重绘缩略图；独立遵守系统隐私排除标记，可选 --vault 落盘加密。",
       "f5.h": "Ditto 级剪贴板与十万条毫秒检索",
-      "f5.p": "完整留存多原生格式（含 Wayland data-control / X11 / Win32 / macOS），混合分词与中文单双字索引确保 1–2 字查询与 OCR 词框都能在毫秒内命中，配合 ⌘1–9 直贴、粘贴队列与本地规则。",
+      "f5.p": "完整留存多原生格式（含 Wayland data-control / X11 / Win32 / macOS），混合分词与中文单双字索引确保 1–2 字查询与 OCR 词框都能在毫秒内命中，配合 ⌘1–9 复制、粘贴队列与本地规则。",
       "f6.h": "离线识图、公式与保真翻译",
       "f6.p": "原生系统 OCR 词框、二维码解析、表格转 Markdown 与数学公式渲染全部离线完成；划屏与文本翻译自动掩码代码块、路径与 URL，绝不破坏命令和标识符。",
       "f7.h": "滚动长图、录屏与拼图工坊",
@@ -3603,8 +3587,8 @@ open target/release/Crisp.app</pre>
       "tp.r1": "常规与外观", "tp.r2": "全局快捷键", "tp.r3": "翻译源配置", "tp.r4": "多路由同步", "tp.r5": "隐私与权限",
       "tp.c1": "单排图标胶囊", "tp.c2": "矢量 cpui-icons", "tp.c3": "0 外部位图",
       "tp.card1t": "选区胶囊与二级属性条", "tp.card1d": "沿用局部脏区重绘路径，胶囊切换耗时 < 1 ms，120 Hz 始终丝滑。",
-      "tp.card2t": "双栏悬浮剪贴板", "tp.card2d": "悬浮双栏圆角卡片、收束分组浮层与 25 px 细状态栏，不直连 SQLite。",
-      "dl.kicker": "下载与构建 · Crisp 0.1.0 · GPL-3.0-or-later",
+      "tp.card2t": "剪贴板与分栏预览", "tp.card2d": "按日期浏览记录，展开分栏预览。常用操作集中在上方工具栏。",
+      "dl.kicker": "下载与构建 · Crisp 0.2.0 · GPL-3.0-or-later",
       "dl.h2": "开始使用 Crisp。",
       "dl.macReq": "macOS 14 及以上 · Apple Silicon",
       "dl.linReq": "Ubuntu 24.04+ · x86_64 / ARM64",
@@ -3656,7 +3640,7 @@ open target/release/Crisp.app</pre>
       "f4.h": "Irreversible Redaction & Vault",
       "f4.p": "Cosmetic blur stays separate from Secure Redaction, which flattens pixels, scrubs original OCR text, and regenerates thumbnails on export; optional ChaCha20-Poly1305 --vault.",
       "f5.h": "Ditto-Grade History & 100k Search",
-      "f5.p": "Faithful multi-format capture across macOS, Windows, Wayland data-control, and X11; hybrid CJK unigram/bigram + word FTS5 + OCR spans with ⌘1–9 instant paste, queues, transforms, and local rules.",
+      "f5.p": "Faithful multi-format capture across macOS, Windows, Wayland data-control, and X11; hybrid CJK unigram/bigram + word FTS5 + OCR spans with ⌘1–9 quick copy, queues, transforms, and local rules.",
       "f6.h": "Offline OCR, Math & Code-Safe Translation",
       "f6.p": "Native OCR boxes (Apple Vision / WinRT / signed packs), QR/barcodes, table-to-Markdown, LaTeX SVG, and screen translation that masks code blocks, paths, and URLs before calling offline or opt-in HTTP providers.",
       "f7.h": "Scrolling Stitch, Recording & Studio",
@@ -3672,8 +3656,8 @@ open target/release/Crisp.app</pre>
       "tp.r1": "General & Theme", "tp.r2": "Global Hotkeys", "tp.r3": "Translation", "tp.r4": "Multi-Route Sync", "tp.r5": "Privacy & Access",
       "tp.c1": "Single-Row Capsule", "tp.c2": "Vector cpui-icons", "tp.c3": "0 Bitmap Bloat",
       "tp.card1t": "Capture Capsule & Contextual Bar", "tp.card1d": "Shares the exact dirty-region paint path — sub-millisecond hover and tool switches at 120 Hz.",
-      "tp.card2t": "Floating 2-Pane Clipboard", "tp.card2d": "Floating inset cards, unified group popover, and 25 px status bar over private IPC (never direct SQLite).",
-      "dl.kicker": "Download & Build · Crisp 0.1.0 · GPL-3.0-or-later",
+      "tp.card2t": "Clipboard and split preview", "tp.card2d": "Browse by date or open a split preview. Common actions stay in the toolbar above the list.",
+      "dl.kicker": "Download & Build · Crisp 0.2.0 · GPL-3.0-or-later",
       "dl.h2": "Get started with Crisp.",
       "dl.macReq": "macOS 14 or later · Apple Silicon",
       "dl.linReq": "Ubuntu 24.04+ · x86_64 / ARM64",
@@ -4009,7 +3993,6 @@ open target/release/Crisp.app</pre>
   let wbSelected = 0;
   let wbDrawer = null;
   let wbTxMode = "orig";
-  let wbPaused = false;
   let wbQuery = "";
 
   const wbSearch = document.getElementById("wbSearch");
@@ -4023,17 +4006,14 @@ open target/release/Crisp.app</pre>
   const wbActPin = document.getElementById("wbActPin");
   const wbActStage = document.getElementById("wbActStage");
   const wbActPlain = document.getElementById("wbActPlain");
-  const wbActPaste = document.getElementById("wbActPaste");
+  const wbCopyClose = document.getElementById("wbCopyClose");
   const wbStToast = document.getElementById("wbStToast");
 
   function wbToast(zh, en) {
     const lang = root.dataset.lang || "zh";
     wbStToast.textContent = lang === "zh" ? zh : en;
     clearTimeout(wbToast._t);
-    wbToast._t = setTimeout(() => {
-      const curLang = root.dataset.lang || "zh";
-      wbStToast.textContent = curLang === "zh" ? "↑↓ 选择 · ⌘1–9 直贴 · ↵ 粘贴" : "↑↓ Select · ⌘1–9 Paste · ↵ Commit";
-    }, 2200);
+    wbToast._t = setTimeout(() => { wbStToast.textContent = ""; }, 2200);
   }
 
   function wbApplyTextOp(base, mode) {
@@ -4052,13 +4032,6 @@ open target/release/Crisp.app</pre>
     if (wbSearch) {
       wbSearch.placeholder = lang === "zh" ? "搜索剪贴板、OCR 文字或代码…" : "Search clipboard, OCR text, or code…";
     }
-    document.getElementById("wbStState").textContent = wbPaused
-      ? (lang === "zh" ? "已暂停 · 1,248 条" : "Paused · 1,248 items")
-      : (lang === "zh" ? "监听中 · 1,248 条" : "Watching · 1,248 items");
-    if (!wbToast._t) {
-      wbStToast.textContent = lang === "zh" ? "↑↓ 选择 · ⌘1–9 直贴 · ↵ 粘贴" : "↑↓ Select · ⌘1–9 Paste · ↵ Commit";
-    }
-
     if (!wbGroup) {
       wbGroupTrigger.classList.remove("is-on");
       wbGroupLabel.textContent = lang === "zh" ? "分组" : "Groups";
@@ -4143,17 +4116,17 @@ open target/release/Crisp.app</pre>
     if (cur.kind === "image") {
       wbActPlain.hidden = !cur.ocrZh;
       wbActPlain.innerHTML = lang === "zh" ? '复制文字 <kbd>⇧↵</kbd>' : 'Copy OCR <kbd>⇧↵</kbd>';
-      wbActPaste.innerHTML = lang === "zh" ? '粘贴 <kbd>↵</kbd>' : 'Paste <kbd>↵</kbd>';
+      wbCopyClose.innerHTML = lang === "zh" ? '复制并关闭 <kbd>↵</kbd>' : 'Copy &amp; close <kbd>↵</kbd>';
     } else if (cur.kind === "color") {
       wbActPlain.hidden = false;
       wbActPlain.innerHTML = lang === "zh" ? '复制 RGB <kbd>⇧↵</kbd>' : 'Copy RGB <kbd>⇧↵</kbd>';
-      wbActPaste.innerHTML = lang === "zh" ? '粘贴 HEX <kbd>↵</kbd>' : 'Paste HEX <kbd>↵</kbd>';
+      wbCopyClose.innerHTML = lang === "zh" ? '复制并关闭 <kbd>↵</kbd>' : 'Copy &amp; close <kbd>↵</kbd>';
     } else {
       wbActPlain.hidden = false;
       wbActPlain.innerHTML = lang === "zh" ? '纯文本 <kbd>⇧↵</kbd>' : 'Plain Text <kbd>⇧↵</kbd>';
-      wbActPaste.innerHTML = wbTxMode === "orig"
-        ? (lang === "zh" ? '粘贴 <kbd>↵</kbd>' : 'Paste <kbd>↵</kbd>')
-        : (lang === "zh" ? '粘贴处理结果 <kbd>↵</kbd>' : 'Paste Result <kbd>↵</kbd>');
+      wbCopyClose.innerHTML = wbTxMode === "orig"
+        ? (lang === "zh" ? '复制并关闭 <kbd>↵</kbd>' : 'Copy &amp; close <kbd>↵</kbd>')
+        : (lang === "zh" ? '复制结果并关闭 <kbd>↵</kbd>' : 'Copy result &amp; close <kbd>↵</kbd>');
     }
 
     const canvas = document.getElementById("wbPvCanvas");
@@ -4248,17 +4221,8 @@ open target/release/Crisp.app</pre>
   wbTagBtn.addEventListener("click", () => { wbDrawer = wbDrawer === "tag" ? null : "tag"; renderWorkbench(); });
   wbInfoBtn.addEventListener("click", () => { wbDrawer = wbDrawer === "info" ? null : "info"; renderWorkbench(); });
 
-  const toggleWbPause = () => {
-    wbPaused = !wbPaused;
-    document.getElementById("wbPauseBtn").classList.toggle("is-on", wbPaused);
-    document.getElementById("wbStDot").style.background = wbPaused ? "#f59e0b" : "var(--wb-ok)";
-    renderWorkbench();
-  };
-  document.getElementById("wbPauseBtn").addEventListener("click", toggleWbPause);
-  document.getElementById("wbStLive").addEventListener("click", toggleWbPause);
-
-  wbActPaste.addEventListener("click", () => wbToast(wbTxMode === "orig" ? "已粘贴当前条目（Enter）" : "已粘贴手动处理结果（Enter）", wbTxMode === "orig" ? "Pasted current item (Enter)" : "Pasted processed text (Enter)"));
-  wbActPlain.addEventListener("click", () => wbToast("已执行次操作（Shift+Enter）", "Secondary action triggered (Shift+Enter)"));
+  wbCopyClose.addEventListener("click", () => wbToast(wbTxMode === "orig" ? "已模拟复制当前条目（Enter）" : "已模拟复制完整处理结果（Enter）", wbTxMode === "orig" ? "Simulated copying the current item (Enter)" : "Simulated copying the full result (Enter)"));
+  wbActPlain.addEventListener("click", () => wbToast("已模拟复制所选格式（Shift+Enter）", "Simulated copying the selected format (Shift+Enter)"));
   wbActPath.addEventListener("click", () => wbToast("已复制路径 /tmp/crisp-0700/shot-041.png", "Copied /tmp/crisp-0700/shot-041.png"));
   wbActPin.addEventListener("click", () => wbToast("已置顶贴图", "Pinned to desktop"));
   wbActStage.addEventListener("click", () => wbToast("已加入顶部暂存架", "Added to Top Staging Shelf"));

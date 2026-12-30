@@ -106,16 +106,15 @@ impl Widget for Switch<'_> {
             response.changed = true;
         }
         let theme = ui.ctx.theme;
-        let on = ui.ctx.animate(id, 0, if *self.on { 1.0 } else { 0.0 });
-        // Kept only while they move or are on, unlike `animate`.
-        let hover = ui.ctx.fade(id, 1, response.hovered && !disabled, 1.0);
-        let press = ui.ctx.fade(id, 2, response.pressed && !disabled, 1.0);
+        let target = if *self.on { 1.0 } else { 0.0 };
+        let flat = theme.switch_track;
+        let width = flat.map_or(TRACK_WIDTH, |s| s.width.max(s.height).max(4.0));
         let mut style = Style::row()
             .gap(LABEL_GAP)
             .min_w(self.min_width)
             .min_h(self.min_height)
             .dimmed(&theme, disabled);
-        if self.text.is_empty() && self.min_width > TRACK_WIDTH + LABEL_GAP {
+        if self.text.is_empty() && (flat.is_some() || self.min_width > width + LABEL_GAP) {
             // The empty label's usual gap must not offset the track in the wider target.
             style = style.gap(0).justify_center();
         }
@@ -123,22 +122,51 @@ impl Widget for Switch<'_> {
         if !disabled {
             ui.ctx.widgets.push((id, node));
         }
-        let track = ui.leaf(
-            // The ring goes around the track, not the label.
-            Style::default().w(TRACK_WIDTH).h(20).rounded(10).focus_ring(&theme, ring),
-            (0.0, 0.0),
-            Content::Switch {
-                on,
-                hover,
-                press,
-                thumb: if on >= 1.0 {
-                    theme.accent_foreground
-                } else {
-                    theme.switch_thumb_off.mix(theme.accent_foreground, on)
+        let track = if let Some(s) = flat {
+            let h = s.height.max(4.0);
+            let on = super::tabs::timed_feedback(ui, id, 0, target, s.motion);
+            let track = ui.open(
+                Style::stack().w(width).h(h).rounded(h / 2.0).bg(s.off).focus_ring(&theme, ring),
+                Content::Box,
+            );
+            let accent = theme.accent;
+            ui.leaf(
+                Style::default().w(width).h(h).rounded(h / 2.0).bg(accent.alpha(accent.a * on)),
+                (0.0, 0.0),
+                Content::Box,
+            );
+            let knob = h - 4.0;
+            ui.leaf(
+                Style::default().absolute().left(2.0 + (width - h) * on).top(2)
+                    .w(knob).h(knob).rounded(knob / 2.0).bg(theme.switch_thumb_off),
+                (0.0, 0.0),
+                Content::Box,
+            );
+            ui.ctx.tree.close();
+            track
+        } else {
+            let on = ui.ctx.animate(id, 0, target);
+            let hover = ui.ctx.fade(id, 1, response.hovered && !disabled, 1.0);
+            let press = ui.ctx.fade(id, 2, response.pressed && !disabled, 1.0);
+            ui.leaf(
+                // The ring goes around the track, not the label.
+                Style::default().w(width).h(20).rounded(10).focus_ring(&theme, ring),
+                (0.0, 0.0),
+                Content::Switch {
+                    on,
+                    hover,
+                    press,
+                    thumb: if on >= 1.0 {
+                        theme.accent_foreground
+                    } else {
+                        theme.switch_thumb_off.mix(theme.accent_foreground, on)
+                    },
                 },
-            },
-        );
-        ui.text_leaf_range(self.text.clone(), theme.font_size, theme.foreground, false);
+            )
+        };
+        if flat.is_none() || !self.text.is_empty() {
+            ui.text_leaf_range(self.text.clone(), theme.font_size, theme.foreground, false);
+        }
         ui.ctx.tree.close();
         // Revealing a larger target must show the track and its ring, not just its padding.
         let focus = if self.min_width > 0.0 || self.min_height > 0.0 {

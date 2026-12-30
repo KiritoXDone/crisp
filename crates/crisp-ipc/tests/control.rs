@@ -94,6 +94,8 @@ fn original_v1_tags_and_payloads_are_unchanged() {
     golden(16, Message::Clip, &[]);
     golden(17, Message::Mcp, &[]);
     golden(18, Message::MemoryPressure, &[]);
+    golden(123, Message::EvictWhenIdle, &[]);
+    golden(124, Message::ShortcutRecorder { active: true }, &[1]);
 }
 
 fn window() -> WindowCandidateDto {
@@ -231,6 +233,14 @@ fn history_and_clipboard_tags() {
         &[0, 129, 1, 1],
     );
     golden(
+        30,
+        Message::HistoryAction(HistoryActionDto::CopyTransformed {
+            event_id: EventId(129),
+            transform: TextTransformKind::SingleLine,
+        }),
+        &[8, 129, 1, 11],
+    );
+    golden(
         31,
         Message::HistoryActionResult(HistoryActionResultDto {
             ok: true,
@@ -254,6 +264,20 @@ fn history_and_clipboard_tags() {
     golden(34, Message::HistoryClose, &[]);
     golden(35, Message::HistoryChanged, &[]);
     golden(36, Message::HistorySearchCancel, &[]);
+    golden(
+        118,
+        Message::ClipboardMonitorOffline {
+            status: ClipboardStatusDto {
+                total_events: 5,
+                paused: false,
+                smart_paste_owned: false,
+                projection: ClipboardProjectionMode::ImageOnly,
+                last_app: None,
+            },
+            disabled: true,
+        },
+        &[5, 0, 0, 0, 0, 1],
+    );
 }
 
 fn vision() -> VisionResponseDto {
@@ -420,6 +444,16 @@ fn nested_metadata_cannot_bypass_validation() {
 
 #[test]
 fn history_bounds_use_byte_lengths_and_limit_rows_and_formats() {
+    for event_id in [EventId(0), EventId(u64::MAX)] {
+        reject(
+            30,
+            HistoryActionDto::CopyTransformed {
+                event_id,
+                transform: TextTransformKind::SingleLine,
+            },
+            Message::HistoryAction,
+        );
+    }
     for limit in [0, 257] {
         reject(
             28,
@@ -608,6 +642,7 @@ fn history_organization_tags_and_transform_discriminants() {
         Uppercase,
         Lowercase,
         TitleCase,
+        SingleLine,
     ]
     .into_iter()
     .enumerate()
@@ -631,6 +666,7 @@ fn history_organization_tags_and_transform_discriminants() {
         },
         &[16, 1, b'a', 128, 2],
     );
+    request(ListTags, &[17]);
 
     let response = |value, body: &[u8]| golden(53, Message::HistoryOrgResponse(value), body);
     response(
@@ -680,6 +716,7 @@ fn history_organization_tags_and_transform_discriminants() {
     response(QueueNext(Some(event_id)), &[6, 1, 5]);
     response(SemanticHits(vec![]), &[7, 0]);
     response(Ack("ok".into()), &[8, 2, b'o', b'k']);
+    response(Tags(vec![("x".into(), 300)]), &[9, 1, 1, b'x', 172, 2]);
 }
 
 #[test]
@@ -761,6 +798,8 @@ fn scroll_and_recording_tags() {
         &[1, 4, 3, 4, 1],
     );
     golden(67, Message::ScrollCaptureStop, &[]);
+    golden(117, Message::ScrollMode { auto_scroll: false }, &[0]);
+    golden(117, Message::ScrollMode { auto_scroll: true }, &[1]);
     golden(
         68,
         Message::ScrollCaptureStatus {
@@ -1036,6 +1075,11 @@ fn reject_bad_organization_metadata_and_nested_hits() {
             preview: "x".repeat(MAX_PREVIEW_BYTES + 1),
         },
         Queue(vec![EventId(3); MAX_ORG_ITEMS + 1]),
+        Tags(vec![("work".into(), 1); MAX_ORG_ITEMS + 1]),
+        Tags(vec![(" ".into(), 1)]),
+        Tags(vec![("tag\n".into(), 1)]),
+        Tags(vec![("x".repeat(MAX_NAME_BYTES + 1), 1)]),
+        Tags(vec![("work".into(), 0)]),
         QueueNext(Some(EventId(u64::MAX))),
         Ack("x".repeat(MAX_PREVIEW_BYTES + 1)),
     ] {
@@ -1386,6 +1430,7 @@ fn ui_preferences_keep_v1_indices_and_accept_an_optional_language() {
                 history_card_layout: true,
                 hidden_tools: vec!["pen".into()],
                 language,
+                ..Default::default()
             };
             let body = [index as u8, 1, 1, 3, b'p', b'e', b'n', code as u8];
             for (tag, message) in [
@@ -1401,6 +1446,45 @@ fn ui_preferences_keep_v1_indices_and_accept_an_optional_language() {
             }
         }
     }
+}
+
+#[test]
+fn toolbar_and_window_bindings_are_bounded_and_do_not_alias_commands() {
+    let mut prefs = UiPreferencesDto::default();
+    prefs.controls.setup_complete = true;
+    prefs.controls.pause_on_start = true;
+    prefs.controls.toolbar = vec![
+        ("copy".into(), ToolbarPosition::Menu),
+        ("Arrow".into(), ToolbarPosition::Hidden),
+    ];
+    prefs.controls.shortcuts = vec![
+        ("capture.copy".into(), Some("mod-shift-s".into())),
+        ("history.paste".into(), None),
+    ];
+    roundtrip(Message::UpdateUiPreferences(prefs.clone()));
+    roundtrip(Message::UiPreferencesState(prefs.clone()));
+    let mut aliases = prefs.clone();
+    aliases.controls.shortcuts[0].1 = Some("mod-shift-s || mod-k mod-s || f7 || f8".into());
+    roundtrip(Message::UiPreferencesState(aliases.clone()));
+    for malformed in ["f1 || f2 || f3 || f4 || f5", "f1 || ", "f1 || \t", " || f2"] {
+        aliases.controls.shortcuts[0].1 = Some(malformed.into());
+        assert!(aliases.validate().is_err());
+    }
+    golden(116, Message::WelcomeOpen, &[]);
+    let mut bad = prefs.clone();
+    bad.controls
+        .toolbar
+        .push(("copy".into(), ToolbarPosition::Bar));
+    assert!(bad.validate().is_err());
+    bad = prefs.clone();
+    bad.controls.shortcuts.push(("capture.copy".into(), None));
+    assert!(bad.validate().is_err());
+    prefs.controls.shortcuts = (0..crisp_ipc::MAX_WINDOW_SHORTCUTS)
+        .map(|i| (i.to_string(), None))
+        .collect();
+    roundtrip(Message::UpdateUiPreferences(prefs.clone()));
+    prefs.controls.shortcuts.push(("extra".into(), None));
+    assert!(prefs.validate().is_err());
 }
 
 #[test]
@@ -1500,6 +1584,45 @@ fn snowair_rejects_invalid_metadata_in_both_directions() {
 }
 
 #[test]
+fn one_way_translation_keys_are_redacted_bounded_and_routed_separately() {
+    let key = TranslationKeyDto {
+        provider: "deepl".into(),
+        endpoint: "https://a/translate".into(),
+        model: None,
+        key: "api-test".into(),
+    };
+    golden(
+        126,
+        Message::TranslationKey(key.clone()),
+        b"\x05deepl\x13https://a/translate\0\x08api-test",
+    );
+    assert!(!format!("{:?}", frame(Message::TranslationKey(key.clone()))).contains("api-test"));
+    for bad in [
+        "".into(),
+        "no spaces".into(),
+        "a\nb".into(),
+        "x".repeat(8193),
+    ] {
+        reject(
+            126,
+            TranslationKeyDto {
+                key: bad,
+                ..key.clone()
+            },
+            Message::TranslationKey,
+        );
+    }
+    reject(
+        126,
+        TranslationKeyDto {
+            provider: "auto".into(),
+            ..key
+        },
+        Message::TranslationKey,
+    );
+}
+
+#[test]
 fn translation_settings_are_bounded_and_additive() {
     golden(97, Message::TranslationStatus, &[]);
     golden(
@@ -1517,9 +1640,28 @@ fn translation_settings_are_bounded_and_additive() {
         },
         b"\0\x02en\0\x04auto",
     );
+    golden(
+        98,
+        Message::TranslationConfig(TranslationSettingsDto {
+            endpoint: Some(String::new()),
+            model: Some(String::new()),
+            api_key_env: Some(String::new()),
+            pack_dir: Some(String::new()),
+            ..Default::default()
+        }),
+        &[0, 0, 1, 0, 1, 0, 0, 1, 0, 1, 0],
+    );
     golden(100, Message::TranslationInfo("{}".into()), b"\x02{}");
     golden(101, Message::TranslationError("no".into()), b"\x02no");
     for options in [
+        TranslationSettingsDto {
+            provider: Some(String::new()),
+            ..Default::default()
+        },
+        TranslationSettingsDto {
+            api_key_env: Some("  ".into()),
+            ..Default::default()
+        },
         TranslationSettingsDto {
             api_key_file: Some("/key".into()),
             api_key_env: Some("VAR".into()),
@@ -1614,6 +1756,12 @@ fn reject_invalid_recording_countdown_and_options() {
         },
     );
     let bad = |options| reject(105, options, Message::RecordStartOptions);
+    for format in [RecordFormat::Gif, RecordFormat::Webp, RecordFormat::Apng] {
+        bad(RecordStartOptionsDto {
+            format,
+            ..record_options()
+        });
+    }
     bad(RecordStartOptionsDto {
         countdown_secs: 11,
         ..record_options()
@@ -1663,6 +1811,24 @@ fn preview_export() -> RecordPreviewExportDto {
 
 #[test]
 fn recording_preview_tags() {
+    golden(
+        122,
+        Message::RecordPreviewWithAudio(RecordPreviewDto {
+            format: RecordFormat::Mp4Hevc,
+            ..preview()
+        }),
+        &[3, 172, 2, 192, 2, 180, 1, 10, 4, 1, b'v', 3, 0, 100, 200, 1],
+    );
+    reject(122, preview(), Message::RecordPreviewWithAudio);
+    reject(
+        122,
+        RecordPreviewDto {
+            format: RecordFormat::Mp4H264,
+            timestamps_ms: vec![0, 200, 90],
+            ..preview()
+        },
+        Message::RecordPreviewWithAudio,
+    );
     golden(
         106,
         Message::RecordPreviewReady(preview()),
@@ -1998,4 +2164,68 @@ fn a_new_lan_hint_may_precede_but_cannot_replace_the_saved_endpoint() {
         SyncControlResponse::RoutePeers(vec![entry]),
         Message::SyncControlResponse,
     );
+}
+
+#[test]
+fn model_discovery_preserves_secret_boundaries_and_rejects_invalid_data() {
+    let request = TranslationModelsRequestDto {
+        provider: "messages".into(),
+        endpoint: "https://x/messages".into(),
+        use_saved_key: false,
+        key: Some("private".into()),
+    };
+    golden(
+        127,
+        Message::TranslationModelsRequest(request.clone()),
+        b"\x08messages\x12https://x/messages\0\x01\x07private",
+    );
+    assert!(
+        !format!(
+            "{:?}",
+            frame(Message::TranslationModelsRequest(request.clone()))
+        )
+        .contains("private")
+    );
+    for invalid in [
+        TranslationModelsRequestDto {
+            use_saved_key: true,
+            ..request.clone()
+        },
+        TranslationModelsRequestDto {
+            provider: "ollama".into(),
+            ..request.clone()
+        },
+        TranslationModelsRequestDto {
+            provider: "deepl".into(),
+            ..request.clone()
+        },
+        TranslationModelsRequestDto {
+            key: Some("x\r\nsecond-header".into()),
+            ..request
+        },
+    ] {
+        reject(127, invalid, Message::TranslationModelsRequest);
+    }
+    golden(
+        128,
+        Message::TranslationModels(TranslationModelsDto {
+            ids: vec!["a/b:2".into()],
+            truncated: false,
+        }),
+        b"\x01\x05a/b:2\0",
+    );
+    for ids in [
+        vec!["x\ny".into()],
+        vec!["x".repeat(257)],
+        vec!["ok".into(); crisp_core::translation::MAX_MODELS + 1],
+    ] {
+        reject(
+            128,
+            TranslationModelsDto {
+                ids,
+                truncated: false,
+            },
+            Message::TranslationModels,
+        );
+    }
 }

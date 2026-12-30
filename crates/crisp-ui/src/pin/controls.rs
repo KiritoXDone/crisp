@@ -8,6 +8,14 @@ use crate::{
 };
 use cpui::{Align, IconName, Place, Response};
 
+pub(super) const WORKSPACE: &str = "pin-workspace";
+const QUICK_TOOLS: [(Tool, &str); 4] = [
+    (Tool::Arrow, "arrow"),
+    (Tool::FreehandPen, "pen"),
+    (Tool::Highlighter, "highlight"),
+    (Tool::Mosaic, "mosaic"),
+];
+
 pub(super) fn locale(ui: &Ui<'_>) -> Locale {
     if ui.locale() == cpui::Locale::zh_cn() {
         Locale::ZhCn
@@ -27,6 +35,33 @@ pub(super) fn button(ui: &mut Ui<'_>, icon: IconName, label: &str) -> Response {
 }
 
 impl PinWindowState {
+    pub(super) fn save_feedback(&mut self, ui: &mut Ui<'_>, lang: Locale) {
+        let Some(until) = self.saved_until else {
+            return;
+        };
+        let left = until.saturating_duration_since(ui.input().time.unwrap_or_else(Instant::now));
+        if left.is_zero() || !self.notice.is_empty() {
+            self.saved_until = None;
+            return;
+        }
+        ui.request_repaint_after(left);
+        if self.panel_open || self.click_through {
+            return;
+        }
+        let border = ui.theme().border_strong;
+        let px = 1. / ui.scale_factor();
+        let y = (ui.window_size().1 - 44.).max(0.);
+        ui.overlay(Place::At(8., y))
+            .bg_surface()
+            .rounded(crate::theme::CAPSULE_RADIUS)
+            .border(px, border)
+            .px(12)
+            .py(7)
+            .children(|ui| {
+                ui.text(t(lang, "PNG 已保存", "PNG saved")).text_sm();
+            });
+    }
+
     pub(super) fn eyedropper(
         &mut self,
         ui: &mut Ui<'_>,
@@ -91,38 +126,123 @@ impl PinWindowState {
             });
     }
 
-    pub(super) fn keyboard(&mut self, ui: &Ui<'_>, image: bool) -> bool {
-        if !ui.window_focused() || self.panel_open || !ui.input().preedit.is_empty() {
+    pub(super) fn keyboard(
+        &mut self,
+        ui: &mut Ui<'_>,
+        image: bool,
+        keys: crate::commands::Keys<'_>,
+    ) -> bool {
+        if !ui.window_focused() || !ui.input().preedit.is_empty() || ui.dialog_dismissed(WORKSPACE)
+        {
             return false;
+        }
+        if !matches!(self.content, Some(PinContent::File(_)))
+            && matches!(
+                keys.command,
+                Some("workspace-list" | "workspace-save" | "workspace-restore")
+            )
+        {
+            let list = keys.on("workspace-list");
+            self.workspace_save = keys.on("workspace-save");
+            if !list && self.submit_workspace(self.workspace_save) {
+                if ui.is_dialog_open(WORKSPACE) {
+                    ui.close_dialog(WORKSPACE);
+                }
+            } else {
+                if !self.workspace_save {
+                    self.request_workspace(PinWorkspaceRequest::List);
+                }
+                if !self.panel_open {
+                    ui.open_dialog(WORKSPACE);
+                }
+            }
+            return false;
+        }
+        if self.panel_open || ui.is_dialog_open(WORKSPACE) {
+            return false;
+        }
+        if keys.on("close") {
+            return true;
+        }
+        if image {
+            match keys.command {
+                Some("annotate") => self.toggle_annotation(),
+                Some("edit") => self.request_reannotation(),
+                Some("ocr") if self.scan.is_none() => {
+                    if let Err(e) = self.scan(ui) {
+                        self.notice = e.to_string();
+                    }
+                }
+                Some("translate") if !self.highlights.is_empty() && self.valid_target() => {
+                    self.translate(self.highlights.clone())
+                }
+                Some("translate-selection") if !self.selected.is_empty() && self.valid_target() => {
+                    self.translate_selection()
+                }
+                Some("clear-selection") => self.clear_selection(),
+                Some("live-text") if !self.highlights.is_empty() => {
+                    self.live_text = !self.live_text;
+                    self.clear_selection();
+                    self.revision += 1;
+                }
+                Some("original") => self.set_preview(Preview::Original),
+                Some("in-place") if !self.translations.is_empty() => {
+                    self.set_preview(Preview::InPlace)
+                }
+                Some("compare") if !self.translations.is_empty() => {
+                    self.set_preview(Preview::SideBySide)
+                }
+                Some("clear-annotations") if self.is_annotating() => self.clear_annotations(),
+                _ => {}
+            }
+            if let Some((tool, _)) = QUICK_TOOLS.into_iter().find(|(_, id)| keys.on(id)) {
+                if !self.is_annotating() {
+                    self.toggle_annotation();
+                }
+                if let Some(edit) = self.edit.as_mut() {
+                    edit.tool = tool;
+                }
+            }
+        }
+        if keys.on("pass") {
+            self.set_click_through(true);
+            ui.request_repaint();
         }
         if self.is_annotating() {
             if ui.key_pressed(Key::Escape) {
                 self.toggle_annotation();
-            } else if ui.key_pressed(Key::Undo) || ui.shortcut_pressed(Shortcut::command('z')) {
+            } else if keys.hit(
+                "undo",
+                ui.key_pressed(Key::Undo) || ui.shortcut_pressed(Shortcut::command('z')),
+            ) {
                 self.edit_history(Action::Undo);
-            } else if ui.key_pressed(Key::Redo)
-                || ui.shortcut_pressed(Shortcut::command('z').shift())
-            {
+            } else if keys.hit(
+                "redo",
+                ui.key_pressed(Key::Redo) || ui.shortcut_pressed(Shortcut::command('z').shift()),
+            ) {
                 self.edit_history(Action::Redo);
             }
         } else if ui.key_pressed(Key::Escape) {
             return true;
         }
-        if image && ui.shortcut_pressed(Shortcut::command('s')) {
-            self.command = Some(PinCommand::SavePng);
+        if image && keys.hit("save", ui.shortcut_pressed(Shortcut::command('s'))) {
+            self.save_png = crate::png_save::PngSave::Requested;
         }
-        if !ui.input().alt && !ui.input().command {
+        if keys.command.is_some() || (!ui.input().alt && !ui.input().command) {
             let pressed =
                 |c: char| ui.shortcut_pressed(Shortcut::new(c)) || ui.input().text.chars().eq([c]);
-            if pressed('+') || pressed('=') || ui.shortcut_pressed(Shortcut::new('=').shift()) {
+            if keys.hit(
+                "in",
+                pressed('+') || pressed('=') || ui.shortcut_pressed(Shortcut::new('=').shift()),
+            ) {
                 self.set_zoom(self.zoom * 1.25);
-            } else if pressed('-') {
+            } else if keys.hit("out", pressed('-')) {
                 self.set_zoom(self.zoom / 1.25);
-            } else if pressed('0') {
+            } else if keys.hit("reset", pressed('0')) {
                 self.set_zoom(1.);
-            } else if pressed('[') {
+            } else if keys.hit("lighter", pressed('[')) {
                 self.set_opacity(self.opacity - 0.05);
-            } else if pressed(']') {
+            } else if keys.hit("darker", pressed(']')) {
                 self.set_opacity(self.opacity + 0.05);
             }
         }
@@ -167,6 +287,15 @@ impl PinWindowState {
             target_lang: self.target.clone(),
             side_by_side: self.preview == Preview::SideBySide,
         }));
+    }
+
+    fn translate_selection(&mut self) {
+        self.translate(
+            self.selected
+                .iter()
+                .map(|&i| self.highlights[i].clone())
+                .collect(),
+        );
     }
 
     pub(super) fn selection_pill(&mut self, ui: &mut Ui<'_>, lang: Locale, image: Rect) {
@@ -226,12 +355,7 @@ impl PinWindowState {
                         .disabled(!self.valid_target())
                         .clicked()
                     {
-                        self.translate(
-                            self.selected
-                                .iter()
-                                .map(|&i| self.highlights[i].clone())
-                                .collect(),
-                        );
+                        self.translate_selection();
                     }
                     if ui
                         .button(t(lang, "清除", "Clear"))
@@ -246,7 +370,7 @@ impl PinWindowState {
             });
     }
 
-    fn live_text(&mut self, ui: &mut Ui<'_>, lang: Locale) {
+    fn live_text(&mut self, ui: &mut Ui<'_>, lang: Locale, keys: crate::commands::Keys<'_>) {
         ui.row().w_fill().gap(6).children(|ui| {
             if ui
                 .button(t(lang, "识别文字", "Run OCR"))
@@ -300,25 +424,54 @@ impl PinWindowState {
                 ui.close_popover();
             }
         });
-        ui.text(t(
-            lang,
-            "拖选图中文字，按 ⌘/Ctrl+C 复制",
-            "Drag over text and press Cmd/Ctrl+C to copy",
-        ))
-        .text_sm()
-        .muted();
+        ui.row().w_fill().items_center().gap(6).children(|ui| {
+            ui.text(t(lang, "拖选图中文字后复制", "Drag to select text to copy"))
+                .text_sm()
+                .muted()
+                .w_fill();
+            if let Some(key) = keys.hint("selection", Shortcut::command('c')) {
+                ui.kbd(key);
+            }
+        });
     }
 
-    fn workspace_controls(&mut self, ui: &mut Ui<'_>, lang: Locale) {
+    fn submit_workspace(&mut self, save: bool) -> bool {
+        let name = self.workspace.trim();
+        if name.is_empty() || name.chars().any(char::is_control) {
+            return false;
+        }
+        self.request_workspace(if save {
+            PinWorkspaceRequest::Save(name.into())
+        } else {
+            PinWorkspaceRequest::Restore(name.into())
+        });
+        true
+    }
+
+    pub(super) fn workspace_dialog(&mut self, ui: &mut Ui<'_>, lang: Locale) {
+        ui.dialog(WORKSPACE)
+            .title(t(lang, "贴图工作区", "Pin workspaces"))
+            .children(|ui| self.workspace_controls(ui, lang, true));
+    }
+
+    fn workspace_controls(&mut self, ui: &mut Ui<'_>, lang: Locale, dialog: bool) {
+        let mut submit = None;
         ui.row().w_fill().gap(4).children(|ui| {
-            if ui
+            let label = t(lang, "工作区名称", "Workspace name");
+            let input = ui
                 .text_input(&mut self.workspace)
                 .w_fill()
                 .max_length(64)
-                .placeholder(t(lang, "工作区名称", "Workspace name"))
-                .response()
-                .press_started()
-            {
+                .aria_label(label)
+                .placeholder(label)
+                .response();
+            if dialog {
+                ui.focus_on_open(&input);
+                if input.submitted() && ui.input().preedit.is_empty() {
+                    submit = Some(self.workspace_save);
+                }
+            }
+            if input.press_started() {
                 ui.focus_window();
             }
             if ui.button(t(lang, "列表", "List")).small().clicked() {
@@ -336,7 +489,7 @@ impl PinWindowState {
                     .w_fill()
                     .clicked()
                 {
-                    self.request_workspace(PinWorkspaceRequest::Save(self.workspace.trim().into()));
+                    submit = Some(true);
                 }
                 if ui
                     .button(t(lang, "恢复", "Restore"))
@@ -344,15 +497,19 @@ impl PinWindowState {
                     .w_fill()
                     .clicked()
                 {
-                    self.request_workspace(PinWorkspaceRequest::Restore(
-                        self.workspace.trim().into(),
-                    ));
+                    submit = Some(false);
                 }
             });
         for name in &self.workspaces {
             if ui.button(name).small().ghost().w_fill().clicked() {
                 self.workspace.clone_from(name);
             }
+        }
+        if let Some(save) = submit
+            && self.submit_workspace(save)
+            && dialog
+        {
+            ui.close_dialog(WORKSPACE);
         }
     }
 
@@ -401,6 +558,16 @@ impl PinWindowState {
         }
         if image {
             if ui
+                .button(t(lang, "保存 PNG", "Save PNG"))
+                .small()
+                .w_fill()
+                .icon(IconName::Save)
+                .clicked()
+            {
+                self.save_png = crate::png_save::PngSave::Requested;
+                ui.close_popover();
+            }
+            if ui
                 .button(t(lang, "在完整编辑器中打开", "Edit in full editor"))
                 .small()
                 .w_fill()
@@ -440,7 +607,7 @@ impl PinWindowState {
             .text_sm()
             .muted();
         }
-        self.workspace_controls(ui, lang);
+        self.workspace_controls(ui, lang, false);
         if !self.qrs.is_empty() {
             ui.text(t(lang, "二维码 · 点击复制", "QR codes · click to copy"))
                 .text_sm()
@@ -471,6 +638,15 @@ impl PinWindowState {
         });
     }
 
+    fn clear_annotations(&mut self) {
+        self.change_annotations(|doc| {
+            while let Some(layer) = doc.layers().last() {
+                doc.apply(crisp_document::Command::Remove(layer.id))?;
+            }
+            Ok(())
+        });
+    }
+
     fn annotation_bar(&mut self, ui: &mut Ui<'_>, lang: Locale) {
         let colors = ui.theme();
         let cell = colors.control_height_sm;
@@ -491,12 +667,7 @@ impl PinWindowState {
                     .justify_center()
                     .children(|ui| {
                         let edit = self.edit.as_mut().unwrap();
-                        for tool in [
-                            Tool::Arrow,
-                            Tool::FreehandPen,
-                            Tool::Highlighter,
-                            Tool::Mosaic,
-                        ] {
+                        for (tool, _) in QUICK_TOOLS {
                             if icon_button(
                                 ui,
                                 tool.icon(),
@@ -516,16 +687,12 @@ impl PinWindowState {
                             t(lang, "黑色", "Black"),
                         ];
                         for (rgb, name) in annotate::SWATCHES.into_iter().zip(names) {
-                            let theme = cpui::Theme {
-                                radius: cell * 0.5,
-                                ..colors.with_accent(Color::hex(rgb))
-                            };
                             let icon = if edit.color == rgb {
                                 IconName::Check
                             } else {
                                 IconName::Circle
                             };
-                            if ui.with_theme(theme, |ui| icon_button(ui, icon, name, true, false)) {
+                            if crate::theme::swatch(ui, name, Color::hex(rgb), icon, cell) {
                                 edit.color = rgb;
                             }
                         }
@@ -557,12 +724,7 @@ impl PinWindowState {
                             false,
                             empty,
                         ) {
-                            self.change_annotations(|doc| {
-                                while let Some(layer) = doc.layers().last() {
-                                    doc.apply(crisp_document::Command::Remove(layer.id))?;
-                                }
-                                Ok(())
-                            });
+                            self.clear_annotations();
                         }
                         if icon_button(ui, IconName::Check, t(lang, "完成", "Done"), true, false)
                         {
@@ -578,6 +740,7 @@ impl PinWindowState {
         lang: Locale,
         image: bool,
         scan_ready: bool,
+        keys: crate::commands::Keys<'_>,
     ) -> bool {
         let colors = ui.theme();
         let (w, h) = ui.window_size();
@@ -591,8 +754,8 @@ impl PinWindowState {
                     .items_center()
                     .gap(gap)
                     .p(4)
-                    .bg(colors.surface)
-                    .border(px, colors.border_strong)
+                    .bg(colors.background)
+                    .border(px, colors.border)
                     .rounded(crate::theme::CAPSULE_RADIUS)
                     .children(|ui| {
                         if button(ui, IconName::Minus, t(lang, "缩小", "Zoom out")).clicked() {
@@ -661,7 +824,7 @@ impl PinWindowState {
                                         ui.close_popover();
                                         ui.request_repaint();
                                     } else {
-                                        self.live_text(ui, lang);
+                                        self.live_text(ui, lang, keys);
                                     }
                                 })
                                 .is_some();

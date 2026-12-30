@@ -1,4 +1,4 @@
-//! A single JSON POST. No redirects, cookies, body logging or network discovery.
+//! Explicit translation POST and model list GET. No redirects, cookies or body logging.
 #![forbid(unsafe_code)]
 
 use crate::TranslationProvider;
@@ -13,6 +13,44 @@ pub const OLLAMA: &str = "http://127.0.0.1:11434/api/chat";
 pub const OPENAI: &str = "https://api.openai.com/v1/chat/completions";
 pub const DEEPL: &str = "https://api-free.deepl.com/v2/translate";
 pub(crate) const LIMIT: usize = 1 << 20;
+
+// Header names and versions come only from the selected wire protocol.
+// All transports receive the same validated headers.
+#[derive(Clone, Copy)]
+enum Auth<'a> {
+    None,
+    Bearer(Option<&'a str>),
+    Messages(Option<&'a str>),
+    DeepL(&'a str),
+}
+
+impl Auth<'_> {
+    fn headers(self, local: bool) -> io::Result<Vec<(&'static str, String)>> {
+        let key = match self {
+            Self::Bearer(key) | Self::Messages(key) => key,
+            Self::DeepL(key) => Some(key),
+            Self::None => return Ok(Vec::new()),
+        };
+        if (!local && key.is_none()) || key.is_some_and(|s| !valid_key(s)) {
+            return Err(missing_key());
+        }
+        let mut headers = Vec::new();
+        if matches!(self, Self::Messages(_)) {
+            headers.push(("anthropic-version", "2023-06-01".to_owned()));
+            if let Some(key) = key {
+                headers.push(("x-api-key", key.to_owned()));
+            }
+        } else if let Some(key) = key {
+            let scheme = if matches!(self, Self::DeepL(_)) {
+                "DeepL-Auth-Key"
+            } else {
+                "Bearer"
+            };
+            headers.push(("Authorization", format!("{scheme} {key}")));
+        }
+        Ok(headers)
+    }
+}
 
 pub struct HttpTransport {
     pub endpoint: String,
@@ -110,28 +148,36 @@ impl HttpTransport {
         Ok(endpoint)
     }
 
-    fn post(&self, body: Value, key: Option<&str>, scheme: &str) -> io::Result<Value> {
-        let url = self.parse()?;
-        if !url.local() && scheme == "Bearer" && key.is_none() {
-            return Err(missing_key());
+    fn post(&self, body: Value, auth: Auth<'_>) -> io::Result<Value> {
+        self.json(Some(&body.to_string()), auth, "")
+    }
+
+    // Only the bounded model pager can add a query to the validated URL.
+    fn json(&self, input: Option<&str>, auth: Auth<'_>, query: &str) -> io::Result<Value> {
+        let mut url = self.parse()?;
+        let mut headers = auth.headers(url.local())?;
+        if input.is_none() {
+            // Each picker opening asks for the current account's catalog.
+            headers.push(("Cache-Control", "no-cache, no-store".to_owned()));
         }
-        if key.is_some_and(|s| !valid_key(s)) {
-            return Err(missing_key());
-        }
-        let authorization = key.map(|s| format!("{scheme} {s}"));
-        let auth = authorization.as_deref();
-        let input = body.to_string();
         let timeout = self.timeout.min(Duration::from_secs(45));
+        let path;
+        if !query.is_empty() {
+            path = format!("{}{query}", url.path);
+            url.path = &path;
+        }
         let (status, data) = if url.tls {
+            #[cfg(not(windows))]
+            let endpoint = format!("{}{query}", self.endpoint);
             #[cfg(target_os = "macos")]
-            let result = crate::macos::https(&self.endpoint, auth, &input, timeout);
+            let result = crate::macos::https(&endpoint, &headers, input, timeout);
             #[cfg(windows)]
-            let result = crate::http_windows::https(&url, auth, &input, timeout);
+            let result = crate::http_windows::https(&url, &headers, input, timeout);
             #[cfg(target_os = "linux")]
-            let result = curl(&self.endpoint, auth, &input, timeout);
+            let result = curl(&endpoint, &headers, input, timeout);
             result?
         } else {
-            plain(&url, auth, &input, timeout)?
+            plain(&url, &headers, input, timeout)?
         };
         if !(200..300).contains(&status) {
             return Err(io::Error::other(format!(
@@ -140,6 +186,69 @@ impl HttpTransport {
         }
         serde_json::from_slice(&data).map_err(|_| bad_response())
     }
+}
+
+pub(crate) fn list_models(
+    provider: &str,
+    endpoint: &str,
+    key: Option<&str>,
+) -> io::Result<(Vec<String>, bool)> {
+    use crisp_core::translation::{MAX_MODELS, route, strip_route, valid_model};
+    let base =
+        strip_route(endpoint, route(provider).ok_or_else(invalid_url)?).ok_or_else(invalid_url)?;
+    let (path, auth) = match provider {
+        "responses" | "openai" => ("/models", Auth::Bearer(key)),
+        "messages" => ("/models", Auth::Messages(key)),
+        "ollama" if key.is_none() => ("/api/tags", Auth::None),
+        _ => return Err(invalid_url()),
+    };
+    let mut http = HttpTransport::new(format!("{base}{path}"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut query = String::new();
+    let mut ids = std::collections::BTreeSet::new();
+    let local = provider == "ollama";
+    let acceptable =
+        |name: &str| valid_model(name) && key.is_none_or(|secret| !name.contains(secret));
+    // Ignore arbitrary URLs and labels from remote servers. A continuation
+    // can only be a validated identifier on the very same endpoint.
+    for _ in 0..12 {
+        http.timeout = remaining(deadline)?;
+        let page = http.json(None, auth, &query)?;
+        let entries = page[if local { "models" } else { "data" }]
+            .as_array()
+            .ok_or_else(bad_response)?;
+        for item in entries {
+            let name = if local {
+                item.get("name").or_else(|| item.get("model"))
+            } else {
+                item.get("id")
+            };
+            if let Some(id) = name.and_then(Value::as_str).filter(|id| acceptable(id)) {
+                if ids.len() == MAX_MODELS && !ids.contains(id) {
+                    return Ok((ids.into_iter().collect(), true));
+                }
+                ids.insert(id.to_owned());
+            }
+        }
+        if local || page["has_more"].as_bool() != Some(true) {
+            return Ok((ids.into_iter().collect(), false));
+        }
+        let last = page["last_id"]
+            .as_str()
+            .filter(|id| acceptable(id))
+            .ok_or_else(bad_response)?;
+        let field = if provider == "messages" {
+            "after_id"
+        } else {
+            "after"
+        };
+        let next = format!("?{field}={}", last.replace('/', "%2F").replace(':', "%3A"));
+        if next == query {
+            return Err(bad_response());
+        }
+        query = next;
+    }
+    Ok((ids.into_iter().collect(), true))
 }
 
 pub(crate) fn valid_key(value: &str) -> bool {
@@ -163,8 +272,8 @@ fn bad_response() -> io::Error {
 #[cfg(target_os = "linux")]
 fn curl(
     endpoint: &str,
-    auth: Option<&str>,
-    input: &str,
+    headers: &[(&str, String)],
+    input: Option<&str>,
     timeout: Duration,
 ) -> io::Result<(u16, Vec<u8>)> {
     // Everything sensitive is a quoted stdin option. Disable .curlrc, URL
@@ -172,13 +281,15 @@ fn curl(
     fn quote(s: &str) -> String {
         s.replace('\\', "\\\\").replace('"', "\\\"")
     }
-    let mut config = format!(
-        "url = \"{}\"\nheader = \"Content-Type: application/json\"\ndata-binary = \"{}\"\n",
-        quote(endpoint),
-        quote(input)
-    );
-    if let Some(value) = auth {
-        config.push_str(&format!("header = \"Authorization: {}\"\n", quote(value)));
+    let mut config = format!("url = \"{}\"\n", quote(endpoint));
+    if let Some(body) = input {
+        config.push_str(&format!(
+            "header = \"Content-Type: application/json\"\ndata-binary = \"{}\"\n",
+            quote(body)
+        ));
+    }
+    for (name, value) in headers {
+        config.push_str(&format!("header = \"{name}: {}\"\n", quote(value)));
     }
     let mut cmd = std::process::Command::new("curl");
     cmd.args([
@@ -233,8 +344,8 @@ impl Read for Socket {
 
 fn plain(
     url: &Endpoint<'_>,
-    auth: Option<&str>,
-    body: &str,
+    headers: &[(&str, String)],
+    body: Option<&str>,
     timeout: Duration,
 ) -> io::Result<(u16, Vec<u8>)> {
     let deadline = Instant::now() + timeout;
@@ -256,17 +367,22 @@ fn plain(
         }
     }
     let mut stream = connection?;
+    let method = if body.is_some() { "POST" } else { "GET" };
     let mut request = format!(
-        "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n",
-        url.path,
-        url.authority,
-        body.len()
+        "{method} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
+        url.path, url.authority
     );
-    if let Some(value) = auth {
-        request.push_str(&format!("Authorization: {value}\r\n"));
+    if let Some(data) = body {
+        request.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            data.len()
+        ));
+    }
+    for (name, value) in headers {
+        request.push_str(&format!("{name}: {value}\r\n"));
     }
     request.push_str("\r\n");
-    request.push_str(body);
+    request.push_str(body.unwrap_or_default());
     let mut data = request.as_bytes();
     while !data.is_empty() {
         stream.set_write_timeout(Some(remaining(deadline)?))?;
@@ -387,11 +503,15 @@ fn translated(text: &Value, secret: Option<&str>) -> io::Result<String> {
 }
 
 fn chat(model: &str, text: &str, source: Option<&str>, target: &str) -> Value {
-    let prompt = format!(
+    let prompt = instructions(source, target);
+    json!({"model":model, "stream":false, "messages":[{"role":"system","content":prompt},{"role":"user","content":text}]})
+}
+
+fn instructions(source: Option<&str>, target: &str) -> String {
+    format!(
         "Translate from {} to {target}. Preserve every [[CRISP_0]]-style token verbatim. Return only translated text.",
         source.unwrap_or("the detected language")
-    );
-    json!({"model":model, "stream":false, "messages":[{"role":"system","content":prompt},{"role":"user","content":text}]})
+    )
 }
 
 impl TranslationProvider for OllamaProvider {
@@ -404,7 +524,7 @@ impl TranslationProvider for OllamaProvider {
     fn translate(&self, text: &str, source: Option<&str>, target: &str) -> io::Result<String> {
         let reply = self
             .http
-            .post(chat(&self.model, text, source, target), None, "")?;
+            .post(chat(&self.model, text, source, target), Auth::None)?;
         translated(&reply["message"]["content"], None)
     }
 }
@@ -419,7 +539,7 @@ impl TranslationProvider for OpenAiCompatProvider {
         let key = self.api_key.as_deref();
         let reply = self
             .http
-            .post(chat(&self.model, text, source, target), key, "Bearer")?;
+            .post(chat(&self.model, text, source, target), Auth::Bearer(key))?;
         translated(&reply["choices"][0]["message"]["content"], key)
     }
 }
@@ -444,9 +564,93 @@ impl TranslationProvider for DeepLProvider {
             payload["source_lang"] =
                 Value::String(lang.split(['-', '_']).next().unwrap().to_ascii_uppercase());
         }
-        let reply = self
-            .http
-            .post(payload, Some(&self.api_key), "DeepL-Auth-Key")?;
+        let reply = self.http.post(payload, Auth::DeepL(&self.api_key))?;
         translated(&reply["translations"][0]["text"], Some(&self.api_key))
+    }
+}
+
+/// The two block-oriented protocols differ in request shape and auth. Only
+/// final text blocks are translation results. Never display tool calls,
+/// reasoning, a refusal, or a partial answer as a successful translation.
+pub(crate) enum TextProtocol {
+    Responses,
+    Messages,
+}
+
+pub(crate) struct TextApi {
+    pub protocol: TextProtocol,
+    pub http: HttpTransport,
+    pub model: String,
+    pub api_key: Option<String>,
+}
+
+impl TranslationProvider for TextApi {
+    fn name(&self) -> &str {
+        match self.protocol {
+            TextProtocol::Responses => "responses",
+            TextProtocol::Messages => "messages",
+        }
+    }
+    fn ascii_placeholders(&self) -> bool {
+        true
+    }
+    fn translate(&self, text: &str, source: Option<&str>, target: &str) -> io::Result<String> {
+        let key = self.api_key.as_deref();
+        let prompt = instructions(source, target);
+        let mut output = String::new();
+        let mut append = |blocks: &Value, kind: &str| -> io::Result<()> {
+            for block in blocks.as_array().ok_or_else(bad_response)? {
+                if block["type"] == "refusal" {
+                    return Err(bad_response());
+                }
+                if block["type"] == kind {
+                    output.push_str(block["text"].as_str().ok_or_else(bad_response)?);
+                }
+            }
+            Ok(())
+        };
+        match self.protocol {
+            TextProtocol::Responses => {
+                let body = json!({"model":self.model,"instructions":prompt,"input":text,"store":false,"stream":false});
+                let reply = self.http.post(body, Auth::Bearer(key))?;
+                if reply["status"].as_str().is_some_and(|s| s != "completed")
+                    || !reply["error"].is_null()
+                {
+                    return Err(bad_response());
+                }
+                if let Some(items) = reply["output"].as_array() {
+                    for item in items {
+                        if item["type"] == "message"
+                            && item["role"].as_str().is_none_or(|r| r == "assistant")
+                        {
+                            if item["status"].as_str().is_some_and(|s| s != "completed") {
+                                return Err(bad_response());
+                            }
+                            append(&item["content"], "output_text")?;
+                        }
+                    }
+                } else {
+                    // Some compatible gateways expose the aggregated text.
+                    return translated(&reply["output_text"], key);
+                }
+            }
+            TextProtocol::Messages => {
+                let body = json!({"model":self.model,"system":prompt,"max_tokens":4096,"stream":false,
+                    "messages":[{"role":"user","content":text}]});
+                let reply = self.http.post(body, Auth::Messages(key))?;
+                if reply["stop_reason"]
+                    .as_str()
+                    .is_some_and(|s| !matches!(s, "end_turn" | "stop_sequence"))
+                    || !reply["error"].is_null()
+                {
+                    return Err(bad_response());
+                }
+                append(&reply["content"], "text")?;
+            }
+        }
+        if output.trim().is_empty() || key.is_some_and(|secret| output.contains(secret)) {
+            return Err(bad_response());
+        }
+        Ok(output)
     }
 }

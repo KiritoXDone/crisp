@@ -220,6 +220,121 @@ fn fixtures(dir: &std::path::Path) -> (String, String) {
 
 #[cfg(feature = "vision")]
 #[test]
+fn native_redaction_worker_sees_only_the_selected_column_and_returns_no_ocr_text() {
+    use crisp_core::{Generation, PointI32, RectI32, SizeU32};
+    use crisp_ipc::{self as ipc, Frame, Message, VisionJobKind};
+    use std::{fs::File, io::BufReader};
+
+    // The left column contains "Email", the right contains its value. Each
+    // job starts from the very same padded, signed-origin display lease.
+    let dir = tempfile::tempdir().unwrap();
+    let (table, _) = fixtures(dir.path());
+    let mut reader = png::Decoder::new(BufReader::new(File::open(table).unwrap()))
+        .read_info()
+        .unwrap();
+    let mut d = ipc::probe::descriptor(Generation(1));
+    d.physical_origin = PointI32 { x: -1400, y: -200 };
+    (d.width, d.height) = reader.info().size();
+    d.stride = (d.width + 8) * 4;
+    d.byte_len = u64::from(d.stride) * u64::from(d.height);
+    let full = ipc::Snapshot::create(d, |pixels| {
+        for dst in pixels.chunks_exact_mut(d.stride as usize) {
+            let row = reader.next_row().unwrap().unwrap();
+            let src = row.data();
+            assert_eq!(src.len(), 4 * d.width as usize);
+            dst[..src.len()].copy_from_slice(src);
+            for p in dst.as_chunks_mut::<4>().0 {
+                p.swap(0, 2);
+            }
+        }
+    })
+    .unwrap();
+    let mut leases = ipc::Leases::default();
+    leases.issue(full).unwrap();
+    leases.mapped(d.key()).unwrap();
+
+    let (mut worker, mut channel) = ipc::spawn_worker(
+        Command::new(BIN)
+            .args(["worker", "vision"])
+            .env("CRISP_DATA_DIR", dir.path()),
+    )
+    .unwrap();
+    ipc::set_timeout(&channel, Some(Duration::from_secs(30))).unwrap();
+    assert_eq!(
+        Frame::read(&mut channel).unwrap().message,
+        Message::Hello(worker.id())
+    );
+    let session_id = ipc::new_session().unwrap();
+    let send = |message| Frame {
+        request_id: 0,
+        session_id,
+        message,
+    };
+    send(Message::Negotiated(25_000))
+        .write(&mut channel)
+        .unwrap();
+    for (job_id, x, detected) in [(2, -1400, false), (3, -750, true)] {
+        let crop = leases
+            .forward_region(
+                d.key(),
+                Generation(job_id),
+                RectI32 {
+                    origin: PointI32 { x, y: 70 },
+                    size: SizeU32 {
+                        width: if detected { 750 } else { 650 },
+                        height: 210,
+                    },
+                },
+            )
+            .unwrap();
+        let desc = crop.desc();
+        let job = Frame {
+            request_id: job_id,
+            session_id,
+            message: Message::VisionRequest {
+                job_id,
+                kind: VisionJobKind::PiiOnly,
+                languages: vec![],
+            },
+        };
+        job.write(&mut channel).unwrap();
+        job.reply(Message::SnapshotReady(desc))
+            .write(&mut channel)
+            .unwrap();
+        crop.send(&channel, &worker).unwrap();
+        assert_eq!(
+            Frame::read(&mut channel).unwrap(),
+            job.reply(Message::SnapshotMapped(desc.key()))
+        );
+        let reply = Frame::read(&mut channel).unwrap();
+        assert_eq!(reply.session_id, session_id);
+        let Message::VisionResponse(result) = reply.message else {
+            panic!("expected a PII result")
+        };
+        assert_eq!(result.job_id, job_id);
+        assert!(
+            result.spans.is_empty() && result.qrs.is_empty() && result.markdown_table.is_none()
+        );
+        assert_eq!(result.pii_boxes.len(), usize::from(detected));
+        if let Some(b) = result.pii_boxes.first() {
+            assert_eq!(b.kind, "Email");
+            assert!(b.preserved_label.is_none());
+            // The address starts near the left edge of this crop, even
+            // though it starts halfway across the original display.
+            assert!(b.x < 0.15 && b.w > 0.45);
+        }
+        assert_eq!(
+            Frame::read(&mut channel).unwrap(),
+            job.reply(Message::SnapshotReleased(desc.key()))
+        );
+    }
+    leases.release(d.key()).unwrap();
+    send(Message::Shutdown).write(&mut channel).unwrap();
+    assert!(worker.wait().unwrap().success());
+}
+
+#[cfg(feature = "vision")]
+#[test]
 fn vision_uses_a_disposable_worker_and_releases_both_leases() {
     let agent = Agent::start();
     let (table, qr) = fixtures(agent.dir.path());
@@ -564,7 +679,14 @@ fn translation_config_reloads_in_the_worker_and_keeps_credentials_private() {
     let agent = Agent::start();
     let status = agent.json(&["translate", "status"]);
     assert_eq!(status["config"]["provider"], "auto");
-    assert_eq!(status["providers"].as_object().unwrap().len(), 6);
+    // Unconfigured protocols never probe a provider on the user's behalf.
+    for protocol in ["ollama", "openai", "responses", "messages", "deepl"] {
+        assert_eq!(
+            status["providers"][protocol], "NeedsUserGesture",
+            "{protocol}"
+        );
+    }
+    assert!(status["providers"]["apple"].is_string());
     assert_eq!(status["providers"]["glossary"], "Available");
     assert_eq!(status["providers"]["bergamot"], "Unsupported");
     assert_eq!(status["http_probe"], false);

@@ -100,13 +100,23 @@ impl SavedTrust {
     }
 }
 
+// A child spawned concurrently can inherit the locked file description until
+// exec. Closing our descriptor alone can then leave the next writer locked out.
+struct WriterLock(File);
+
+impl Drop for WriterLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// One writer per state directory. Supply a trusted per-user parent directory
 /// (on Windows its private ACL is inherited by the state files).
 pub struct SyncStateDir {
     dir: PathBuf,
     pub(crate) identity: Arc<DeviceIdentity>,
     peers: Vec<PairedPeer>,
-    _lock: File,
+    _lock: WriterLock,
 }
 
 impl SyncStateDir {
@@ -130,6 +140,7 @@ impl SyncStateDir {
         let dir = fs::canonicalize(dir)?;
         let lock = private_file(&dir.join("writer.lock"), true)?;
         lock.try_lock().map_err(io::Error::from)?;
+        let lock = WriterLock(lock);
 
         let trust_file = existing(&dir.join(TRUST))?;
         let identity = if let Some(mut key) = existing(&dir.join(KEY))? {
@@ -432,4 +443,28 @@ fn private_file(path: &Path, lock: bool) -> Result<File> {
 fn is_reparse_point(meta: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     meta.file_attributes() & 0x400 != 0
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn restart_releases_writer_even_while_a_child_holds_a_duplicate() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = root.path().join("state");
+    let state = SyncStateDir::open(&dir)?;
+    let id = state.identity().id();
+    // Model a concurrent spawn between fork and exec without forking the test runner.
+    let inherited = state._lock.0.try_clone()?;
+    assert!(matches!(
+        SyncStateDir::open(&dir),
+        Err(SyncError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock
+    ));
+    drop(state);
+    let restarted = SyncStateDir::open(&dir)?;
+    assert_eq!(restarted.identity().id(), id);
+    drop(inherited);
+    assert!(matches!(
+        SyncStateDir::open(&dir),
+        Err(SyncError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock
+    ));
+    Ok(())
 }
