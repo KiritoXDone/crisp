@@ -223,6 +223,51 @@ fn mock_foreign_writes_and_commit_races() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn concurrent_private_pasteboards_isolate_named_clients() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    const CLIENTS: usize = 4;
+    const BATCHES: usize = 8;
+    let arrivals = AtomicUsize::new(0);
+    let names = std::thread::scope(|scope| {
+        let jobs: Vec<_> = (0..CLIENTS)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut boards = Vec::new();
+                    for round in 1..=BATCHES {
+                        // Start each batch together to exercise a same-tick allocation.
+                        arrivals.fetch_add(1, Ordering::Relaxed);
+                        for _ in 0..32768 {
+                            if arrivals.load(Ordering::Relaxed) >= round * CLIENTS {
+                                break;
+                            }
+                            std::hint::spin_loop();
+                        }
+                        boards.push(MacPasteboard::unique());
+                    }
+                    let mut names = Vec::new();
+                    for (index, board) in boards.iter_mut().enumerate() {
+                        let name = board.name();
+                        let text = format!("{:?}-{index}", std::thread::current().id());
+                        let item = ClipboardSnapshot {
+                            native: vec![NativeRepresentation::plain_text(Platform::MacOs, &text)],
+                        };
+                        assert!(board.write(&item, None).unwrap().is_some());
+                        assert_eq!(MacPasteboard::named(&name).read().unwrap(), item);
+                        names.push(name);
+                    }
+                    names
+                })
+            })
+            .collect();
+        jobs.into_iter()
+            .flat_map(|job| job.join().unwrap())
+            .collect::<std::collections::HashSet<_>>()
+    });
+    assert_eq!(names.len(), BATCHES * CLIENTS);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn private_appkit_foreign_writes_and_commit_races() {
     let board = MacPasteboard::unique();
     let client = || MacPasteboard::named(&board.name());
