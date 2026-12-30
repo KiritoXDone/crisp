@@ -198,8 +198,9 @@ pub use offscreen::{MappedOffscreen, Offscreen};
 pub use style::{
     Align, BorderStyle, BoxShadow, Direction, Edges, Gradient, Inset, Length, Shadow, Sizing, Style,
 };
-pub use theme::{BaseColor, Theme};
+pub use theme::{ActionColors, BaseColor, SwitchTrack, Theme};
 pub use ui::ImageError;
+pub use ui::draw_stroked_icon;
 pub use ui::{
     Accordion, AccordionItem, AccordionUi, Alert, AlertDialog, Avatar, AvatarGroup, Badge, Bitmap,
     Breadcrumb, BreadcrumbItem, BreadcrumbUi, Button, ButtonVariant, Calendar, CalendarRange,

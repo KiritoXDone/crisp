@@ -44,6 +44,8 @@ pub struct TextInput<'v> {
     bare: bool,
     /// No frame or padding, which the application draws around the input.
     unframed: bool,
+    filled: bool,
+    action_slot: f32,
     password: bool,
     revealable: bool,
     read_only: bool,
@@ -216,6 +218,8 @@ impl<'a> Ui<'a> {
             autofocus: false,
             bare: false,
             unframed: false,
+            filled: false,
+            action_slot: 0.0,
             password: false,
             revealable: false,
             read_only: false,
@@ -462,6 +466,19 @@ impl Element<'_, '_, TextInput<'_>> {
         self.with(|i| i.unframed = true)
     }
 
+    /// An outlined, filled search field with space reserved at the trailing
+    /// edge for a separately focusable control, including its hit slop.
+    pub fn search_action_slot(self, width: f32) -> Self {
+        self.filled().with(|i| i.action_slot = width.max(0.0))
+    }
+
+    /// A borderless filled field. Use the theme surface at rest and its
+    /// background with an external, pixel-aligned focus ring while editing.
+    /// Keeps the full padded hit target and the native text editing behavior.
+    pub fn filled(self) -> Self {
+        self.with(|i| i.filled = true)
+    }
+
     /// Draws every character as a dot.
     ///
     /// Copy and cut are blocked, assistive technology gets dots, and it is always single-line.
@@ -611,6 +628,8 @@ impl Widget for TextInput<'_> {
             autofocus,
             bare,
             unframed,
+            filled: filled_frame,
+            action_slot,
             password,
             revealable,
             read_only,
@@ -973,8 +992,13 @@ impl Widget for TextInput<'_> {
         // Hovered over its scrollbars too, which lie on top of it.
         let mut bars = [Some(id), sideways].into_iter().flatten();
         let over_bar = !disabled && bars.any(|bar| ui.ctx.hot == Some(thumb_id(bar)));
-        let hover = ui.ctx.animate(id, 0, f32::from(response.hovered || over_bar));
-        let ring = ui.ctx.animate(id, 1, if focused { 1.0 } else { 0.0 });
+        let scale = ui.scale_factor();
+        let (hover, ring) = if filled_frame {
+            (0.0, f32::from(focused))
+        } else {
+            (ui.ctx.animate(id, 0, f32::from(response.hovered || over_bar)),
+             ui.ctx.animate(id, 1, f32::from(focused)))
+        };
         let invalid = ui.invalid;
         let height = line + advance * (rows - 1) as f32;
         // With the caret after the text.
@@ -987,6 +1011,23 @@ impl Widget for TextInput<'_> {
             let base = base.h(tall.unwrap_or(Sizing::Fixed(height + 2.0 * pad.1)));
             let base = match unframed {
                 true => base,
+                false if action_slot > 0.0 => {
+                    let base = base.pr(action_slot).rounded(theme.radius).bg(theme.background);
+                    if focused || invalid {
+                        base.ring(1.5, if invalid { theme.danger } else { theme.accent })
+                    } else {
+                        base.ring(1, theme.border_strong)
+                    }
+                }
+                false if filled_frame => {
+                    let base = base.rounded(theme.radius);
+                    if focused || invalid {
+                        let ink = if invalid { theme.danger } else { theme.accent };
+                        base.bg(theme.background).ring(scale.round().max(1.0) / scale, ink)
+                    } else {
+                        base.bg(theme.surface)
+                    }
+                }
                 false => (base.rounded(theme.radius).bg(theme.surface)).field_frame(
                     &theme,
                     (hover, ring, ring),

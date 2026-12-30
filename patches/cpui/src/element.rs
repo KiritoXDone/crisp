@@ -150,6 +150,7 @@ pub(crate) enum Cmd {
     },
     Icon {
         name: IconName,
+        stroke: f32,
         rect: Rect,
         color: Color,
     },

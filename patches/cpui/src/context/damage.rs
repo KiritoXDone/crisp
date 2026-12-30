@@ -792,10 +792,10 @@ fn hash_cmd(cmd: &Cmd, strings: &str, h: &mut FxHasher) {
             strings[text.0 as usize..text.1 as usize].hash(h);
             hash_color(Some(color), h);
         }
-        Cmd::Icon { name, rect, color } => {
+        Cmd::Icon { name, rect, color, stroke } => {
             4u8.hash(h);
             name.hash(h);
-            bits(&[rect.x, rect.y, rect.w, rect.h], h);
+            bits(&[rect.x, rect.y, rect.w, rect.h, stroke], h);
             hash_color(Some(color), h);
         }
         Cmd::Path { hash, .. } => {

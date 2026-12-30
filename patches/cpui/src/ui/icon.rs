@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use cpui_icons::Placement;
-use cpui_render::{Color, Rect, Stroke};
+use cpui_render::{Color, Frame, Rect, Stroke};
 
 use super::{Bitmap, Element, Kind, Response, Ui, Widget};
 use crate::element::{Cmd, Content};
@@ -61,6 +61,17 @@ pub use cpui_icons::Category as IconCategory;
 pub enum IconSource {
     /// A built-in icon.
     Named(IconName),
+    /// A built-in icon centered in the regular slot, with independent optical metrics.
+    Stroked {
+        /// The built-in icon.
+        name: IconName,
+        /// Grid side in logical pixels.
+        side: f32,
+        /// Stroke width in logical pixels.
+        width: f32,
+        /// Optical shift relative to the center of the slot.
+        offset: (f32, f32),
+    },
     /// A bitmap.
     Bitmap(Bitmap),
 }
@@ -166,20 +177,49 @@ impl<'a> Ui<'a> {
     pub(super) fn icon_slot(&mut self, icon: &IconSource, size: f32, color: Color) -> u32 {
         let bitmap = match icon {
             IconSource::Named(name) => return self.icon_leaf(*name, size, color),
+            IconSource::Stroked {
+                name,
+                side,
+                width,
+                offset,
+            } => {
+                let margin = (size - side) * 0.5;
+                let rect = Rect::new(margin + offset.0, margin + offset.1, *side, *side);
+                return self.stroked_leaf(*name, size, color, rect, *width);
+            }
             IconSource::Bitmap(bitmap) => bitmap,
         };
         let (w, h) = bitmap.size();
         let fit = size / (w.max(h).max(1) as f32);
         let (w, h) = (w as f32 * fit, h as f32 * fit);
-        let style = Style::default().w(w).h(h).mx((size - w) / 2.0).my((size - h) / 2.0);
+        let style = Style::default()
+            .w(w)
+            .h(h)
+            .mx((size - w) / 2.0)
+            .my((size - h) / 2.0);
         self.leaf(style, (0.0, 0.0), Content::Image(bitmap.clone()))
     }
 
     /// An icon node that ignores the pointer.
     pub(super) fn icon_leaf(&mut self, name: IconName, size: f32, color: Color) -> u32 {
+        self.stroked_leaf(name, size, color, Rect::new(0.0, 0.0, size, size), 0.0)
+    }
+
+    fn stroked_leaf(
+        &mut self,
+        name: IconName,
+        size: f32,
+        color: Color,
+        rect: Rect,
+        stroke: f32,
+    ) -> u32 {
         let start = self.ctx.cmds.len() as u32;
-        let rect = Rect::new(0.0, 0.0, size, size);
-        self.ctx.cmds.push(Cmd::Icon { name, rect, color });
+        self.ctx.cmds.push(Cmd::Icon {
+            name,
+            rect,
+            color,
+            stroke,
+        });
         let cmds = start..self.ctx.cmds.len() as u32;
         let style = Style::default().w(size).h(size);
         let element = Content::Drawing {
@@ -190,11 +230,45 @@ impl<'a> Ui<'a> {
     }
 }
 
+/// Draw the same snapped strokes as an icon slot into a custom frame.
+/// A zero stroke width uses the icon set's proportional weight.
+pub fn draw_stroked_icon(
+    frame: &mut Frame<'_>,
+    name: IconName,
+    rect: Rect,
+    stroke: f32,
+    color: Color,
+    clip: Rect,
+) {
+    if !rect.w.is_finite() || rect.w <= 0.0 || !stroke.is_finite() || stroke < 0.0 {
+        return;
+    }
+    let scale = frame.scale();
+    let automatic = stroke == 0.0;
+    let width = if automatic {
+        cpui_icons::STROKE_WIDTH * rect.w / cpui_icons::GRID
+    } else {
+        stroke
+    };
+    // Preserve CPUI's normal rounding for existing callers. Fixed-weight icons
+    // use centered grid placement (Winc v0.4.0, winc-app/src/icons.rs, shape).
+    let snap = |v: f32| {
+        let px = v * scale;
+        (if automatic {
+            crate::paint::round_half_up(px)
+        } else {
+            px.round()
+        }) / scale
+    };
+    let rect = Rect::new(snap(rect.x), snap(rect.y), rect.w, rect.h);
+    let shapes = Shapes::of(name, rect, scale, width);
+    frame.stroke(shapes.as_slice(), width, color, clip);
+}
+
 /// An icon's strokes in logical pixels, for the painter.
-pub(crate) struct Shapes {
+struct Shapes {
     items: [Stroke; MOST],
     len: usize,
-    width: f32,
 }
 
 /// The most shapes an icon is made of.
@@ -203,13 +277,13 @@ const MOST: usize = 40;
 impl Shapes {
     /// The strokes of `name` in `rect`, whose corner is on a physical pixel at `scale`, placed as
     /// [`IconName::placement`] says.
-    pub(crate) fn of(name: IconName, rect: Rect, scale: f32) -> Shapes {
+    fn of(name: IconName, rect: Rect, scale: f32, width: f32) -> Shapes {
         let source = name.shapes();
         debug_assert!(
             source.len() <= MOST,
             "an icon of more shapes than are drawn"
         );
-        let place = placement(name, rect.w * scale);
+        let place = placement(name, rect.w * scale, width * scale);
         let unit = place.side / scale / cpui_icons::GRID;
         let origin = (
             rect.x + place.offset.0 / scale,
@@ -219,8 +293,6 @@ impl Shapes {
         let mut shapes = Shapes {
             items: [Stroke::Line(0.0, 0.0, 0.0, 0.0); MOST],
             len: 0,
-            // Every icon of a size is drawn with strokes of one width.
-            width: cpui_icons::STROKE_WIDTH * rect.w / cpui_icons::GRID,
         };
         for (slot, shape) in shapes.items.iter_mut().zip(&source) {
             *slot = match *shape {
@@ -250,26 +322,21 @@ impl Shapes {
     pub(crate) fn as_slice(&self) -> &[Stroke] {
         &self.items[..self.len]
     }
-
-    /// The stroke width in logical pixels.
-    pub(crate) fn width(&self) -> f32 {
-        self.width
-    }
 }
 
 /// [`IconName::placement`] of `name` at `side` physical pixels, kept from the frame before: it is
 /// the same in every frame, and takes several times as long to find as the strokes take to place.
-fn placement(name: IconName, side: f32) -> Placement {
+fn placement(name: IconName, side: f32, width: f32) -> Placement {
     /// How many placements are kept before all are forgotten.
     const REMEMBERED: usize = 512;
     thread_local! {
-        static KNOWN: RefCell<HashMap<(IconName, u32), Placement>> = RefCell::new(HashMap::new());
+        static KNOWN: RefCell<HashMap<(IconName, u32, u32), Placement>> = RefCell::new(HashMap::new());
     }
-    let key = (name, side.to_bits());
+    let key = (name, side.to_bits(), width.to_bits());
     if let Some(known) = KNOWN.with_borrow(|known| known.get(&key).copied()) {
         return known;
     }
-    let place = name.placement(side, cpui_icons::STROKE_WIDTH * side / cpui_icons::GRID);
+    let place = name.placement(side, width);
     KNOWN.with_borrow_mut(|known| {
         if known.len() >= REMEMBERED {
             known.clear();

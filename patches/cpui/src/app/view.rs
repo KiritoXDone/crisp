@@ -976,6 +976,8 @@ impl View {
         let maximized =
             !MOBILE && self.window().is_some_and(|window| platform::is_maximized(window));
         self.ctx.set_window_maximized(maximized);
+        self.ctx.window_fullscreen = self.options.integrated_title_bar
+            && self.window().is_some_and(|window| platform::is_fullscreen(window));
     }
 
     /// Sends a decoration change to the window. A window that is full screen takes it when it

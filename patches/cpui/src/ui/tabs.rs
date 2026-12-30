@@ -7,6 +7,7 @@ use crate::context::scroll_px;
 use crate::element::Content;
 use crate::id::Id;
 use crate::input::{Key, KeySet, Shortcut};
+use crate::motion::{Motion, MotionEffect};
 use crate::style::Style;
 use crate::theme::Theme;
 
@@ -211,7 +212,7 @@ impl<V: PartialEq + Clone, T: Display> Widget for Tabs<'_, V, T> {
             ui.widget(strip, row, true);
             // A disabled tab draws its own mark, dimmed with it.
             let on = !disabled && current.is_some_and(|i| !ui.is_off(off, i));
-            let at = (selected.filter(|_| on)).and_then(|item| slide(ui, strip, item, 0.0, inset));
+            let at = (selected.filter(|_| on)).and_then(|item| slide(ui, strip, item, 0.0, inset, None));
             let slides = at.is_some();
             if let Some((x, w, h)) = at {
                 let mark = Style::default().w(w);
@@ -331,14 +332,64 @@ pub(super) fn slide(
     item: Id,
     pad: f32,
     inset: f32,
+    motion: Option<Motion>,
 ) -> Option<(f32, f32, f32)> {
     let (outer, rect) = (ui.ctx.local_rect_of(list)?, ui.ctx.local_rect_of(item)?);
     if rect.w <= 0.0 {
         return None;
     }
-    let x = ui.ctx.animate_length(list, 2, rect.x - outer.x - pad + inset, REVEAL);
-    let w = ui.ctx.animate_length(list, 3, rect.w - 2.0 * inset, REVEAL);
+    let mut ease = |slot, to| match motion {
+        Some(motion) => timed_feedback(ui, list, slot, to, motion),
+        None => ui.ctx.animate_length(list, slot, to, REVEAL),
+    };
+    let x = ease(2, rect.x - outer.x - pad + inset);
+    let w = ease(3, rect.w - 2.0 * inset);
     Some((x, w, rect.h))
+}
+
+/// Fixed-duration feedback starts with the input frame, excluding time the
+/// control spent idle. A reversal starts at the last displayed position.
+pub(super) fn timed_feedback(
+    ui: &mut Ui<'_>,
+    id: Id,
+    slot: u8,
+    target: f32,
+    motion: Motion,
+) -> f32 {
+    struct Slide {
+        start: std::time::Instant,
+        from: f32,
+        to: f32,
+        shown: f32,
+    }
+    let now = ui.ctx.now();
+    let enabled = ui.ctx.theme.motion_enabled(MotionEffect::Feedback) && motion.seconds > 0.0;
+    let shown = ui.local_mut(
+        (id, "timed feedback", slot),
+        || Slide { start: now, from: target, to: target, shown: target },
+        |s| {
+            if s.to != target {
+                (s.from, s.to, s.start) = (s.shown, target, now);
+            }
+            if !enabled || s.from == target {
+                s.from = target;
+                s.shown = target;
+            } else {
+                let t = now.saturating_duration_since(s.start).as_secs_f32() / motion.seconds;
+                if t >= 1.0 {
+                    s.from = target;
+                    s.shown = target;
+                } else {
+                    s.shown = s.from + (target - s.from) * motion.easing.at(t);
+                }
+            }
+            s.shown
+        },
+    );
+    if shown != target {
+        ui.request_repaint();
+    }
+    shown
 }
 
 /// The raised card that marks the selected item on a muted track.
