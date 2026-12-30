@@ -2,6 +2,8 @@
 //! key material are resolved inside the vision worker for each request.
 #![forbid(unsafe_code)]
 
+mod key;
+
 use crate::{
     AppleTranslationProvider, Availability, BergamotPackProvider, DeepLProvider, HttpTransport,
     OfflineGlossaryProvider, OllamaProvider, OpenAiCompatProvider, TranslationProvider,
@@ -27,6 +29,8 @@ pub enum ProviderKind {
     Bergamot,
     Ollama,
     OpenAi,
+    Responses,
+    Messages,
     DeepL,
     Glossary,
 }
@@ -40,6 +44,8 @@ impl FromStr for ProviderKind {
             "bergamot" => Ok(Self::Bergamot),
             "ollama" => Ok(Self::Ollama),
             "openai" => Ok(Self::OpenAi),
+            "responses" => Ok(Self::Responses),
+            "messages" => Ok(Self::Messages),
             "deepl" => Ok(Self::DeepL),
             "glossary" => Ok(Self::Glossary),
             _ => Err(io::Error::other("unknown translation provider")),
@@ -47,7 +53,7 @@ impl FromStr for ProviderKind {
     }
 }
 
-#[derive(Default, Clone, Serialize, Deserialize)]
+#[derive(Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TranslationConfig {
     pub provider: ProviderKind,
@@ -88,7 +94,11 @@ impl TranslationConfig {
     }
 
     pub fn load(dir: &Path) -> io::Result<Self> {
-        let mut config = Self::read(dir)?;
+        Self::read(dir)?.with_environment()
+    }
+
+    fn with_environment(self) -> io::Result<Self> {
+        let mut config = self;
         if let Some(kind) = setting("CRISP_TRANSLATE_PROVIDER")? {
             config.select(kind.parse()?);
         }
@@ -112,6 +122,18 @@ impl TranslationConfig {
         Ok(config)
     }
 
+    /// Keep the editable, persisted references separate from process overrides.
+    /// Only the worker resolves those references to secrets.
+    pub fn settings_status(dir: &Path) -> io::Result<serde_json::Value> {
+        let saved = Self::read(dir)?;
+        let effective = saved.clone().with_environment()?;
+        let mut report = effective.status(dir);
+        if saved != effective {
+            report["saved_config"] = json!(saved);
+        }
+        Ok(report)
+    }
+
     /// Do not forward a saved key to a newly configured server. An explicit
     /// key reference in the same update is applied after the URL.
     pub fn set_endpoint(&mut self, endpoint: String) {
@@ -133,7 +155,11 @@ impl TranslationConfig {
         if self.provider != provider
             && matches!(
                 self.provider,
-                ProviderKind::OpenAi | ProviderKind::DeepL | ProviderKind::Ollama
+                ProviderKind::OpenAi
+                    | ProviderKind::Responses
+                    | ProviderKind::Messages
+                    | ProviderKind::DeepL
+                    | ProviderKind::Ollama
             )
         {
             self.endpoint = None;
@@ -174,13 +200,8 @@ impl TranslationConfig {
         if self.api_key_file.is_some() {
             self.key()?;
         }
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder.recursive(true).create(dir)?;
+        Self::ensure_dir(dir)?;
+        let previous = Self::read(dir).ok().and_then(|cfg| cfg.api_key_file);
         let mut temp = tempfile::NamedTempFile::new_in(dir)?;
         #[cfg(unix)]
         {
@@ -192,7 +213,55 @@ impl TranslationConfig {
         temp.as_file().sync_all()?;
         temp.persist(dir.join("translate.json"))
             .map_err(|e| e.error)?;
+        if let Some(path) = previous
+            && Some(&path) != self.api_key_file.as_ref()
+        {
+            key::retire(dir, &path);
+        }
         Ok(())
+    }
+
+    fn ensure_dir(dir: &Path) -> io::Result<()> {
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.recursive(true).create(dir)?;
+        Ok(())
+    }
+
+    /// Read-only lookup. Never apply environment endpoint overrides to a
+    /// draft key, or send the stored credential to an edited URL.
+    pub fn models(
+        dir: &Path,
+        provider: &str,
+        endpoint: &str,
+        key: Option<&str>,
+        use_saved_key: bool,
+    ) -> io::Result<(Vec<String>, bool)> {
+        let saved;
+        let key = if use_saved_key {
+            let config = Self::read(dir)?;
+            if key.is_some()
+                || config.provider != provider.parse()?
+                || config.endpoint.as_deref().unwrap_or(
+                    if config.provider == ProviderKind::OpenAi {
+                        OPENAI
+                    } else {
+                        ""
+                    },
+                ) != endpoint
+            {
+                return Err(key_error());
+            }
+            saved = config.key()?.ok_or_else(key_error)?;
+            Some(saved.as_str())
+        } else {
+            key
+        };
+        crate::http_translate::list_models(provider, endpoint, key)
     }
 
     fn key(&self) -> io::Result<Option<String>> {
@@ -266,6 +335,26 @@ impl TranslationConfig {
                     api_key,
                 })
             }
+            ProviderKind::Responses | ProviderKind::Messages => {
+                use crate::http_translate::{TextApi, TextProtocol};
+                let http = HttpTransport::new(self.endpoint.as_deref().ok_or_else(invalid)?);
+                let api_key = self.key()?;
+                if api_key.is_none() && !http.parse()?.local() {
+                    return Err(key_error());
+                }
+                let model = self.model.clone().ok_or_else(invalid)?;
+                let protocol = if self.provider == ProviderKind::Responses {
+                    TextProtocol::Responses
+                } else {
+                    TextProtocol::Messages
+                };
+                Box::new(TextApi {
+                    protocol,
+                    http,
+                    model,
+                    api_key,
+                })
+            }
             ProviderKind::DeepL => Box::new(DeepLProvider {
                 http: self.http(DEEPL),
                 api_key: self.key()?.ok_or_else(key_error)?,
@@ -293,6 +382,8 @@ impl TranslationConfig {
                 "bergamot":self.pack(dir).availability("en","zh"),
                 "ollama":ready(ProviderKind::Ollama),
                 "openai":ready(ProviderKind::OpenAi),
+                "responses":ready(ProviderKind::Responses),
+                "messages":ready(ProviderKind::Messages),
                 "deepl":ready(ProviderKind::DeepL),
                 "glossary":Availability::Available,
             }

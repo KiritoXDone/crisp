@@ -40,17 +40,22 @@ fn check(ok: i32) -> io::Result<()> {
 
 pub(crate) fn https(
     url: &Endpoint<'_>,
-    auth: Option<&str>,
-    body: &str,
+    extra: &[(&str, String)],
+    body: Option<&str>,
     timeout: Duration,
 ) -> io::Result<(u16, Vec<u8>)> {
     let deadline = Instant::now() + timeout;
     let ms = timeout.as_millis().max(1) as i32;
-    let mut headers = "Content-Type: application/json\r\n".to_string();
-    if let Some(auth) = auth {
-        headers.push_str(&format!("Authorization: {auth}\r\n"));
+    let mut headers = if body.is_some() {
+        "Content-Type: application/json\r\n"
+    } else {
+        "Accept: application/json\r\n"
     }
-    let len = u32::try_from(body.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
+    .to_owned();
+    for (name, value) in extra {
+        headers.push_str(&format!("{name}: {value}\r\n"));
+    }
+    let len = u32::try_from(body.map_or(0, str::len)).map_err(|_| io::ErrorKind::InvalidInput)?;
     let disable = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES;
     let mut status = 0u32;
     let mut size = 4;
@@ -76,7 +81,7 @@ pub(crate) fn https(
         ))?;
         let request = Handle::new(WinHttpOpenRequest(
             connection.0,
-            wide("POST").as_ptr(),
+            wide(if body.is_some() { "POST" } else { "GET" }).as_ptr(),
             wide(url.path).as_ptr(),
             null(),
             null(),
@@ -93,7 +98,7 @@ pub(crate) fn https(
             request.0,
             wide(&headers).as_ptr(),
             u32::MAX,
-            body.as_ptr().cast(),
+            body.map_or(null(), |s| s.as_ptr().cast()),
             len,
             len,
             0,

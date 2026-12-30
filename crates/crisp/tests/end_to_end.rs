@@ -564,7 +564,14 @@ fn translation_config_reloads_in_the_worker_and_keeps_credentials_private() {
     let agent = Agent::start();
     let status = agent.json(&["translate", "status"]);
     assert_eq!(status["config"]["provider"], "auto");
-    assert_eq!(status["providers"].as_object().unwrap().len(), 6);
+    // Unconfigured protocols never probe a provider on the user's behalf.
+    for protocol in ["ollama", "openai", "responses", "messages", "deepl"] {
+        assert_eq!(
+            status["providers"][protocol], "NeedsUserGesture",
+            "{protocol}"
+        );
+    }
+    assert!(status["providers"]["apple"].is_string());
     assert_eq!(status["providers"]["glossary"], "Available");
     assert_eq!(status["providers"]["bergamot"], "Unsupported");
     assert_eq!(status["http_probe"], false);

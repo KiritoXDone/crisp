@@ -250,7 +250,8 @@ pub(crate) fn apple_translation(
 unsafe extern "C" {
     fn crisp_translate_https(
         url: *const c_char,
-        auth: *const c_char,
+        headers: *const *const c_char,
+        header_count: usize,
         body: *const c_char,
         timeout: f64,
         output: *mut u8,
@@ -261,22 +262,29 @@ unsafe extern "C" {
 
 pub(crate) fn https(
     url: &str,
-    auth: Option<&str>,
-    body: &str,
+    headers: &[(&str, String)],
+    body: Option<&str>,
     timeout: std::time::Duration,
 ) -> io::Result<(u16, Vec<u8>)> {
     let url = CString::new(url)?;
-    let auth = auth.map(CString::new).transpose()?;
-    let body = CString::new(body)?;
+    let fields: Vec<_> = headers
+        .iter()
+        .flat_map(|(name, value)| [*name, value.as_str()])
+        .map(CString::new)
+        .collect::<Result<_, _>>()?;
+    let parts: Vec<_> = fields.iter().map(|s| s.as_ptr()).collect();
+    let body = body.map(CString::new).transpose()?;
     let mut data = vec![0; crate::http_translate::LIMIT];
     let mut len = 0;
-    // SAFETY: All input strings are NUL-terminated and kept alive for this call.
-    // Native code only copies a bounded response on synchronous completion.
+    // SAFETY: Strings are live and NUL-terminated. A null body requests a GET.
+    // Each header has two live entries (name, value). The native function copies
+    // them before starting the request and returns a bounded response.
     let status = unsafe {
         crisp_translate_https(
             url.as_ptr(),
-            auth.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
-            body.as_ptr(),
+            parts.as_ptr(),
+            headers.len(),
+            body.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
             timeout.as_secs_f64(),
             data.as_mut_ptr(),
             data.len(),
