@@ -242,5 +242,5 @@ Platform packaging guides live under [`release/macos/README.md`](../release/maco
 
 ```sh
 python3 -B release/common/test_verify_release.py
-python3 release/common/verify_release.py --tag v0.2.1
+python3 release/common/verify_release.py --tag v0.2.2
 ```

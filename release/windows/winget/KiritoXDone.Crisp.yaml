@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.9.0.schema.json
-# x64 and arm64 hashes match published v0.2.1 SHA256SUMS.txt.
+# Replace placeholder hashes with published v0.2.2 SHA256SUMS.txt digests after release.
 PackageIdentifier: KiritoXDone.Crisp
-PackageVersion: 0.2.1
+PackageVersion: 0.2.2
 PackageLocale: en-US
 Publisher: KiritoXDone
 PublisherUrl: https://github.com/KiritoXDone
@@ -17,10 +17,10 @@ NestedInstallerFiles:
     PortableCommandAlias: crisp
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/KiritoXDone/crisp/releases/download/v0.2.1/crisp-windows-x86_64.zip
-    InstallerSha256: '0556E9C0B80DCEDE91DE95CA9ECCC957BC542342D7BE68A37E96AEDDBFC653F2'
+    InstallerUrl: https://github.com/KiritoXDone/crisp/releases/download/v0.2.2/crisp-windows-x86_64.zip
+    InstallerSha256: '0000000000000000000000000000000000000000000000000000000000000000'
   - Architecture: arm64
-    InstallerUrl: https://github.com/KiritoXDone/crisp/releases/download/v0.2.1/crisp-windows-arm64.zip
-    InstallerSha256: '27280BA7C69B5A0F2AB25FA816BA2979EF8431EE0D43DF5266CFFBAC44B46539'
+    InstallerUrl: https://github.com/KiritoXDone/crisp/releases/download/v0.2.2/crisp-windows-arm64.zip
+    InstallerSha256: '0000000000000000000000000000000000000000000000000000000000000000'
 ManifestType: singleton
 ManifestVersion: 1.9.0

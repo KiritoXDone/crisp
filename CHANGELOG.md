@@ -3,6 +3,12 @@
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and [Semantic Versioning](https://semver.org/).
 
+## [0.2.2] - 2026-12-30
+
+### Fixed
+
+- The Linux AppImage now starts on X11 desktops without a separate installation of `libxkbcommon-x11`. Both x86_64 and ARM64 packages include the XKB libraries required for keyboard input.
+
 ## [0.2.1] - 2026-12-30
 
 ### Fixed
@@ -150,6 +156,7 @@ Windows and Linux packages and ran the extracted executables with `--help`.
 Live desktop smoke testing is ongoing on both platforms. The Linux ARM64
 VM and Xvfb results in the report cover a separate environment.
 
+[0.2.2]: https://github.com/KiritoXDone/crisp/releases/tag/v0.2.2
 [0.2.1]: https://github.com/KiritoXDone/crisp/releases/tag/v0.2.1
 [0.2.0]: https://github.com/KiritoXDone/crisp/releases/tag/v0.2.0
 [0.2.0-rc.1]: https://github.com/KiritoXDone/crisp/releases/tag/v0.2.0-rc.1
