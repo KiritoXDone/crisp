@@ -33,7 +33,9 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 0644 release/macos/Info.plist "$app/Contents/Info.plist"
 install -m 0644 release/macos/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 install -m 0755 "$binary" "$app/Contents/MacOS/crisp"
-codesign --force --sign - --timestamp=none "$app"
+# Pin a local development identity across rebuilds when one was provided.
+# Never fall back to ad hoc if signing with that identity failed.
+codesign --force --sign "${CRISP_CODESIGN_IDENTITY:--}" --timestamp=none "$app"
 codesign --verify --strict --verbose=2 "$app"
 if [[ -e "$out/Crisp.app" ]]; then
     mv "$out/Crisp.app" "$stage/previous.app"
