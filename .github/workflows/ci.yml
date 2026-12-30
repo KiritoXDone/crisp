@@ -283,6 +283,13 @@ jobs:
           cmp "$app/.DirIcon" release/linux/crisp.png
           test "$(find "$app/usr/lib" -type f -printf '%P\n')" = libsqlite3.so.0
           release/linux/check_glibc.sh "$app/usr/lib/libsqlite3.so.0"
+          if [[ -f "$tar_dir/lib/crisp/libsqlite3.so.0" ]]; then
+            cmp "$tar_dir/lib/crisp/libsqlite3.so.0" "$app/usr/lib/libsqlite3.so.0"
+          fi
+          # All wrappers must ship the executable that passed the desktop and ABI checks.
+          for prefix in "$deb_dir/usr" "$rpm_dir/usr" "$app/usr"; do
+            cmp "$tar_dir/bin/crisp" "$prefix/bin/crisp"
+          done
           for prefix in "$tar_dir" "$deb_dir/usr" "$rpm_dir/usr" "$app/usr"; do
             cmp "$prefix/share/icons/hicolor/256x256/apps/crisp.png" release/linux/crisp.png
             cmp "$prefix/share/icons/hicolor/scalable/apps/crisp.svg" release/linux/crisp.svg
@@ -296,7 +303,7 @@ jobs:
             env HOME="$home" TMPDIR="$home" XDG_RUNTIME_DIR="$home/run" CRISP_RUNTIME_DIR="$home/run" \
             xvfb-run -a -s "-screen 0 1280x720x24 -noreset" bash -euo pipefail -s -- "$appimage" <<'SMOKE'
           appimage=$1
-          setsid env LANG=C APPIMAGE_EXTRACT_AND_RUN=1 "$appimage" &
+          setsid env LANG=C LC_ALL=C APPIMAGE_EXTRACT_AND_RUN=1 "$appimage" &
           pid=$!
           cleanup() {
             kill -TERM -- "-$pid" 2>/dev/null || true
@@ -309,9 +316,11 @@ jobs:
           window=$(xwininfo -root -children | awk '/^[[:space:]]*0x[[:xdigit:]]+ "Crisp settings"/ {print $1; exit}')
           test -n "$window"
           xwininfo -id "$window" | grep -F 'Map State: IsViewable'
-          # Stay up past AppImageHub's 11-second early-exit threshold.
+          # The background agent can outlive a broken or closed onboarding window.
           sleep 2
           kill -0 "$pid"
+          xwininfo -id "$window" | grep -F 'Map State: IsViewable'
+          echo 'PASS AppImage first-run window is still visible after 12 seconds without networking'
           SMOKE
 
           mkdir -p target/release/dist
