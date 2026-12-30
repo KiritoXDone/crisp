@@ -356,6 +356,7 @@ pub enum TextTransform {
     Uppercase,
     Lowercase,
     TitleCase,
+    SingleLine,
 }
 
 pub fn apply_transform(input: &str, kind: TextTransform) -> io::Result<String> {
@@ -373,6 +374,17 @@ pub fn apply_transform(input: &str, kind: TextTransform) -> io::Result<String> {
         TextTransform::TitleCase => {
             validate_text(input)?;
             return Ok(title_case(input));
+        }
+        TextTransform::SingleLine => {
+            validate_text(input)?;
+            let mut result = String::with_capacity(input.len());
+            for word in input.split_whitespace() {
+                if !result.is_empty() {
+                    result.push(' ');
+                }
+                result.push_str(word);
+            }
+            return Ok(result);
         }
     };
     transform(input, &[step])
