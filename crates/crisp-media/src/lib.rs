@@ -2,9 +2,11 @@
 //! BGRA8 in physical coordinates. Timestamps are milliseconds on one recording clock.
 //!
 //! Enable `hardware-mp4` for streaming H.264/HEVC on macOS and Windows.
-//! macOS can also encode an optional AAC audio track. Call
+//! Both platforms can encode an optional AAC audio track. Call
 //! [`HardwareVideoEncoder::availability`] before offering a codec. Without
 //! hardware support, GIF, APNG and lossless animated WebP remain available.
+//! Linux builds can separately opt into the system FFmpeg software encoder
+//! with `linux-ffmpeg`. It never counts as hardware acceleration.
 //!
 //! ```
 //! use crisp_media::{FrameSpool, TrimRange, export_apng};
@@ -33,11 +35,15 @@ mod macos;
 mod windows;
 
 mod export;
+#[cfg(all(target_os = "linux", feature = "linux-ffmpeg"))]
+mod ffmpeg;
 mod ink;
 mod mp4;
 mod spool;
 
 pub use export::*;
+#[cfg(all(target_os = "linux", feature = "linux-ffmpeg"))]
+pub use ffmpeg::{export_linux_mp4, linux_mp4_available};
 pub use ink::*;
 pub use mp4::*;
 pub use spool::*;
