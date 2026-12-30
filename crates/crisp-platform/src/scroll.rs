@@ -43,10 +43,7 @@ pub fn scroll_wheel(point: PointI32, delta_y: i32) -> Result<(), CaptureError> {
                 Availability::NeedsCompositorIntegration,
             ));
         }
-        let Some((button, detents)) = x11_wheel(delta_y) else {
-            return Ok(());
-        };
-        crate::linux::scroll::send(point, button, detents)
+        crate::linux::scroll::send(point, x11_wheel(delta_y))
     }
 }
 

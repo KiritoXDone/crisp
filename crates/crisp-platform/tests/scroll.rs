@@ -64,10 +64,14 @@ fn wheel_fails_closed_on_wayland_and_outside_x11_outputs() {
         }
         return;
     }
-    scroll_wheel(point, 0).unwrap();
-    match scroll_wheel(point, i32::MIN) {
-        Err(CaptureError::Unavailable(Availability::Unsupported)) => (),
-        Err(CaptureError::Acquisition(e)) => assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput),
-        result => panic!("unexpected off-screen wheel result {result:?}"),
+    match (scroll_wheel(point, 0), scroll_wheel(point, i32::MIN)) {
+        (
+            Err(CaptureError::Unavailable(Availability::Unsupported)),
+            Err(CaptureError::Unavailable(Availability::Unsupported)),
+        ) => (),
+        (Ok(()), Err(CaptureError::Acquisition(e))) => {
+            assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput)
+        }
+        result => panic!("inconsistent XTEST preflight or off-screen wheel result {result:?}"),
     }
 }
