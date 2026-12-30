@@ -1,5 +1,6 @@
 use crisp_sync::{
-    DeviceId, LanAnnouncement, LanDiscovery, Result, RouteKind, classify_ip, discover_local_ips,
+    DeviceId, LanAnnouncement, LanDiscovery, Result, RouteKind, SyncError, classify_ip,
+    discover_local_ips,
 };
 use std::{
     net::UdpSocket,
@@ -18,8 +19,21 @@ fn announcement(id: u8) -> LanAnnouncement {
 #[test]
 fn bounded_beacons_expire_and_never_redirect_to_other_interfaces() -> Result<()> {
     let sender = UdpSocket::bind("127.0.0.1:0")?;
-    let dest = UdpSocket::bind("127.0.0.1:0")?.local_addr()?;
-    let mut receiver = LanDiscovery::bind(dest.ip(), dest, announcement(1))?;
+    // Discovery uses a fixed destination port. An ephemeral port returned by
+    // a dropped probe socket can already belong to another process. Re-select
+    // only on a bind collision, before the first packet is sent.
+    let mut attempts = 0;
+    let (dest, mut receiver) = loop {
+        let dest = UdpSocket::bind("127.0.0.1:0")?.local_addr()?;
+        match LanDiscovery::bind(dest.ip(), dest, announcement(1)) {
+            Err(SyncError::Io(err))
+                if err.kind() == std::io::ErrorKind::AddrInUse && attempts < 4 =>
+            {
+                attempts += 1;
+            }
+            result => break (dest, result?),
+        }
+    };
     let mut packet = announcement(2);
     sender.send_to(&packet.encode()?, dest)?;
     let now = Instant::now();
