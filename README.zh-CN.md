@@ -48,17 +48,21 @@ Crisp 是以 Rust 和纯 CPU 即时渲染界面库 [CPUI](https://github.com/DEE
 | 标注 | 非破坏性矢量图层（箭头、形状、画笔、荧光笔、中文输入法文字、步骤编号、模糊/马赛克、裁剪、背景美化、水印），支持 `Shift` 1:1 / 15° 吸附与 `HEX` / `RGB` / `HSL` / `OKLCH` 取色 |
 | 安全脱敏 | 本地 PII 敏感信息识别与不可逆**安全脱敏**，导出时压平遮盖区域像素、擦除原始 OCR 文本并重绘缩略图 |
 | 置顶贴图 | 静息零顶栏、悬停淡入胶囊的无边框图片/文字/临时文件贴图，支持缩放、透明度、鼠标穿透、`Alt` 像素吸管、拖出与命名工作区 |
-| 剪贴板 | Ditto 级多原生格式留存（SQLite WAL + BLAKE3，支持 macOS、Windows、Wayland `data-control` 与 X11），混合中英 + OCR 检索、`Cmd/Ctrl+1..9` 直贴、文件夹、标签、快捷片段、粘贴队列与本地规则 |
+| 剪贴板 | Ditto 级多原生格式留存（SQLite WAL + BLAKE3，支持 macOS、Windows、Wayland `data-control` 与 X11），混合中英 + OCR 检索、`Cmd/Ctrl+1..9` 快速复制、文件夹、标签、快捷片段、粘贴队列与本地规则 |
 | 智能粘贴 | 基于剪贴板所有权令牌的终端路径投影，零全局键盘监听：终端自动附带 24 小时私有临时 PNG 路径，微信/飞书/浏览器等窗口严格仅贴图片 |
 | 隐私与加密 | 独立遵守本地历史排除、云端/同步排除与密码管理器隐私标记，可选 `--vault` 落盘加密（`ChaCha20-Poly1305`） |
 | 识图与翻译 | 离线原生 OCR 词框、二维码/条码、表格转 Markdown、LaTeX/SVG 公式，以及保留代码与路径的划屏/文本翻译（默认离线：Apple Translation / Bergamot / 词表，按需配置 HTTP 源） |
-| 录屏与工坊 | 磁盘分条双向滚动长图（`≤ 128 MiB` 内存）、带实时画笔与 LZ4 无损裁剪的区域录屏（GIF / APNG / WebP / 可选硬件 MP4）、顶部暂存架缩略图、拼图、切图、多页 PDF 与批量 PNG 导出 |
-| 界面 | Winc 风格悬浮双栏剪贴板、默认精简的截屏胶囊与设置开关，内置四套主题（**夜航**、**日光**、**宣纸**、**远山**）与中英文界面 |
+| 录屏与工坊 | 磁盘分条双向滚动长图（`≤ 128 MiB` 内存）、带实时画笔与 LZ4 无损裁剪的区域录屏（GIF / APNG / WebP / 可选 MP4 和系统音频）、顶部暂存架缩略图、拼图、切图、多页 PDF 与批量 PNG 导出 |
+| 界面 | Winc 风格剪贴板与设置、可自定义的截图工具栏和分组快捷键，内置四套主题（**夜航**、**日光**、**宣纸**、**远山**）与中英文界面 |
 | MCP 与同步 | 基于 stdio 的权限隔离 MCP 服务（`capture`、`history`、`ocr` 按会话显式授权）与按需启用的局域网优先加密同步（自动切换 Tailscale） |
 
-**剪贴板历史**采用 Winc 悬浮双栏布局：左侧为视觉优先列表（`46×34` 真实缩略图与色块、按日分组，文件夹/标签/片段/队列统一收入 `分组 ⌄` 浮层），右侧直接呈现内容本身，行内文本处理严格由用户手动触发、不改动原记录。
+**剪贴板历史**默认按日期分组，每条记录占一行。左栏上方是固定分类，下方是标签。点一条记录展开分栏预览，用 ↑ 和 ↓ 切换记录。点标题栏的预览图标可收起预览，保留选中项和滚动位置。Esc 会先关闭详情或标签，再收起预览。「复制」保留面板，「复制并关闭」在写入成功后关窗。到目标应用后自行粘贴。手动处理文本会保留原文，即使预览被截短也会复制完整结果。
 
-**截屏工具栏**默认只展示 8 个高频标注工具与 6 个核心动作，与 `⋯` 菜单零重复；全部 13 种标注工具和扩展动作均可在设置页按需开关。
+点搜索框旁的四格图标打开**启动器**，再点四个快捷入口下方的时钟图标，查看本机历史中最近的 6 张截图。点缩略图继续编辑，按 Esc 逐级返回启动器和剪贴板。
+
+**截图工具栏**默认显示 8 个标注工具和 6 个操作。可在设置中排序，也可逐项选择外放、放入「⋯」或隐藏。隐藏的功能仍可绑定快捷键。在 macOS 上按 **Cmd+S**，在 Windows 和 Linux 上按 **Ctrl+S**，即可打开「保存 PNG」系统对话框。取消或选到同名文件时会保留选区和标注。
+
+下载并打开[桌面交互设计稿](docs/design/crisp.html)，可用示例数据试用单行列表、分栏预览和设置。操作说明见[设计稿指南](docs/design/README.md)。
 
 ## 平台
 
@@ -70,11 +74,12 @@ Crisp 是以 Rust 和纯 CPU 即时渲染界面库 [CPUI](https://github.com/DEE
 
 安装包与校验和见 [GitHub Releases](https://github.com/KiritoXDone/crisp/releases)，也可访问[官网](https://kiritoxdone.github.io/crisp/)或查看 [CHANGELOG.md](CHANGELOG.md)。各平台打包说明见 [`release/macos`](release/macos/README.md)、[`release/linux`](release/linux/README.md) 与 [`release/windows`](release/windows/README.md)。
 
-在 macOS 上双击 `Crisp.app` 即可在菜单栏启动常驻代理并注册全局快捷键（**Cmd+Option+A** 选区截屏、**Cmd+Option+S** 单屏截屏、**Cmd+Option+V** 剪贴板历史）；再次打开应用会唤起剪贴板历史。
+在 macOS 上首次双击 `Crisp.app`，可按引导检查权限，选择是否开启截图、剪贴板监听和全局快捷键。完成或跳过引导后进入剪贴板。以后打开 Crisp 会直接显示剪贴板，点「启动器 → 最近截图」可查看并重新编辑最近的截图。启用后，默认用 **Cmd+Option+A** 选区截屏、**Cmd+Option+S** 单屏截屏、**Cmd+Option+V** 查看剪贴板历史。
 
 ## 命令行
 
 ```sh
+crisp ui                                  # 打开应用，必要时启动代理
 crisp agent                               # 启动无头常驻代理（加 --tray 启用菜单栏图标）
 crisp capture --live                      # 交互式选区截屏（--mode monitor|all|delay-ms N）
 crisp recall                              # 重开最近一次截屏继续编辑（recall 1 为上一次）
@@ -99,7 +104,9 @@ cargo build --release
 ./target/release/crisp agent
 ```
 
-默认启用 `vision` 与 `media` 特性；传入 `--features sync` 启用加密局域网 / Tailscale 同步，`--features hardware-mp4` 启用 macOS 硬件 H.264/HEVC MP4 编码，`--no-default-features` 构建最小核心。
+默认启用 `vision` 与 `media`。添加 `--features sync` 启用加密同步，使用 `--no-default-features` 构建最小核心。
+
+录屏默认静音。选中可用的 MP4 格式后，可点扬声器图标录制系统声音。Crisp 不申请麦克风权限。macOS 安装包已启用 `hardware-mp4`，Windows 可在编译时开启同一选项。Linux 可通过 `linux-ffmpeg` 启用外部 H.264 软件编码。Windows 和 Linux 标准安装包提供 GIF、WebP 和 APNG。详见[录屏环境要求](docs/CLI.md#scrolling-capture-live-recording--animation--video-exports)与[桌面回归测试](tools/desktop/README.md)。
 
 ## 开发
 
@@ -124,9 +131,9 @@ Crisp 由原生常驻 `agent`、按需启停的纯 CPU `ui` 进程（`CPUI` + `w
 | `crisp-clipboard` | 多格式剪贴板引擎、所有权令牌、隐私规则与终端智能路径投影 |
 | `crisp-capture` | 截屏会话、窗口候选排序与磁盘分条滚动长图拼接 |
 | `crisp-document` | 非破坏性 `AnnotationDocument`、`256×256` BGRA 瓦片 LRU 与安全脱敏导出 |
-| `crisp-ui` | 纯 CPU 渲染 CPUI 宿主、截屏浮层、贴图、双栏剪贴板、暂存架、拼图与设置 |
+| `crisp-ui` | 纯 CPU 渲染 CPUI 宿主、截屏浮层、贴图、剪贴板历史、暂存架、拼图与设置 |
 | `crisp-vision` | 原生 OCR、二维码/条码、PII 识别、表格转 Markdown、LaTeX 公式与翻译适配 |
-| `crisp-media` | 实时录屏、实时画笔、LZ4 磁盘缓冲与无损裁剪、GIF/APNG/WebP 与可选硬件 MP4 |
+| `crisp-media` | 实时录屏、实时画笔、LZ4 磁盘缓冲与无损裁剪、GIF/APNG/WebP 与可选 MP4 和系统音频 |
 | `crisp-sync` | 可选配对设备加密局域网 / Tailscale 剪贴板同步（`--features sync`） |
 | `crisp` | 单一多角色可执行文件入口（分发 `agent` / `ui` / `worker` / CLI / MCP） |
 

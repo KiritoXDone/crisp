@@ -48,17 +48,21 @@ Measured on macOS (Apple M5 Pro); see [docs/BENCHMARKS.md](docs/BENCHMARKS.md) f
 | Annotation | Non-destructive vector markup (arrows, shapes, freehand ink, highlighter, CJK IME text, step counters, blur/mosaic, crop, backdrops, watermarks), `Shift` 1:1 / 15° snapping, and `HEX` / `RGB` / `HSL` / `OKLCH` color picker |
 | Redaction | Local PII detection and irreversible **Secure Redaction** that flattens covered pixels, scrubs original OCR text, and regenerates thumbnails on export |
 | Floating Pins | Frameless hover-reveal image, text, and temporary file pins with zoom, opacity, click-through, `Alt` pixel eyedropper, drag-out, and named workspaces |
-| Clipboard | Ditto-grade multi-format history (SQLite WAL + BLAKE3 blobs across macOS, Windows, Wayland `data-control`, and X11), hybrid CJK + OCR search, `Cmd/Ctrl+1..9` instant paste, folders, tags, snippets, paste queue, and local rules |
+| Clipboard | Ditto-grade multi-format history (SQLite WAL + BLAKE3 blobs across macOS, Windows, Wayland `data-control`, and X11), hybrid CJK + OCR search, `Cmd/Ctrl+1..9` quick copy, folders, tags, snippets, paste queue, and local rules |
 | Smart Paste | Ownership-aware terminal path projection with zero global keylogging: terminals receive a private 24 h temp PNG path alongside images, while chat apps and browsers strictly receive images only |
 | Privacy | Honors local history exclusions, cloud/sync exclusions, concealed/transient pasteboard markers, and optional `--vault` encryption (`ChaCha20-Poly1305`) |
 | Vision & Translate | Offline native OCR with bounding boxes, QR/barcodes, table-to-Markdown, LaTeX/SVG math, and code-preserving screen/text translation (offline Apple Translation / Bergamot / glossary, plus opt-in HTTP providers) |
-| Studio & Media | Disk-backed bidirectional scrolling stitch (`≤ 128 MiB` RAM), live-ink recording with lossless LZ4 timeline trim (GIF / APNG / WebP / optional hardware MP4), Top Staging Shelf thumbnails, Collage, split, PDF, and batch PNG export |
-| Interface | Winc-inspired two-pane Clipboard History, streamlined capture capsule with Settings toggles, four built-in themes (**Night Flight**, **Daylight**, **Rice Paper**, **Distant Hills**), and English / Simplified Chinese UI |
+| Studio & Media | Disk-backed bidirectional scrolling stitch (`≤ 128 MiB` RAM), live-ink recording with lossless LZ4 timeline trim (GIF / APNG / WebP / optional MP4 with system audio), Top Staging Shelf thumbnails, Collage, split, PDF, and batch PNG export |
+| Interface | Winc-inspired Clipboard History and Settings, a customizable capture toolbar, grouped shortcuts, four built-in themes (**Night Flight**, **Daylight**, **Rice Paper**, **Distant Hills**), and English / Simplified Chinese UI |
 | MCP & Sync | Permission-scoped stdio MCP server (`capture`, `history`, and `ocr` granted per session) and opt-in encrypted LAN-first clipboard sync with automatic Tailscale failover |
 
-The **Clipboard History** window uses a Winc floating two-pane layout: a visual-first feed (`46×34` thumbnails, date grouping, and a unified `Groups` popover for folders, tags, snippets, and paste queue) paired with a content-first preview card whose inline text operations are strictly manual and never mutate stored entries.
+**Clipboard History** opens with one row per item, grouped by date. The sidebar keeps fixed categories above your tags. Click a row to open a split preview, then use ↑ and ↓ to move through the list. Click the preview icon in the title bar to collapse the preview without losing your selection or scroll position. Esc dismisses details or tags before closing the preview. **Copy** keeps the panel open. **Copy & close** waits for a successful clipboard write. You choose where to paste. Text transformations preserve the original and copy the complete result even if the preview is shortened.
 
-The **capture toolbar** defaults to 8 core annotation tools and 6 core actions with zero overflow duplication; all 13 annotation tools and extended actions can be toggled individually in Settings.
+Click the four-square **Launcher** icon next to search. The clock below the four shortcuts opens **Recent captures**, with up to six screenshots from local history. Click a thumbnail to edit it. Esc returns to the launcher, then to the clipboard.
+
+The **capture toolbar** starts with 8 annotation tools and 6 actions. In Settings, reorder buttons, move individual actions to **⋯**, or hide them. Hidden actions still support keyboard shortcuts. Press **Cmd+S** on macOS or **Ctrl+S** on Windows and Linux to open the **Save PNG** system dialog. Canceling or choosing an existing filename keeps your selection and annotations intact.
+
+Download and open the [interactive desktop prototype](docs/design/crisp.html) to try the list, split preview, and Settings with sample data. See the [design guide](docs/design/README.md) for individual screens.
 
 ## Platforms
 
@@ -70,11 +74,12 @@ The **capture toolbar** defaults to 8 core annotation tools and 6 core actions w
 
 Download releases and checksums from [GitHub Releases](https://github.com/KiritoXDone/crisp/releases), or see the [website](https://kiritoxdone.github.io/crisp/) and [CHANGELOG.md](CHANGELOG.md). Platform packaging guides live in [`release/macos`](release/macos/README.md), [`release/linux`](release/linux/README.md), and [`release/windows`](release/windows/README.md).
 
-On macOS, double-click `Crisp.app` to run the resident agent in the menu bar with global shortcuts (**Cmd+Option+A** region capture, **Cmd+Option+S** display capture, **Cmd+Option+V** clipboard history). Opening the app again brings up Clipboard History.
+On macOS, open `Crisp.app` to review permissions and choose whether to enable capture, clipboard monitoring, and global shortcuts. After setup, Crisp opens Clipboard History. Choose **Launcher → Recent captures** to edit a recent screenshot. The default shortcuts are **Cmd+Option+A** for region capture, **Cmd+Option+S** for display capture, and **Cmd+Option+V** for Clipboard History.
 
 ## Command Line
 
 ```sh
+crisp ui                                  # open the app, starting the agent if needed
 crisp agent                               # start headless resident agent (add --tray for menu bar)
 crisp capture --live                      # interactive region capture (--mode monitor|all|delay-ms N)
 crisp recall                              # reopen latest stored capture in the editor (recall 1 for previous)
@@ -99,7 +104,9 @@ cargo build --release
 ./target/release/crisp agent
 ```
 
-Default features include `vision` and `media`. Pass `--features sync` for encrypted LAN / Tailscale clipboard sync, `--features hardware-mp4` for macOS hardware H.264/HEVC MP4 export, or `--no-default-features` for the minimal core build.
+Default features include `vision` and `media`. Add `--features sync` for encrypted clipboard sync or use `--no-default-features` for the minimal core.
+
+Recording starts muted. To include system output, choose a supported MP4 format and turn on the speaker button. Crisp never requests microphone access. The macOS package includes `hardware-mp4`, which Windows users can also enable when building from source. On Linux, `linux-ffmpeg` enables external H.264 software encoding. The standard Windows and Linux packages keep GIF, WebP and APNG. See [recording requirements](docs/CLI.md#scrolling-capture-live-recording--animation--video-exports) and [desktop regression tests](tools/desktop/README.md).
 
 ## Development
 
@@ -124,9 +131,9 @@ The workspace is split into crates by responsibility:
 | `crisp-clipboard` | Multi-format clipboard engine, ownership tokens, privacy rules, and smart terminal projection |
 | `crisp-capture` | Capture sessions, ranked window detection, and disk-backed scrolling stitcher |
 | `crisp-document` | Non-destructive `AnnotationDocument`, `256×256` BGRA tile LRU, and secure redaction export |
-| `crisp-ui` | Pure CPU-rendered CPUI host, overlays, pins, two-pane history, shelf, collage, and settings |
+| `crisp-ui` | Pure CPU-rendered CPUI host, overlays, pins, clipboard history, shelf, collage, and settings |
 | `crisp-vision` | Native OCR, QR/barcode, PII detection, table-to-Markdown, LaTeX math, and translation adapters |
-| `crisp-media` | Live recording, live ink, LZ4 spool with lossless trim, GIF/APNG/WebP, and optional hardware MP4 |
+| `crisp-media` | Live recording, live ink, LZ4 spool with lossless trim, GIF/APNG/WebP, and optional MP4 with system audio |
 | `crisp-sync` | Opt-in paired-device encrypted LAN / Tailscale clipboard exchange (`--features sync`) |
 | `crisp` | Single multi-call executable dispatching `agent`, `ui`, `worker`, CLI, and MCP modes |
 

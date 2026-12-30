@@ -54,9 +54,10 @@ Measurements collected via isolated release-mode probes prior to implementation:
 Ship **one core executable** (`≤ 8 MiB` stripped per native arch) dispatched by mode, maximizing OS page-cache sharing, minimizing install size, and keeping a single signed executable identity for macOS TCC (`Crisp.app/Contents/MacOS/crisp` with `LSUIElement=true`):
 
 ```text
-crisp                        → start agent or activate existing instance
+crisp                        → start or activate the agent, show Clipboard History on desktop launch
 crisp agent                  → native resident daemon (no CPUI/HarfRust/Skrifa/models)
-crisp ui                     → disposable CPUI process (overlay, editor, pins, history, shelf, collage)
+crisp ui                     → open the desktop app, starting the agent if needed
+crisp ui --interactive       → disposable CPUI host (history, settings, overlay, editor, pins, shelf, collage)
 crisp worker vision          → native OS OCR, QR/barcode, PII redaction, table recognition
 crisp worker media           → screen recording, live ink, LZ4 GIF/APNG/WebP, lossless trim
 crisp worker sync            → optional paired-device LAN sync
@@ -71,14 +72,14 @@ crisp capture | clip | mcp   → lightweight CLI & permission-scoped MCP client 
 | Process | Owns | Exit Policy |
 |---|---|---|
 | **Agent** | System tray / menu bar, global hotkeys, screen acquisition, clipboard monitoring & ownership, SQLite DB & blob store, privacy policy, TCC/permission brokerage, IPC server | Resident |
-| **UI** | Per-monitor capture overlay, vector annotation editor, floating pins, clipboard history, Top Shelf, collage studio, settings | Exits **25 s** after last visible window/pin closes; evicted in **≤ 2 s** under OS memory pressure |
+| **UI** | Per-monitor capture overlay, vector annotation editor, floating pins, clipboard history, Top Shelf, collage studio, settings | Exits **25 s** after last visible window/pin closes; evicted in **≤ 2 s** when idle under OS memory pressure |
 | **Vision Worker** | Offline OCR (Apple Vision / WinRT / optional ONNX), QR/barcode decode, secret/PII detection, table-to-Markdown, optional formula/translation | Exits **25 s** idle |
 | **Media Worker** | Hardware H.264/HEVC capture encoding, LZ4 disk-streaming GIF/APNG/WebP, live-ink compositing, lossless timeline trim | Exits immediately on job completion |
 | **Sync Worker** | Opt-in encrypted LAN P2P sync | Exits on job/session completion |
 
 ### 3.3 Three Lifecycle States
 1. **Cold Idle** — Agent only. Zero CPUI renderers, zero font/glyph caches, zero full-res pixel buffers.
-2. **Warm Idle** — Agent + UI kept warm for **25 s** after the last window/pin closes (adaptive to recent usage; immediately terminated on macOS `DISPATCH_SOURCE_TYPE_MEMORYPRESSURE`, Windows `CreateMemoryResourceNotification`, Linux PSI). Full-resolution capture buffers are **never** retained in warm idle.
+2. **Warm Idle** — The UI stays warm for **25 s** after the last window or pin closes and retains no full-resolution capture buffers. System notifications from macOS memory pressure, Windows memory resource notifications or Linux PSI send `EvictWhenIdle`. Idle processes exit within **2 s**. Active windows, pending commits and in-flight vision tasks finish first, then skip the warm period. The explicit `crisp pressure` command retains forced eviction.
 3. **Active** — Capture overlay, pins, history, or editing open. Snapshot buffers are unmapped immediately when their last consumer finishes.
 
 ### 3.4 Hotkey Capture Sequence (Overlapped Latency Hiding)
@@ -87,7 +88,7 @@ crisp capture | clip | mcp   → lightweight CLI & permission-scoped MCP client 
 3. Agent starts screen capture AND wakes/spawns `crisp ui` **concurrently** (on macOS via `posix_spawn` from the signed app bundle, with startup activation disabled).
 4. `crisp ui` initializes hidden, unfocused overlay windows.
 5. Agent materializes snapshot into read-only shared memory (`~4 ms` P95 on 5K) and transfers the handle over private IPC; releases OS capture buffer immediately.
-6. `crisp ui` draws the frozen frame and shows the non-activating overlay windows. Keyboard focus is taken only when actively needed (e.g., text annotation IME), and the prior target is revalidated before paste-back.
+6. `crisp ui` draws the frozen frame and shows the non-activating overlay windows. It takes keyboard focus only for interactions that require it, such as text annotation with an IME.
 
 ---
 
@@ -110,7 +111,9 @@ CaptureSession
 ```
 - **Selection Dragging:** Compute symmetric difference between previous and current selection rects (decomposed into **disjoint non-overlapping strips**!) plus border/handle/magnifier rects -> sub-millisecond partial redraws.
 - **Blur & Mosaic:** Fast separable sliding-window blur (with halo around dirty tiles) and block-average mosaic keyed to explicit source revision (prevents double-filtering). Preview approximates immediately during drag, refines on pointer settle.
-- **Secure Redaction (Separate from Blur/Mosaic):** One-click local PII/secret detector generates reversible `RedactBox` vector annotations (keeping labels like `API_KEY=` legible, undoable with `Cmd/Ctrl+Z`). On export/copy, **irreversibly flattens** sanitized pixels into a fresh buffer, regenerates thumbnails, and strips matching OCR text & sensitive metadata.
+- **Secure redaction.** Drag a `RedactBox` to cover part of the selection. The independent mask palette starts at black and accepts six-digit sRGB values. Convert into the snapshot color space for preview and painting. Always use full opacity. The adjacent Mosaic and Gaussian Blur modes provide cosmetic effects only.
+- **Optional local detection.** Only the explicit `action:pii` command can send `DetectPii` from the capture editor. Require a committed selection at least 2 × 2 physical pixels. A hover candidate or an implicit drawing canvas cannot authorize recognition. Match the overlay request and display generation. The agent forwards a tightly packed read-only crop, excluding row padding and all off-selection pixels. `PiiOnly` returns normalized boxes without OCR strings or preserved labels. Reject replies for an old selection. Round outwards, clip to the selection and count only the masks committed. Use the color selected when the scan started. Empty results leave undo and redo unchanged.
+- **History and export.** Validate and charge `Command::AddBatch` before changing the document. The entire scan has one undo step, one scene revision and one damage set including affected filter halos. Undo removes the suffix in reverse order and redo restores its original IDs and painter order. Copy and save irreversibly flatten enabled masks into fresh pixels, regenerate thumbnails, remove overlapping OCR and strip sensitive metadata.
 
 ### 4.3 Four Scoped, Upstreamable Patches to `cpui` / `cpui-render` / `winit`
 Maintained via pinned `[patch.crates-io]` forks and contributed upstream to `DEEIX-AI/cpui`:
@@ -123,6 +126,43 @@ Maintained via pinned `[patch.crates-io]` forks and contributed upstream to `DEE
 | **P4. Fast BGRA Blit & Display Color** | Add stride-aware opaque BGRA row-copy fast path on `Frame`; tag macOS `IOSurface` with source-matching `CGColorSpace` (Display P3) and convert UI colors accordingly; handle Windows FP16 HDR → SDR tone-mapping on capture. | `cpui-render/src/present/apple.rs` hardcodes `kCGColorSpaceSRGB` (causing P3 color-flash on freeze) and `Frame::pixels` requires tightly packed RGBA. |
 
 *Note:* CPUI 0.4.3's `DragOut` currently supports macOS and Windows; `crisp-platform` will provide a native Linux X11 XDND / Wayland `wl_data_device.start_drag` adapter for dragging pins/clips as PNGs.
+
+### 4.4 Desktop actions and capability checks
+
+The [Winc 0.4.0 source map](design/winc.md) links the reference layout, painting and input code to each native surface. In `crisp-ui`, `theme.rs` derives panel, separator, hover, selection and action colors from four palettes. CPUI uses a single rounded hit region for each navigable row. Only content and separators receive the 14-point inset. An active navigation row keeps its fill on pointer entry. Labeled controls omit duplicate tooltips. Shortcut rows reveal inline Edit and, for a customized command, Reset on hover. Navigation and search use the centered Winc icon grid, physical pixel placement and independent stroke weights. Icon-only actions retain accessible names and a 500 ms pointer delay. Switches and segmented controls interpolate one indicator over 150 ms with cubic ease-out and respect reduced motion. Document color samples stay independent of the action palette.
+
+Settings search keeps all categories visible. Results reuse the original preference controls and group matches by page. Entering a query must never initiate a service probe, device connection or permission prompt. Opening a matching shortcut forwards the query to the scoped command list. Escape clears settings search when no composition, recording or popup owns the key. In About, the version string itself copies the build version. Permission feedback must update the existing control without inserting extra text into the layout.
+
+The [interactive prototype](design/crisp.html) and [window guide](design/README.md) describe the Winc layout and interaction states. The native CPUI windows use the same actions across toolbar buttons, menus and shortcuts. Settings lets users reorder all 27 capture controls and assign each to the toolbar, the overflow menu or neither. Hiding a control keeps its shortcut available.
+
+On macOS, ordinary windows request focus after becoming visible, including on a cold UI start. History accepts search input immediately. Capture overlays, pins and recording controls stay nonactivating. Hovering a capture target gives only its panel keyboard input for Escape and Tab, even when the monitor is the sole candidate. A repaint alone never requests focus. Opening a file picker explicitly hands text input to AppKit. In a menu-less accessory process, standard editing shortcuts route through the native responder chain for the duration of the picker. No global keyboard listener is involved.
+
+Desktop launch opens **Clipboard History**. On first launch, show setup with monitoring paused. After the agent acknowledges Finish or Skip, replace the setup window with history. Skipping leaves monitoring paused. A walkthrough opened from Settings returns to General. Reopening the app focuses the existing clipboard window or the unfinished setup. Explicit `crisp agent` startup stays in the background.
+
+The optional **launcher** opens from the four-square button next to clipboard search. It shares the history window and keeps the list and selection. A centered two-by-two grid offers capture, clipboard, scrolling capture and recording. Read the configured global shortcuts from the agent for the keycaps. The clock button below the grid opens recent captures on demand. Escape returns one level at a time and releases the thumbnails when leaving the gallery.
+
+The agent supplies up to six recent, unexpired PNG captures by creation time, independent of clipboard search, favorites and use count. Reuse bounded thumbnails when available. Vault entries have no on-disk thumbnails. Reopen by event ID after validating capture membership and send the full image through the existing read-only snapshot channel. Never substitute a new item at the old list position. Fresh captures hide the launcher before acquisition.
+
+Settings, onboarding, clipboard history, the launcher, Collage and recording preview share the Winc window controls. On macOS, CPUI extends content under the system title bar and respects its insets. On Windows and Linux the window is resizable and undecorated. In the 52 logical pixel header, the default minimize, maximize or restore, and close buttons measure 28 × 28 with 2 pixels between them and a 12 pixel outer inset. The close button uses the normal close handler, including confirmation for unexported recordings. The maximize button registers for Windows Snap Layouts. Blank header space handles dragging and double-click, while edge and corner drags resize the window. Full screen hides the controls. Capture overlays, pins and floating tools keep their own controls.
+
+The first Linux panel starts a Settings portal subscription in the disposable UI process. A separate private session bus connection reads `org.gnome.desktop.wm.preferences` → `button-layout` and listens for updates. This works independently of the Screenshot portal. Absent or unrecognized settings leave the three buttons on the right. Settings and history place search at the top of the sidebar or below left-side buttons. A thin inset border separates overlapping Linux windows. Window state follows the window manager or compositor, which may decline maximize or minimize requests.
+
+- **Recognition and translation** uses the same grouped rows as General. Refresh and focus return check local OCR and the English-to-Simplified-Chinese language pair while preserving edits. Automatic selection tries Apple and Bergamot offline, then a limited glossary. Opening Settings and refreshing translation status make no provider requests.
+- **Custom services** use a protocol menu with descriptive names, a user-supplied base URL, one masked API key field when needed and a model field when supported. Preserve gateway prefixes and append the selected route exactly once. The worker stores a complete translation endpoint so CLI configurations with custom routes can be preserved. Changing the address or protocol invalidates prior credentials. Save, clear and reset require an explicit Save. Preserve the draft on failure and refresh effective status after acknowledgment.
+- **Translation credentials** travel only over the private UI → agent → vision channel. The write request (tag 126) redacts its debug output and rejects human-readable serialization. The worker writes a managed key into a new private directory, then atomically publishes its file reference in `translate.json`. On Unix the directory and file modes are `0700` and `0600`. Only retire a managed key after successful replacement. Preserve external key files. Saved references and effective environment overrides remain separate. An omitted setting preserves its value and an explicit empty field clears it.
+- **Model lookup** is an explicit, read-only action. Opening or refreshing the model picker sends a dedicated request (tag 127) to the vision worker. Responses, Chat Completions and Messages use `GET <base>/models` with the selected protocol's authentication. Ollama uses `GET <base>/api/tags`. DeepL has no model field. A draft key is transient. A saved reference can be resolved only for the same provider and complete endpoint. Allow HTTPS and loopback HTTP, reject redirects and keep pagination on the same route. Send no OCR text or image. Limit the lookup to 10 seconds, 12 pages and 2,048 unique IDs. The reply (tag 128) contains IDs and a truncation flag. Show the current selection first when present. Search stays local, selecting changes the draft and dismissing the popover retires the list and request ID. Empty or unsupported lists leave manual entry available.
+- **Shortcuts** share one command registry for defaults, editing, hints and dispatch. Settings groups commands by function. The command scope determines which window or selection bar receives a key. A hidden toolbar control remains bindable. Search fields own Delete and Backspace during editing.
+  - A command has up to four bindings. The first is its primary hint. The wire and preference strings separate alternatives with ` || `, preserving existing single bindings. A space joins the strokes of a two-stroke window shortcut. The second stroke must arrive within five seconds. Global accelerators remain single-stroke OS registrations. On macOS, the stored token `MacCtrl` distinguishes physical Control from the historical cross-platform `Ctrl` alias for Command.
+  - The Winc shortcut row expands from 34 to 108 points over 160 ms. A draft contains the retained keycaps and the pending recording. Save or Enter applies it, while canceling leaves the original bindings intact. Show conflicts before saving. Within a scope, transfer a conflicting binding on explicit save. Reject a conflict between global and window bindings. Keep the original set if OS registration fails.
+  - The private UI session requests `ShortcutRecorder` (tag 124) during key search or editing. Temporarily yield registered accelerators to the focused recorder. Restore the saved set on exit, loss of focus or session teardown. Recording uses focused window input only.
+- **Filter preview** uses the selected crop as the mosaic grid origin and blur sampling boundary. Resizing a selection also invalidates affected filter pixels inside the overlap. This keeps the visible result and the exported PNG aligned without adding crop commands to undo history.
+- **Save PNG** in the editor or an image pin opens the system save dialog. On macOS the chooser is a sheet of the requesting window, even when another display is primary. The editor defaults to `Cmd+S` on macOS and `Ctrl+S` elsewhere. On Wayland only XDG toplevels can be exported as dialog parents. Lower a layer-shell overlay while the chooser is open and restore it on every return path. Cancel returns to the same document. Validate the absolute path and append `.png` if needed. Pass the selected destination to the agent as `SavePng(Some(path))`. Export flattened, sanitized pixels using an atomic write that refuses to replace an existing file. Close the editor only after the agent confirms the destination. Pins remain open and clear their save acknowledgment after two seconds without requiring pointer movement. Failed selection or export preserves edits for retry. CLI and internal exports may still use the default destination. For an `ImportPng` export, the agent waits for the matching editor to close before reporting success to the caller. This frees the editor for the next import. If the UI disconnects after the export completes, the caller still receives the saved result.
+- **Scrolling capture** offers manual scrolling after region selection. Probe automatic scrolling without sending wheel input or prompting for permission. If access is lost, continue manually with accumulated strips. Measure content displacement in physical pixels, preserving blank document margins that later rows can occupy. Append or prepend only rows beyond the existing canvas. On Stop, sample once more before export without issuing an extra wheel event. Cancel discards the job. Close the matching controls on completion, retain error reporting and open a completed GUI capture in the editor. Frame counts and output paths belong to the control protocol. An explicit CLI `--auto` request reports failure if unavailable.
+- **Recording** starts with a region, format, frame rate (15, 24, 30 or 60 fps) and countdown (0 or 3 seconds). The default is silent GIF at 30 fps with a 3-second countdown. GIF, APNG and WebP remain silent. Offer MP4 only for a usable encoder at the selected dimensions. The macOS package enables `hardware-mp4`. Windows can opt in at build time. Linux can opt in to `linux-ffmpeg` for external software H.264 encoding. Standard Windows and Linux packages enable `sync` only in addition to the default features.
+- **Live capture overlays** keep the border, countdown and pause label outside the captured pixels, including during the transition to the first frame. Place the controls in a free strip outside the region when space allows. On Wayland with layer shell, anchor the two panels to the selected output in logical coordinates. A compositor can ignore a toplevel position and center it over the recording. On X11 without a compositor, omit the transparent viewfinder. Desktop tests decode the exported frames and check for overlays.
+- **System audio** requires explicit opt-in, MP4, a usable output monitor and AAC encoding. Recheck capabilities at start. Switching to an animation clears the option. Never request the microphone. The media worker keeps 48 kHz stereo PCM on private disk storage. It closes capture on pause, resumes on the active video clock and trims both tracks together. A failed export retains the recording for retry. Audio previews use `RecordPreviewWithAudio` and offer only MP4 export. The preview plays images only. Existing `RecordPreviewReady` messages keep their silent format.
+- **MP4 export** starts the audio track at the source timestamp of the first retained video frame on every attempt. On macOS, the offline writer prefers the track farther behind. If AVFoundation blocks it, feed the other writable input. Finish the first exhausted input so the remaining track can drain. Feed PCM in blocks of at most 1,024 stereo frames.
+- **Unsaved work** requires explicit confirmation to discard a recording or clear the shelf. Closing an unexported preview follows the same rule as its discard button. Esc dismisses the confirmation. A pending export keeps the preview open. Clearing the shelf affects only the confirmed contents and preserves clipboard history.
 
 ---
 
@@ -188,8 +228,21 @@ HistoryEvent
   - Respect **history exclusion** and **cloud/LAN sync exclusion** independently (e.g., Windows `ExcludeClipboardContentFromMonitorProcessing` vs `CanUploadToCloudClipboard=0`; macOS `org.nspasteboard.ConcealedType` / `TransientType` / `AutoGeneratedType`).
   - App blocklist (password managers), secret-pattern auto-expiry, pause-history toggle, and full-scope encryption (DB + FTS index + WAL + blobs + caches when Vault encryption is enabled).
 
+#### Clipboard History actions
+
+The default window has a collapsible sidebar with fixed categories above tags and a single-line list grouped by date. Opening a row adds the right preview with Content and Info tabs. The title bar has a single preview toggle. Collapse with the same button or Esc, preserving filters, selection and scroll position. The list and preview extend to the bottom of the window with no footer. Place the launcher, shortcuts and settings next to search. In split view, keep grouping and refresh on the left of the second row and the selected record’s actions on the right. Wrap long strings within the preview. A refresh can reorder the list after copying. Restore the selected event by ID, searching at most one page beyond the previously loaded range. If it is missing, reset the preview and select the first available row. A pending confirmation cannot move to another ID.
+
+Clipboard History writes to the system clipboard. The user chooses the destination and invokes Paste there. Copying an entry must never activate another window, inject input into it, or request Accessibility permission.
+
+- **Copy** keeps the panel open. **Copy & close** (`Enter` by default) closes it only after a successful write. A failed write keeps the selection available for retry. Color recognition is a preview. The primary action preserves the original representation, including RGB or HSL. Format tiles explicitly copy HEX, RGB, HSL or OKLCH and keep the preview open.
+- For text entries, `Shift+Enter` copies plain text by default. Numbered shortcuts, snippets, and the paste queue follow the same clipboard-only rule.
+- `Cmd/Ctrl+1…9` addresses the first nine visible entries. Shift selects plain text. Register all 18 commands in the history scope for recording, conflict checks, dispatch and keycaps. Existing explicit overrides take precedence over newly added defaults. One keystroke can dispatch only one action.
+- A preview can show up to 512 characters of original text or 16 KiB of transformed text. Indicate these limits and preserve the original. A transform is explicit. Ignore stale preview replies. For **Copy result**, send `CopyTransformed { event_id, transform }` to the agent, which reads the full source, applies the same transform and publishes the complete result with privacy restrictions intact. Never use the preview as a clipboard payload.
+- Delete and Backspace edit the focused search field even when empty or during IME composition. Deleting a record requires confirmation against its original event ID. Esc cancels. A refresh must never substitute the current row for the confirmed event, even if the original disappears.
+- The existing `HistoryActionDto::Paste` and `crisp clip paste` names refer to restoring clipboard contents. They do not authorize input into another app.
+
 ### 6.2 Ownership-Aware Smart Terminal Paste (Beating MSnip Safely)
-Because experiments proved macOS caches `NSPasteboardItemDataProvider` after the first read (and Windows `WM_RENDERFORMAT` publishes globally), Crisp uses **Ownership-Aware Foreground Clipboard Projection** — with **zero global keylogging** and **zero speculative `Cmd/Ctrl+V` replay**:
+macOS caches the result of `NSPasteboardItemDataProvider` after the first read, and Windows publishes `WM_RENDERFORMAT` data globally. Crisp uses **Ownership-Aware Foreground Clipboard Projection** to choose which formats to offer when the user pastes. It never logs global keystrokes or replays `Cmd/Ctrl+V`.
 
 1. Hold an immutable logical screenshot + **clipboard ownership token/generation**.
 2. Watch foreground app changes (`NSWorkspace.didActivateApplicationNotification` on macOS, `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` on Windows, `_NET_ACTIVE_WINDOW` on X11) and **only re-project while Crisp still owns the exact same clipboard generation** (zero risk of overwriting external user copies!).
@@ -198,7 +251,7 @@ Because experiments proved macOS caches `NSPasteboardItemDataProvider` after the
    - **`IDE Integrated Terminal`** *(Cursor / VS Code)* → Prefer lightweight optional extension (`tools/vscode` using `terminalFocus` + `sendText(path, false)`), or confirmed AX/UIA terminal focus; otherwise default safely to `ImageOnly`.
    - **`Chat / Browser / Editor / Unknown`** *(WeChat, Feishu, Slack, Chrome, Cursor Chat, unknown apps)* → Strictly **`ImageOnly`** (zero path leakage).
 4. Lazily materialize temp PNGs in a private `0700` directory with random filenames and renewable 24-hour TTL.
-5. **Always expose explicit `Paste Image` and `Paste Path` commands** across all platforms (including restricted Wayland) since foreground transitions can race with rapid paste inputs.
+5. Provide explicit **Copy Image** and **Copy Path** actions on all platforms, including restricted Wayland, so users can choose the clipboard format even when foreground detection lags.
 
 ### 6.3 Storage & Multilingual CJK Search (`crisp-history`)
 - **Three Storage Tiers:**
@@ -209,6 +262,7 @@ Because experiments proved macOS caches `NSPasteboardItemDataProvider` after the
   - Standard FTS5 tokenizer for words/identifiers **plus** CJK unigram/bigram indexing (solving FTS5 trigram's failure on 1–2 char Chinese queries like `图`, `截图`, `微信`) + optional trigram substring index.
   - Indexes OCR text **with normalized bounding boxes** so searching finds text *inside* historical screenshots and highlights the exact region on preview.
   - Keyset pagination, recency/frequency/prefix ranking, cancellable search requests.
+  - When the local clock steps back by less than a second between writes, the agent ties the new entry's stored time with the prior entry. The descending event ID breaks the tie across search pages. Expiry rules and sync use the original observed time.
 
 ---
 
@@ -219,14 +273,22 @@ Because experiments proved macOS caches `NSPasteboardItemDataProvider` after the
 | **Capture** | Region (pixel nudge, aspect lock, magnifier, HEX/RGB/HSL/OKLCH color picker), ranked smart detection (Display → Window → async AX/UIA/AT-SPI with timeout → image edges; locked once dragging), Full Monitor / All Monitors, Delayed capture, **Bidirectional Scrolling Capture** (coarse-to-fine displacement, fixed header/footer/scrollbar exclusion, multi-patch verification, disk-backed strips ≤128 MiB RAM) |
 | **Annotation & Beautify** | Non-destructive vector scene: Select/Move/Resize/Delete, 100+ step command/delta Undo/Redo, Rect, Ellipse, Line, Arrow, Curved Arrow, Freehand Pen, Highlighter, CJK+IME Text, Numbered Steps, Mosaic, Gaussian Blur, Spotlight, **1-Click Local PII Redaction**, Crop, Rounded Corners, Watermark (tiled/badge), CleanShot-style Beautify backdrops/shadows, **Full-Screen Draw Canvas** |
 | **Pins, Shelf & Collage** | Frameless always-on-top CPUI windows (`NSPanel` / `WS_EX_NOACTIVATE`), zoom, opacity, click-through, **Live Text selection & in-place translation over pins**, in-place re-annotation, multi-QR floating pills (URL / Wi-Fi password), `Cmd/Ctrl`-drag out PNG, pin text/code/color snippets, Pin workspace save/restore, **Notch-aware Top Staging Shelf**, **Multi-image Collage / Stitch / Split Studio** |
-| **Clipboard Manager** | Unlimited persistent history, native format fidelity + format inspector, instant CJK/OCR search, Ditto tree Groups/Folders + Tags + Favorites + Snippets + Sequential Paste Queue, Plain-text paste (`Shift+Enter`), Transform pipelines (trim, JSON format, URL/Base64, case), reliable paste-back to prior app, Smart Terminal Path Paste, opt-in encrypted P2P LAN Sync |
+| **Clipboard Manager** | Unlimited persistent history, native format fidelity + format inspector, instant CJK/OCR search, Ditto tree Groups/Folders + Tags + Favorites + Snippets + Sequential Paste Queue, Copy & close (`Enter`), plain-text copy (`Shift+Enter` for text), Transform pipelines (trim, JSON format, URL/Base64, case), Smart Terminal Path Paste, opt-in encrypted P2P LAN Sync |
 | **OCR & AI (`vision` worker)** | Offline native OCR (Apple Vision / WinRT) + optional local ONNX pack (Linux/Win), **Table → Markdown/TSV**, Multi-QR/Barcode, Math → LaTeX (lightweight Rust/SVG preview, zero WebKit), multi-paragraph in-place translation (preserving code blocks) & side-by-side translation with pluggable providers |
-| **Recording (`media` worker)** | Hardware H.264/HEVC MP4 (60/120 fps where supported), system + mic audio, cursor/click highlight, **8 live-ink tools (persistent or 2.6 s fade)**, **LZ4 disk-streaming long GIF / APNG / WebP**, lossless timeline trim |
+| **Recording (`media` worker)** | Live ink, LZ4 disk streaming, GIF / APNG / WebP, optional MP4 with opt-in system audio, lossless timeline trim |
+| **Device sync (`sync` worker)** | Opt-in pairing and encrypted LAN or Tailscale transfer. Only one writer may hold a device's state directory. Release its lock explicitly on shutdown so a concurrently starting child cannot prevent an immediate restart. |
 | **CLI & MCP** | `crisp capture`, `crisp pin`, `crisp clip`, `crisp ocr`, `crisp mcp` over agent IPC with **explicit per-capability authorization** (screen capture and clipboard history access separately gated; never silent unrestricted history access) |
 
 ---
 
 ## 8. Platform Capability Matrix (`Availability`)
+
+On macOS, startup, capability refresh and Clipboard History never prompt for permission.
+Selecting a permission in setup or Settings requests just that permission.
+Let the first macOS prompt open its privacy pane, where Crisp must be listed.
+Subsequent clicks link directly to that pane even after denial. Store only
+whether a request was made. Recheck the OS on return or on an
+explicit refresh. Opening the pane or dismissing a dialog cannot establish access.
 
 Every platform service reports `Available | NeedsPermission | NeedsUserGesture | NeedsCompositorIntegration | Unsupported` and provides a working fallback:
 
@@ -236,8 +298,13 @@ Every platform service reports `Available | NeedsPermission | NeedsUserGesture |
 | Fullscreen Overlay | Borderless `NSPanel` per monitor | Borderless opaque Win32 | Override-redirect / borderless | `wlr-layer-shell-v1` | Portal capture → CPUI crop editor fallback |
 | Global Clipboard Monitor | `NSPasteboard.changeCount` | `AddClipboardFormatListener` | `XFixes` | `ext-data-control` / `wlr-data-control` | Compositor/session dependent + explicit import |
 | Global Hotkeys | Native Carbon/CG | `RegisterHotKey` | X11 grab | Compositor keybind → `crisp capture` CLI | `xdg-desktop-portal` GlobalShortcuts / CLI |
-| Smart Terminal Paste | Foreground + AX + VS Code ext | WinEventHook + UIA + VS Code ext | `_NET_ACTIVE_WINDOW` + VS Code ext | Explicit Paste Path + VS Code ext + compositor IPC | Explicit Paste Path + VS Code ext |
+| Smart Terminal Paste | Foreground + AX + VS Code ext | WinEventHook + UIA + VS Code ext | `_NET_ACTIVE_WINDOW` + VS Code ext | Explicit Copy Path + VS Code ext + compositor IPC | Explicit Copy Path + VS Code ext |
+| Optional MP4 and system output | H.264/HEVC, ScreenCaptureKit | H.264/HEVC, WASAPI loopback | FFmpeg H.264, PulseAudio output monitor | Same audio path as X11 | Same audio path as X11, subject to desktop capture availability |
 | Offline OCR (built-in) | Apple Vision | `Windows.Media.Ocr` | Optional local ONNX pack | Optional local ONNX pack | Optional local ONNX pack |
+
+The matrix describes platform support. Permissions & Diagnostics refreshes the installed OCR provider and OS permissions on entry and when focus returns. On macOS, setup and diagnostics read screen recording and Accessibility independently. The first explicit request per permission in each UI process uses the native prompt. A retry opens System Settings. Never persist a prompt flag across builds or treat a successful settings launch as a grant. Recheck on return and at short intervals for up to 90 seconds after a request. Stop on resolution or when the user leaves. Manual checks only read the OS state. Update permission controls in place. Never append an instruction, notice row or footer to the sidebar, setup or diagnostics. Keep the settings viewport fixed. Use a reserved header icon for details on request, the existing single-line keymap hint for shortcut conflicts and the fixed provider panel for translation errors.
+
+A build without `vision` reports the missing component. The agent reports the actual clipboard service state to Settings and History. Distinguish unknown, active, paused, disabled and unavailable. Show the total only next to All in the sidebar. Show paused, disabled or unavailable states in the title bar. Use transient overlays for action feedback so the content area keeps its full height. Keep the recording switch in Clipboard settings. Only a running service accepts pause or resume. A disabled feature must not be presented as a missing OS permission. The private UI channel carries scroll mode changes (`ScrollMode`, tag 117) and distinguishes a disabled monitor from an unavailable backend (`ClipboardMonitorOffline`, tag 118).
 
 ---
 
@@ -271,6 +338,8 @@ crisp/
 │   ├── windows/               # portable ZIP script, Per-Monitor V2 manifest, Scoop & winget templates
 │   └── linux/                 # tarball / AppImage scripts, desktop entry & AppStream metadata
 └── tools/
+    ├── desktop/               # native window interactions and prototype checks
+    ├── sync/                  # two-agent loopback and cross-host checks
     ├── benchmarks/            # reproducible memory, latency, handoff & native host harnesses
     └── vscode/                # lightweight VS Code / Cursor integrated-terminal path paste bridge
 ```
@@ -284,6 +353,8 @@ crisp/
 ---
 
 ## 10. Locked Release Acceptance Budgets
+
+[Desktop acceptance](../tools/desktop/README.md) exercises the packaged Linux binary under X11 and Sway, the Windows executable on an isolated desktop and the macOS editor with a private fixture. Check file contents, clipboard generations, selection and process state. A synthetic fixture cannot certify live display capture. Wine cannot certify the native Windows display, clipboard or audio stack. Cross-host acceptance uses [two paired agents](../tools/sync/verify_peer.py) and checks payload integrity and listener teardown.
 
 All memory numbers cover the **entire live process tree** (agent + UI + active helpers), reporting primary attributable memory (**macOS `phys_footprint`**, **Windows Private Working Set**, **Linux PSS/USS**) alongside RSS, plus explicit accounting of shared mappings and graphics allocations.
 
@@ -317,24 +388,24 @@ Build and benchmark Spikes 1–5 before investing in the full editor:
 3. **Visible 5K Overlay + Patch P1/P2:** Diagonal drag, magnifier, toolbar, freehand, triple-buffer rotation; verify zero full redraws on ordinary drags, pixel-equivalence, and 60/120 Hz frame budgets.
 4. **Native Host & Color Accuracy (Patch P3/P4):** Mixed DPI, negative origins, macOS Spaces & fullscreen apps, CJK IME, Display P3 & HDR tone-mapping (≤1 physical pixel error, no unintended activation, SDR ΔE00 ≤2).
 5. **Sustained Memory Reclamation:** 100 captures + 100 history opens + worker crash + memory-pressure eviction (≤2 s); verify native surfaces via `vmmap`/`footprint`/Task Manager/`smaps`.
-6. **Clipboard Fidelity & Smart Paste Matrix:** Test Ghostty, iTerm2, Windows Terminal, Alacritty, Claude Code, Codex CLI, Cursor/VS Code, WeChat, Slack, Feishu, Chrome + competing clipboard managers; zero overwritten foreign copies, zero path leakage in chat apps.
+6. Test **clipboard fidelity and smart paste** with Ghostty, iTerm2, Windows Terminal, Alacritty, Claude Code, Codex CLI, Cursor/VS Code, WeChat, Slack, Feishu, Chrome and competing clipboard managers. Verify that copying a history entry updates the clipboard while the destination text stays unchanged until the user pastes. Check that projection preserves external copies and never exposes paths to chat apps.
 7. **Scale & Secure Export:** 100k multilingual FTS5 benchmark, 5120×28000 scrolling stitch (≤128 MiB), secure-redaction export verification (zero original redacted pixels, OCR text, or metadata).
 
 ### Phase 1 — Daily-Driver MVP
 - Region, monitor, window, and delayed capture with pixel nudge, magnifier, and color picker.
 - Core annotations (rect, ellipse, arrow, pen, text + CJK IME, mosaic, blur, solid redaction), undo/redo, copy, save, basic pin.
-- Persistent text, image, file, HTML, and RTF clipboard history with instant CJK search, plain-text paste, privacy blocklist, expiry, and pause toggle.
+- Persistent text, image, file, HTML, and RTF clipboard history with instant CJK search, plain-text copy, privacy blocklist, expiry, and pause toggle.
 
 ### Phase 2 — Beat Ditto & MSnip
-- Full native clipboard format fidelity + format inspector, Ditto tree groups/tags/favorites/snippets/paste sequences, reliable paste-back & cross-platform drag-out.
+- Full native clipboard format fidelity, format inspector, Ditto tree groups, tags, favorites, snippets, sequential clipboard copies and cross-platform drag-out.
 - Ownership-aware Smart Terminal Path Paste + lightweight VS Code/Cursor extension.
 - Pin superpowers: Live Text selection, in-place translation, in-place re-annotation, multi-QR floating pills, click-through, workspace save/restore.
-- Offline OCR (`vision` worker), 1-click local PII redaction, Table → Markdown/TSV, Top Staging Shelf, reversible Beautify presets.
+- Offline OCR (`vision` worker), manual opaque redaction with optional selection-only PII detection, Table → Markdown/TSV, Top Staging Shelf, reversible Beautify presets.
 
 ### Phase 3 — Beat SnowShot
 - Bidirectional scrolling capture (manual + auto-scroll adapters) with disk-backed stitching.
 - Full-screen draw canvas and multi-image Collage / Stitch / Split Studio.
-- Screen recording (`media` worker): hardware H.264/HEVC MP4, system + mic audio, 8 live-ink tools, LZ4 disk-streaming GIF/APNG/WebP, lossless timeline trim.
+- Screen recording with live ink, LZ4 disk streaming, GIF/APNG/WebP, optional MP4 and system output, and lossless timeline trim.
 - Opt-in encrypted P2P LAN Sync (`sync` worker) + permission-scoped CLI & MCP integration.
 
 ### Phase 4 — Unrivaled Differentiation
