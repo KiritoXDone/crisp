@@ -127,12 +127,13 @@ def mac_icon(art: str, work: Path) -> Path:
     return icns
 
 
-def windows_icon(svg: str, output: Path) -> None:
+def desktop_icons(svg: str, ico: Path, png: Path) -> None:
     image = render(svg)
     sizes = [(n, n) for n in (16, 24, 32, 48, 64, 128, 256)]
     # Bicubic avoids a bright halo around the full-bleed rim at small sizes.
     frames = [image.resize(size, Image.Resampling.BICUBIC) for size in sizes]
-    image.save(output, sizes=sizes, append_images=frames)
+    image.save(ico, sizes=sizes, append_images=frames)
+    frames[-1].save(png)  # Use the ICO's 256×256 frame for Linux thumbnails.
 
 
 def main() -> None:
@@ -148,8 +149,10 @@ def main() -> None:
         work = Path(tmp)
         icns = mac_icon(art, work)
         ico = work / "crisp.ico"
-        windows_icon(svg, ico)
+        png = work / "crisp.png"
+        desktop_icons(svg, ico, png)
         (PACKAGING / "linux/crisp.svg").write_text(svg, encoding="utf-8")
+        (PACKAGING / "linux/crisp.png").write_bytes(png.read_bytes())
         (PACKAGING / "macos/AppIcon.icns").write_bytes(icns.read_bytes())
         (PACKAGING / "windows/crisp.ico").write_bytes(ico.read_bytes())
 

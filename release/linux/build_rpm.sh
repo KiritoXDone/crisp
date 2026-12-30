@@ -80,6 +80,7 @@ Tailscale clipboard sync.
 install -D -m 0755 "${extract}/bin/crisp" "%{buildroot}/usr/bin/crisp"
 install -D -m 0644 "${extract}/share/applications/crisp.desktop" "%{buildroot}/usr/share/applications/crisp.desktop"
 install -D -m 0644 "${extract}/share/icons/hicolor/scalable/apps/crisp.svg" "%{buildroot}/usr/share/icons/hicolor/scalable/apps/crisp.svg"
+install -D -m 0644 "${extract}/share/icons/hicolor/256x256/apps/crisp.png" "%{buildroot}/usr/share/icons/hicolor/256x256/apps/crisp.png"
 install -D -m 0644 "${extract}/share/metainfo/io.github.kiritoxdone.Crisp.metainfo.xml" "%{buildroot}/usr/share/metainfo/io.github.kiritoxdone.Crisp.metainfo.xml"
 install -D -m 0644 "${extract}/LICENSE" "%{buildroot}/usr/share/licenses/crisp/LICENSE"
 install -D -m 0644 "${extract}/README.md" "%{buildroot}/usr/share/doc/crisp/README.md"
@@ -90,6 +91,7 @@ install -D -m 0644 "${extract}/README.md" "%{buildroot}/usr/share/doc/crisp/READ
 /usr/bin/crisp
 /usr/share/applications/crisp.desktop
 /usr/share/icons/hicolor/scalable/apps/crisp.svg
+/usr/share/icons/hicolor/256x256/apps/crisp.png
 /usr/share/metainfo/io.github.kiritoxdone.Crisp.metainfo.xml
 EOF
 

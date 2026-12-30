@@ -15,7 +15,7 @@ class ReleaseTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         for name in ("README.md", "README.zh-CN.md", "LICENSE", "release/macos/AppIcon.icns",
-                     "release/windows/crisp.ico"):
+                     "release/windows/crisp.ico", "release/linux/crisp.png"):
             self.write(name, "fixture")
         self.write("tools/vscode/package.json", "{}")
         self.write("release/linux/crisp.svg", '<svg xmlns="http://www.w3.org/2000/svg"/>')
@@ -91,6 +91,7 @@ class ReleaseTests(unittest.TestCase):
             ("tools/vscode/package.json", '{"oops":NaN}', "package.json"),
             (self.scoop, "{", "crisp.json"),
             ("release/windows/crisp.ico", "", "crisp.ico"),
+            ("release/linux/crisp.png", "", "crisp.png"),
         ]:
             with self.subTest(name=name):
                 path = self.root / name

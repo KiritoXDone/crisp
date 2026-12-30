@@ -7,7 +7,7 @@ Exec=crisp
 Icon=crisp
 Terminal=false
 StartupNotify=false
-Categories=Utility;Graphics;
+Categories=Utility;
 Actions=CaptureRegion;ClipboardHistory;
 
 [Desktop Action CaptureRegion]

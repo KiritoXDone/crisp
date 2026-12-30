@@ -43,8 +43,8 @@ trap 'rm -rf "$stage"' EXIT
 
 pkg="$stage/pkg"
 mkdir -p "$pkg/DEBIAN" "$pkg/usr/bin" "$pkg/usr/share/applications" \
-    "$pkg/usr/share/icons/hicolor/scalable/apps" "$pkg/usr/share/metainfo" \
-    "$pkg/usr/share/doc/crisp"
+    "$pkg/usr/share/icons/hicolor/scalable/apps" "$pkg/usr/share/icons/hicolor/256x256/apps" \
+    "$pkg/usr/share/metainfo" "$pkg/usr/share/doc/crisp"
 
 extract="$stage/extract"
 mkdir -p "$extract"
@@ -60,6 +60,8 @@ install -m 0755 "$extract/bin/crisp" "$pkg/usr/bin/crisp"
 install -m 0644 "$extract/share/applications/crisp.desktop" "$pkg/usr/share/applications/crisp.desktop"
 install -m 0644 "$extract/share/icons/hicolor/scalable/apps/crisp.svg" \
     "$pkg/usr/share/icons/hicolor/scalable/apps/crisp.svg"
+install -m 0644 "$extract/share/icons/hicolor/256x256/apps/crisp.png" \
+    "$pkg/usr/share/icons/hicolor/256x256/apps/crisp.png"
 install -m 0644 "$extract/share/metainfo/io.github.kiritoxdone.Crisp.metainfo.xml" \
     "$pkg/usr/share/metainfo/io.github.kiritoxdone.Crisp.metainfo.xml"
 install -m 0644 "$extract/LICENSE" "$pkg/usr/share/doc/crisp/copyright"

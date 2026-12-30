@@ -58,10 +58,11 @@ stage=$(mktemp -d "$out/.tarball.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 root="$stage/root"
 mkdir -p "$root/bin" "$root/share/applications" "$root/share/metainfo" \
-    "$root/share/icons/hicolor/scalable/apps"
+    "$root/share/icons/hicolor/scalable/apps" "$root/share/icons/hicolor/256x256/apps"
 install -m 0755 "$binary" "$root/bin/crisp"
 install -m 0644 release/linux/crisp.desktop "$root/share/applications/"
 install -m 0644 release/linux/crisp.svg "$root/share/icons/hicolor/scalable/apps/"
+install -m 0644 release/linux/crisp.png "$root/share/icons/hicolor/256x256/apps/"
 install -m 0644 release/linux/io.github.kiritoxdone.Crisp.metainfo.xml "$root/share/metainfo/"
 install -m 0644 LICENSE README.md "$root/"
 

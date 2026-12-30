@@ -29,8 +29,8 @@ mkdir -p "$app/usr"
 tar -xzf "$archive" -C "$app/usr"
 ln -s usr/bin/crisp "$app/AppRun"
 ln -s usr/share/applications/crisp.desktop "$app/crisp.desktop"
-ln -s usr/share/icons/hicolor/scalable/apps/crisp.svg "$app/crisp.svg"
-ln -s crisp.svg "$app/.DirIcon"
+ln -s usr/share/icons/hicolor/256x256/apps/crisp.png "$app/crisp.png"
+ln -s crisp.png "$app/.DirIcon"
 
 name="Crisp-$arch.AppImage"
 # AppStream metadata is already validated offline in CI; --no-appstream avoids
