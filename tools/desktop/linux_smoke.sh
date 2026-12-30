@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Ubuntu 24.04 packages: dbus-x11 python3-pil python3-dbus python3-gi zenity fonts-dejavu-core fonts-noto-cjk
+# Ubuntu 22.04 and 24.04 packages: dbus-x11 python3-pil python3-dbus python3-gi zenity fonts-dejavu-core fonts-noto-cjk
 # Both: xvfb xauth xdotool x11-utils libxkbcommon-x11-0
 # X11: openbox xclip x11-xserver-utils, plus xcompmgr and hsetroot for x11-composited
 # Wayland: sway swaybg wl-clipboard grim

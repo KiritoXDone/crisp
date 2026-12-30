@@ -32,7 +32,7 @@ This verifies frame handling, IPC, stitching and PNG output. Record desktop scre
 
 ## Linux
 
-Use a non-root Ubuntu 24.04 session with no running Crisp agent. The desktop tests need the default socket to enable the real clipboard service. They check it before starting and run their own Xvfb, D-Bus, Openbox or Sway, home directory and clipboard. The Sway client connects directly to Wayland. The outer X server supplies its virtual keyboard and pointer.
+Use a non-root Ubuntu 22.04 or 24.04 session with no running Crisp agent. The desktop tests need the default socket to enable the real clipboard service. They check it before starting and run their own Xvfb, D-Bus, Openbox or Sway, home directory and clipboard. The Sway client connects directly to Wayland. The outer X server supplies its virtual keyboard and pointer.
 
 ```sh
 sudo apt-get install --no-install-recommends dbus-x11 python3-pil python3-dbus python3-gi zenity fonts-dejavu-core \
@@ -49,7 +49,7 @@ bash tools/desktop/linux_smoke.sh wayland-2x "$pkg/bin/crisp"
 
 The scripts retain evidence in `target/desktop-qa/linux/{x11,x11-composited,wayland}`. A third argument selects another evidence directory. All three sessions must allow title dragging, corner resizing and closing the active panel. Openbox also verifies the absence of an external frame, minimize, maximize, restore and double-click. Sway verifies that full screen hides the controls. A fixture on a separate session bus supplies GNOME's button layout and changes it while the real window is open. The close button must move and remain clickable without restarting the UI.
 
-Draw one black mask, enter a custom color through the palette and draw another mask. Undo must clear just the second mask. Redo must restore its color. Cancel the chooser, then deliberately save to a read-only directory. The original selection, both masks and the editor process must survive. Decode the successful retry and compare every PNG pixel, including alpha and the edges of both masks. The launcher must still open that capture after its exported file has moved.
+Draw one black mask, enter a custom color through the palette and draw another mask. Undo must clear just the second mask. Redo must restore its color. On Sway 1.7, verify the chooser receives keyboard focus without a click. Cancel with Esc, then deliberately save to a read-only directory. The original selection, both masks and the editor process must survive. Decode the successful retry and compare every PNG pixel, including alpha and the edges of both masks. The launcher must still open that capture after its exported file has moved.
 
 All three sessions also close and reopen setup, open Collage from the launcher, and record an off-centre region through the countdown. The driver clicks Pause, changes the desktop color, resumes and stops. It then closes the preview, cancels discard with Esc and saves the GIF. Decode every frame and require exactly the two expected solid colors in order. Check the red recording border and amber pause border outside the crop on Sway and composited X11. On plain X11 the border must be absent. The decoded GIF catches misplaced controls and a countdown that survives into the first recorded frame.
 

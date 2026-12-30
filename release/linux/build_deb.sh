@@ -43,8 +43,8 @@ trap 'rm -rf "$stage"' EXIT
 
 pkg="$stage/pkg"
 mkdir -p "$pkg/DEBIAN" "$pkg/usr/bin" "$pkg/usr/share/applications" \
-    "$pkg/usr/share/icons/hicolor/scalable/apps" "$pkg/usr/share/metainfo" \
-    "$pkg/usr/share/doc/crisp"
+    "$pkg/usr/share/icons/hicolor/scalable/apps" "$pkg/usr/share/icons/hicolor/256x256/apps" \
+    "$pkg/usr/share/metainfo" "$pkg/usr/share/doc/crisp"
 
 extract="$stage/extract"
 mkdir -p "$extract"
@@ -60,11 +60,18 @@ install -m 0755 "$extract/bin/crisp" "$pkg/usr/bin/crisp"
 install -m 0644 "$extract/share/applications/crisp.desktop" "$pkg/usr/share/applications/crisp.desktop"
 install -m 0644 "$extract/share/icons/hicolor/scalable/apps/crisp.svg" \
     "$pkg/usr/share/icons/hicolor/scalable/apps/crisp.svg"
+install -m 0644 "$extract/share/icons/hicolor/256x256/apps/crisp.png" \
+    "$pkg/usr/share/icons/hicolor/256x256/apps/crisp.png"
 install -m 0644 "$extract/share/metainfo/io.github.kiritoxdone.Crisp.metainfo.xml" \
     "$pkg/usr/share/metainfo/io.github.kiritoxdone.Crisp.metainfo.xml"
 install -m 0644 "$extract/LICENSE" "$pkg/usr/share/doc/crisp/copyright"
 install -m 0644 "$extract/README.md" "$pkg/usr/share/doc/crisp/README.md"
 
+depends="libc6, libsqlite3-0 (>= 3.42)"
+if [[ -f "$extract/lib/crisp/libsqlite3.so.0" ]]; then
+    install -D -m 0644 "$extract/lib/crisp/libsqlite3.so.0" "$pkg/usr/lib/crisp/libsqlite3.so.0"
+    depends="libc6"
+fi
 installed_kb=$(du -sk "$pkg/usr" | awk '{print $1}')
 cat > "$pkg/DEBIAN/control" <<EOF
 Package: crisp
@@ -75,7 +82,7 @@ Architecture: ${deb_arch}
 Installed-Size: ${installed_kb}
 Maintainer: KiritoXDone <KiritoXDone@users.noreply.github.com>
 Homepage: https://github.com/KiritoXDone/crisp
-Depends: libc6, libsqlite3-0
+Depends: ${depends}
 Recommends: libfontconfig1, libx11-6, libxcb1, libxkbcommon0, libwayland-client0
 Description: Native screenshot and clipboard manager with annotation and search
  Crisp is a pure CPU-rendered screenshot capture, annotation, floating pin,

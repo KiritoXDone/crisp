@@ -69,12 +69,14 @@ Download and open the [interactive desktop prototype](docs/design/crisp.html) to
 | Platform | Requirements | Package |
 | --- | --- | --- |
 | macOS | macOS 14 or later, Apple silicon | Disk image (`.dmg`), portable `.tar.gz`, Homebrew |
-| Linux | x86_64 or ARM64, glibc (Ubuntu 24.04+), X11 or Wayland | `.deb`, `.rpm`, AppImage, `.tar.gz` |
+| Linux | x86_64 or ARM64, glibc 2.35+ (Ubuntu 22.04 LTS+), X11 or Wayland | `.deb`, `.rpm`, AppImage, `.tar.gz` |
 | Windows | Windows 10 / 11, x86_64 or ARM64 | Installer (`.exe`), portable ZIP, winget, Scoop |
 
 Download releases and checksums from [GitHub Releases](https://github.com/KiritoXDone/crisp/releases), or see the [website](https://kiritoxdone.github.io/crisp/) and [CHANGELOG.md](CHANGELOG.md). Platform packaging guides live in [`release/macos`](release/macos/README.md), [`release/linux`](release/linux/README.md), and [`release/windows`](release/windows/README.md).
 
 On macOS, open `Crisp.app` to review permissions and choose whether to enable capture, clipboard monitoring, and global shortcuts. After setup, Crisp opens Clipboard History. Choose **Launcher → Recent captures** to edit a recent screenshot. The default shortcuts are **Cmd+Option+A** for region capture, **Cmd+Option+S** for display capture, and **Cmd+Option+V** for Clipboard History.
+
+On Linux, the AppImage includes `libsqlite3.so.0` and opens the Crisp window when launched from the desktop. Use the `agent` argument for background-only startup.
 
 ## Command Line
 

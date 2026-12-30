@@ -152,7 +152,7 @@ def verify(root, tag=None):
     json_object(root / "tools/vscode/package.json")
     for name in ("LICENSE", "README.md", "README.zh-CN.md",
                  "release/macos/AppIcon.icns", "release/windows/crisp.ico",
-                 "release/linux/crisp.svg"):
+                 "release/linux/crisp.svg", "release/linux/crisp.png"):
         path = root / name
         if not path.is_file() or not path.stat().st_size:
             raise ValueError(f"missing or empty {name}")

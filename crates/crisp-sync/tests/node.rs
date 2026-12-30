@@ -29,6 +29,17 @@ fn bind(path: &Path, address: SocketAddr) -> Result<SyncNode> {
     )
 }
 
+// A released ephemeral port can be claimed by another parallel test. Reopen
+// the node on a kernel-assigned port and update only the route to that peer.
+fn follow_restart(node: &SyncNode, peer: &SyncNode, previous: SocketAddr) -> Result<()> {
+    let current = peer.local_addr()?;
+    if current != previous {
+        node.add_peer_route(peer.id(), current)?;
+        node.remove_peer_route(peer.id(), previous)?;
+    }
+    Ok(())
+}
+
 fn pair(a: &mut SyncNode, b: &mut SyncNode) -> Result<()> {
     let (a_id, b_id) = (a.id(), b.id());
     let address = b.local_addr()?;
@@ -136,12 +147,14 @@ fn paired_nodes_restart_exchange_blobs_and_block_echoes_and_exclusions_before_tc
     pair(&mut a, &mut b)?;
     drop((a, b));
 
-    let (a, b) = (bind(&left, a_addr)?, bind(&right, b_addr)?);
+    let (a, b) = (bind(&left, local())?, bind(&right, local())?);
     assert_eq!((a.id(), b.id()), (a_id, b_id));
     assert_eq!(a.peers()[0].last_address, b_addr);
     assert_eq!(b.peers()[0].last_address, a_addr);
     assert_eq!(b.peers()[0].name, "Laptop");
     assert!(!a.peers()[0].via_tailscale);
+    follow_restart(&a, &b, b_addr)?;
+    follow_restart(&b, &a, a_addr)?;
     let mut item = text(b"hello");
     item.flags.exclude_history = true;
     let mut local_copy = transfer(&a, &b, &item, b"hello")?;
@@ -150,11 +163,12 @@ fn paired_nodes_restart_exchange_blobs_and_block_echoes_and_exclusions_before_tc
     local_copy.timestamp_ms += 500;
     local_copy.flags = Default::default();
 
-    // An independent listener at the persisted destination would see even a
-    // handshake-only connection. Every rejected call must leave its queue empty.
-    drop(a);
-    let observer = TcpListener::bind(a_addr)?;
-    observer.set_nonblocking(true)?;
+    // Keep the real listener bound. No receive loop is running, so even a
+    // handshake-only connection would remain in its accept queue.
+    let routes = b.candidate_routes(a_id)?;
+    assert_eq!(routes.len(), 1);
+    assert_eq!(routes[0].address, a.local_addr()?);
+    a.set_nonblocking(true)?;
     assert!(matches!(
         b.push(a_id, &local_copy, never_open),
         Err(SyncError::EchoSuppressed)
@@ -178,13 +192,11 @@ fn paired_nodes_restart_exchange_blobs_and_block_echoes_and_exclusions_before_tc
         b.push(a_id, &huge, never_open),
         Err(SyncError::TransferTooLarge)
     ));
-    assert_eq!(
-        observer.accept().unwrap_err().kind(),
-        io::ErrorKind::WouldBlock
-    );
-    drop(observer);
-
-    let a = bind(&left, a_addr)?;
+    assert!(matches!(
+        a.accept_incoming(),
+        Err(SyncError::Io(err)) if err.kind() == io::ErrorKind::WouldBlock
+    ));
+    a.set_nonblocking(false)?;
     transfer(&b, &a, &text(b"local edit"), b"local edit")?;
     Ok(())
 }
@@ -205,8 +217,10 @@ fn accepts_multiple_pins_on_one_ip_and_remembers_revocations() -> Result<()> {
     assert!(a.forget(b.id())?);
     assert!(!a.forget(b.id())?);
     drop(a);
-    let a = bind(&hub, addr)?;
+    let a = bind(&hub, local())?;
     assert_eq!(a.peers().len(), 1);
+    follow_restart(&b, &a, addr)?;
+    follow_restart(&c, &a, addr)?;
     assert!(matches!(
         a.push(b.id(), &text(b"new"), never_open),
         Err(SyncError::UntrustedPeer)

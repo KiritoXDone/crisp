@@ -489,7 +489,13 @@ impl Window {
         if matches!(layer.kind(), SurfaceKind::Wlr(proxy) if proxy.version() >= 2) {
             layer.set_layer(match level {
                 WindowLevel::AlwaysOnTop => Layer::Overlay,
-                WindowLevel::Normal | WindowLevel::AlwaysOnBottom => Layer::Bottom,
+                WindowLevel::Normal | WindowLevel::AlwaysOnBottom => {
+                    // Release focus in the same commit that lowers the overlay. Sway 1.7
+                    // can otherwise restore keyboard input to the now-covered layer
+                    // when a native file chooser maps, even after a later focus release.
+                    layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+                    Layer::Bottom
+                }
             });
             layer.wl_surface().commit();
         }

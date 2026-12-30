@@ -178,9 +178,9 @@ jobs:
         include:
           - os: macos-15
             package: Crisp-macos-arm64.tar.gz
-          - os: ubuntu-24.04
+          - os: ubuntu-22.04
             package: crisp-linux-x86_64.tar.gz
-          - os: ubuntu-24.04-arm
+          - os: ubuntu-22.04-arm
             package: crisp-linux-aarch64.tar.gz
           - os: windows-latest
             package: crisp-windows-x86_64.zip
@@ -213,8 +213,11 @@ jobs:
           cp -f "target/release/${{ matrix.package }}" "$dmg" target/release/dist/
       - name: Build and check Linux (tarball + DEB + RPM + AppImage, 8 MiB maximum)
         if: runner.os == 'Linux'
+        env:
+          CRISP_LINUX_MAX_GLIBC: '2.35'
         run: |
-          sudo apt-get install -y --no-install-recommends rpm cpio file
+          sudo apt-get install -y --no-install-recommends rpm cpio file binutils \
+            xvfb xauth x11-utils fonts-dejavu-core libxkbcommon-x11-0 libxcursor1 libx11-xcb1 libxi6
           arch=$(uname -m)
           case "$arch" in
             x86_64)  tool_sha="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0" ;;
@@ -230,7 +233,25 @@ jobs:
           tarball=$(release/linux/build_tarball.sh)
           tar_dir=$(mktemp -d "$RUNNER_TEMP/tar.XXXXXX")
           tar -xzf "$tarball" -C "$tar_dir"
+          # Require readelf on the extracted artifact even if the local build skipped it.
+          release/linux/check_glibc.sh "$tar_dir/bin/crisp"
           "$tar_dir/bin/crisp" --help
+          # Exercise the subsecond expiry queries missing from Jammy's system SQLite.
+          (
+            state=$(mktemp -d "$RUNNER_TEMP/history.XXXXXX")
+            export CRISP_RUNTIME_DIR="$state"
+            "$tar_dir/bin/crisp" agent --no-clipboard --data-dir "$state/data" &
+            agent=$!
+            trap 'kill "$agent" 2>/dev/null || true' EXIT
+            for i in {1..50}; do
+              "$tar_dir/bin/crisp" ping 2>/dev/null && break
+              sleep 0.1
+            done
+            "$tar_dir/bin/crisp" clip list
+            "$tar_dir/bin/crisp" shutdown
+            wait "$agent"
+            trap - EXIT
+          )
 
           # Use the exact binary being distributed. Run serially because the
           # graphical agent owns the user's default IPC endpoint during a test.
@@ -255,6 +276,52 @@ jobs:
 
           appimage=$(release/linux/build_appimage.sh "$tarball")
           APPIMAGE_EXTRACT_AND_RUN=1 "$appimage" --help
+          image_dir=$(mktemp -d "$RUNNER_TEMP/image.XXXXXX")
+          (cd "$image_dir" && "$appimage" --appimage-extract >/dev/null)
+          app="$image_dir/squashfs-root"
+          test "$(file -Lb --mime-type "$app/.DirIcon")" = image/png
+          cmp "$app/.DirIcon" release/linux/crisp.png
+          test "$(find "$app/usr/lib" -type f -printf '%P\n')" = libsqlite3.so.0
+          release/linux/check_glibc.sh "$app/usr/lib/libsqlite3.so.0"
+          if [[ -f "$tar_dir/lib/crisp/libsqlite3.so.0" ]]; then
+            cmp "$tar_dir/lib/crisp/libsqlite3.so.0" "$app/usr/lib/libsqlite3.so.0"
+          fi
+          # All wrappers must ship the executable that passed the desktop and ABI checks.
+          for prefix in "$deb_dir/usr" "$rpm_dir/usr" "$app/usr"; do
+            cmp "$tar_dir/bin/crisp" "$prefix/bin/crisp"
+          done
+          for prefix in "$tar_dir" "$deb_dir/usr" "$rpm_dir/usr" "$app/usr"; do
+            cmp "$prefix/share/icons/hicolor/256x256/apps/crisp.png" release/linux/crisp.png
+            cmp "$prefix/share/icons/hicolor/scalable/apps/crisp.svg" release/linux/crisp.svg
+          done
+
+          # AppImageHub launches without arguments or network access. Run the
+          # X server and application as the runner user in the same namespace.
+          home=$(mktemp -d "$RUNNER_TEMP/gui.XXXXXX")
+          mkdir -m 700 "$home/run"
+          sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
+            env HOME="$home" TMPDIR="$home" XDG_RUNTIME_DIR="$home/run" CRISP_RUNTIME_DIR="$home/run" \
+            xvfb-run -a -s "-screen 0 1280x720x24 -noreset" bash -euo pipefail -s -- "$appimage" <<'SMOKE'
+          appimage=$1
+          setsid env LANG=C LC_ALL=C APPIMAGE_EXTRACT_AND_RUN=1 "$appimage" &
+          pid=$!
+          cleanup() {
+            kill -TERM -- "-$pid" 2>/dev/null || true
+            wait "$pid" || true
+          }
+          trap cleanup EXIT
+          sleep 10
+          kill -0 "$pid"
+          xwininfo -root -tree
+          window=$(xwininfo -root -children | awk '/^[[:space:]]*0x[[:xdigit:]]+ "Crisp settings"/ {print $1; exit}')
+          test -n "$window"
+          xwininfo -id "$window" | grep -F 'Map State: IsViewable'
+          # The background agent can outlive a broken or closed onboarding window.
+          sleep 2
+          kill -0 "$pid"
+          xwininfo -id "$window" | grep -F 'Map State: IsViewable'
+          echo 'PASS AppImage first-run window is still visible after 12 seconds without networking'
+          SMOKE
 
           mkdir -p target/release/dist
           cp -f "$tarball" "$deb" "$rpm_pkg" "$appimage" target/release/dist/
