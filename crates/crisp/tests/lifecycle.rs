@@ -13,6 +13,10 @@ use std::{
 const BIN: &str = env!("CARGO_BIN_EXE_crisp");
 type Stats = HashMap<String, u64>;
 
+#[cfg(feature = "sync")]
+#[path = "agent/sync_discovery.rs"]
+mod sync_discovery;
+
 struct Agent {
     dir: tempfile::TempDir,
     child: Child,
