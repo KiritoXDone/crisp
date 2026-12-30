@@ -76,11 +76,11 @@ fn valid_region_respects_preflight_and_rejects_stale_displays() {
 #[test]
 #[ignore = "requires an authorized, awake display and reads two small regions"]
 fn capture_edges_into_reused_padded_rows() {
-    let access = Native.capabilities().screen_capture;
-    if access != Availability::Available {
-        eprintln!("live crop skipped: {access:?}");
-        return;
-    }
+    assert_eq!(
+        Native.capabilities().screen_capture,
+        Availability::Available,
+        "live crop requires an awake display with screen capture access"
+    );
     let display = Native.displays().unwrap()[0];
     let end = display.bounds.end().unwrap();
     let mut dest = [0xab; 40];
