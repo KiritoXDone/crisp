@@ -138,6 +138,109 @@ impl Stream {
     }
 }
 
+/// Queue Stop immediately after Start, before the 250 ms timer. A release
+/// that drops the last viewport will save the original height instead.
+/// For desktop QA pass a pair of real captures and an independently captured
+/// full-height reference. CI uses small, deterministic rows for the same path.
+#[test]
+fn scroll_stop_includes_the_last_fractional_viewport() -> io::Result<()> {
+    use std::{
+        fs::File,
+        io::{BufReader, Write},
+    };
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("frames.bgra");
+    let mut frames = File::create(&path)?;
+    let (size, expected) = if let Some(samples) = std::env::var_os("CRISP_QA_SCROLL_SAMPLES") {
+        let samples = std::path::PathBuf::from(samples);
+        let read = |name: &str| {
+            crate::image::Image::decode(BufReader::new(File::open(samples.join(name))?))
+        };
+        let start = read("start.png")?;
+        let end = read("third.png")?;
+        assert_eq!(start.size, end.size);
+        frames.write_all(&start.pixels)?;
+        frames.write_all(&end.pixels)?;
+        (start.size, read("full-third.png")?)
+    } else {
+        let size = SizeU32 {
+            width: 128,
+            height: 96,
+        };
+        let full = SizeU32 {
+            height: size.height + size.height / 3,
+            ..size
+        };
+        let mut pixels =
+            memmap2::MmapMut::map_anon(full.byte_len(crisp_core::PixelFormat::Bgra8).unwrap())?;
+        for (i, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (x, y) = (i % 128, i / 128);
+            *pixel = [(y * 31) as u8, (x * y) as u8, (x + 7 * y) as u8, 255];
+        }
+        let len = size.byte_len(crisp_core::PixelFormat::Bgra8).unwrap();
+        frames.write_all(&pixels[..len])?;
+        frames.write_all(&pixels[pixels.len() - len..])?;
+        (size, crate::image::Image { size: full, pixels })
+    };
+    drop(frames);
+    let mut cmd = Command::new(std::env::current_exe()?);
+    cmd.args(["--exact", WORKER])
+        .env(ROLE, "1")
+        .env("CRISP_TEST_VIEWPORTS", path)
+        .env("CRISP_SCROLL_DIR", dir.path());
+    let start = Frame {
+        request_id: 1,
+        session_id: ipc::new_session()?,
+        message: Message::ScrollCaptureStart {
+            region: RectI32 {
+                origin: Default::default(),
+                size,
+            },
+            auto_scroll: false,
+        },
+    };
+    let mut worker = Stream::start(dir, cmd, start)?;
+    worker.send(Message::ScrollCaptureStop)?;
+    assert_eq!(
+        worker.next()?,
+        Message::ScrollCaptureStatus {
+            active: true,
+            height: size.height,
+            frames: 1,
+            output_path: None
+        }
+    );
+    assert_eq!(worker.next()?, Message::ScrollMode { auto_scroll: false });
+    let Message::ScrollCaptureStatus {
+        active: false,
+        height,
+        frames: 2,
+        output_path: Some(png),
+    } = worker.next()?
+    else {
+        panic!("stop must take the last viewport before writing the PNG")
+    };
+    assert_eq!(height, size.height + size.height / 3);
+    let actual = crate::image::Image::decode(BufReader::new(File::open(png)?))?;
+    assert_eq!(actual.size, expected.size);
+    let wrong = actual
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(expected.pixels.as_chunks::<4>().0)
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(wrong, 0);
+    eprintln!(
+        "verified {}x{} PNG pixel for pixel, after scrolling {} px",
+        actual.size.width,
+        height,
+        height - size.height
+    );
+    worker.exited()
+}
+
 const STOP: Message = Message::RecordStop {
     trim_start_ms: None,
     trim_end_ms: None,
@@ -462,7 +565,13 @@ fn interactive_live_roundtrip() -> io::Result<()> {
     if let Ok(scenario) = std::env::var(HOST) {
         return host(&scenario);
     }
-    for scenario in ["record", "disconnect", "scroll", "paused-scroll"] {
+    for scenario in [
+        "record",
+        "disconnect",
+        "scroll",
+        "paused-scroll",
+        "denied-scroll",
+    ] {
         let dir = tempfile::tempdir()?;
         let (tx, rx) = mpsc::sync_channel(32);
         let mut agent = Agent::new(Default::default(), tx, dir.path().join("data"));
@@ -500,7 +609,7 @@ fn interactive_live_roundtrip() -> io::Result<()> {
         if scenario.ends_with("scroll") {
             assert_eq!(
                 agent.history()?.count().unwrap(),
-                u64::from(scenario == "scroll")
+                u64::from(scenario != "paused-scroll")
             );
         } else {
             let output = agent.data.join("recordings");
@@ -591,13 +700,14 @@ fn host(scenario: &str) -> io::Result<()> {
         use ipc::LiveRegionKind::Scroll;
         send(Message::ScrollCaptureStart {
             region,
-            auto_scroll: false,
+            auto_scroll: scenario == "denied-scroll",
         })?;
         assert_eq!(next()?.message, live(Scroll, true, false));
         assert!(matches!(
             next()?.message,
             Message::ScrollCaptureStatus { active: true, .. }
         ));
+        assert_eq!(next()?.message, Message::ScrollMode { auto_scroll: false });
         send(Message::ScrollCaptureStop)?;
         assert_eq!(next()?.message, live(Scroll, false, false));
         assert!(matches!(

@@ -863,6 +863,7 @@ impl Message {
             | Self::FullScreenDrawOpen
             | Self::FullScreenDrawClose
             | Self::ScrollCaptureStop
+            | Self::ScrollMode { .. }
             | Self::RecordPause
             | Self::RecordResume
             | Self::RecordPreviewDiscard

@@ -33,6 +33,8 @@ struct Source {
     region: RectI32,
     pixels: memmap2::MmapMut,
     stride: u32,
+    #[cfg(test)]
+    viewports: Option<std::fs::File>,
 }
 impl Source {
     fn new(region: RectI32) -> io::Result<Self> {
@@ -48,6 +50,9 @@ impl Source {
                     refresh_hz: None,
                 },
                 region,
+                viewports: std::env::var_os("CRISP_TEST_VIEWPORTS")
+                    .map(std::fs::File::open)
+                    .transpose()?,
                 stride: region.size.width * 4,
                 pixels: memmap2::MmapMut::map_anon(
                     region.size.byte_len(PixelFormat::Bgra8).unwrap(),
@@ -73,11 +78,16 @@ impl Source {
             region,
             stride: region.size.width * 4,
             pixels: memmap2::MmapMut::map_anon(len)?,
+            #[cfg(test)]
+            viewports: None,
         })
     }
     fn grab(&mut self) -> io::Result<()> {
         #[cfg(test)]
         if self.display.id == 0 {
+            if let Some(file) = &mut self.viewports {
+                return std::io::Read::read_exact(file, &mut self.pixels);
+            }
             for pixel in self.pixels.as_chunks_mut::<4>().0 {
                 *pixel = [pixel[0].wrapping_add(1), 77, 31, 255];
             }
@@ -90,6 +100,15 @@ impl Source {
     fn frame(&self) -> io::Result<crisp_capture::BgraFrame<'_>> {
         crisp_capture::BgraFrame::new(self.region.size, self.stride as usize, &self.pixels)
             .ok_or(io::ErrorKind::InvalidInput.into())
+    }
+
+    fn scroll(&self, point: crisp_core::PointI32, delta: i32) -> Result<(), CaptureError> {
+        #[cfg(test)]
+        if self.display.id == 0 {
+            // A synthetic capture must never inject input into the real desktop.
+            return Err(CaptureError::Unavailable(Availability::NeedsPermission));
+        }
+        crisp_platform::scroll_wheel(point, delta)
     }
 }
 
@@ -218,9 +237,7 @@ fn scroll(control: &Control<'_>, region: RectI32, auto_scroll: bool) -> io::Resu
         y: region.origin.y + (region.size.height / 2) as i32,
     };
     let mut automatic = auto_scroll;
-    if automatic {
-        crisp_platform::scroll_wheel(point, 0).map_err(capture_error)?;
-    }
+    let mut reported_mode = None;
     let mut frames = 1u32;
     let mut misses = 0;
     loop {
@@ -236,13 +253,19 @@ fn scroll(control: &Control<'_>, region: RectI32, auto_scroll: bool) -> io::Resu
             } else {
                 -((region.size.height / 3).clamp(1, 1024) as i32)
             };
-            if let Err(e) = crisp_platform::scroll_wheel(point, delta) {
+            if let Err(e) = source.scroll(point, delta) {
                 eprintln!("wheel unavailable, scroll manually: {e:?}");
                 automatic = false;
             }
         }
-        match control.wait(Instant::now() + Duration::from_millis(250))? {
-            Some(Message::ScrollCaptureStop) => break,
+        if reported_mode != Some(automatic) {
+            control.send(Message::ScrollMode {
+                auto_scroll: automatic,
+            })?;
+            reported_mode = Some(automatic);
+        }
+        let finishing = match control.wait(Instant::now() + Duration::from_millis(250))? {
+            Some(Message::ScrollCaptureStop) => true,
             Some(Message::Cancel | Message::Shutdown | Message::MemoryPressure) => {
                 return Ok(Message::ScrollCaptureStatus {
                     active: false,
@@ -252,8 +275,11 @@ fn scroll(control: &Control<'_>, region: RectI32, auto_scroll: bool) -> io::Resu
                 });
             }
             Some(_) => return Err(io::ErrorKind::Interrupted.into()),
-            None => {}
-        }
+            None => false,
+        };
+        // Stop may arrive between the user's final movement and the next
+        // sampling tick. Take one last view without sending another wheel
+        // event. Only newly exposed rows can increase the stitched height.
         source.grab()?;
         match stitch.push(source.frame()?) {
             Ok(crisp_capture::StitchUpdate::Moved { .. }) => {
@@ -265,6 +291,9 @@ fn scroll(control: &Control<'_>, region: RectI32, auto_scroll: bool) -> io::Resu
                 automatic = false;
             }
             Err(e) => return Err(io::Error::other(e)),
+        }
+        if finishing {
+            break;
         }
         if misses >= 3 {
             automatic = false;

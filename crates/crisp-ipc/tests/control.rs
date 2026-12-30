@@ -761,6 +761,8 @@ fn scroll_and_recording_tags() {
         &[1, 4, 3, 4, 1],
     );
     golden(67, Message::ScrollCaptureStop, &[]);
+    golden(117, Message::ScrollMode { auto_scroll: false }, &[0]);
+    golden(117, Message::ScrollMode { auto_scroll: true }, &[1]);
     golden(
         68,
         Message::ScrollCaptureStatus {

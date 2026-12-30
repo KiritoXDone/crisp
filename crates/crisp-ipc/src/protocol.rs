@@ -503,6 +503,8 @@ messages! {
         #[serde(deserialize_with = "bounded_vec::<_, _, MAX_HOTKEYS>")] Vec<HotkeyBindingDto>
     ),
     115 => HotkeysState(HotkeysStateDto),
+    /// Private worker-to-HUD notification. Preserve the v1 scroll status payload.
+    117 => ScrollMode { auto_scroll: bool },
     /// The worker retained system audio. Keep silent previews wire-compatible.
     122 => RecordPreviewWithAudio(RecordPreviewDto),
     /// Private overlay → agent. Physical coordinates on the selected display.
