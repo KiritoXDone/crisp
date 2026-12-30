@@ -161,6 +161,9 @@ pub enum Command {
         primitive: Primitive,
         style: Style,
     },
+    /// Validate and append in painter order, with one revision and undo entry.
+    /// The batch must be non-empty. Its Change has no single annotation ID.
+    AddBatch(Vec<(RectI32, Primitive, Style)>),
     Remove(AnnotationId),
     Move {
         id: AnnotationId,
@@ -189,6 +192,12 @@ pub struct Change {
 // Z-indices are stable for undo because inverses always execute in LIFO order.
 enum Delta {
     Insert(usize, Annotation),
+    // An add-only batch always owns a contiguous suffix. Keep the exact
+    // backing allocation through undo/redo, without cloning any payload.
+    Batch {
+        start: usize,
+        items: Vec<Annotation>,
+    },
     Remove(usize),
     Bounds(usize, RectI32),
     Style(usize, Style),
@@ -206,7 +215,7 @@ impl Delta {
             | Self::Style(i, _)
             | Self::Order(i, _)
             | Self::Toggle(i) => Some(*i),
-            Self::Crop(_) => None,
+            Self::Crop(_) | Self::Batch { .. } => None,
         }
     }
 }
@@ -332,27 +341,51 @@ impl AnnotationDocument {
 
     pub fn apply(&mut self, command: Command) -> Result<Change, Error> {
         let mut charge = mem::size_of::<Entry>();
+        let mut next_id = self.next_id;
+        let mut prepare = |bounds, primitive: Primitive, style: Style| {
+            validate_rect(bounds)?;
+            if !primitive.valid(bounds) || style.stroke_width == 0 {
+                return Err(Error::Annotation);
+            }
+            let id = AnnotationId(next_id);
+            next_id = next_id.checked_add(1).ok_or(Error::HistoryLimit)?;
+            charge = charge
+                .checked_add(primitive.payload_bytes())
+                .ok_or(Error::HistoryLimit)?;
+            Ok(Annotation {
+                id,
+                bounds,
+                primitive,
+                style,
+                original: bounds,
+            })
+        };
         let delta = match command {
             Command::Add {
                 bounds,
                 primitive,
                 style,
-            } => {
-                validate_rect(bounds)?;
-                if !primitive.valid(bounds) || style.stroke_width == 0 {
+            } => Delta::Insert(self.layers.len(), prepare(bounds, primitive, style)?),
+            Command::AddBatch(batch) => {
+                if batch.is_empty() {
                     return Err(Error::Annotation);
                 }
-                charge += primitive.payload_bytes();
-                Delta::Insert(
-                    self.layers.len(),
-                    Annotation {
-                        id: AnnotationId(self.next_id),
-                        bounds,
-                        primitive,
-                        style,
-                        original: bounds,
-                    },
-                )
+                let bytes = batch
+                    .len()
+                    .checked_mul(mem::size_of::<Annotation>())
+                    .ok_or(Error::HistoryLimit)?;
+                if bytes > self.byte_limit {
+                    return Err(Error::HistoryLimit);
+                }
+                let mut items = Vec::with_capacity(batch.len());
+                for (bounds, primitive, style) in batch {
+                    items.push(prepare(bounds, primitive, style)?);
+                }
+                charge = charge.checked_add(bytes).ok_or(Error::HistoryLimit)?;
+                Delta::Batch {
+                    start: self.layers.len(),
+                    items,
+                }
             }
             Command::Remove(id) => {
                 let i = self.find(id)?;
@@ -402,9 +435,7 @@ impl AnnotationDocument {
         if self.step_limit == 0 || charge > self.byte_limit {
             return Err(Error::HistoryLimit);
         }
-        if matches!(delta, Delta::Insert(..)) {
-            self.next_id += 1;
-        }
+        self.next_id = next_id;
         while self.history.len() > self.cursor {
             self.history_bytes -= self.history.pop_back().unwrap().charge;
         }
@@ -440,20 +471,19 @@ impl AnnotationDocument {
         change
     }
 
-    fn damage(&self, i: usize, dirty: &mut Vec<RectI32>) {
+    fn damage(&self, i: usize, prior: usize, dirty: &mut Vec<RectI32>) {
         let layer = &self.layers[i];
         if let Some(area) = layer.coverage(self.canvas) {
-            if !dirty.contains(&area) {
-                dirty.push(area);
-            }
+            dirty.push(area);
             // A mask can change pixels across a tile edge through either filter.
             if layer.redaction().is_some() {
-                for other in &self.layers {
+                // Other members of the same batch already invalidate their
+                // whole output. Only pre-existing filters need halo repair.
+                for other in &self.layers[..prior] {
                     let halo = other.primitive.halo();
                     if halo > 0
                         && let Some(affected) = expanded(area, halo, other.bounds)
                             .and_then(|r| r.intersection(self.canvas))
-                        && !dirty.contains(&affected)
                     {
                         dirty.push(affected);
                     }
@@ -479,13 +509,14 @@ impl AnnotationDocument {
         };
         let id = match &delta {
             Delta::Insert(_, node) => Some(node.id),
+            Delta::Batch { .. } => None,
             Delta::Crop(_) => {
                 dirty.push(self.canvas);
                 None
             }
             _ => {
                 let i = delta.index().unwrap();
-                self.damage(i, &mut dirty);
+                self.damage(i, self.layers.len(), &mut dirty);
                 if !shifted && let Some(item) = self.index_item(i) {
                     self.index.remove(&item);
                 }
@@ -496,6 +527,30 @@ impl AnnotationDocument {
             Delta::Insert(i, node) => {
                 self.layers.insert(i, node);
                 Delta::Remove(i)
+            }
+            Delta::Batch { start, mut items } => {
+                if items.is_empty() {
+                    // Reverse additions from the end so no spatial key shifts.
+                    while self.layers.len() > start {
+                        let i = self.layers.len() - 1;
+                        self.damage(i, start, &mut dirty);
+                        if let Some(item) = self.index_item(i) {
+                            self.index.remove(&item);
+                        }
+                        items.push(self.layers.pop().unwrap());
+                    }
+                    items.reverse();
+                } else {
+                    debug_assert_eq!(start, self.layers.len());
+                    self.layers.append(&mut items);
+                    for i in start..self.layers.len() {
+                        self.damage(i, start, &mut dirty);
+                        if let Some(item) = self.index_item(i) {
+                            self.index.insert(item);
+                        }
+                    }
+                }
+                Delta::Batch { start, items }
             }
             Delta::Remove(i) => Delta::Insert(i, self.layers.remove(i)),
             Delta::Bounds(i, r) => Delta::Bounds(i, mem::replace(&mut self.layers[i].bounds, r)),
@@ -518,7 +573,7 @@ impl AnnotationDocument {
         };
         if let Some(i) = inverse.index() {
             if !matches!(inverse, Delta::Insert(..)) {
-                self.damage(i, &mut dirty);
+                self.damage(i, self.layers.len(), &mut dirty);
             }
             if shifted {
                 self.index = RTree::bulk_load(
@@ -531,6 +586,10 @@ impl AnnotationDocument {
             {
                 self.index.insert(item);
             }
+        }
+        if dirty.len() > 1 {
+            dirty.sort_unstable_by_key(|r| (r.origin.y, r.origin.x, r.size.height, r.size.width));
+            dirty.dedup();
         }
         self.last_damage = Some((self.scene_revision, dirty.clone()));
         self.scene_revision = revision();

@@ -19,6 +19,98 @@ fn add(bounds: RectI32, primitive: Primitive) -> Command {
 }
 
 #[test]
+fn batch_restores_painter_order_spatial_keys_and_filter_damage_in_one_step() {
+    let canvas = rect(-128, 0, 512, 64);
+    let mut doc = AnnotationDocument::new(canvas).unwrap();
+    let blur = doc
+        .apply(add(canvas, Primitive::GaussianBlur { radius: 4 }))
+        .unwrap()
+        .id;
+    let mask = |x| {
+        (
+            rect(x, 16, 18, 12),
+            Primitive::RedactBox {
+                enabled: true,
+                label: None,
+            },
+            Style::default(),
+        )
+    };
+    let top = PointI32 { x: -24, y: 16 };
+    let change = doc
+        .apply(Command::AddBatch(vec![mask(-32), mask(-24), mask(260)]))
+        .unwrap();
+    assert_eq!(change.id, None);
+    assert_eq!(doc.undo_len(), 2);
+    let original = doc.layers().to_vec();
+    let bytes = doc.history_bytes();
+    for x in [-44, -24, 248, 289] {
+        assert!(
+            change
+                .dirty
+                .iter()
+                .any(|r| r.contains(PointI32 { x, y: 16 }))
+        );
+    }
+    for _ in 0..2 {
+        assert_eq!(doc.hit_test(top), Some(AnnotationId(3)));
+        assert_eq!(doc.undo().unwrap().dirty, change.dirty);
+        assert_eq!(doc.query(canvas).len(), 1);
+        assert_eq!(doc.hit_test(top), blur);
+        assert_eq!(doc.redo().unwrap().dirty, change.dirty);
+        assert_eq!(doc.layers(), original);
+        assert_eq!(doc.query(canvas), original.iter().collect::<Vec<_>>());
+        assert_eq!(doc.history_bytes(), bytes);
+    }
+}
+
+#[test]
+fn failed_batch_preserves_redo_and_ids_and_charges_all_payloads() {
+    let r = rect(0, 0, 64, 32);
+    let text = |s: &str| {
+        (
+            r,
+            Primitive::Text {
+                text: s.into(),
+                font_size: 12,
+            },
+            Style::default(),
+        )
+    };
+    let batch = || Command::AddBatch(vec![text("one"), text("two")]);
+    let mut doc = AnnotationDocument::new(r).unwrap();
+    doc.apply(batch()).unwrap();
+    let budget = doc.history_bytes();
+    let mut doc = AnnotationDocument::with_history_limits(r, 3, budget).unwrap();
+    doc.apply(batch()).unwrap();
+    doc.undo().unwrap();
+    let revision = doc.scene_revision();
+    let mut bad = text("bad");
+    bad.2.stroke_width = 0;
+    assert!(
+        doc.apply(Command::AddBatch(vec![text("one"), bad]))
+            .is_err()
+    );
+    assert!(doc.apply(Command::AddBatch(vec![])).is_err());
+    assert!(matches!(
+        doc.apply(Command::AddBatch(vec![text("one"), text("two!")])),
+        Err(Error::HistoryLimit)
+    ));
+    assert!(doc.layers().is_empty());
+    assert_eq!(doc.scene_revision(), revision);
+    assert_eq!(doc.history_bytes(), budget);
+    doc.redo().unwrap();
+    doc.apply(batch()).unwrap();
+    assert_eq!(doc.layers()[2].id, AnnotationId(3));
+    assert_eq!(doc.history_bytes(), budget);
+    doc.undo().unwrap();
+    assert!(doc.undo().is_none());
+    doc.apply(add(r, Primitive::Ellipse)).unwrap();
+    assert_eq!(doc.redo_len(), 0);
+    assert!(doc.history_bytes() < budget);
+}
+
+#[test]
 fn mixed_150_step_undo_and_redo_restore_every_state() {
     let canvas = rect(-512, 0, 1024, 768);
     let area = rect(-100, 100, 160, 75);
