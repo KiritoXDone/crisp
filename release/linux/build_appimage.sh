@@ -27,7 +27,31 @@ trap 'rm -rf "$stage"' EXIT
 app="$stage/Crisp.AppDir"
 mkdir -p "$app/usr"
 tar -xzf "$archive" -C "$app/usr"
-ln -s usr/bin/crisp "$app/AppRun"
+
+# Resolve just SQLite, including the private copy on Jammy. Leave the loader,
+# libc and other system libraries to the host.
+deps=$(LC_ALL=C ldd "$app/usr/bin/crisp")
+if [[ "$deps" == *"libsqlite3.so.0 => "* ]]; then
+    sqlite=$(sed -nE 's/^[[:space:]]*libsqlite3\.so\.0 => (\/.*) \(0x[[:xdigit:]]+\)$/\1/p' <<< "$deps")
+    if [[ ! -f "$sqlite" ]]; then
+        echo "Cannot resolve libsqlite3.so.0 for $archive" >&2
+        exit 1
+    fi
+    install -D -m 0644 "$sqlite" "$app/usr/lib/libsqlite3.so.0"
+    rm -f "$app/usr/lib/crisp/libsqlite3.so.0"
+fi
+
+cat > "$app/AppRun" <<'EOF'
+#!/bin/sh
+set -eu
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+export LD_LIBRARY_PATH="${HERE}/usr/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+if [ "$#" -eq 0 ] && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+    exec "${HERE}/usr/bin/crisp" ui
+fi
+exec "${HERE}/usr/bin/crisp" "$@"
+EOF
+chmod 0755 "$app/AppRun"
 ln -s usr/share/applications/crisp.desktop "$app/crisp.desktop"
 ln -s usr/share/icons/hicolor/256x256/apps/crisp.png "$app/crisp.png"
 ln -s crisp.png "$app/.DirIcon"
