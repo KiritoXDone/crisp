@@ -34,23 +34,36 @@ fi
 
 export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-Cforce-unwind-tables=no"
 if [[ "$target" == x86_64-unknown-linux-gnu ]]; then
+    # A stable frame base shortens the call-frame instructions that survive
+    # LTO with Rust's prebuilt standard library, even with panic = "abort".
+    export RUSTFLAGS="$RUSTFLAGS -Cforce-frame-pointers=yes"
     # Keep constant-time single-backend crypto on x86_64 (matching ARM64)
     # instead of bundling duplicate AVX2/AVX-512 SIMD backends alongside SSE2/u64.
     export RUSTFLAGS="$RUSTFLAGS --cfg curve25519_dalek_backend=\"serial\" --cfg chacha20_force_sse2 --cfg poly1305_force_soft"
 fi
 if [[ "$target" == *-unknown-linux-gnu ]]; then
     probe=$(mktemp)
+    probe_args=(--crate-type bin --target "$target" -o "$probe")
+    # Direct rustc probes need the same linker as a cross-target Cargo build.
+    linker_var="CARGO_TARGET_$(tr '[:lower:]-' '[:upper:]_' <<< "$target")_LINKER"
+    if [[ -n "${!linker_var:-}" ]]; then
+        probe_args+=("-Clinker=${!linker_var}")
+    fi
     lld_args=()
-    if rustc --crate-type bin --target "$target" -Clink-arg=-Wl,--icf=safe -o "$probe" - <<< 'fn main() {}' 2>/dev/null; then
+    if rustc "${probe_args[@]}" -Clink-arg=-Wl,--icf=safe - <<< 'fn main() {}' 2>/dev/null; then
         lld_args+=(-Clink-arg=-Wl,--icf=safe)
-    elif command -v ld.lld >/dev/null && rustc --crate-type bin --target "$target" -Clink-arg=-fuse-ld=lld -Clink-arg=-Wl,--icf=safe -o "$probe" - <<< 'fn main() {}' 2>/dev/null; then
+    elif command -v ld.lld >/dev/null && rustc "${probe_args[@]}" -Clink-arg=-fuse-ld=lld \
+        -Clink-arg=-Wl,--icf=safe - <<< 'fn main() {}' 2>/dev/null; then
         lld_args+=(-Clink-arg=-fuse-ld=lld -Clink-arg=-Wl,--icf=safe)
     fi
     if (( ${#lld_args[@]} )); then
         export RUSTFLAGS="$RUSTFLAGS ${lld_args[*]}"
     fi
-    if rustc --crate-type bin --target "$target" "${lld_args[@]}" -Clink-arg=-Wl,-z,pack-relative-relocs -o "$probe" - <<< 'fn main() {}' 2>/dev/null; then
-        export RUSTFLAGS="$RUSTFLAGS -Clink-arg=-Wl,-z,pack-relative-relocs"
+    # Omit only the optional unwind index on x86_64. Keep .eh_frame and
+    # ordinary RELA relocations so the loader on glibc 2.35 can start Crisp.
+    if [[ "$arch" == x86_64 ]] && rustc "${probe_args[@]}" "${lld_args[@]}" \
+        -Clink-arg=-Wl,--no-eh-frame-hdr - <<< 'fn main() {}' 2>/dev/null; then
+        export RUSTFLAGS="$RUSTFLAGS -Clink-arg=-Wl,--no-eh-frame-hdr"
     fi
     rm -f "$probe"
     export RUSTFLAGS="$RUSTFLAGS -Clink-arg=-Wl,-O2 -Clink-arg=-Wl,--hash-style=gnu"
@@ -62,6 +75,9 @@ if [[ -n "$features" ]]; then
 fi
 cargo build -p crisp --release --locked "${feature_args[@]}" --bin crisp --target "$target" --target-dir "$PWD/target"
 binary="target/$target/release/crisp"
+if [[ "$target" == *-unknown-linux-gnu ]] && command -v readelf >/dev/null; then
+    release/linux/check_glibc.sh "$binary" ${sqlite:+"$sqlite"}
+fi
 bytes=$(wc -c < "$binary")
 echo "$binary is $bytes bytes (limit 8388608)" >&2
 if (( bytes == 0 || bytes > 8388608 )); then
