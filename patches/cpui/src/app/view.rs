@@ -651,6 +651,9 @@ impl View {
         }
         // Placed before it shows, so as not to show where it was first.
         if let Some((x, y)) = output.window_position.filter(|_| !MOBILE) {
+            // An explicit first-frame position supersedes the initial centering
+            // request. Otherwise show() moves the window back over its source.
+            self.center = false;
             let (monitors, primary) = (window.available_monitors(), window.primary_monitor());
             let position = screens::position_at(monitors, primary, (x, y));
             platform::move_window(&window, position, self.shown);
