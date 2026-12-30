@@ -217,7 +217,7 @@ jobs:
           CRISP_LINUX_MAX_GLIBC: '2.35'
         run: |
           sudo apt-get install -y --no-install-recommends rpm cpio file binutils \
-            xvfb xauth x11-utils fonts-dejavu-core libxkbcommon-x11-0 libxcursor1 libx11-xcb1 libxi6
+            xvfb xauth x11-utils fonts-dejavu-core libxkbcommon-x11-0 libxcb-xkb1 libxcursor1 libx11-xcb1 libxi6
           arch=$(uname -m)
           case "$arch" in
             x86_64)  tool_sha="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0" ;;
@@ -281,8 +281,12 @@ jobs:
           app="$image_dir/squashfs-root"
           test "$(file -Lb --mime-type "$app/.DirIcon")" = image/png
           cmp "$app/.DirIcon" release/linux/crisp.png
-          test "$(find "$app/usr/lib" -type f -printf '%P\n')" = libsqlite3.so.0
-          release/linux/check_glibc.sh "$app/usr/lib/libsqlite3.so.0"
+          libraries=(libsqlite3.so.0 libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1)
+          diff -u <(printf '%s\n' "${libraries[@]}" | sort) <(find "$app/usr/lib" -type f -printf '%P\n' | sort)
+          release/linux/check_glibc.sh "$app/usr/lib/"*.so.*
+          for pkg in libxkbcommon0 libxkbcommon-x11-0 libxcb-xkb1; do
+            cmp "/usr/share/doc/$pkg/copyright" "$app/usr/share/doc/$pkg/copyright"
+          done
           if [[ -f "$tar_dir/lib/crisp/libsqlite3.so.0" ]]; then
             cmp "$tar_dir/lib/crisp/libsqlite3.so.0" "$app/usr/lib/libsqlite3.so.0"
           fi
@@ -316,6 +320,15 @@ jobs:
           window=$(xwininfo -root -children | awk '/^[[:space:]]*0x[[:xdigit:]]+ "Crisp settings"/ {print $1; exit}')
           test -n "$window"
           xwininfo -id "$window" | grep -F 'Map State: IsViewable'
+          # The runner has XKB installed. Verify the UI loaded the bundled
+          # libraries, including the ones opened dynamically by winit.
+          ui=$(APPIMAGE_EXTRACT_AND_RUN=1 "$appimage" status | sed -nE 's/.*ui_pid=([1-9][0-9]*).*/\1/p')
+          test -n "$ui"
+          exe=$(readlink "/proc/$ui/exe")
+          for lib in libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1; do
+            grep -Fq " ${exe%/bin/crisp}/lib/$lib" "/proc/$ui/maps"
+            echo "PASS UI loaded bundled $lib"
+          done
           # The background agent can outlive a broken or closed onboarding window.
           sleep 2
           kill -0 "$pid"

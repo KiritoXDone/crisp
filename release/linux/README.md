@@ -22,7 +22,7 @@ When `readelf` is available, packaging rejects glibc requirements above
 `CRISP_LINUX_MAX_GLIBC` (default `2.35`), including weak references. For a
 local build on a newer distribution, `CRISP_LINUX_MAX_GLIBC=auto` skips the
 numeric ceiling. Packed relative relocations (DT_RELR) remain disallowed.
-CI checks the extracted executable and AppImage SQLite library against 2.35.
+CI checks the extracted executable and every bundled AppImage library against glibc 2.35.
 
 The release profile uses `panic = "abort"`. On x86_64, frame pointers reduce
 the size of unwind records. The linker omits the optional `.eh_frame_hdr`
@@ -56,15 +56,21 @@ sudo apt install ./target/release/crisp_*_*.deb
 release/linux/build_rpm.sh "$tarball"
 sudo dnf install ./target/release/crisp-*.rpm
 
-# Universal single-file AppImage (requires appimagetool on PATH)
+# Single-file AppImage on Ubuntu (requires appimagetool on PATH)
+sudo apt-get install libxkbcommon-x11-0 libxcb-xkb1
 release/linux/build_appimage.sh "$tarball"
 chmod +x target/release/Crisp-*.AppImage && ./target/release/Crisp-*.AppImage
 ```
 
-The AppImage bundles the `libsqlite3.so.0` resolved by `ldd` on the build host.
-It needs no separate SQLite installation. All packages use the host's glibc,
-fontconfig, fonts and display libraries. On a minimal Ubuntu X11 installation,
-include `libxcursor1`, `libx11-xcb1`, `libxi6` and `libxkbcommon-x11-0`.
+The AppImage includes SQLite and the X11 keyboard libraries
+`libxkbcommon.so.0`, `libxkbcommon-x11.so.0` and `libxcb-xkb.so.1`.
+The window backend loads XKB at runtime, so inspecting the executable
+with `ldd` misses it. CI opens an offline X11 window and checks the UI
+process's memory map to verify that all three libraries came from the image.
+
+All formats use the host's glibc, fontconfig, fonts and core display libraries.
+On minimal Ubuntu X11 systems, install `libxcursor1`, `libx11-xcb1` and
+`libxi6`. For the tarball, DEB and RPM, also install `libxkbcommon-x11-0`.
 
 On X11 or Wayland, launching the AppImage without arguments starts or
 activates the agent and opens first-run setup or Clipboard History. Arguments

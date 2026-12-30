@@ -76,7 +76,7 @@ Download releases and checksums from [GitHub Releases](https://github.com/Kirito
 
 On macOS, open `Crisp.app` to review permissions and choose whether to enable capture, clipboard monitoring, and global shortcuts. After setup, Crisp opens Clipboard History. Choose **Launcher → Recent captures** to edit a recent screenshot. The default shortcuts are **Cmd+Option+A** for region capture, **Cmd+Option+S** for display capture, and **Cmd+Option+V** for Clipboard History.
 
-On Linux, the AppImage includes `libsqlite3.so.0` and opens the Crisp window when launched from the desktop. Use the `agent` argument for background-only startup.
+On Linux, the AppImage includes SQLite and the X11 keyboard libraries and opens the Crisp window when launched from the desktop. Use the `agent` argument for background-only startup.
 
 ## Command Line
 

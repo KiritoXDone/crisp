@@ -28,8 +28,7 @@ app="$stage/Crisp.AppDir"
 mkdir -p "$app/usr"
 tar -xzf "$archive" -C "$app/usr"
 
-# Resolve just SQLite, including the private copy on Jammy. Leave the loader,
-# libc and other system libraries to the host.
+# Resolve SQLite, including the private copy on Jammy.
 deps=$(LC_ALL=C ldd "$app/usr/bin/crisp")
 if [[ "$deps" == *"libsqlite3.so.0 => "* ]]; then
     sqlite=$(sed -nE 's/^[[:space:]]*libsqlite3\.so\.0 => (\/.*) \(0x[[:xdigit:]]+\)$/\1/p' <<< "$deps")
@@ -40,6 +39,25 @@ if [[ "$deps" == *"libsqlite3.so.0 => "* ]]; then
     install -D -m 0644 "$sqlite" "$app/usr/lib/libsqlite3.so.0"
     rm -f "$app/usr/lib/crisp/libsqlite3.so.0"
 fi
+
+# winit opens XKB with dlopen, so ldd on crisp never lists these libraries.
+# Keep the core X11/XCB connection libraries and glibc on the host.
+bundle_xkb() {
+    local module=$1 soname=$2 package=$3 libdir notice
+    libdir=$(pkg-config --variable=libdir "$module")
+    if [[ ! -f "$libdir/$soname" ]]; then
+        echo "Missing $soname in $libdir (Ubuntu package $package)" >&2
+        exit 1
+    fi
+    install -Dm0644 "$libdir/$soname" "$app/usr/lib/$soname"
+    notice="$(pkg-config --variable=prefix "$module")/share/doc/$package/copyright"
+    if [[ -f "$notice" ]]; then
+        install -Dm0644 "$notice" "$app/usr/share/doc/$package/copyright"
+    fi
+}
+bundle_xkb xkbcommon libxkbcommon.so.0 libxkbcommon0
+bundle_xkb xkbcommon libxkbcommon-x11.so.0 libxkbcommon-x11-0
+bundle_xkb xcb libxcb-xkb.so.1 libxcb-xkb1
 
 cat > "$app/AppRun" <<'EOF'
 #!/bin/sh

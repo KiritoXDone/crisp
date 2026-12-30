@@ -76,7 +76,7 @@ Crisp 是以 Rust 和纯 CPU 即时渲染界面库 [CPUI](https://github.com/DEE
 
 在 macOS 上首次双击 `Crisp.app`，可按引导检查权限，选择是否开启截图、剪贴板监听和全局快捷键。完成或跳过引导后进入剪贴板。以后打开 Crisp 会直接显示剪贴板，点「启动器 → 最近截图」可查看并重新编辑最近的截图。启用后，默认用 **Cmd+Option+A** 选区截屏、**Cmd+Option+S** 单屏截屏、**Cmd+Option+V** 查看剪贴板历史。
 
-Linux 的 AppImage 内置 `libsqlite3.so.0`，从桌面启动会直接打开 Crisp 窗口。如需仅在后台运行，可添加 `agent` 参数。
+Linux 的 AppImage 内置 SQLite 和 X11 键盘库，从桌面启动会直接打开 Crisp 窗口。如需仅在后台运行，可添加 `agent` 参数。
 
 ## 命令行
 
