@@ -100,6 +100,8 @@ def check_manifests(packaging, version, core):
     if identity is None:
         raise ValueError("crisp.exe.manifest is missing assemblyIdentity")
     expect("crisp.exe.manifest assemblyIdentity version", identity.get("version"), core + ".0")
+    # The same manifest is embedded in both the x64 and ARM64 binaries.
+    expect("crisp.exe.manifest processorArchitecture", identity.get("processorArchitecture"), "*")
 
     scoop = json_object(windows / "scoop/crisp.json")
     expect("Scoop version", scoop.get("version"), version)
