@@ -22,29 +22,49 @@ if [[ "$target" == x86_64-unknown-linux-gnu ]]; then
     # instead of bundling duplicate AVX2/AVX-512 SIMD backends alongside SSE2/u64.
     export RUSTFLAGS="$RUSTFLAGS --cfg curve25519_dalek_backend=\"serial\" --cfg chacha20_force_sse2 --cfg poly1305_force_soft"
 fi
+final_flags=()
 if [[ "$target" == *-unknown-linux-gnu ]]; then
     probe=$(mktemp)
-    lld_args=()
-    if rustc --crate-type bin --target "$target" -Clink-arg=-Wl,--icf=safe -o "$probe" - <<< 'fn main() {}' 2>/dev/null; then
-        lld_args+=(-Clink-arg=-Wl,--icf=safe)
-    elif command -v ld.lld >/dev/null && rustc --crate-type bin --target "$target" -Clink-arg=-fuse-ld=lld -Clink-arg=-Wl,--icf=safe -o "$probe" - <<< 'fn main() {}' 2>/dev/null; then
-        lld_args+=(-Clink-arg=-fuse-ld=lld -Clink-arg=-Wl,--icf=safe)
+    # Direct rustc probes must use the same linker as Cargo when cross compiling.
+    linker_env=CARGO_TARGET_$(printf '%s' "$target" | tr 'a-z-' 'A-Z_')_LINKER
+    probe_cmd=(rustc --crate-type bin --target "$target" -o "$probe")
+    if [[ -n "${!linker_env:-}" ]]; then
+        probe_cmd+=("-Clinker=${!linker_env}")
     fi
-    if (( ${#lld_args[@]} )); then
-        export RUSTFLAGS="$RUSTFLAGS ${lld_args[*]}"
+    probe_link() {
+        "${probe_cmd[@]}" "$@" - <<< 'fn main() {}' 2>/dev/null
+    }
+    # A cross GCC may default to BFD even if rustc ships a compatible LLD.
+    rust_lld="$(rustc --print target-libdir)/../bin/gcc-ld"
+    bundled=("-Clink-arg=-B$rust_lld" -Clink-arg=-fuse-ld=lld -Clink-arg=-Wl,--icf=safe)
+    if [[ "$arch" == x86_64 && -x "$rust_lld/ld.lld" ]] && probe_link "${bundled[@]}"; then
+        final_flags=("${bundled[@]}")
+    elif probe_link -Clink-arg=-Wl,--icf=safe; then
+        final_flags=(-Clink-arg=-Wl,--icf=safe)
+    elif probe_link -Clink-arg=-fuse-ld=lld -Clink-arg=-Wl,--icf=safe; then
+        final_flags=(-Clink-arg=-fuse-ld=lld -Clink-arg=-Wl,--icf=safe)
     fi
-    if rustc --crate-type bin --target "$target" "${lld_args[@]}" -Clink-arg=-Wl,-z,pack-relative-relocs -o "$probe" - <<< 'fn main() {}' 2>/dev/null; then
-        export RUSTFLAGS="$RUSTFLAGS -Clink-arg=-Wl,-z,pack-relative-relocs"
+    if probe_link "${final_flags[@]}" -Clink-arg=-Wl,-z,pack-relative-relocs; then
+        final_flags+=(-Clink-arg=-Wl,-z,pack-relative-relocs)
+    fi
+    if [[ "$target" == x86_64-unknown-linux-gnu ]]; then
+        # Fat LTO imports debug info from prebuilt std. Strip that metadata
+        # before x86 codegen, so LLVM emits only the required unwind records.
+        # Probe a real bitcode link since system LLD can be older than rustc.
+        strip_ir=(-Clinker-plugin-lto -Clink-arg=-Wl,--lto-newpm-passes=strip)
+        if probe_link "${final_flags[@]}" -Clto=fat -Cpanic=abort "${strip_ir[@]}"; then
+            final_flags+=("${strip_ir[@]}")
+        fi
     fi
     rm -f "$probe"
-    export RUSTFLAGS="$RUSTFLAGS -Clink-arg=-Wl,-O2 -Clink-arg=-Wl,--hash-style=gnu"
+    final_flags+=(-Clink-arg=-Wl,-O2 -Clink-arg=-Wl,--hash-style=gnu)
 fi
 features=${CRISP_RELEASE_FEATURES-sync}
 feature_args=()
 if [[ -n "$features" ]]; then
     feature_args=(--features "$features")
 fi
-cargo build -p crisp --release --locked "${feature_args[@]}" --bin crisp --target "$target" --target-dir "$PWD/target"
+cargo rustc -p crisp --release --locked "${feature_args[@]}" --bin crisp --target "$target" --target-dir "$PWD/target" -- "${final_flags[@]}"
 binary="target/$target/release/crisp"
 bytes=$(wc -c < "$binary")
 echo "$binary is $bytes bytes (limit 8388608)" >&2

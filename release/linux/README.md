@@ -23,8 +23,12 @@ Linux packages dynamically link the distribution's
 `libsqlite3.so.0` with FTS5 and serialization support. Ordinary Cargo builds
 use bundled SQLite. Release builds use `panic = "abort"`, so the Linux package
 omits dead unwind tables and enables LLD safe ICF with packed relative
-relocations on x86_64 glibc (targeting Ubuntu 24.04 or a compatible glibc
-system).
+relocations on glibc. For x86_64 the script also probes a bitcode link
+with the configured linker. When supported, LLD strips debug metadata
+imported from the standard library before generating machine code for the
+final binary. LLVM still emits required unwind records. The same 8 MiB
+limit applies if that probe fails. Use a rustup toolchain with its matching
+LLD on Ubuntu 24.04 or a compatible glibc system.
 
 ## Native packages (`.deb`, `.rpm`, `.AppImage`)
 
