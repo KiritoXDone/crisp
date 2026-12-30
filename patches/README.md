@@ -77,6 +77,8 @@ ordinary XDG window after mapping cannot keep it out of the recording.
 Only XDG toplevels can serve as `xdg-foreign` parents. Trying to export a
 layer surface disconnects the client. For a PNG chooser, pass an empty parent
 on layers and temporarily move the overlay to the bottom layer (v2+).
+Set keyboard interactivity to None in the same surface commit. On Sway 1.7,
+lowering the overlay first can route the chooser's keystrokes to the editor.
 Restore the overlay on return. Request OnDemand only when focus is absent
 to keep a pointer drag intact over an ordinary application. The Sway test in
 [desktop acceptance](../tools/desktop/README.md) exercises both surface roles.
