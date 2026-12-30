@@ -43,29 +43,36 @@ fn locale(ui: &Ui<'_>) -> Locale {
     }
 }
 
+// CPUI integrates the system title bar on macOS. Windows and Linux use one row
+// for navigation and its own caption buttons, without a second system bar.
+const CLIENT_CAPTIONS: bool = cfg!(any(windows, target_os = "linux"));
+
 // Auxiliary windows inherit their resolved theme from the interactive host.
 fn palette(ui: &Ui<'_>) -> theme::WincPalette {
-    let colors = ui.theme();
-    let preset = if colors.background == theme::rice_paper().background {
-        UiThemeDto::RicePaper
-    } else if colors.background == theme::distant_hills().background {
-        UiThemeDto::DistantHills
-    } else {
-        UiThemeDto::System
-    };
-    theme::palette_for(preset, colors.is_dark())
+    theme::current(ui.theme())
 }
 
 fn icon_button(ui: &mut Ui<'_>, icon: IconName, label: &str, active: bool, disabled: bool) -> bool {
-    ui.button(label)
-        .icon(icon)
-        .icon_only()
-        .tooltip(label)
-        .small()
-        .ghost()
-        .when(active, |b| b.primary())
-        .disabled(disabled)
-        .clicked()
+    let mut c = ui.theme();
+    let p = palette(ui);
+    if active {
+        c.foreground = c.accent;
+    }
+    ui.with_theme(c, |ui| {
+        ui.row()
+            .rounded(6)
+            .when(active, |s| s.bg(p.selected))
+            .children(|ui| {
+                ui.button(label)
+                    .icon(theme::glyph(icon))
+                    .icon_only()
+                    .tooltip(label)
+                    .small()
+                    .ghost()
+                    .disabled(disabled)
+                    .clicked()
+            })
+    })
 }
 
 type StatusText = (&'static str, &'static str);

@@ -14,45 +14,41 @@ use crisp_ui::{
 
 #[test]
 fn winc_tokens_and_chrome_share_each_presets_colors() {
-    for (preset, colors, tokens, alpha, dark) in [
+    for (preset, colors, tokens, dark) in [
         (
             Preset::Dark,
             night_flight(),
             [
-                0x13151a, 0x1b1f27, 0x1e232d, 0x161920, 0x2a303d, 0x3a4254, 0xe8ecf4, 0x8c95a6,
-                0x5b9cf6,
+                0x1b1e24, 0x23272e, 0x15171c, 0x2c4468, 0xd4d8df, 0x959ca8, 0x656c78, 0x78aef2,
+                0x3d6fc4,
             ],
-            0.16,
             true,
         ),
         (
             Preset::Light,
             daylight(),
             [
-                0xf8f9fb, 0xffffff, 0xeef1f6, 0xf2f4f8, 0xe2e6ee, 0xcbd2df, 0x181c24, 0x667085,
-                0x2563eb,
+                0xfbfbfc, 0xffffff, 0xe9ebef, 0xc9dcfa, 0x24272e, 0x5c6370, 0x9aa0ab, 0x2b66d2,
+                0x2b66d2,
             ],
-            0.11,
             false,
         ),
         (
             Preset::RicePaper,
             rice_paper(),
             [
-                0xf7f4ec, 0xfcfaf5, 0xebe5d8, 0xf1ede3, 0xe0d8c8, 0xc9bfab, 0x26231e, 0x787166,
-                0x3d6b99,
+                0xf7f4ee, 0xfcfaf6, 0xeae6de, 0xd6e0ee, 0x2a2824, 0x5f5a52, 0x9c968c, 0x2a62c8,
+                0x2a62c8,
             ],
-            0.13,
             false,
         ),
         (
             Preset::DistantHills,
             distant_hills(),
             [
-                0x151b1b, 0x1d2626, 0x202a2a, 0x182020, 0x2b3838, 0x3b4d4d, 0xe2ece9, 0x879d99,
-                0x5cb8a5,
+                0x252930, 0x2c3038, 0x1e2127, 0x35496b, 0xced3db, 0x99a0ac, 0x6c7380, 0x7db2f2,
+                0x4472c2,
             ],
-            0.16,
             true,
         ),
     ] {
@@ -61,24 +57,37 @@ fn winc_tokens_and_chrome_share_each_presets_colors() {
             [
                 colors.background,
                 colors.surface,
-                colors.muted,
-                palette.rail_bg,
-                colors.border,
-                colors.border_strong,
+                palette.frame_bg,
+                colors.selection,
                 colors.foreground,
                 colors.muted_foreground,
-                colors.accent
+                palette.dim,
+                colors.accent,
+                palette.accent_fill,
             ],
             tokens.map(Color::hex)
         );
-        assert_eq!(colors.selection, colors.accent.alpha(alpha));
+        let ink = Color::hex(if dark { 0xffffff } else { 0 });
+        let mixed = |d, l| colors.background.mix(ink, if dark { d } else { l });
+        assert_eq!(colors.muted, mixed(0.12, 0.07));
+        assert_eq!(palette.selected_inactive, colors.muted);
+        assert_eq!(palette.rail_bg, mixed(0.035, 0.03));
+        assert_eq!(palette.hover, ink.alpha(if dark { 0.05 } else { 0.045 }));
+        assert_eq!(colors.actions.unwrap().primary, palette.accent_fill);
+        assert_eq!(
+            palette.selected,
+            colors
+                .background
+                .mix(palette.accent_fill, if dark { 0.32 } else { 0.16 })
+        );
+        assert_eq!(palette.elev_bg, colors.surface);
         assert_ne!(colors.accent_hover, colors.accent);
         assert_ne!(colors.accent_active, colors.accent_hover);
         assert_eq!(colors.ring, colors.accent.alpha(colors.ring.a));
         assert_eq!(colors.is_dark(), dark);
         assert_eq!(palette.is_dark, dark);
-        assert_eq!(palette.status_bg, palette.rail_bg);
-        assert_eq!(palette.capsule_bg, colors.surface);
+        assert_eq!(palette.status_bg, palette.frame_bg);
+        assert_eq!(palette.capsule_bg, colors.background);
         assert_eq!(palette.capsule_border, colors.border_strong);
         assert_eq!(palette.hairline, colors.border);
         assert_eq!(palette.swatch, colors.background);
@@ -90,7 +99,7 @@ fn winc_tokens_and_chrome_share_each_presets_colors() {
                 colors.radius_lg,
                 palette.capsule_radius
             ],
-            [4., 6., 10., 9.]
+            [6., 6., 10., 10.]
         );
     }
     assert_eq!(
@@ -126,54 +135,48 @@ impl App for Panel {
 
 #[test]
 fn appearance_uses_the_system_hint_only_in_system_mode() {
-    for (preset, hint, appearance, expected, rail, hairline) in [
+    for (preset, hint, appearance, expected, frame) in [
         (
             Preset::System,
             false,
             Appearance::System,
             daylight(),
-            0xfff2f4f8,
-            0xffe2e6ee,
+            0xffe9ebef,
         ),
         (
             Preset::System,
             true,
             Appearance::System,
             night_flight(),
-            0xff161920,
-            0xff2a303d,
-        ),
-        (
-            Preset::Light,
-            true,
-            Appearance::Light,
-            daylight(),
-            0xfff2f4f8,
-            0xffe2e6ee,
+            0xff15171c,
         ),
         (
             Preset::Dark,
             false,
             Appearance::Dark,
             night_flight(),
-            0xff161920,
-            0xff2a303d,
+            0xff15171c,
+        ),
+        (
+            Preset::Light,
+            true,
+            Appearance::Light,
+            daylight(),
+            0xffe9ebef,
         ),
         (
             Preset::RicePaper,
             true,
             Appearance::Light,
             rice_paper(),
-            0xfff1ede3,
-            0xffe0d8c8,
+            0xffeae6de,
         ),
         (
             Preset::DistantHills,
             false,
             Appearance::Dark,
             distant_hills(),
-            0xff182020,
-            0xff2b3838,
+            0xff1e2127,
         ),
     ] {
         let mut ctx = Context::new(Theme::light());
@@ -183,8 +186,10 @@ fn appearance_uses_the_system_hint_only_in_system_mode() {
         assert_eq!(ctx.appearance(), appearance);
         assert_eq!(ctx.theme(), &expected);
         let pixels = &screen.snapshot().pixels;
-        assert!(pixels[136 * 320..137 * 320].iter().all(|&c| c == hairline));
-        assert!((137..160).all(|y| pixels[y * 320 + 2] == rail));
+        let hairline = pixels[135 * 320];
+        assert_ne!(hairline, frame);
+        assert!(pixels[135 * 320..136 * 320].iter().all(|&c| c == hairline));
+        assert!((136..160).all(|y| pixels[y * 320 + 2] == frame));
     }
 }
 
