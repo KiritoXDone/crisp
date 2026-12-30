@@ -138,6 +138,42 @@ impl Chrome {
         while self.right > 0 && follows(width - self.right) {
             self.right -= 1;
         }
+
+        // The first two views of a text document can have wide blank margins.
+        // Keep the page background up to a contrasting gutter or scrollbar:
+        // a longer line can occupy any of these columns on the next scroll.
+        let body = self.top..height - self.bottom;
+        let margin = |inside: u32, outside: u32, count: u32| {
+            let pixel = |frame: BgraFrame<'_>, x, y| frame.row(y).as_chunks::<4>().0[x as usize];
+            let background = pixel(from, outside, body.start);
+            let needed = body.len().div_ceil(4);
+            if body
+                .clone()
+                .filter(|&y| pixel(from, inside, y) == background)
+                .take(needed)
+                .count()
+                < needed
+            {
+                return 0;
+            }
+            (0..count)
+                .take_while(|&i| {
+                    let x = if outside < inside {
+                        outside - i
+                    } else {
+                        outside + i
+                    };
+                    body.clone()
+                        .all(|y| pixel(from, x, y) == background && pixel(to, x, y) == background)
+                })
+                .count() as u32
+        };
+        if self.left > 0 {
+            self.left -= margin(self.left, self.left - 1, self.left);
+        }
+        if self.right > 0 {
+            self.right -= margin(width - self.right - 1, width - self.right, self.right);
+        }
     }
 
     // The first pair can show identical lines of whitespace on either side of
