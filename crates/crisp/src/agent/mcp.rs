@@ -238,7 +238,11 @@ mod tests {
 #[cfg(all(test, unix))]
 #[test]
 fn ocr_uses_the_authorized_object_only() -> io::Result<()> {
-    use std::{fs, io::Read, os::unix::fs::symlink};
+    use std::{
+        fs,
+        io::Read,
+        os::unix::fs::{PermissionsExt, symlink},
+    };
     let root = tempfile::tempdir()?;
     let data = root.path().join("data");
     let exports = root.path().join("exports");
@@ -262,6 +266,10 @@ fn ocr_uses_the_authorized_object_only() -> io::Result<()> {
     assert!(open(&input).is_err());
     fs::remove_file(&input)?;
     fs::write(&input, b"user")?;
+    // Exercise both policies regardless of the machine's default umask.
+    fs::set_permissions(&input, fs::Permissions::from_mode(0o664))?;
+    assert!(open(&input).is_err());
+    fs::set_permissions(&input, fs::Permissions::from_mode(0o600))?;
     let mut authorized = open(&input)?;
     fs::rename(&input, exports.join("moved.png"))?;
     assert!(open(&exports.join("moved.png")).is_err());
@@ -271,6 +279,7 @@ fn ocr_uses_the_authorized_object_only() -> io::Result<()> {
     assert_eq!(bytes, b"user");
     fs::remove_file(&input)?;
     fs::write(&input, b"user")?;
+    fs::set_permissions(&input, fs::Permissions::from_mode(0o600))?;
     fs::remove_dir_all(&exports)?;
     assert!(open(&input).is_err());
     Ok(())
