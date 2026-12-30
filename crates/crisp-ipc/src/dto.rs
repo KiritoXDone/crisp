@@ -137,13 +137,32 @@ pub struct HistorySearchResultsDto {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HistoryActionDto {
-    Paste { event_id: EventId, plain_text: bool },
-    CopyPath { event_id: EventId },
-    ToggleFavorite { event_id: EventId },
-    TogglePin { event_id: EventId },
-    Delete { event_id: EventId },
+    Paste {
+        event_id: EventId,
+        plain_text: bool,
+    },
+    CopyPath {
+        event_id: EventId,
+    },
+    ToggleFavorite {
+        event_id: EventId,
+    },
+    TogglePin {
+        event_id: EventId,
+    },
+    Delete {
+        event_id: EventId,
+    },
     SetPaused(bool),
     PruneExpired,
+    Copy {
+        event_id: EventId,
+    },
+    /// Apply the chosen transform to the full stored text. No preview bytes are input.
+    CopyTransformed {
+        event_id: EventId,
+        transform: TextTransformKind,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -246,6 +265,7 @@ pub struct McpCallResultDto {
 pub const MAX_NAME_BYTES: usize = 256;
 pub const MAX_PATH_BYTES: usize = 32 * 1024;
 pub const MAX_PREVIEW_BYTES: usize = 16 * 1024;
+pub const HISTORY_PREVIEW_CHARS: usize = 512;
 pub const MAX_TEXT_BYTES: usize = 256 * 1024;
 pub const MAX_ORG_ITEMS: usize = 1024;
 pub const MAX_ACTION_RULES: usize = 256;
@@ -298,6 +318,7 @@ pub enum TextTransformKind {
     Uppercase,
     Lowercase,
     TitleCase,
+    SingleLine,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -340,6 +361,7 @@ pub enum HistoryOrgRequest {
         query: String,
         limit: u16,
     },
+    ListTags,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -358,6 +380,8 @@ pub enum HistoryOrgResponse {
     QueueNext(Option<EventId>),
     SemanticHits(#[serde(deserialize_with = "bounded_vec::<_, _, MAX_HITS>")] Vec<HistoryHitDto>),
     Ack(String),
+    /// Tag names and counts of unexpired entries, independent of the search page.
+    Tags(#[serde(deserialize_with = "bounded_vec::<_, _, MAX_ORG_ITEMS>")] Vec<(String, u64)>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

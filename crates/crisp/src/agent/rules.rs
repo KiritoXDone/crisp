@@ -25,6 +25,7 @@ pub fn transform(k: Kind) -> TextTransform {
         Kind::Uppercase => TextTransform::Uppercase,
         Kind::Lowercase => TextTransform::Lowercase,
         Kind::TitleCase => TextTransform::TitleCase,
+        Kind::SingleLine => TextTransform::SingleLine,
     }
 }
 

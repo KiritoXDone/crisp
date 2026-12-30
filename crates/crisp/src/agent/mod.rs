@@ -138,10 +138,12 @@ struct Agent {
     stats: Status,
     data: PathBuf,
     db: Option<crisp_history::History>,
+    last_history_ms: i64,
     maintenance: Option<thread::JoinHandle<Option<crisp_history::History>>>,
     vault: bool,
     image_rules_loaded: bool,
     clipboard: Option<Clipboard>,
+    monitor_disabled: bool,
     paused: bool,
     grants: mcp::Grants,
     desktop: interactive::Desktop,
@@ -157,6 +159,7 @@ impl Agent {
             events,
             data,
             db: None,
+            last_history_ms: 0,
             maintenance: None,
             vault: false,
             image_rules_loaded: false,
@@ -167,6 +170,7 @@ impl Agent {
             hotkeys: Default::default(),
             delayed: None,
             clipboard: None,
+            monitor_disabled: false,
             ui: None,
             pending: None,
             vision: Default::default(),
@@ -860,6 +864,7 @@ pub fn run(listener: ControlListener, mut args: &[&str]) -> io::Result<()> {
             vault,
             tray,
             clipboard,
+            monitor_disabled: !monitor,
             ..Agent::new(config, events, data)
         };
         if with_tray || with_hotkeys {

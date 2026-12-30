@@ -232,6 +232,14 @@ fn history_and_clipboard_tags() {
         &[0, 129, 1, 1],
     );
     golden(
+        30,
+        Message::HistoryAction(HistoryActionDto::CopyTransformed {
+            event_id: EventId(129),
+            transform: TextTransformKind::SingleLine,
+        }),
+        &[8, 129, 1, 11],
+    );
+    golden(
         31,
         Message::HistoryActionResult(HistoryActionResultDto {
             ok: true,
@@ -255,6 +263,20 @@ fn history_and_clipboard_tags() {
     golden(34, Message::HistoryClose, &[]);
     golden(35, Message::HistoryChanged, &[]);
     golden(36, Message::HistorySearchCancel, &[]);
+    golden(
+        118,
+        Message::ClipboardMonitorOffline {
+            status: ClipboardStatusDto {
+                total_events: 5,
+                paused: false,
+                smart_paste_owned: false,
+                projection: ClipboardProjectionMode::ImageOnly,
+                last_app: None,
+            },
+            disabled: true,
+        },
+        &[5, 0, 0, 0, 0, 1],
+    );
 }
 
 fn vision() -> VisionResponseDto {
@@ -421,6 +443,16 @@ fn nested_metadata_cannot_bypass_validation() {
 
 #[test]
 fn history_bounds_use_byte_lengths_and_limit_rows_and_formats() {
+    for event_id in [EventId(0), EventId(u64::MAX)] {
+        reject(
+            30,
+            HistoryActionDto::CopyTransformed {
+                event_id,
+                transform: TextTransformKind::SingleLine,
+            },
+            Message::HistoryAction,
+        );
+    }
     for limit in [0, 257] {
         reject(
             28,
@@ -609,6 +641,7 @@ fn history_organization_tags_and_transform_discriminants() {
         Uppercase,
         Lowercase,
         TitleCase,
+        SingleLine,
     ]
     .into_iter()
     .enumerate()
@@ -632,6 +665,7 @@ fn history_organization_tags_and_transform_discriminants() {
         },
         &[16, 1, b'a', 128, 2],
     );
+    request(ListTags, &[17]);
 
     let response = |value, body: &[u8]| golden(53, Message::HistoryOrgResponse(value), body);
     response(
@@ -681,6 +715,7 @@ fn history_organization_tags_and_transform_discriminants() {
     response(QueueNext(Some(event_id)), &[6, 1, 5]);
     response(SemanticHits(vec![]), &[7, 0]);
     response(Ack("ok".into()), &[8, 2, b'o', b'k']);
+    response(Tags(vec![("x".into(), 300)]), &[9, 1, 1, b'x', 172, 2]);
 }
 
 #[test]
@@ -1039,6 +1074,11 @@ fn reject_bad_organization_metadata_and_nested_hits() {
             preview: "x".repeat(MAX_PREVIEW_BYTES + 1),
         },
         Queue(vec![EventId(3); MAX_ORG_ITEMS + 1]),
+        Tags(vec![("work".into(), 1); MAX_ORG_ITEMS + 1]),
+        Tags(vec![(" ".into(), 1)]),
+        Tags(vec![("tag\n".into(), 1)]),
+        Tags(vec![("x".repeat(MAX_NAME_BYTES + 1), 1)]),
+        Tags(vec![("work".into(), 0)]),
         QueueNext(Some(EventId(u64::MAX))),
         Ack("x".repeat(MAX_PREVIEW_BYTES + 1)),
     ] {

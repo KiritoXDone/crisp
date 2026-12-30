@@ -505,6 +505,9 @@ messages! {
     115 => HotkeysState(HotkeysStateDto),
     /// Private worker-to-HUD notification. Preserve the v1 scroll status payload.
     117 => ScrollMode { auto_scroll: bool },
+    /// Private UI reply when no clipboard service is running. Keep the public
+    /// v1 status payload intact, including history counts for offline use.
+    118 => ClipboardMonitorOffline { status: ClipboardStatusDto, disabled: bool },
     /// The worker retained system audio. Keep silent previews wire-compatible.
     122 => RecordPreviewWithAudio(RecordPreviewDto),
     /// Private agent → UI advisory. Drop the warm interval after the last window

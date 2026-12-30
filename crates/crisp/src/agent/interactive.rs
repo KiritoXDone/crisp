@@ -806,10 +806,11 @@ impl Agent {
             Message::SyncControlRequest(_) => self
                 .desktop
                 .send(id, Message::Error(ErrorCode::Unsupported))?,
-            Message::SettingsRequest(_)
-            | Message::HistorySearch(_)
-            | Message::HistoryAction(_)
-            | Message::ClipboardStatusRequest => {
+            Message::ClipboardStatusRequest => {
+                let reply = self.desktop_clipboard_status().unwrap_or_else(failure);
+                self.desktop.send(id, reply)?;
+            }
+            Message::SettingsRequest(_) | Message::HistorySearch(_) | Message::HistoryAction(_) => {
                 let mut reply = self.history_request(&frame.message).unwrap_or_else(failure);
                 if let Message::HistoryAction(ipc::HistoryActionDto::Paste { event_id, .. }) =
                     frame.message

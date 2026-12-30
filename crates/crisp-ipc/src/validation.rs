@@ -106,7 +106,7 @@ fn path(value: &str) -> bool {
 fn valid_org_request(request: &HistoryOrgRequest) -> bool {
     use HistoryOrgRequest::*;
     match request {
-        ListFolders | ListSnippets | QueuePopNext | QueueClear | QueueStatus => true,
+        ListFolders | ListTags | ListSnippets | QueuePopNext | QueueClear | QueueStatus => true,
         CreateFolder {
             parent_id,
             name: title,
@@ -165,6 +165,9 @@ fn validate_hits(hits: &[HistoryHitDto]) -> io::Result<()> {
 fn validate_org_response(response: &HistoryOrgResponse) -> io::Result<()> {
     use HistoryOrgResponse::*;
     let valid = match response {
+        Tags(items) => {
+            items.len() <= MAX_ORG_ITEMS && items.iter().all(|(tag, count)| name(tag) && *count > 0)
+        }
         Folders(items) => {
             items.len() <= MAX_ORG_ITEMS
                 && items.iter().all(|f| {
@@ -520,6 +523,9 @@ impl Message {
             }
             Self::PinOpen(pin) => validate_pin(pin)?,
             Self::PinRestore { pin, .. } => validate_pin(pin)?,
+            Self::HistoryAction(HistoryActionDto::CopyTransformed { event_id, .. }) => {
+                require(valid_event(*event_id), "invalid transform event")?;
+            }
             Self::HistorySearch(search) => {
                 if !(1..=MAX_HITS).contains(&usize::from(search.limit))
                     || search.query.len() > MAX_QUERY_BYTES

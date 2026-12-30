@@ -41,7 +41,9 @@ fn hit(
         timestamp_ms: event.timestamp_ms,
         origin: origin(event.origin),
         source_app: event.source_app.bundle_id.or(event.source_app.exe),
-        preview_text: preview.map_or_else(String::new, |text| text.chars().take(512).collect()),
+        preview_text: preview.map_or_else(String::new, |text| {
+            text.chars().take(ipc::HISTORY_PREVIEW_CHARS).collect()
+        }),
         has_image: event.native.iter().any(|n| {
             matches!(
                 n.format_name.as_str(),
@@ -98,6 +100,52 @@ fn native_tags(platform: &str, transfer: &str) -> io::Result<(Platform, Transfer
         },
     };
     Ok((platform, transfer))
+}
+
+fn native_snapshot(
+    db: &History,
+    items: Vec<db::NativeRepresentation<db::Payload>>,
+    transformed: Option<(Platform, &str)>,
+) -> io::Result<ClipboardSnapshot> {
+    let mut snapshot = ClipboardSnapshot::default();
+    for item in items {
+        let (platform, transfer) = native_tags(&item.platform, &item.transfer_semantics)?;
+        if transformed.is_some() && !super::clipboard::privacy_marker(platform, &item.format_name) {
+            continue;
+        }
+        let bytes = match item.payload {
+            db::Payload::Inline(v) => Bytes::from(v),
+            db::Payload::Blob { hash, .. } => {
+                Bytes::from_owner(db.read_blob(hash).map_err(io::Error::other)?)
+            }
+        };
+        snapshot.native.push(NativeRepresentation {
+            platform,
+            transfer,
+            item_index: item.item_order as usize,
+            format: item.format_name,
+            bytes,
+        });
+    }
+    if let Some((platform, text)) = transformed {
+        super::clipboard::replace_text(&mut snapshot, platform, text);
+    }
+    Ok(snapshot)
+}
+
+fn transformed_snapshot(
+    db: &History,
+    id: EventId,
+    transform: ipc::TextTransformKind,
+    platform: Platform,
+) -> io::Result<ClipboardSnapshot> {
+    let event = db
+        .get(id)
+        .map_err(io::Error::other)?
+        .ok_or(io::ErrorKind::NotFound)?;
+    let value =
+        super::organization::transformed_text(&event, transform).map_err(io::Error::other)?;
+    native_snapshot(db, event.native, Some((platform, &value)))
 }
 
 #[test]
@@ -362,12 +410,30 @@ impl Agent {
         };
         event.derived[0].thumbnail = preview.as_deref();
         let actions = self.actions(source, snapshot, &mut event)?;
-        let id = self.history()?.insert(&event).map_err(io::Error::other)?;
+        let id = self.insert_observed(&mut event)?;
         self.run_actions(id, actions, snapshot, &event);
         #[cfg(feature = "sync")]
         self.sync_local(snapshot, policy, origin, Some(id), event.timestamp_ms);
         self.changed();
         Ok(Some(id))
+    }
+
+    fn insert_observed(&mut self, event: &mut db::NewEvent<'_>) -> io::Result<EventId> {
+        // Subsecond clock corrections can reverse two consecutive copies. Tie
+        // them on time so the existing event ID ordering keeps the newest first.
+        // Keep expiry, sync and actions on the observed clock, and accept larger
+        // changes immediately instead of dating new events far into the future.
+        let last = self.last_history_ms;
+        let history = self.history()?;
+        let observed = event.timestamp_ms;
+        if (1..1_000).contains(&last.saturating_sub(observed)) {
+            event.timestamp_ms = last;
+        }
+        let result = history.insert(event);
+        let stored = std::mem::replace(&mut event.timestamp_ms, observed);
+        let id = result.map_err(io::Error::other)?;
+        self.last_history_ms = stored;
+        Ok(id)
     }
 
     pub fn search(
@@ -448,23 +514,7 @@ impl Agent {
             .get(id)
             .map_err(io::Error::other)?
             .ok_or(io::ErrorKind::NotFound)?;
-        let mut snapshot = ClipboardSnapshot::default();
-        for item in event.native {
-            let bytes = match item.payload {
-                db::Payload::Inline(v) => Bytes::from(v),
-                db::Payload::Blob { hash, .. } => {
-                    Bytes::from_owner(db.read_blob(hash).map_err(io::Error::other)?)
-                }
-            };
-            let (platform, transfer) = native_tags(&item.platform, &item.transfer_semantics)?;
-            snapshot.native.push(NativeRepresentation {
-                platform,
-                transfer,
-                item_index: item.item_order as usize,
-                format: item.format_name,
-                bytes,
-            });
-        }
+        let mut snapshot = native_snapshot(db, event.native, None)?;
         if !path && !plain {
             self.apply_paste_rules(&mut snapshot, &event.source_app, event.privacy_policy)?;
         }
@@ -505,6 +555,19 @@ impl Agent {
                 event_id,
                 plain_text,
             } => self.paste(event_id, plain_text, false)?,
+            Action::Copy { event_id } => self.paste(event_id, false, false)?,
+            Action::CopyTransformed {
+                event_id,
+                transform,
+            } => {
+                let platform = self.clipboard()?.platform();
+                let snapshot =
+                    transformed_snapshot(self.history()?, event_id, transform, platform)?;
+                self.clipboard()?.restore(snapshot, false)?;
+                self.history()?
+                    .record_use(event_id, now())
+                    .map_err(io::Error::other)?;
+            }
             Action::CopyPath { event_id } => self.paste(event_id, false, true)?,
             Action::ToggleFavorite { event_id } | Action::TogglePin { event_id } => {
                 let db = self.history()?;
@@ -530,12 +593,29 @@ impl Agent {
                     .map_err(io::Error::other)?;
             }
         }
-        self.changed();
+        // Publishing a transform leaves the source and the current preview
+        // intact. A HistoryChanged broadcast would clear the open inspector.
+        if !matches!(action, Action::CopyTransformed { .. }) {
+            self.changed();
+        }
         Ok(Message::HistoryActionResult(ipc::HistoryActionResultDto {
             ok: true,
             paused: self.paused,
             message: "ok".into(),
         }))
+    }
+
+    pub(super) fn desktop_clipboard_status(&mut self) -> io::Result<Message> {
+        let reply = self.history_request(&Message::ClipboardStatusRequest)?;
+        match reply {
+            Message::ClipboardStatusResponse(status) if self.clipboard.is_none() => {
+                Ok(Message::ClipboardMonitorOffline {
+                    status,
+                    disabled: self.monitor_disabled,
+                })
+            }
+            _ => Ok(reply),
+        }
     }
 
     pub fn history_request(&mut self, message: &Message) -> io::Result<Message> {
@@ -576,6 +656,119 @@ pub(super) fn private_tempdir() -> io::Result<tempfile::TempDir> {
     {
         tempfile::tempdir()
     }
+}
+
+#[test]
+fn clock_correction_preserves_copy_order_across_search_pages() -> io::Result<()> {
+    let root = private_tempdir()?;
+    let (events, _receiver) = std::sync::mpsc::sync_channel(2);
+    let mut agent = Agent::new(Default::default(), events, root.path().to_path_buf());
+    let mut ids = vec![];
+    for ms in [10_000, 9_810, 9_905, 10_030] {
+        let mut event = db::NewEvent::new(ms, Origin::Clipboard);
+        ids.push(agent.insert_observed(&mut event)?);
+        assert_eq!(event.timestamp_ms, ms);
+    }
+    let mut query = db::Search::new("");
+    query.limit = 1;
+    for expected in ids.into_iter().rev() {
+        let page = agent
+            .history()?
+            .search(query.clone())
+            .map_err(io::Error::other)?;
+        assert_eq!(page[0].event_id, expected);
+        query.after = Some(page[0].cursor);
+    }
+    let id = agent.insert_observed(&mut db::NewEvent::new(1_000, Origin::Clipboard))?;
+    let event = agent.history()?.get(id).map_err(io::Error::other)?.unwrap();
+    assert_eq!(event.timestamp_ms, 1_000);
+    Ok(())
+}
+
+#[test]
+fn offline_monitors_preserve_counts_and_the_public_status_contract() -> io::Result<()> {
+    let root = private_tempdir()?;
+    let (events, _receiver) = std::sync::mpsc::sync_channel(2);
+    let mut agent = Agent::new(Default::default(), events, root.path().to_path_buf());
+    for disabled in [false, true] {
+        agent.monitor_disabled = disabled;
+        let Message::ClipboardStatusResponse(public) =
+            agent.history_request(&Message::ClipboardStatusRequest)?
+        else {
+            panic!()
+        };
+        assert_eq!(
+            agent.desktop_clipboard_status()?,
+            Message::ClipboardMonitorOffline {
+                status: public,
+                disabled
+            }
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn transformed_copy_uses_full_event_text_and_preserves_privacy_markers()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crisp_clipboard::{ClipboardBackend, MemoryClipboard};
+    use ipc::{HistoryOrgRequest, HistoryOrgResponse, TextTransformKind as Tx};
+
+    let root = private_tempdir()?;
+    let (events, _receiver) = std::sync::mpsc::sync_channel(2);
+    let mut agent = Agent::new(Default::default(), events, root.path().to_path_buf());
+    let platform = Platform::Windows;
+    let mut board = MemoryClipboard::new(platform);
+    let prefix = "x".repeat(ipc::MAX_PREVIEW_BYTES - 1);
+    let original = format!("{prefix}📷\n\tend");
+    let source = ClipboardSnapshot {
+        native: vec![
+            NativeRepresentation::plain_text(platform, &original),
+            NativeRepresentation::new(
+                platform,
+                0,
+                "CanUploadToCloudClipboard",
+                Bytes::from_static(&[0; 4]),
+            ),
+        ],
+    };
+    let event_id = agent
+        .record_copy(Origin::Clipboard, &Default::default(), &source)?
+        .unwrap();
+    assert_eq!(agent.hits([event_id])?[0].preview_text.len(), 512);
+    for (transform, expected) in [
+        (Tx::SingleLine, format!("{prefix}📷 end")),
+        (Tx::Uppercase, original.to_uppercase()),
+    ] {
+        let preview = agent.organize(
+            &HistoryOrgRequest::ApplyTransform {
+                event_id,
+                transform,
+            },
+            true,
+        )?;
+        let Message::HistoryOrgResponse(HistoryOrgResponse::Transformed { preview, .. }) = preview
+        else {
+            panic!("expected transform preview");
+        };
+        // The four-byte character straddles the limit and must not be split.
+        assert_eq!(preview, expected[..ipc::MAX_PREVIEW_BYTES - 1]);
+        let full = transformed_snapshot(agent.history()?, event_id, transform, platform)?;
+        board.write(&full, None)?.unwrap();
+        let copied = board.read()?;
+        assert_eq!(copied.plain_text(&[])?.unwrap(), expected);
+        assert!(copied.exclusion_flags().exclude_sync);
+    }
+    assert!(transformed_snapshot(agent.history()?, event_id, Tx::JsonPretty, platform).is_err());
+    assert_eq!(
+        agent.history()?.get(event_id)?.unwrap().derived[0]
+            .plain_text
+            .as_deref(),
+        Some(original.as_str())
+    );
+    agent.history()?.delete(event_id)?;
+    assert!(transformed_snapshot(agent.history()?, event_id, Tx::SingleLine, platform).is_err());
+    Ok(())
 }
 
 #[test]

@@ -725,6 +725,29 @@ fn chosen_png_destination_survives_the_ui_agent_round_trip() {
 }
 
 #[test]
+fn full_transform_is_published_to_an_isolated_system_pasteboard() {
+    use crisp_ipc::{HistoryActionDto, Message, TextTransformKind};
+    let mut agent = Agent::start();
+    let text = format!("{}\n📷   完整结尾", "word ".repeat(4100));
+    agent.copy(&text, false);
+    until(|| agent.json(&["clip", "status"])["total_events"] == 1);
+    let id = agent.json(&["clip", "list"])["hits"][0]["event_id"]
+        .as_u64()
+        .unwrap();
+    let response = agent.request(Message::HistoryAction(HistoryActionDto::CopyTransformed {
+        event_id: crisp_core::EventId(id),
+        transform: TextTransformKind::SingleLine,
+    }));
+    assert!(matches!(response, Message::HistoryActionResult(r) if r.ok));
+    let copied = agent.board.read().unwrap();
+    assert_eq!(
+        copied.plain_text(&[]).unwrap().unwrap(),
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    );
+    assert_eq!(agent.json(&["clip", "status"])["total_events"], 1);
+}
+
+#[test]
 fn recall_maps_the_saved_capture_without_reopening_export_files() {
     let a = Agent::start();
     assert!(a.fails(&["recall"]).contains("No readable capture"));
