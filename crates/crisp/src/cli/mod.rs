@@ -159,7 +159,14 @@ fn apply_preferences(prefs: &mut ipc::UiPreferencesDto, mut args: &[&str]) -> io
                 {
                     return Err(io::Error::other("expected a hideable toolbar label"));
                 }
-                if !prefs
+                if let Some((_, position)) = prefs
+                    .controls
+                    .toolbar
+                    .iter_mut()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(tool))
+                {
+                    *position = ipc::ToolbarPosition::Hidden;
+                } else if !prefs
                     .hidden_tools
                     .iter()
                     .any(|item| item.eq_ignore_ascii_case(tool))

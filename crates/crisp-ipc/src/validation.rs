@@ -99,6 +99,21 @@ fn name(value: &str) -> bool {
     label(value, MAX_NAME_BYTES)
 }
 
+fn shortcut_list(value: &str, limit: usize) -> bool {
+    value.len() <= MAX_SHORTCUT_ALIASES * (limit + SHORTCUT_SEPARATOR.len())
+        && value
+            .split(SHORTCUT_SEPARATOR)
+            .enumerate()
+            .all(|(i, stroke)| i < MAX_SHORTCUT_ALIASES && label(stroke, limit))
+}
+
+fn valid_global_binding(binding: &HotkeyBindingDto) -> bool {
+    binding
+        .shortcut
+        .as_deref()
+        .is_none_or(|s| shortcut_list(s, 64) && s.bytes().all(|c| (0x20..0x7f).contains(&c)))
+}
+
 fn path(value: &str) -> bool {
     label(value, MAX_PATH_BYTES)
 }
@@ -399,7 +414,34 @@ impl UiPreferencesDto {
     pub fn validate(&self) -> io::Result<()> {
         require(
             self.hidden_tools.len() <= MAX_HIDDEN_TOOLS
-                && self.hidden_tools.iter().all(|tool| name(tool)),
+                && self.hidden_tools.iter().all(|tool| name(tool))
+                && self.controls.toolbar.len() <= MAX_HIDDEN_TOOLS
+                && self
+                    .controls
+                    .toolbar
+                    .iter()
+                    .enumerate()
+                    .all(|(i, (id, _))| {
+                        name(id)
+                            && id.len() <= 48
+                            && !self.controls.toolbar[..i]
+                                .iter()
+                                .any(|(other, _)| other == id)
+                    })
+                && self.controls.shortcuts.len() <= MAX_WINDOW_SHORTCUTS
+                && self
+                    .controls
+                    .shortcuts
+                    .iter()
+                    .enumerate()
+                    .all(|(i, (id, chord))| {
+                        name(id)
+                            && id.len() <= 48
+                            && !self.controls.shortcuts[..i]
+                                .iter()
+                                .any(|(other, _)| other == id)
+                            && chord.as_ref().is_none_or(|s| shortcut_list(s, 48))
+                    }),
             "invalid hidden tools",
         )
     }
@@ -837,26 +879,13 @@ impl Message {
                 require(valid_sync_response(response), "invalid sync response")?;
             }
             Self::HotkeysUpdate(bindings) => require(
-                bindings.len() <= MAX_HOTKEYS
-                    && bindings.iter().all(|b| {
-                        b.shortcut.as_deref().is_none_or(|s| {
-                            !s.is_empty()
-                                && s.len() <= 64
-                                && s.bytes().all(|c| (0x20..0x7f).contains(&c))
-                        })
-                    }),
+                bindings.len() <= MAX_HOTKEYS && bindings.iter().all(valid_global_binding),
                 "invalid hotkey bindings",
             )?,
             Self::HotkeysState(state) => require(
                 state.bindings.len() <= MAX_HOTKEYS
                     && state.errors.len() <= MAX_HOTKEYS
-                    && state.bindings.iter().all(|b| {
-                        b.shortcut.as_deref().is_none_or(|s| {
-                            !s.is_empty()
-                                && s.len() <= 64
-                                && s.bytes().all(|c| (0x20..0x7f).contains(&c))
-                        })
-                    })
+                    && state.bindings.iter().all(valid_global_binding)
                     && state.errors.iter().all(|e| e.len() <= MAX_PREVIEW_BYTES),
                 "invalid hotkeys state",
             )?,

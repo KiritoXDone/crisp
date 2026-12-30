@@ -89,6 +89,7 @@ fn prefs(theme: UiThemeDto, language: UiLanguageDto) -> UiPreferencesDto {
         language,
         history_card_layout: true,
         hidden_tools: vec!["pen".into()],
+        ..Default::default()
     }
 }
 

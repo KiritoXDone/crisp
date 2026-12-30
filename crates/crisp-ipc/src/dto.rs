@@ -627,6 +627,12 @@ pub enum SyncControlResponse {
 pub const MAX_BATCH_INPUTS: usize = 256;
 pub const MAX_PDF_INPUTS: usize = 256;
 pub const MAX_HIDDEN_TOOLS: usize = 32;
+pub const MAX_WINDOW_SHORTCUTS: usize = 256;
+/// The original single-string format is also a one-element key list. A
+/// stroke contains no whitespace, a local two-stroke chord uses one space.
+/// No stroke (including a literal pipe key) can contain two pipe characters.
+pub const SHORTCUT_SEPARATOR: &str = " || ";
+pub const MAX_SHORTCUT_ALIASES: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PdfPageSizeDto {
@@ -678,6 +684,38 @@ pub struct UiPreferencesDto {
     pub hidden_tools: Vec<String>,
     #[serde(default)]
     pub language: UiLanguageDto,
+    #[serde(default, skip_serializing_if = "UiControlsDto::is_default")]
+    pub controls: UiControlsDto,
+}
+
+/// Empty collections retain the platform defaults, including legacy hidden_tools.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiControlsDto {
+    pub setup_complete: bool,
+    #[serde(default)]
+    pub disable_capture: bool,
+    pub pause_on_start: bool,
+    pub disable_global_shortcuts: bool,
+    pub compact_history: bool,
+    pub hide_key_hints: bool,
+    #[serde(deserialize_with = "bounded_vec::<_, _, MAX_HIDDEN_TOOLS>")]
+    pub toolbar: Vec<(String, ToolbarPosition)>,
+    #[serde(deserialize_with = "bounded_vec::<_, _, MAX_WINDOW_SHORTCUTS>")]
+    // Stable window.command id and ordered shortcuts, or an explicit unbind.
+    pub shortcuts: Vec<(String, Option<String>)>,
+}
+
+impl UiControlsDto {
+    fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToolbarPosition {
+    Bar,
+    Menu,
+    Hidden,
 }
 
 // A credential may be encoded on the private postcard channel only.

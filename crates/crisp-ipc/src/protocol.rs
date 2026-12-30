@@ -255,10 +255,17 @@ mod preferences {
     use super::*;
 
     pub(super) fn encode(prefs: &UiPreferencesDto) -> io::Result<Vec<u8>> {
-        if prefs.language == UiLanguageDto::System {
+        if prefs.controls != UiControlsDto::default() {
+            encode_payload(prefs)
+        } else if prefs.language == UiLanguageDto::System {
             encode_payload(&(prefs.theme, prefs.history_card_layout, &prefs.hidden_tools))
         } else {
-            encode_payload(prefs)
+            encode_payload(&(
+                prefs.theme,
+                prefs.history_card_layout,
+                &prefs.hidden_tools,
+                prefs.language,
+            ))
         }
     }
 
@@ -272,15 +279,17 @@ mod preferences {
         }
         let (prefix, rest) = postcard::take_from_bytes::<Prefix>(payload)
             .map_err(|_| invalid("invalid UI preferences"))?;
+        let (language, controls) = match rest.len() {
+            0 => (UiLanguageDto::System, UiControlsDto::default()),
+            1 => (decode_payload(rest)?, UiControlsDto::default()),
+            _ => decode_payload::<(UiLanguageDto, UiControlsDto)>(rest)?,
+        };
         Ok(UiPreferencesDto {
             theme: prefix.theme,
             history_card_layout: prefix.history_card_layout,
             hidden_tools: prefix.hidden_tools,
-            language: if rest.is_empty() {
-                UiLanguageDto::System
-            } else {
-                decode_payload(rest)?
-            },
+            language,
+            controls,
         })
     }
 }
@@ -503,6 +512,8 @@ messages! {
         #[serde(deserialize_with = "bounded_vec::<_, _, MAX_HOTKEYS>")] Vec<HotkeyBindingDto>
     ),
     115 => HotkeysState(HotkeysStateDto),
+    /// Internal desktop launch. Explicit background agents stay quiet.
+    116 => WelcomeOpen,
     /// Private worker-to-HUD notification. Preserve the v1 scroll status payload.
     117 => ScrollMode { auto_scroll: bool },
     /// Private UI reply when no clipboard service is running. Keep the public

@@ -1429,6 +1429,7 @@ fn ui_preferences_keep_v1_indices_and_accept_an_optional_language() {
                 history_card_layout: true,
                 hidden_tools: vec!["pen".into()],
                 language,
+                ..Default::default()
             };
             let body = [index as u8, 1, 1, 3, b'p', b'e', b'n', code as u8];
             for (tag, message) in [
@@ -1444,6 +1445,45 @@ fn ui_preferences_keep_v1_indices_and_accept_an_optional_language() {
             }
         }
     }
+}
+
+#[test]
+fn toolbar_and_window_bindings_are_bounded_and_do_not_alias_commands() {
+    let mut prefs = UiPreferencesDto::default();
+    prefs.controls.setup_complete = true;
+    prefs.controls.pause_on_start = true;
+    prefs.controls.toolbar = vec![
+        ("copy".into(), ToolbarPosition::Menu),
+        ("Arrow".into(), ToolbarPosition::Hidden),
+    ];
+    prefs.controls.shortcuts = vec![
+        ("capture.copy".into(), Some("mod-shift-s".into())),
+        ("history.paste".into(), None),
+    ];
+    roundtrip(Message::UpdateUiPreferences(prefs.clone()));
+    roundtrip(Message::UiPreferencesState(prefs.clone()));
+    let mut aliases = prefs.clone();
+    aliases.controls.shortcuts[0].1 = Some("mod-shift-s || mod-k mod-s || f7 || f8".into());
+    roundtrip(Message::UiPreferencesState(aliases.clone()));
+    for malformed in ["f1 || f2 || f3 || f4 || f5", "f1 || ", "f1 || \t", " || f2"] {
+        aliases.controls.shortcuts[0].1 = Some(malformed.into());
+        assert!(aliases.validate().is_err());
+    }
+    golden(116, Message::WelcomeOpen, &[]);
+    let mut bad = prefs.clone();
+    bad.controls
+        .toolbar
+        .push(("copy".into(), ToolbarPosition::Bar));
+    assert!(bad.validate().is_err());
+    bad = prefs.clone();
+    bad.controls.shortcuts.push(("capture.copy".into(), None));
+    assert!(bad.validate().is_err());
+    prefs.controls.shortcuts = (0..crisp_ipc::MAX_WINDOW_SHORTCUTS)
+        .map(|i| (i.to_string(), None))
+        .collect();
+    roundtrip(Message::UpdateUiPreferences(prefs.clone()));
+    prefs.controls.shortcuts.push(("extra".into(), None));
+    assert!(prefs.validate().is_err());
 }
 
 #[test]
