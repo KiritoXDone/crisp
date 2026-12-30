@@ -1,10 +1,12 @@
 # Linux packages
 
-Use Rust 1.89+, a C toolchain, GNU tar and gzip. On Ubuntu 24.04, install
-the development libraries and build from the repository root.
+Official x86_64 and ARM64 builds target Ubuntu 22.04 LTS or later
+(glibc 2.35+) with X11 or Wayland. To reproduce the baseline, use Rust
+1.89+, GNU tar and gzip on Ubuntu 22.04. Install the build dependencies
+and run the following commands from the repository root.
 
 ```sh
-sudo apt-get install build-essential pkg-config libsqlite3-dev libx11-dev libxcb1-dev \
+sudo apt-get install build-essential binutils lld python3 pkg-config libsqlite3-dev libx11-dev libxcb1-dev \
     libxkbcommon-dev libwayland-dev libfontconfig1-dev
 release/linux/build_tarball.sh
 tar -tzf target/release/crisp-linux-x86_64.tar.gz
@@ -15,16 +17,25 @@ The archive name follows the Rust target architecture
 builds the locked release with `--features sync` and checks the stripped
 executable against the 8 MiB limit before staging it. Sync stays off until
 you enable it.
-[CI run 52474789247](https://github.com/KiritoXDone/crisp/actions/runs/52474789247)
-at `514823a` measured **7.82 MiB** for the Linux x86_64 executable. Live
-desktop smoke testing is ongoing.
 
-Linux packages dynamically link the distribution's
-`libsqlite3.so.0` with FTS5 and serialization support. Ordinary Cargo builds
-use bundled SQLite. Release builds use `panic = "abort"`, so the Linux package
-omits dead unwind tables and enables LLD safe ICF with packed relative
-relocations on x86_64 glibc (targeting Ubuntu 24.04 or a compatible glibc
-system).
+When `readelf` is available, packaging rejects glibc requirements above
+`CRISP_LINUX_MAX_GLIBC` (default `2.35`), including weak references. For a
+local build on a newer distribution, `CRISP_LINUX_MAX_GLIBC=auto` skips the
+numeric ceiling. Packed relative relocations (DT_RELR) remain disallowed.
+CI checks the extracted executable and AppImage SQLite library against 2.35.
+
+The release profile uses `panic = "abort"`. On x86_64, frame pointers reduce
+the size of unwind records. The linker omits the optional `.eh_frame_hdr`
+index when supported and keeps `.eh_frame`. Safe identical code folding is
+enabled when available.
+
+The tarball, DEB and RPM use the distribution's SQLite when it is 3.42+
+with FTS5 and serialization support. Ubuntu 22.04 ships SQLite 3.37, which
+lacks `sqlite3_error_offset` and the `unixepoch('subsec')` clock used for
+clipboard expiry. On older build hosts, packaging compiles the SQLite source
+already pinned by Cargo into `lib/crisp/libsqlite3.so.0`. Keep that directory
+alongside `bin` when unpacking the tarball. Ordinary Cargo builds use bundled
+SQLite.
 
 ## Native packages (`.deb`, `.rpm`, `.AppImage`)
 
@@ -47,9 +58,16 @@ release/linux/build_appimage.sh "$tarball"
 chmod +x target/release/Crisp-*.AppImage && ./target/release/Crisp-*.AppImage
 ```
 
-Every format dynamically uses the host's `libsqlite3.so.0`, fontconfig, fonts
-and display libraries. Start Crisp once to run the resident agent before using
-the Capture Region or Clipboard History desktop actions.
+The AppImage bundles the `libsqlite3.so.0` resolved by `ldd` on the build host.
+It needs no separate SQLite installation. All packages use the host's glibc,
+fontconfig, fonts and display libraries. On a minimal Ubuntu X11 installation,
+include `libxcursor1`, `libx11-xcb1`, `libxi6` and `libxkbcommon-x11-0`.
+
+With no arguments on X11 or Wayland, the AppImage opens the foreground
+`crisp ui` window. Arguments pass through unchanged. Run
+`./Crisp-x86_64.AppImage agent` (or `crisp agent` for a native package) before
+using capture or clipboard history. Without a display, invoking the AppImage
+with no arguments starts or activates the agent.
 
 ## Desktop sessions
 

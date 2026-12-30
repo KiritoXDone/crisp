@@ -65,12 +65,14 @@ Crisp 是以 Rust 和纯 CPU 即时渲染界面库 [CPUI](https://github.com/DEE
 | 平台 | 要求 | 安装包 |
 | --- | --- | --- |
 | macOS | macOS 14 及以上，Apple 芯片 | 磁盘映像（`.dmg`）、便携 `.tar.gz`、Homebrew |
-| Linux | x86_64 或 ARM64，glibc（Ubuntu 24.04+），X11 或 Wayland | `.deb`、`.rpm`、AppImage、`.tar.gz` |
+| Linux | x86_64 或 ARM64，glibc 2.35 及以上（Ubuntu 22.04 LTS 及以上），X11 或 Wayland | `.deb`、`.rpm`、AppImage、`.tar.gz` |
 | Windows | Windows 10 / 11，x86_64 或 ARM64 | 安装程序（`.exe`）、便携 ZIP、winget、Scoop |
 
 安装包与校验和见 [GitHub Releases](https://github.com/KiritoXDone/crisp/releases)，也可访问[官网](https://kiritoxdone.github.io/crisp/)或查看 [CHANGELOG.md](CHANGELOG.md)。各平台打包说明见 [`release/macos`](release/macos/README.md)、[`release/linux`](release/linux/README.md) 与 [`release/windows`](release/windows/README.md)。
 
 在 macOS 上双击 `Crisp.app` 即可在菜单栏启动常驻代理并注册全局快捷键（**Cmd+Option+A** 选区截屏、**Cmd+Option+S** 单屏截屏、**Cmd+Option+V** 剪贴板历史）；再次打开应用会唤起剪贴板历史。
+
+Linux 的 AppImage 内置 `libsqlite3.so.0`，从桌面启动会直接打开 Crisp 窗口。使用截屏和剪贴板历史前，请先用 `agent` 参数运行 AppImage，启动常驻代理。
 
 ## 命令行
 

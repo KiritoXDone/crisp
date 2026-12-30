@@ -65,12 +65,14 @@ The **capture toolbar** defaults to 8 core annotation tools and 6 core actions w
 | Platform | Requirements | Package |
 | --- | --- | --- |
 | macOS | macOS 14 or later, Apple silicon | Disk image (`.dmg`), portable `.tar.gz`, Homebrew |
-| Linux | x86_64 or ARM64, glibc (Ubuntu 24.04+), X11 or Wayland | `.deb`, `.rpm`, AppImage, `.tar.gz` |
+| Linux | x86_64 or ARM64, glibc 2.35+ (Ubuntu 22.04 LTS+), X11 or Wayland | `.deb`, `.rpm`, AppImage, `.tar.gz` |
 | Windows | Windows 10 / 11, x86_64 or ARM64 | Installer (`.exe`), portable ZIP, winget, Scoop |
 
 Download releases and checksums from [GitHub Releases](https://github.com/KiritoXDone/crisp/releases), or see the [website](https://kiritoxdone.github.io/crisp/) and [CHANGELOG.md](CHANGELOG.md). Platform packaging guides live in [`release/macos`](release/macos/README.md), [`release/linux`](release/linux/README.md), and [`release/windows`](release/windows/README.md).
 
 On macOS, double-click `Crisp.app` to run the resident agent in the menu bar with global shortcuts (**Cmd+Option+A** region capture, **Cmd+Option+S** display capture, **Cmd+Option+V** clipboard history). Opening the app again brings up Clipboard History.
+
+On Linux, the AppImage includes `libsqlite3.so.0` and opens the Crisp window when launched from the desktop. Run the AppImage with `agent` to start the resident service for capture and clipboard history.
 
 ## Command Line
 
