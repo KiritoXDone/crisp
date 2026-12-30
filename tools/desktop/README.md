@@ -62,7 +62,7 @@ xvfb-run -a cargo test --locked -p crisp-platform --test frame capture_edges_int
 xvfb-run -a cargo test --locked -p crisp-clipboard --lib linux::roundtrip_x11_direct_incr_and_foreign_ownership -- --ignored --exact
 ```
 
-For system audio, install the target development headers **before** compiling. The test starts an isolated X11 session without a compositor and a local PulseAudio server with two virtual outputs. The default recording source is a decoy. A synthetic stereo signal changes channels while the desktop changes color during a pause. The test checks each decoded frame and 50 ms windows of decoded audio. Expected negative cases include an occupied path and a disconnected playback monitor.
+For system audio, install the target development headers **before** compiling. The test starts an isolated X11 session without a compositor and a local PulseAudio server with two virtual outputs. The default recording source is a decoy. A synthetic stereo signal changes channels while the desktop changes color during a pause. The test checks each decoded frame and 50 ms windows of decoded audio. Expected negative cases include an occupied path and a disconnected playback monitor. Run this check on Ubuntu 22.04 with FFmpeg 4.4 and on Ubuntu 24.04 with FFmpeg 6.1. Verify every video timestamp and the final trimmed packet duration against the preview timeline. A correct frame count alone can miss a shortened last frame.
 
 ```sh
 sudo apt-get install --no-install-recommends ffmpeg libpulse-dev pulseaudio pulseaudio-utils xvfb x11-xserver-utils

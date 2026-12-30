@@ -124,11 +124,17 @@ def smoke(root, stack):
     assert audio["codec_name"] == "aac" and audio["channels"] == 2 and audio["sample_rate"] == "48000"
     assert all(abs(float(s["duration"]) * 1000 - duration) <= 2 for s in [video, audio])
     pts = json.loads(run("ffprobe", "-v", "error", "-select_streams", "v", "-show_entries",
-                         "packet=pts_time", "-of", "json", movie))["packets"]
+                         "packet=pts_time,duration_time", "-of", "json", movie))["packets"]
     assert [round(float(p["pts_time"]) * 1000) for p in pts] == [t - stamps[0] for t in stamps]
+    assert round(float(pts[-1]["duration_time"]) * 1000) == end - stamps[-1], pts[-1]
     decode = ("/usr/bin/ffmpeg", "-v", "error", "-i", movie)
+    # Jammy ships FFmpeg 4.4. Preserve one decoded frame per video packet
+    # there as well as on newer FFmpeg versions with per-stream fps_mode.
+    modern = sp.run(["/usr/bin/ffmpeg", "-fps_mode", "passthrough", "-version"],
+                    env=env, capture_output=True, timeout=5).returncode == 0
+    sync = "-fps_mode" if modern else "-vsync"
     rgb = run(*decode, "-map", "0:v", "-vf", "scale=1:1", "-pix_fmt", "rgb24",
-              "-fps_mode", "passthrough", "-enc_time_base:v", "1:1000", "-f", "rawvideo", "-")
+              sync, "passthrough", "-enc_time_base:v", "1:1000", "-f", "rawvideo", "-")
     samples = list(struct.iter_unpack("<hh", run(*decode, "-map", "0:a", "-f", "s16le", "-")))
     assert abs(len(samples) - duration * 48) <= 1024
     assert len(rgb) == 3 * len(stamps)

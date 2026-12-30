@@ -332,6 +332,15 @@ impl Timeline<'_> {
         self.end_ms - self.origin_ms
     }
 
+    #[cfg(all(target_os = "linux", feature = "linux-ffmpeg"))]
+    pub(crate) fn last_frame_duration_ms(&mut self) -> Result<u64> {
+        let last = self.spool.frame_info(self.first + self.count - 1)?;
+        self.end_ms
+            .checked_sub(last.timestamp_ms)
+            .filter(|&delay| delay > 0)
+            .ok_or(Error::Corrupt)
+    }
+
     pub fn read(&mut self, index: u64) -> Result<Frame<'_>> {
         if index >= self.count {
             return Err(Error::Timeline);

@@ -32,7 +32,7 @@ fn trusted() -> bool {
 
 // Exercise the full encode + mux path once per mode, using only generated
 // pixels and silence. Listing codecs alone misses unusable encoders.
-fn probe(audio: bool) -> Result<()> {
+fn probe(audio: bool, timing: Timing) -> Result<()> {
     let mut frames = FrameSpool::new(16, 16)?;
     frames.push(0, &[255; 16 * 16 * 4], 64)?;
     frames.set_end_ms(50)?;
@@ -49,26 +49,49 @@ fn probe(audio: bool) -> Result<()> {
         &crate::spool::scratch_file()?,
         ExportOptions::default(),
         pcm.as_mut(),
+        timing,
     )
 }
 
-pub(crate) fn audio_supported() -> bool {
-    static SUPPORTED: OnceLock<bool> = OnceLock::new();
-    trusted() && *SUPPORTED.get_or_init(|| probe(true).is_ok())
+#[derive(Clone, Copy)]
+enum Timing {
+    FpsMode,
+    Vsync,
 }
 
-/// External H.264 software encoder only. The hardware encoder probe remains
-/// unavailable on Linux even when FFmpeg can encode this size.
-pub fn linux_mp4_available(size: SizeU32) -> bool {
-    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+// Probe only generated media. Never retry a user's export with different
+// options, and keep the audio and video-only capability checks independent.
+fn timing(audio: bool) -> Option<Timing> {
+    static VIDEO: OnceLock<Option<Timing>> = OnceLock::new();
+    static WITH_AUDIO: OnceLock<Option<Timing>> = OnceLock::new();
+    if !trusted() {
+        return None;
+    }
+    let mode = if audio { &WITH_AUDIO } else { &VIDEO };
+    *mode.get_or_init(|| {
+        [Timing::FpsMode, Timing::Vsync]
+            .into_iter()
+            .find(|&candidate| probe(audio, candidate).is_ok())
+    })
+}
+
+pub(crate) fn audio_supported() -> bool {
+    timing(true).is_some()
+}
+
+fn valid_size(size: SizeU32) -> bool {
     !size.is_empty()
         && size.width.is_multiple_of(2)
         && size.height.is_multiple_of(2)
         && size.width <= 16_384
         && size.height <= 16_384
         && size.width * size.height <= 8192 * 8192
-        && trusted()
-        && *SUPPORTED.get_or_init(|| probe(false).is_ok())
+}
+
+/// External H.264 software encoder only. The hardware encoder probe remains
+/// unavailable on Linux even when FFmpeg can encode this size.
+pub fn linux_mp4_available(size: SizeU32) -> bool {
+    valid_size(size) && timing(false).is_some()
 }
 
 /// Publish only a successful MP4, without replacing any existing destination.
@@ -78,13 +101,14 @@ pub fn export_linux_mp4(
     options: ExportOptions<'_>,
     audio: Option<&mut AudioSpool>,
 ) -> Result<()> {
-    if !linux_mp4_available(clip.size()) || (audio.is_some() && !audio_supported()) {
-        return Err(Error::Video("system FFmpeg encoder unavailable".into()));
-    }
+    let mode = valid_size(clip.size())
+        .then(|| timing(audio.is_some()))
+        .flatten()
+        .ok_or_else(|| Error::Video("system FFmpeg encoder unavailable".into()))?;
     let destination = std::path::absolute(path)?;
     let dir = destination.parent().ok_or(Error::Geometry)?;
     let file = tempfile::NamedTempFile::new_in(dir)?;
-    encode(clip, file.as_file(), options, audio)?;
+    encode(clip, file.as_file(), options, audio, mode)?;
     file.persist_noclobber(destination)
         .map_err(|err| err.error)?;
     Ok(())
@@ -95,6 +119,7 @@ fn encode(
     output: &File,
     options: ExportOptions<'_>,
     mut audio: Option<&mut AudioSpool>,
+    timing: Timing,
 ) -> Result<()> {
     let mut command = Command::new(FFMPEG);
     command.env_clear().current_dir("/").args([
@@ -122,13 +147,19 @@ fn encode(
         "zerolatency",
         "-threads:v",
         "2",
-        "-fps_mode",
-        "vfr",
         "-enc_time_base:v",
         "1:1000",
         "-video_track_timescale",
         "1000",
     ]);
+    match timing {
+        Timing::FpsMode => command.args(["-fps_mode", "vfr"]),
+        // FFmpeg 4.4 uses the nominal rate for the final MP4 packet. Match
+        // the last retained delay, keeping the real millisecond PTS for VFR.
+        Timing::Vsync => command
+            .args(["-vsync", "vfr", "-r:v"])
+            .arg(format!("1000/{}", clip.last_frame_duration_ms()?)),
+    };
     if audio.is_some() {
         command.args(["-map", "0:a:0", "-c:a", "aac", "-b:a", "160k"]);
     }
