@@ -355,3 +355,117 @@ fn settings_window() -> io::Result<()> {
     }
     Ok(())
 }
+
+/// The UI selected an older thumbnail. A newer capture arrives before
+/// the request is handled. Check the pixels that actually reach the editor.
+#[test]
+fn recent_capture_survives_a_concurrent_insert() -> io::Result<()> {
+    use crisp_clipboard::{ClipboardSnapshot, NativeRepresentation, Platform};
+    use crisp_history::Origin;
+
+    if env::var(ROLE).as_deref() == Ok("recents") {
+        let (channel, session_id) = connect_window()?;
+        let request = Frame {
+            session_id,
+            request_id: 100,
+            message: Message::RecentCaptures,
+        };
+        request.write(&channel)?;
+        let Message::HistorySearchResults(page) = Frame::read(&channel)?.message else {
+            panic!("missing recent captures");
+        };
+        assert_eq!(page.hits.len(), usize::from(ipc::RECENT_CAPTURES));
+        for hit in &page.hits {
+            assert_eq!(hit.origin, ipc::HistoryOriginDto::Capture);
+            assert!(Path::new(hit.thumbnail_path.as_ref().unwrap()).is_file());
+        }
+        let chosen = page.hits[1].event_id;
+        Frame {
+            request_id: 101,
+            session_id,
+            message: Message::ReopenCapture(chosen),
+        }
+        .write(&channel)?;
+        assert_eq!(Frame::read(&channel)?.message, Message::HistoryChanged);
+        assert!(matches!(
+            Frame::read(&channel)?.message,
+            Message::OverlayOpen {
+                display_count: 1,
+                ..
+            }
+        ));
+        assert_eq!(
+            Frame::read(&channel)?.message,
+            Message::CaptureRecall { offset: 2 }
+        );
+        let frame = Frame::read(&channel)?;
+        let Message::SnapshotReady(desc) = frame.message else {
+            panic!("no editor frame");
+        };
+        let image = ipc::ReadOnlySnapshot::receive(&channel, &desc)?;
+        frame
+            .reply(Message::SnapshotMapped(desc.key()))
+            .write(&channel)?;
+        assert_eq!(&image.pixels()[..4], &[6, 72, 33, 255]);
+        drop(image);
+        frame
+            .reply(Message::SnapshotReleased(desc.key()))
+            .write(&channel)?;
+        assert_eq!(Frame::read(&channel)?.message, Message::Pong);
+        return Ok(());
+    }
+
+    let dir = super::super::history::private_tempdir()?;
+    let (events, receiver) = mpsc::sync_channel(16);
+    let mut agent = Agent::new(Default::default(), events, dir.path().into());
+    let add = |agent: &mut Agent, code, origin| -> io::Result<()> {
+        let mut image = crate::image::Image {
+            size: crisp_core::SizeU32 {
+                width: 1,
+                height: 1,
+            },
+            pixels: memmap2::MmapMut::map_anon(4)?,
+        };
+        image.pixels.copy_from_slice(&[code, 72, 33, 255]);
+        let snapshot = ClipboardSnapshot {
+            native: vec![NativeRepresentation::new(
+                Platform::MacOs,
+                0,
+                "public.png",
+                image.thumbnail()?.into(),
+            )],
+        };
+        agent.record(origin, &Default::default(), &snapshot, &[])?;
+        Ok(())
+    };
+    for pixel in 1..=7 {
+        add(&mut agent, pixel, Origin::Capture)?;
+    }
+    add(&mut agent, 88, Origin::Clipboard)?;
+    let mut peer = Peer::spawn_with(
+        [
+            "--exact",
+            "agent::vision::settings::recent_capture_survives_a_concurrent_insert",
+        ],
+        Some((ROLE, Path::new("recents"))),
+    )?;
+    peer.negotiate(agent.config, agent.events.clone())?;
+    let session = peer.session;
+    agent.desktop.host = Some(peer);
+    loop {
+        match receiver.recv_timeout(Duration::from_secs(10)).unwrap() {
+            Event::Reply(id, frame) if id == session => {
+                if matches!(frame.message, Message::ReopenCapture(_)) {
+                    add(&mut agent, 8, Origin::Capture)?;
+                }
+                agent.desktop_reply(frame)?;
+            }
+            Event::Disconnected(id) if id == session => break,
+            _ => panic!("unexpected recent capture event"),
+        }
+    }
+    agent.stop_all(Message::Shutdown);
+    assert_eq!(agent.stats.clean_exits, 1);
+    assert_eq!((agent.stats.mapped, agent.stats.released), (1, 1));
+    Ok(())
+}

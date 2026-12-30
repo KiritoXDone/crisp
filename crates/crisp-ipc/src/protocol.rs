@@ -508,6 +508,9 @@ messages! {
     /// Private UI reply when no clipboard service is running. Keep the public
     /// v1 status payload intact, including history counts for offline use.
     118 => ClipboardMonitorOffline { status: ClipboardStatusDto, disabled: bool },
+    /// Private window requests. Select the capture by its stable event ID, not by row.
+    119 => RecentCaptures,
+    120 => ReopenCapture(EventId),
     /// The worker retained system audio. Keep silent previews wire-compatible.
     122 => RecordPreviewWithAudio(RecordPreviewDto),
     /// Private agent → UI advisory. Drop the warm interval after the last window

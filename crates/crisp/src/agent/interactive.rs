@@ -407,14 +407,47 @@ impl Agent {
     }
 
     pub(super) fn recall(&mut self, offset: u16) -> io::Result<Message> {
-        if self.desktop.overlay.is_some() {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
         let event = self
             .history()?
             .capture_at(offset)
             .map_err(io::Error::other)?
             .ok_or(io::ErrorKind::NotFound)?;
+        self.open_capture(event, offset)
+    }
+
+    fn recent_captures(&mut self) -> io::Result<Message> {
+        let ids = self
+            .history()?
+            .capture_ids(0, ipc::RECENT_CAPTURES)
+            .map_err(io::Error::other)?;
+        let hits = self.hits(ids)?;
+        Ok(Message::HistorySearchResults(
+            ipc::HistorySearchResultsDto {
+                total_events: hits.len() as u64,
+                hits,
+                next_cursor: None,
+                paused: self.paused,
+            },
+        ))
+    }
+
+    fn reopen_capture(&mut self, event: crisp_core::EventId) -> io::Result<Message> {
+        // An insertion or expiry can move every thumbnail before the click.
+        // The ordinal is only an editor hint. Load the original ID or fail.
+        let offset = self
+            .history()?
+            .capture_ids(0, 256)
+            .map_err(io::Error::other)?
+            .iter()
+            .position(|id| *id == event)
+            .ok_or(io::ErrorKind::NotFound)?;
+        self.open_capture(event, offset as u16)
+    }
+
+    fn open_capture(&mut self, event: crisp_core::EventId, offset: u16) -> io::Result<Message> {
+        if self.desktop.overlay.is_some() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         let frame = self.history_image(event)?.snapshot(self.next()?)?;
         self.open_overlay(
             Default::default(),
@@ -764,6 +797,20 @@ impl Agent {
             return Err(io::ErrorKind::InvalidData.into());
         }
         match frame.message {
+            Message::RecentCaptures => {
+                let reply = self.recent_captures().unwrap_or_else(failure);
+                self.desktop.send(id, reply)?;
+            }
+            Message::ReopenCapture(event) => {
+                let result = self.reopen_capture(event).unwrap_or_else(failure);
+                self.desktop.send(
+                    id,
+                    match result {
+                        Message::Error(_) => result,
+                        _ => Message::Pong,
+                    },
+                )?;
+            }
             Message::SnapshotMapped(key) | Message::SnapshotReleased(key) => {
                 // An encoder can release its lease after OverlayClosed.
                 let leases = &mut self.desktop.host.as_mut().unwrap().leases;

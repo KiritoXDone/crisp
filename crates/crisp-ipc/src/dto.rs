@@ -752,6 +752,7 @@ pub struct TranslationSettingsDto {
     pub pack_dir: Option<String>,
 }
 
+pub const RECENT_CAPTURES: u16 = 6;
 pub const MAX_HOTKEYS: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

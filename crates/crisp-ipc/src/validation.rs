@@ -420,6 +420,7 @@ impl Message {
         }
         match self {
             Self::CaptureRecall { offset } => require(*offset < 256, "invalid recall offset")?,
+            Self::ReopenCapture(event) => require(event.0 != 0, "invalid capture event")?,
             Self::ExportPdfRequest {
                 inputs,
                 output,
