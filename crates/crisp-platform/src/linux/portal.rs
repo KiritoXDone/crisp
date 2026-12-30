@@ -1,5 +1,5 @@
-//! Explicit, interactive Screenshot fallback. Probing only reads the portal
-//! version. Continuous capture never opens a permission dialog.
+//! Desktop settings and the explicit, interactive Screenshot fallback use
+//! independent connections. Reading settings never probes or opens Screenshot.
 #![forbid(unsafe_code)]
 mod bus;
 
@@ -63,7 +63,7 @@ fn session_bus(address: Option<&str>, runtime: Option<&Path>) -> io::Result<(boo
 }
 
 #[cfg(target_os = "linux")]
-fn connect(timeout: Duration) -> io::Result<Portal> {
+fn connect(timeout: Duration) -> io::Result<Socket> {
     use rustix::net::SocketAddrUnix;
     let address = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok();
     let runtime = std::env::var_os("XDG_RUNTIME_DIR");
@@ -73,12 +73,21 @@ fn connect(timeout: Duration) -> io::Result<Portal> {
     } else {
         SocketAddrUnix::new(path)?
     };
-    Portal::probe(Socket::new(super::socket::connect(address)?, timeout)?)
+    Socket::new(super::socket::connect(address)?, timeout)
+}
+
+/// Report the raw GNOME button layout, then block for changes on this thread.
+/// A missing settings backend or session bus leaves the caller's default intact.
+#[cfg(target_os = "linux")]
+pub fn watch_window_button_layout(mut changed: impl FnMut(&str)) -> io::Result<()> {
+    bus::watch_layout(connect(Duration::from_millis(750))?, &mut changed)
 }
 
 #[cfg(target_os = "linux")]
 pub(super) fn available() -> bool {
-    connect(Duration::from_millis(500)).is_ok()
+    connect(Duration::from_millis(500))
+        .and_then(Portal::probe)
+        .is_ok()
 }
 
 /// Ask the desktop portal for an interactive screenshot and return an open,
@@ -86,7 +95,7 @@ pub(super) fn available() -> bool {
 /// to 60 seconds. The caller owns PNG decoding. Cancellation is Interrupted.
 #[cfg(target_os = "linux")]
 pub fn portal_screenshot() -> io::Result<File> {
-    open_png(&connect(Duration::from_secs(60))?.screenshot_uri()?)
+    open_png(&Portal::probe(connect(Duration::from_secs(60))?)?.screenshot_uri()?)
 }
 
 fn open_png(uri: &str) -> io::Result<File> {

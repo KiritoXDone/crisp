@@ -86,6 +86,26 @@ fn connect_x11() -> io::Result<(RustConnection, usize)> {
     x11rb::connect(None).map_err(io::Error::other)
 }
 
+/// A click-through X11 window can still paint an opaque rectangle into the
+/// recording. Probe the compositor selection before mapping the viewfinder.
+pub fn can_composite_viewfinder() -> bool {
+    use x11rb::protocol::xproto::ConnectionExt as _;
+    if is_wayland() {
+        return true;
+    }
+    let Ok((conn, screen)) = connect_x11() else {
+        return false;
+    };
+    let selection = format!("_NET_WM_CM_S{screen}");
+    conn.intern_atom(true, selection.as_bytes())
+        .ok()
+        .and_then(|cookie| cookie.reply().ok())
+        .filter(|reply| reply.atom != x11rb::NONE)
+        .and_then(|reply| conn.get_selection_owner(reply.atom).ok())
+        .and_then(|cookie| cookie.reply().ok())
+        .is_some_and(|reply| reply.owner != x11rb::NONE)
+}
+
 fn x11() -> io::Result<(RustConnection, usize, Vec<DisplayInfo>)> {
     let (conn, screen) = connect_x11()?;
     let root = conn.setup().roots[screen].root;
@@ -145,7 +165,7 @@ fn inherited_socket() -> bool {
     *PRESENT.get_or_init(|| std::env::var_os("WAYLAND_SOCKET").is_some_and(|s| !s.is_empty()))
 }
 
-pub(super) fn is_wayland() -> bool {
+pub fn is_wayland() -> bool {
     inherited_socket() || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|s| !s.is_empty())
 }
 

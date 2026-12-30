@@ -51,7 +51,10 @@ pub use macos::{
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::portal::portal_screenshot;
+pub use linux::{
+    can_composite_viewfinder, is_wayland,
+    portal::{portal_screenshot, watch_window_button_layout},
+};
 #[cfg(all(test, target_os = "macos"))]
 mod linux {
     mod portal;
