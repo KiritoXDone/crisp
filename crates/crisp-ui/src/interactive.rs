@@ -168,6 +168,16 @@ impl Encoding {
     }
 }
 
+// A successful export must acknowledge the destination chosen in the picker.
+// A generic success or a write to the default capture folder would lose edits.
+fn confirms_output(action: &ipc::CaptureCommitAction, result: &ipc::OverlayResultDto) -> bool {
+    match action {
+        ipc::CaptureCommitAction::SavePng(Some(path)) => result.saved_path.as_ref() == Some(path),
+        ipc::CaptureCommitAction::SavePng(None) => result.saved_path.is_some(),
+        _ => true,
+    }
+}
+
 fn import_png(prepared: PreparedCommit) -> io::Result<()> {
     let action = prepared.dto.action;
     let path = prepared
@@ -182,6 +192,9 @@ fn import_png(prepared: PreparedCommit) -> io::Result<()> {
     for attempt in 0..4 {
         match crate::client::request(message.clone())? {
             Message::OverlayResult(result) => {
+                if !confirms_output(&action, &result) {
+                    return Err(io::Error::other("PNG destination was not confirmed"));
+                }
                 if action == ipc::CaptureCommitAction::RunOcr && !result.message.is_empty() {
                     let reply = crate::client::request(Message::PinOpen(PinOpenDto {
                         pin_id: 1,
@@ -278,13 +291,14 @@ impl Host {
         if frame.session_id != self.session {
             return Err(io::Error::other("wrong UI session"));
         }
-        if self
-            .commit
-            .as_ref()
-            .is_some_and(|(id, _)| *id == frame.request_id)
+        if let Some((id, prepared)) = &self.commit
+            && *id == frame.request_id
         {
             match frame.message {
-                Message::OverlayResult(_) => return self.commit_reply(app, true),
+                Message::OverlayResult(result) => {
+                    let ok = confirms_output(&prepared.dto.action, &result);
+                    return self.commit_reply(app, ok);
+                }
                 Message::Error(_) => return self.commit_reply(app, false),
                 _ => {}
             }
@@ -1740,6 +1754,46 @@ mod tests {
             snapshot(&mut host, app, &peer, 10, 3);
             assert_eq!(host.editors[0].request, 10);
         });
+    }
+
+    #[test]
+    fn png_save_only_closes_the_editor_for_the_chosen_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let chosen = dir.path().join("目标.png").to_str().unwrap().to_owned();
+        for saved_path in [None, Some("other.png".into()), Some(chosen.clone())] {
+            let (mut host, peer) = host();
+            cpui::doctest::update(|app| {
+                host.receive(app, open(9, 1)).unwrap();
+                snapshot(&mut host, app, &peer, 9, 1);
+                let editor = &mut host.editors[0].view;
+                let prepared = editor
+                    .export(ipc::CaptureCommitAction::SavePng(Some(chosen.clone())))
+                    .unwrap();
+                let crop = editor.selection();
+                editor.saving();
+                host.commit = Some((9, prepared));
+                let completed = saved_path.as_ref() == Some(&chosen);
+                host.receive(
+                    app,
+                    frame(
+                        9,
+                        Message::OverlayResult(ipc::OverlayResultDto {
+                            message: "ok".into(),
+                            event_id: None,
+                            saved_path,
+                            pasted_path: None,
+                        }),
+                    ),
+                )
+                .unwrap();
+                assert_eq!(host.editors.is_empty(), completed);
+                if !completed {
+                    let editor = &host.editors[0].view;
+                    assert!(!editor.exporting && !editor.notice.is_empty());
+                    assert_eq!(editor.selection(), crop);
+                }
+            });
+        }
     }
 
     #[test]
