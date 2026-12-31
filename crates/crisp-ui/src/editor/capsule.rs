@@ -671,7 +671,11 @@ impl EditorOverlay {
             MaskColor => self.mask_input = Some(String::new()),
             Pii => {
                 if self.require_recognition_region().is_some() {
-                    self.outcome = Some(Outcome::AutoRedactPii);
+                    if self.image_editor {
+                        self.outcome = Some(Outcome::AutoRedactPii);
+                    } else {
+                        self.request_ocr(Outcome::AutoRedactPii);
+                    }
                 }
             }
             Cancel => self.outcome = Some(Outcome::Cancel),
@@ -679,7 +683,7 @@ impl EditorOverlay {
             Copy => self.outcome = Some(Outcome::Commit(Commit::CopyImage)),
             Save => self.save_png = crate::png_save::PngSave::Requested,
             Path => self.outcome = Some(Outcome::Commit(Commit::CopyPath)),
-            Ocr => self.outcome = Some(Outcome::Commit(Commit::RunOcr)),
+            Ocr => self.request_ocr(Outcome::Commit(Commit::RunOcr)),
             Qr => {
                 if self.require_recognition_region().is_some() {
                     self.outcome = Some(Outcome::ScanQr);

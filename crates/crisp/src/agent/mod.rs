@@ -503,6 +503,7 @@ impl Agent {
             Message::TranslationStatus
             | Message::TranslationConfig(_)
             | Message::TranslateWithProvider { .. }
+            | Message::TranslateFirst { .. }
             | Message::TranslateRequest { .. }
             | Message::MathRequest { .. }
             | Message::MathSvgRequest(_) => {

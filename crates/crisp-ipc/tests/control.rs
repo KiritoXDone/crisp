@@ -1648,6 +1648,47 @@ fn one_way_translation_keys_are_redacted_bounded_and_routed_separately() {
 }
 
 #[test]
+fn first_translation_roundtrips_the_bounded_request_and_only_two_choices() {
+    let mut input = TranslationInputDto {
+        spans: vec![],
+        target_lang: "en".into(),
+        side_by_side: true,
+    };
+    golden(
+        130,
+        Message::TranslationChoiceRequired(input.clone()),
+        &[0, 2, b'e', b'n', 1],
+    );
+    for (id, choice) in [
+        (0, FirstTranslationChoice::Offline),
+        (1, FirstTranslationChoice::Bilibili),
+    ] {
+        golden(
+            131,
+            Message::TranslateFirst {
+                input: input.clone(),
+                choice,
+            },
+            &[0, 2, b'e', b'n', 1, id],
+        );
+    }
+    assert!(Frame::read(&wire(131, &[0, 2, b'e', b'n', 1, 2])[..]).is_err());
+    input.spans = vision().spans;
+    roundtrip(Message::TranslationChoiceRequired(input.clone()));
+    roundtrip(Message::TranslationPackRequired(input.clone()));
+    let mut unsupported = input.clone();
+    unsupported.target_lang = "fr".into();
+    reject(132, unsupported, Message::TranslationPackRequired);
+    input.spans[0].confidence = f32::NAN;
+    reject(132, input.clone(), Message::TranslationPackRequired);
+    reject(130, input.clone(), Message::TranslationChoiceRequired);
+    let choice = FirstTranslationChoice::Offline;
+    reject(131, (input, choice), |(input, choice)| {
+        Message::TranslateFirst { input, choice }
+    });
+}
+
+#[test]
 fn translation_settings_are_bounded_and_additive() {
     golden(97, Message::TranslationStatus, &[]);
     golden(

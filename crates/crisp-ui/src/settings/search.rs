@@ -146,7 +146,7 @@ impl Item {
                     "暂停 终端 图片 路径 聊天 privacy pause terminal png path image chat"
                 }
                 SettingsSection::Translation => {
-                    "离线 语言 词表 服务 密钥 模型 接口 协议 地址 offline provider language OCR Apple Bergamot Ollama OpenAI DeepL API key Base URL baseUrl model responses messages chat completions"
+                    "始终离线 首次 可选 下载 安装 在线 免费 B 站 B站 哔哩哔哩 Bilibili Index-Translate 语言 词表 服务 密钥 模型 接口 协议 地址 offline download install provider language OCR 二维码 扫码 QR PP-OCRv5 Mozilla Firefox Apple Bergamot Ollama OpenAI DeepL API key Base URL baseUrl model responses messages chat completions"
                 }
                 SettingsSection::Rules => "触发条件 匹配模式 trigger pattern",
                 SettingsSection::Sync => "设备 局域网 连接 lan tailscale peer device",

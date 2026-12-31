@@ -173,6 +173,8 @@ impl Agent {
             Message::TranslationInfo(_)
             | Message::TranslationModels(_)
             | Message::TranslationError(_)
+            | Message::TranslationChoiceRequired(_)
+            | Message::TranslationPackRequired(_)
             | Message::TranslateResponse { .. }
             | Message::MathResponse { .. }
             | Message::MathSvgResponse(_)

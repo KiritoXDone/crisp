@@ -205,12 +205,27 @@ fn text_job(message: &Message) -> io::Result<Message> {
             return Ok(Message::TranslationInfo(serde_json::to_string(&config)?));
         }
         Message::TranslationConfig(options) => return configure(&translation_dir()?, options),
+        Message::TranslateRequest {
+            spans,
+            target_lang,
+            side_by_side,
+        } if vision::TranslationConfig::needs_choice(&translation_dir()?)? => {
+            return Ok(Message::TranslationChoiceRequired(
+                ipc::TranslationInputDto {
+                    spans: spans.clone(),
+                    target_lang: target_lang.clone(),
+                    side_by_side: *side_by_side,
+                },
+            ));
+        }
+        Message::TranslateFirst { input, .. } => &input.spans,
         Message::TranslateWithProvider { spans, .. }
         | Message::TranslateRequest { spans, .. }
         | Message::MathRequest { spans }
         | Message::MathSvgRequest(spans) => spans,
         _ => return Err(io::ErrorKind::InvalidInput.into()),
     };
+    let original = spans;
     let spans: Vec<_> = spans
         .iter()
         .map(|s| vision::OcrSpan {
@@ -231,15 +246,44 @@ fn text_job(message: &Message) -> io::Result<Message> {
         target_lang,
         side_by_side,
         ..
+    }
+    | Message::TranslateFirst {
+        input:
+            ipc::TranslationInputDto {
+                target_lang,
+                side_by_side,
+                ..
+            },
+        ..
     } = message
     {
         let dir = translation_dir()?;
-        let mut config = vision::TranslationConfig::load(&dir)?;
+        let mut config = if let Message::TranslateFirst { choice, .. } = message {
+            let provider = match choice {
+                ipc::FirstTranslationChoice::Offline => vision::ProviderKind::Auto,
+                ipc::FirstTranslationChoice::Bilibili => vision::ProviderKind::Bilibili,
+            };
+            vision::TranslationConfig::choose_first(&dir, provider)?
+        } else {
+            vision::TranslationConfig::load(&dir)?
+        };
         if let Message::TranslateWithProvider { provider, .. } = message {
             config.select(provider.parse()?);
         }
         let provider = config.resolve(&dir)?;
-        let document = translate_document(&spans, provider.as_ref(), target_lang)?;
+        let document = match translate_document(&spans, provider.as_ref(), target_lang) {
+            Err(e)
+                if e.get_ref()
+                    .is_some_and(|cause| cause.is::<vision::MissingTranslationPack>()) =>
+            {
+                return Ok(Message::TranslationPackRequired(ipc::TranslationInputDto {
+                    spans: original.clone(),
+                    target_lang: target_lang.clone(),
+                    side_by_side: *side_by_side,
+                }));
+            }
+            result => result?,
+        };
         let markdown = if *side_by_side {
             document.to_markdown()
         } else {
@@ -338,6 +382,7 @@ pub fn run(args: &[&str]) -> io::Result<()> {
             | Message::TranslationKey(_)
             | Message::TranslationModelsRequest(_)
             | Message::TranslateWithProvider { .. }
+            | Message::TranslateFirst { .. }
             | Message::TranslateRequest { .. }
             | Message::MathRequest { .. }
             | Message::MathSvgRequest(_)

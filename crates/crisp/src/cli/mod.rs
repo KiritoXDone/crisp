@@ -349,7 +349,158 @@ fn bridge_paths_are_two_renderings_of_one_local_file() {
     assert!(path_json(r"\\server\share\shot.png", true).is_err());
 }
 
+fn interactive_terminal() -> bool {
+    use std::io::IsTerminal;
+    io::stdin().is_terminal() && io::stdout().is_terminal() && io::stderr().is_terminal()
+}
+
+fn prompt(text: &str) -> io::Result<String> {
+    use std::io::Write;
+    eprint!("{text}");
+    io::stderr().flush()?;
+    let mut line = String::new();
+    io::stdin().read_line(&mut line)?;
+    Ok(line)
+}
+
+#[cfg(feature = "vision")]
+fn confirm_install(text: &str) -> io::Result<bool> {
+    Ok(matches!(
+        prompt(text)?.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes" | "是"
+    ))
+}
+
+#[cfg(feature = "vision")]
+fn ocr_frame(request: Message) -> io::Result<Frame> {
+    use crisp_ui::i18n::{resolve_locale, t};
+    use crisp_vision::models;
+
+    // Let the agent validate the file and try its own providers first. A
+    // combined OCR + QR request can already have useful results without OCR.
+    let reply = call_frame(request.clone())?;
+    if !matches!(reply.message, Message::Error(ipc::ErrorCode::Unsupported))
+        || !crisp_vision::needs_ocr_install()
+    {
+        return Ok(reply);
+    }
+    let lang = resolve_locale(ipc::UiLanguageDto::System);
+    if !models::CAN_INSTALL {
+        return Err(io::Error::other(t(
+            lang,
+            "缺少本地 OCR。请使用发行版安装模型，或配置本地识别包。 (Unsupported)",
+            "Local OCR is missing (Unsupported). Install models with a release build or configure a local OCR pack.",
+        )));
+    }
+    if !interactive_terminal() {
+        return Err(io::Error::other(t(
+            lang,
+            "缺少本地 OCR。可运行 crisp models install ocr 安装。 (Unsupported)",
+            "Local OCR is missing (Unsupported). Run crisp models install ocr.",
+        )));
+    }
+    if !confirm_install(t(
+        lang,
+        "从 Hugging Face 下载 PP-OCRv5 中英模型（约 20.5 MiB），需要时从 GitHub 下载引擎。图片留在本机。安装并继续？[y/N] ",
+        "Download PP-OCRv5 for Chinese and English (20.5 MiB) from Hugging Face and its engine from GitHub if needed. Images stay local. Install and continue? [y/N] ",
+    ))? {
+        return Err(io::Error::other(t(lang, "已取消文字识别", "OCR cancelled")));
+    }
+    models::install(&crate::agent::data_dir()?, "ocr", None)?;
+    call_frame(request)
+}
+
+#[cfg(feature = "vision")]
+fn offline_translation(input: ipc::TranslationInputDto) -> io::Result<Frame> {
+    use crisp_ui::i18n::{resolve_locale, t};
+    use crisp_vision::models;
+    let kind = crisp_core::translation::offline_pack(&input.target_lang)
+        .ok_or(io::ErrorKind::Unsupported)?;
+    let l = resolve_locale(ipc::UiLanguageDto::System);
+    if !models::CAN_INSTALL {
+        return Err(io::Error::other(t(
+            l,
+            "缺少离线翻译模型。请使用发行版安装模型或配置本地翻译服务。",
+            "Offline translation model missing. Use a release build or configure a local provider.",
+        )));
+    }
+    if !interactive_terminal() {
+        let hint = t(
+            l,
+            "缺少离线翻译模型，请运行",
+            "Missing offline translation model. Run",
+        );
+        return Err(io::Error::other(format!(
+            "{hint} crisp models install {kind}"
+        )));
+    }
+    let direction = if kind == "en-zh" {
+        t(l, "英语 → 简体中文", "English → Simplified Chinese")
+    } else {
+        t(l, "简体中文 → 英语", "Simplified Chinese → English")
+    };
+    let size = if kind == "en-zh" { "35.0" } else { "47.6" };
+    eprintln!("Bergamot · {direction} · {size} MiB");
+    if !confirm_install(t(
+        l,
+        "从 Mozilla 下载该方向的 Firefox 翻译模型，需要时从 GitHub 下载引擎。文字留在本机。安装并继续？[y/N] ",
+        "Download this direction from Mozilla and its engine from GitHub if needed. Text stays local. Install and continue? [y/N] ",
+    ))? {
+        return Err(io::Error::other(t(
+            l,
+            "已取消翻译",
+            "Translation cancelled",
+        )));
+    }
+    models::install(&crate::agent::data_dir()?, kind, None)?;
+    call_frame(input.retry_offline())
+}
+
+fn first_translation(input: ipc::TranslationInputDto) -> io::Result<Frame> {
+    use crisp_ui::i18n::{resolve_locale, t};
+    if !interactive_terminal() {
+        // Scripts stay offline until the user explicitly picks a provider.
+        // A background request must not decide for a later interactive one.
+        let reply = call_frame(Message::TranslateWithProvider {
+            spans: input.spans,
+            target_lang: input.target_lang,
+            side_by_side: input.side_by_side,
+            provider: "auto".into(),
+        })?;
+        // Preserve the historical dictionary fallback only for unconfigured
+        // pipelines. A saved offline choice always gets an installation hint.
+        return match reply.message {
+            Message::TranslationPackRequired(input) => call_frame(Message::TranslateWithProvider {
+                spans: input.spans,
+                target_lang: input.target_lang,
+                side_by_side: input.side_by_side,
+                provider: "glossary".into(),
+            }),
+            _ => Ok(reply),
+        };
+    }
+    let l = resolve_locale(ipc::UiLanguageDto::System);
+    let line = prompt(t(
+        l,
+        "首次翻译 · 将记住你的选择，可在设置中更改。\n1  使用 B 站免费翻译（推荐），现在和以后仅发送待译文字，截图留在本机。\n2  始终离线，仅使用本机服务。\n输入 1 或 2，按回车取消 > ",
+        "Choose a translation service. You can change it in Settings.\n1  Use Bilibili (recommended, free). Send text for this and future translations. Images stay local.\n2  Always offline. Use local services only.\nEnter 1 or 2, or press Return to cancel > ",
+    ))?;
+    let choice = match line.trim() {
+        "1" => ipc::FirstTranslationChoice::Bilibili,
+        "2" => ipc::FirstTranslationChoice::Offline,
+        _ => {
+            return Err(io::Error::other(t(
+                l,
+                "已取消翻译",
+                "Translation cancelled",
+            )));
+        }
+    };
+    call_frame(Message::TranslateFirst { input, choice })
+}
+
 pub fn run(message: Message) -> io::Result<()> {
+    let translating = matches!(message, Message::TranslateRequest { .. });
     let recall = matches!(message, Message::CaptureRecall { .. });
     let live = matches!(
         message,
@@ -360,7 +511,24 @@ pub fn run(message: Message) -> io::Result<()> {
             | Message::CaptureSelectRecord
             | Message::QuickTranslateCapture
     );
-    let response = call_frame(message)?;
+    let response = match message {
+        #[cfg(feature = "vision")]
+        Message::OcrFile(_)
+        | Message::ImportPng {
+            action: ipc::CaptureCommitAction::RunOcr,
+            ..
+        } => ocr_frame(message)?,
+        _ => call_frame(message)?,
+    };
+    let response = match response.message {
+        Message::TranslationChoiceRequired(input) if translating => first_translation(input)?,
+        _ => response,
+    };
+    #[cfg(feature = "vision")]
+    let response = match response.message {
+        Message::TranslationPackRequired(input) => offline_translation(input)?,
+        _ => response,
+    };
     match response.message {
         Message::HotkeysState(state) => println!("{}", serde_json::to_string(&state)?),
         Message::TranslationInfo(info) => println!("{info}"),

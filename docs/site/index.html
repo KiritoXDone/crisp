@@ -3281,12 +3281,12 @@ h2 {
                 <div><span style="color:var(--u-fg-muted)">EN:</span> Run <code style="color:var(--u-accent)">cargo test --locked</code> locally.</div>
                 <div><span style="color:var(--u-ok)">ZH:</span> 在本地运行 <code style="color:var(--u-accent)">cargo test --locked</code>。</div>
               </div>
-              <div style="font-size:10.5px;color:var(--u-fg-muted)">默认离线（Apple Translation / Bergamot），按需启用 Ollama / OpenAI / DeepL。</div>
+              <div style="font-size:10.5px;color:var(--u-fg-muted)">首次翻译推荐 B 站，确认后仅发送文字。也可始终离线。</div>
             </div>
           </div>
           <div class="work-copy">
             <h3 data-i18n="f6.h">离线识图、公式与保真翻译</h3>
-            <p class="work-text" data-i18n="f6.p">原生系统 OCR 词框、二维码解析、表格转 Markdown 与数学公式渲染全部离线完成；划屏与文本翻译自动掩码代码块、路径与 URL，绝不破坏命令和标识符。</p>
+            <p class="work-text" data-i18n="f6.p">三端内置离线扫码，优先使用系统 OCR。缺少 OCR 时可在首次识别时安装，按需安装 Bergamot 英译中或中译英模型。支持表格转 Markdown 和公式渲染。首次翻译可选 B 站或始终离线。选用 B 站后仅发送待译文字，截图留在本机。</p>
           </div>
         </article>
 
@@ -3573,7 +3573,7 @@ open target/release/Crisp.app</pre>
       "f5.h": "Ditto 级剪贴板与十万条毫秒检索",
       "f5.p": "完整留存多原生格式（含 Wayland data-control / X11 / Win32 / macOS），混合分词与中文单双字索引确保 1–2 字查询与 OCR 词框都能在毫秒内命中，配合 ⌘1–9 复制、粘贴队列与本地规则。",
       "f6.h": "离线识图、公式与保真翻译",
-      "f6.p": "原生系统 OCR 词框、二维码解析、表格转 Markdown 与数学公式渲染全部离线完成；划屏与文本翻译自动掩码代码块、路径与 URL，绝不破坏命令和标识符。",
+      "f6.p": "三端内置离线扫码，优先使用系统 OCR。缺少 OCR 时可在首次识别时安装，按需安装 Bergamot 英译中或中译英模型。支持表格转 Markdown 和公式渲染。首次翻译可选 B 站或始终离线。选用 B 站后仅发送待译文字，截图留在本机。",
       "f7.h": "滚动长图、录屏与拼图工坊",
       "f7.p": "双向滚动拼接自动排除固定顶栏与滚动条，磁盘分条确保任意长度内存均 ≤ 128 MiB；内置实时画笔录屏、LZ4 无损裁剪及 Bento 拼图、切图、多页 PDF 与批量 PNG 导出。",
       "f8.h": "局域网优先多路由同步与安全 MCP",
@@ -3642,7 +3642,7 @@ open target/release/Crisp.app</pre>
       "f5.h": "Ditto-Grade History & 100k Search",
       "f5.p": "Faithful multi-format capture across macOS, Windows, Wayland data-control, and X11; hybrid CJK unigram/bigram + word FTS5 + OCR spans with ⌘1–9 quick copy, queues, transforms, and local rules.",
       "f6.h": "Offline OCR, Math & Code-Safe Translation",
-      "f6.p": "Native OCR boxes (Apple Vision / WinRT / signed packs), QR/barcodes, table-to-Markdown, LaTeX SVG, and screen translation that masks code blocks, paths, and URLs before calling offline or opt-in HTTP providers.",
+      "f6.p": "Scan QR codes offline. Use system OCR or install local OCR on first use. Install either Bergamot translation direction as needed. Extract Markdown tables and render formulas. Choose Bilibili or Always offline on first use. Bilibili receives only the text you agree to translate. Images stay local.",
       "f7.h": "Scrolling Stitch, Recording & Studio",
       "f7.p": "Bidirectional disk-backed scrolling stitch (≤ 128 MiB RAM), live-ink recording with lossless LZ4 timeline trimming to GIF/APNG/WebP/MP4, plus Bento collage, image splitting, PDF, and batch PNG export.",
       "f8.h": "LAN-First + Tailscale Sync & Scoped MCP",

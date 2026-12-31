@@ -596,6 +596,25 @@ messages! {
     127 => TranslationModelsRequest(TranslationModelsRequestDto),
     128 => TranslationModels(TranslationModelsDto),
     129 => QrFile(String),
+    /// Return only the caller's own text while waiting for a service choice.
+    130 => TranslationChoiceRequired(TranslationInputDto),
+    /// A positive choice applies to this request and future translations.
+    131 => TranslateFirst { input: TranslationInputDto, choice: FirstTranslationChoice },
+    /// The selected offline service needs a model for this target.
+    132 => TranslationPackRequired(TranslationInputDto),
+}
+
+impl TranslationInputDto {
+    /// Pin a resumed request to the newly installed local provider even if
+    /// another window selects an online service while the download runs.
+    pub fn retry_offline(self) -> Message {
+        Message::TranslateWithProvider {
+            provider: "firefox".into(),
+            spans: self.spans,
+            target_lang: self.target_lang,
+            side_by_side: self.side_by_side,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -312,6 +312,80 @@ fn collage_removes_only_the_chosen_file_and_never_the_next_one_on_repeat() {
 }
 
 #[test]
+fn first_translation_in_a_pin_keeps_the_original_input_and_escape_only_cancels() {
+    use crisp_ipc::{FirstTranslationChoice, OcrHighlightDto, PinOpenDto, TranslationInputDto};
+    let input = TranslationInputDto {
+        spans: vec![OcrHighlightDto {
+            text: "selected text".into(),
+            x: 0.,
+            y: 0.,
+            w: 1.,
+            h: 1.,
+            confidence: 1.,
+        }],
+        target_lang: "zh".into(),
+        side_by_side: true,
+    };
+    for (width, height) in [(300., 160.), (420., 250.), (920., 640.)] {
+        let pin = PinWindowState::new(
+            PinOpenDto {
+                pin_id: 12,
+                title: String::new(),
+                snapshot_desc: None,
+                text_snippet: Some("example".into()),
+                qr_payloads: vec![],
+            },
+            None,
+        )
+        .unwrap();
+        let mut s = Window::new(pin, &[], |pin, ui, controls| {
+            let keys = Keys::new(ui, controls, "pin");
+            pin.declare(ui, 0, keys);
+        });
+        s.screen = Offscreen::new(width, height, 1.).unwrap();
+        for (label, choice) in [
+            ("", None),
+            ("Cancel", None),
+            ("Always offline", Some(FirstTranslationChoice::Offline)),
+            ("Use Bilibili", Some(FirstTranslationChoice::Bilibili)),
+        ] {
+            s.app
+                .view
+                .prompt_translation(crate::vision_prompt::TranslationPrompt::service(
+                    input.clone(),
+                ));
+            s.frame();
+            s.frame();
+            assert!(s.app.view.take_command().is_none());
+            if label.is_empty() {
+                s.press(Key::Escape);
+                s.frame();
+            } else {
+                s.click(label);
+            }
+            if let Some(choice) = choice {
+                assert!(
+                    matches!(
+                        s.app.view.take_command(), Some(PinCommand::Send(Message::TranslateFirst { input: request, choice: sent }))
+                        if request == input && sent == choice
+                    ),
+                    "{label} at {width} × {height}"
+                );
+            }
+            assert!(s.app.view.take_command().is_none());
+            assert!(s.app.view.is_open());
+            assert!(
+                !s.ctx
+                    .accessibility()
+                    .nodes
+                    .iter()
+                    .any(|(_, n)| n.label() == Some("Use Bilibili"))
+            );
+        }
+    }
+}
+
+#[test]
 fn pin_scopes_text_selection_translation_and_quick_annotation_to_the_focused_image() {
     use crisp_ipc::{OcrHighlightDto, PinOpenDto, TranslatedBlockDto};
     let mut desc = crisp_ipc::probe::descriptor(crisp_core::Generation(4));
@@ -617,3 +691,6 @@ fn window_chords_respect_shared_prefixes_ime_timeout_and_aliases() {
     window.press(Key::F8);
     assert!(window.app.view.is_empty());
 }
+
+#[cfg(feature = "vision")]
+mod pack_setup;

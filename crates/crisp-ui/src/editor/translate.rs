@@ -1,6 +1,7 @@
 //! The vision worker sees only the secure export of the selected region.
 //! A reply belongs to the editor that owns its receiver, even across reopens.
 use super::*;
+use crate::vision_prompt::TranslationPrompt;
 use cpui::{Ui, Waker};
 use crisp_ipc::{Message, OcrHighlightDto, TranslatedBlockDto};
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -14,17 +15,18 @@ struct Pending {
 #[derive(Default)]
 pub(super) struct Translation {
     pending: Option<Pending>,
+    pub(super) choice: Option<TranslationPrompt>,
     codes: Vec<crisp_ipc::QrDto>,
     pub(super) blocks: Vec<TranslatedBlockDto>,
 }
 
 impl Translation {
     pub(super) fn pending(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || self.choice.is_some()
     }
 }
 
-// The built-in offline glossary supports English and Simplified Chinese.
+// Default to the other side of the English and Simplified Chinese pair.
 fn translation_request(spans: Vec<OcrHighlightDto>) -> Message {
     let han = spans.iter().any(|s| {
         s.text
@@ -132,17 +134,15 @@ impl EditorOverlay {
                     .into();
                     return;
                 }
-                match crate::client::request_async(translation_request(result.spans), ui.waker()) {
-                    Ok(reply) => {
-                        self.translation.pending = Some(Pending {
-                            reply,
-                            crop: None,
-                            qr_only: false,
-                        });
-                        self.notice = i18n::t(self.locale, "正在翻译…", "Translating…").into();
-                    }
-                    Err(e) => self.notice = e.to_string(),
-                }
+                self.send_translation(translation_request(result.spans), ui.waker());
+            }
+            Ok(Message::TranslationChoiceRequired(input)) if !reading => {
+                self.notice.clear();
+                self.translation.choice = Some(TranslationPrompt::service(input));
+            }
+            Ok(Message::TranslationPackRequired(input)) if !reading => {
+                self.notice.clear();
+                self.translation.choice = Some(TranslationPrompt::install(input));
             }
             Ok(Message::TranslateResponse { blocks, .. }) if !reading => {
                 self.set_translation(blocks)
@@ -166,6 +166,28 @@ impl EditorOverlay {
                 )
                 .into()
             }
+        }
+    }
+
+    pub(super) fn translation_dialog(&mut self, ui: &mut Ui<'_>) {
+        if let Some(message) =
+            crate::vision_prompt::translation(ui, self.locale, &mut self.translation.choice)
+        {
+            self.send_translation(message, ui.waker());
+        }
+    }
+
+    fn send_translation(&mut self, message: Message, waker: Waker) {
+        match crate::client::request_async(message, waker) {
+            Ok(reply) => {
+                self.translation.pending = Some(Pending {
+                    reply,
+                    crop: None,
+                    qr_only: false,
+                });
+                self.notice = i18n::t(self.locale, "正在翻译…", "Translating…").into();
+            }
+            Err(e) => self.notice = e.to_string(),
         }
     }
 
@@ -282,9 +304,27 @@ fn translation_and_qr_send_only_the_crop_and_only_translation_sends_text() {
         assert_eq!(
             translate.message,
             Message::TranslateRequest {
-                spans: vec![span],
+                spans: vec![span.clone()],
                 target_lang: "en".into(),
                 side_by_side: false,
+            }
+        );
+        let input = crisp_ipc::TranslationInputDto {
+            spans: vec![span],
+            target_lang: "en".into(),
+            side_by_side: false,
+        };
+        translate
+            .reply(Message::TranslationChoiceRequired(input.clone()))
+            .write(&channel)
+            .unwrap();
+        let channel = listener.accept().unwrap();
+        let translate = Frame::read(&channel).unwrap();
+        assert_eq!(
+            translate.message,
+            Message::TranslateFirst {
+                input,
+                choice: crisp_ipc::FirstTranslationChoice::Bilibili,
             }
         );
         translate
@@ -328,7 +368,7 @@ fn translation_and_qr_send_only_the_crop_and_only_translation_sends_text() {
     });
 
     let mut desc = crisp_ipc::probe::descriptor(crisp_core::Generation(1));
-    (desc.width, desc.height, desc.stride, desc.byte_len) = (150, 80, 600, 48000);
+    (desc.width, desc.height, desc.stride, desc.byte_len) = (640, 400, 2560, 1024000);
     let map = memmap2::MmapMut::map_anon(desc.validate().unwrap()).unwrap();
     let overlay = Overlay::from_mapping(desc, map.make_read_only().unwrap()).unwrap();
     let mut view = EditorOverlay::from_overlay(overlay, vec![]).unwrap();
@@ -348,11 +388,32 @@ fn translation_and_qr_send_only_the_crop_and_only_translation_sends_text() {
     });
     let mut ctx = cpui::Context::new(cpui::Theme::light());
     ctx.set_waker(waker.clone());
-    let mut screen = cpui::Offscreen::new(150., 80., 1.).unwrap();
+    let mut screen = cpui::Offscreen::new(640., 400., 1.).unwrap();
     view.start_analysis(crop, waker.clone(), false).unwrap();
     while view.translation.pending() {
         wake.recv_timeout(Duration::from_secs(5)).unwrap();
         ctx.frame(&mut screen, &mut view);
+        if view.translation.choice.is_some() {
+            ctx.frame(&mut screen, &mut view);
+            let button = ctx
+                .accessibility()
+                .nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    (node.label() == Some("使用 B 站"))
+                        .then(|| node.bounds())
+                        .flatten()
+                })
+                .expect("first translation choice");
+            ctx.input.pointer = Some((
+                ((button.x0 + button.x1) / 2.) as f32,
+                ((button.y0 + button.y1) / 2.) as f32,
+            ));
+            ctx.input.pressed = true;
+            ctx.input.released = true;
+            ctx.frame(&mut screen, &mut view);
+            assert!(view.translation.choice.is_none());
+        }
     }
     assert_eq!(view.translation.blocks[0].translated, "hello");
     assert!(view.notice.starts_with("译文"));

@@ -195,7 +195,10 @@ impl Agent {
             self.stop_desktop(None);
         }
         if self.desktop.host.is_none() {
-            let mut host = Peer::spawn(["ui", "--interactive"])?;
+            let mut host = Peer::spawn_with(
+                ["ui", "--interactive"],
+                Some(("CRISP_DATA_DIR", &self.data)),
+            )?;
             let ready = host
                 .negotiate(self.config, self.events.clone())
                 .and_then(|()| {
@@ -982,9 +985,16 @@ impl Agent {
             | Message::TranslationConfig(_)
             | Message::TranslationKey(_)
             | Message::TranslationModelsRequest(_)
+            | Message::TranslateFirst { .. }
+            | Message::TranslateWithProvider { .. }
             | Message::TranslateRequest { .. }
             | Message::MathRequest { .. }
             | Message::MathSvgRequest(_) => {
+                if let Message::TranslateWithProvider { provider, .. } = &frame.message
+                    && provider != "firefox"
+                {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
                 self.vision_text(
                     frame.message,
                     Box::new(move |agent, reply| {

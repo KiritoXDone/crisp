@@ -1097,7 +1097,7 @@ const skins={day:'日光',rice:'宣纸',night:'夜航',hill:'远山'};
 const sections={
  general:['sliders','通用','启动 开机自启 自动启动 登录 autostart login 菜单栏 状态 声音'],appearance:['contrast','外观','主题 颜色 屏幕 浅色 深色 状态栏 缩略图'],
  hotkeys:['keys','快捷键','全局 按键 截图 粘贴 录屏'],capture:['cap','截图与标注','工具栏 保存 文件 标记 马赛克 导出'],
- history:['clip','剪贴板','历史 记录 暂停 监听 搜索 终端 粘贴 隐私'],language:['globe','识别与翻译','OCR 离线 语言 翻译 服务 模型 密钥 地址 协议 接口 Apple Bergamot Ollama OpenAI DeepL API key Base URL baseUrl messages responses chat completions'],
+ history:['clip','剪贴板','历史 记录 暂停 监听 搜索 终端 粘贴 隐私'],language:['globe','识别与翻译','OCR 二维码 扫码 QR PP-OCRv5 Firefox Mozilla B站 B 站 哔哩哔哩 Bilibili Index-Translate 在线 免费 下载 安装 可选 始终离线 首次 语言 翻译 服务 模型 密钥 地址 协议 接口 Apple Bergamot Ollama OpenAI DeepL API key Base URL baseUrl messages responses chat completions'],
  rules:['rules','动作规则','格式 处理 文本 复制'],sync:['sync','设备同步','局域网 配对 设备 加密'],
  permissions:['shield','权限与诊断','屏幕录制 访问 授权'],
  about:['info','关于','Crisp 版本 平台 架构 功能组件 项目 开源许可 反馈']
@@ -1220,7 +1220,7 @@ const shortcut=(scope,act)=>opt.hints?shortcutBound(scope,act):'';
 let page='history', section='appearance', stQuery='', keyQuery='', editing=-1;
 const opt={skin:'day',mode:'auto',locale:'zh',syncChecked:false,showPeers:false,light:'day',dark:'night',hints:true,autoStart:false,sound:false,
   listen:true,startListen:true,autostart:false,capture:true,snapMode:'smart',global:true,local:true,sync:false,paired:false,access:false,screen:true,
-  saveTo:'桌面',recordFormat:'GIF',monitor:'正常',ocrStatus:'可用',fps:'30 FPS',delay:'3s',retention:'30 天',translate:'简体中文',ocr:'自动检测',density:'regular',
+  saveTo:'桌面',recordFormat:'GIF',monitor:'正常',ocrStatus:'跟随平台',fps:'30 FPS',delay:'3s',retention:'30 天',translate:'简体中文',ocr:'自动检测',density:'regular',
   keys:[...keymap]};
 const matches = (a,b)=>a.toLowerCase().includes(b.toLowerCase().trim());
 function setSkin(skin){
@@ -1356,24 +1356,30 @@ function keyPrefs(){
   return head+'<div class="key-list scroll grow">'+(groups||'<div class="no-command">'+(recordedSearch?'无命令使用此快捷键':'无匹配的命令')+'</div>')+'</div>';
 }
 const apiPaths={responses:'/responses',messages:'/messages',openai:'/chat/completions',ollama:'/api/chat',deepl:'/translate'};
-const localServices={auto:['自动选择','sparkle'],apple:['Apple 翻译','laptop'],bergamot:['Bergamot','cpu'],custom:['自定义服务','server']};
+const servicePresets={bilibili:['B 站免费翻译','globe'],auto:['始终离线','laptop'],apple:['Apple 翻译','laptop'],firefox:['Bergamot 中英互译','cpu'],bergamot:['自备离线包','cpu'],custom:['自定义服务','server']};
 const protocols={responses:['响应生成','sparkle','OpenAI'],messages:['消息对话','chatCircle','Anthropic'],
   openai:['对话补全','chatSquare','OpenAI'],ollama:['Ollama 对话','cpu'],deepl:['DeepL 翻译','globe']};
+const offlinePacks={ocr:false,'en-zh':false,'zh-en':false};
+function ocrState(){
+  if(opt.ocrStatus==='此版本未包含')return opt.ocrStatus;
+  if(offlinePacks.ocr)return '可用';
+  return opt.ocrStatus==='跟随平台'?(platform==='linux'?'未安装':'可用'):opt.ocrStatus;
+}
 const cleanService=provider=>({provider,url:'',model:'',pack:'',hasKey:false});
-let savedService=cleanService('auto'),translation={...savedService},resetService=false,removeKey=false,rulesLoaded=false;
+let savedService=cleanService('ask'),translation={...savedService},resetService=false,removeKey=false,rulesLoaded=false;
 // This prototype never stores or transmits a key. A password field contains
 // only a draft and the demo remembers just its presence after Save.
 let demoKey='';
 const serviceChanged=()=>resetService||removeKey||!!demoKey||Object.keys(translation).some(k=>translation[k]!==savedService[k]);
-const serviceNetwork=p=>Object.hasOwn(apiPaths,p);
-const acceptsKey=p=>serviceNetwork(p)&&p!=='ollama';
+const customProtocol=p=>Object.hasOwn(apiPaths,p);
+const acceptsKey=p=>customProtocol(p)&&p!=='ollama';
 function serviceDraft(next,reset=false){
   translation={...next};resetService=reset;removeKey=false;demoKey='';
 }
 function pickService(provider){
   if(provider===savedService.provider)return serviceDraft(savedService);
   const next={...cleanService(provider),pack:savedService.pack};
-  if(serviceNetwork(provider)&&serviceNetwork(translation.provider)){
+  if(customProtocol(provider)&&customProtocol(translation.provider)){
     let base=translation.url.trim().replace(/\/+$/,'');
     const suffix=apiPaths[translation.provider];
     if(base.endsWith(suffix)&&base.includes('/',base.indexOf('://')+3))base=base.slice(0,-suffix.length);
@@ -1385,14 +1391,23 @@ function serviceSummary(){
   const {provider:p}=translation,mac=platform==='macos';
   const line=(label,desc,manage=false)=>row(label,manage?btn('service:languages','语言设置'+i('open',13),'link row g6'):'',desc);
   if(serviceChanged()){
-    const detail=resetService?'保存后清除自定义配置，恢复自动选择。':
-      p!==savedService.provider&&serviceNetwork(savedService.provider)?'保存后替换原服务的连接配置。':'保存后生效，文字仅在本机处理。';
+    const detail=resetService?'保存后清除自定义配置，设为始终离线。':
+      p!==savedService.provider&&customProtocol(savedService.provider)?'保存后替换原服务的连接配置。':
+      p==='bilibili'?'保存后使用 B 站在线翻译，无需下载模型。':'保存后生效，文字仅在本机处理。';
     return line('更改尚未保存',detail);
   }
+  if(p==='ask')return line('推荐 B 站免费翻译','仅发送待译文字，截图留在本机。也可以选择始终离线。');
+  if(p==='bilibili')return line('Index-Translate-9B','翻译时联网，无需 API 密钥或本地翻译模型。');
   if((p==='auto'||p==='apple')&&mac)return line('Apple 翻译','可离线将英语译为简体中文。',true);
   if(p==='apple')return line('Apple 翻译不可用','请使用支持此功能的 macOS 或选择其他服务。');
-  if(translation.pack)return line('Bergamot 离线翻译','可离线将英语译为简体中文。');
-  if(p==='auto')return line('仅可使用内置词表','只替换常用词，无法翻译整句。');
+  if((p==='auto'||p==='bergamot')&&translation.pack)return line(servicePresets.bergamot[0],'可离线将英语译为简体中文。');
+  if(p==='auto'||p==='firefox'||p==='bergamot'){
+    if(offlinePacks['en-zh']&&offlinePacks['zh-en'])return line(servicePresets.firefox[0],'已安装中英双向翻译模型。');
+    if(offlinePacks['en-zh'])return line(servicePresets.firefox[0],'可离线将英语译为简体中文。');
+    if(offlinePacks['zh-en'])return line(servicePresets.firefox[0],'可离线将简体中文译为英语。');
+  }
+  if(p==='firefox'||p==='bergamot')return line('尚未安装翻译模型','请在下方安装，或选择其他翻译服务。');
+  if(p==='auto')return line('离线模型未安装','翻译时可按需安装对应方向的模型。');
   return line('未找到可用的语言包','请选择支持英语译为简体中文的语言包目录。');
 }
 function apiUrl(){
@@ -1408,7 +1423,7 @@ function serviceError(checkModel=true){
   if([url,pack,model].some(v=>/(?:^|[^a-z\d])(sk[-_]|ghp_|xai-|gsk_|AIza|Bearer\s)/i.test(v)))return '请检查字段内容，密钥只能填在 API Key 中。';
   if(p==='bergamot'&&pack&&!(platform==='windows'?/^[a-z]:[\\/]/i:/^\//).test(pack))return '请输入绝对路径';
   if(model&&!/^[a-z0-9][a-z0-9._-]*([/:][a-z0-9][a-z0-9._-]*)*$/i.test(model))return '请输入有效的模型名称。';
-  if(serviceNetwork(p)){
+  if(customProtocol(p)){
     if(!url.trim())return '请先填写服务地址。';
     const endpoint=apiUrl();
     if(!/^https?:\/\/[^/]/.test(endpoint)||endpoint.length>4096||/[@?#\\="]|[^!-~]/.test(endpoint))return '请检查服务地址。';
@@ -1426,26 +1441,26 @@ function apiNote(){
 }
 function serviceButtons(){
   const {provider:p,url,model,pack,hasKey}=translation;
-  const reset=!resetService&&(savedService.provider!=='auto'||savedService.pack);
+  const reset=!resetService&&(!['ask','auto'].includes(savedService.provider)||savedService.pack);
   const save=serviceChanged();
-  const missing=serviceNetwork(p)&&(!url.trim()||(['responses','messages'].includes(p)&&!model.trim())||
+  const missing=customProtocol(p)&&(!url.trim()||(['responses','messages'].includes(p)&&!model.trim())||
     (acceptsKey(p)&&!hasKey&&!demoKey.trim()&&!removeKey&&(p==='deepl'||!localBase())));
   return !reset&&!save?'':'<div class="row g8 provider-actions">'+
-    (reset?btn('service:reset','恢复默认','link'):'')+'<span class="grow"></span>'+
+    (reset?btn('service:reset','重置为离线','link'):'')+'<span class="grow"></span>'+
     (save?btn('service:discard','放弃更改','link')+btn('service:save','保存','btn primary','',missing?'disabled':''):'')+'</div>';
 }
 function languagePrefs(){
   const p=translation.provider;
-  const remote=serviceNetwork(p);
+  const remote=customProtocol(p);
   const choice=(id,name,icon,label,value)=>btn('popup:'+id,i(icon,14)+esc(name)+i('pick',12),'scheme','',
     'aria-label="'+label+'" aria-haspopup="menu" data-value="'+value+'"');
   const mode=remote?'custom':p;
-  const choose=choice('service',...localServices[mode],'翻译服务',mode);
+  const choose=choice('service',...(servicePresets[mode]||['首次使用时选择','globe']),'翻译服务',mode);
   const field=(id,label,hint)=>row(label,'<input type="text" class="field" aria-label="'+label+'" data-provider-field="'+id+'" placeholder="'+hint+'" value="'+esc(translation[id])+'" autocomplete="off" spellcheck="false" maxlength="4096">','','provider-field');
-  const hint=remote?'仅发送识别出的文字，截图留在本机。':p==='auto'?'自动选择本机可用的离线服务。':'识别和翻译都在本机完成。';
+  const hint=p==='ask'?'首次翻译时询问，也可以现在选择。':p==='bilibili'?'待译文字会发送给哔哩哔哩，截图留在本机。':remote?'仅发送识别出的文字，截图留在本机。':p==='auto'?'自动选择本机可用的离线服务。':'识别和翻译都在本机完成。';
   const service=row('翻译服务',choose,hint);
   let controls='';
-  if(serviceNetwork(p)){
+  if(customProtocol(p)){
     const [name,icon]=protocols[p];
     controls=row('接口协议',choice('protocol',name,icon,'接口协议',p));
     controls+=field('url','服务地址',p==='ollama'?'http://127.0.0.1:11434':'https://example.com/v1');
@@ -1460,11 +1475,16 @@ function languagePrefs(){
     }
   }
   const offline=p==='bergamot'?group('离线语言包',field('pack','语言包目录','默认目录')):'';
-  const ocr=opt.ocrStatus==='可用',engine=ocr&&platform==='macos'?'Apple Vision':opt.ocrStatus;
+  const ocr=ocrState()==='可用',engine=ocr&&platform==='macos'?'Apple Vision':ocrState();
+  const install=(id,title,size)=>row(title,offlinePacks[id]?'<span class="sub">已安装</span>':btn('installPack:'+id,'安装','btn','安装'+title),size);
   return '<div class="translation-settings">'+group('',service+(remote?'':serviceSummary()))+
     (remote?group('连接设置',controls,esc(apiNote())):'')+offline+
     '<div class="provider-buttons">'+serviceButtons()+'</div>'+
-    group('文字识别',row('截图识别','<span class="sub">'+engine+'</span>',ocr?'在本机识别截图中的文字。':'划屏翻译需要可用的文字识别服务。'))+'</div>';
+    group('文字识别',row('截图识别','<span class="sub">'+engine+'</span>',ocr?'在本机识别截图中的文字。':engine==='未安装'?'划屏翻译需要文字识别。可在下方或首次识别时安装。':'划屏翻译需要可用的文字识别服务。')+
+      row('识别二维码','<span class="sub">已内置</span>','本地识别，无需文字识别模型。'))+
+    group('可选离线模型',install('ocr','中英文字识别','PP-OCRv5 · 20.5 MiB')+
+      install('en-zh','英语 → 简体中文','Bergamot · 35.0 MiB')+
+      install('zh-en','简体中文 → 英语','Bergamot · 47.6 MiB'),'确认后才会下载。识别模型来自 Hugging Face，翻译模型来自 Mozilla，引擎来自 GitHub。')+'</div>';
 }
 // Prototype only. Model lookup never contacts a server or stores a key.
 function demoModels(){
@@ -1492,7 +1512,7 @@ function editServiceField(input){
     $('.credential button')?.remove();
   }
   if(id==='key'){demoKey=input.value;removeKey=false}else translation[id]=input.value;
-  if(serviceNetwork(translation.provider)){
+  if(customProtocol(translation.provider)){
     $('.translation-settings .note').textContent=apiNote();
     const clear=$('.credential button');if(clear)clear.hidden=!!demoKey;
   }else $('.translation-settings .group-row+.group-row').outerHTML=serviceSummary();
@@ -1559,7 +1579,7 @@ function prefContent(tab=section){
         row('添加设备',ib('pair','add','配对设备')))):'');
   case 'permissions':
     return '<div class="group service col g10">'+permission('屏幕截取',!opt.capture?'已停用':opt.screen?'可用':'需要授权')+permission('全屏覆盖层')+
-      permission('剪贴板监听',monitorLabel())+permission('全局快捷键',opt.global?'可用':'已停用')+permission('智能终端粘贴',opt.monitor==='正常'?'可用':'已停用')+permission('离线文字识别',opt.ocrStatus)+
+      permission('剪贴板监听',monitorLabel())+permission('全局快捷键',opt.global?'可用':'已停用')+permission('智能终端粘贴',opt.monitor==='正常'?'可用':'已停用')+permission('离线文字识别',ocrState())+
       rule+(platform==='macos'?btn('permit:screen',i('open',14)+'打开录屏设置','btn fit')+rule+
         permission('控件吸附（可选）',opt.access?'已允许':'未开启')+
         '<span class="small sub">允许辅助功能后，智能模式还可读取其他应用的按钮和输入框边界。识别可见边界、手动框选和长截图无需此权限。</span>'+
@@ -1568,7 +1588,7 @@ function prefContent(tab=section){
       '<div class="group service">最后一个窗口关闭后保持热待机 · 25 s</div>'+
       group('模拟',row('屏幕录制权限缺失',toggle('screen','模拟屏幕录制权限缺失',!opt.screen))+
         row('剪贴板服务',select('monitor',['正常','已停用','不可用'],'模拟剪贴板服务'))+
-        row('离线文字识别',select('ocrStatus',['可用','不支持','此版本未包含'],'模拟离线文字识别')));
+        row('离线文字识别',select('ocrStatus',['跟随平台','可用','不支持','此版本未包含'],'模拟离线文字识别')));
   }
 }
 function searchPreferences(){
@@ -2055,6 +2075,7 @@ function clipMask(mark){
 function detectInSelection(){
   if(box.w<2||box.h<2)return toast('请先框选区域',true);
   if(stitched)return toast('请使用遮盖工具手动隐藏敏感信息',true);
+  if(ocrState()!=='可用')return firstOcr('shield');
   const masks=maskExamples.map(clipMask).filter(Boolean);
   if(masks.length)addMark({type:'batch',masks});
   inspector='';render();
@@ -2721,8 +2742,8 @@ function popup(id,anchor){
   }else if(id==='models'){
     html='<div class="row g6"><label class="row search">'+i('search',15)+'<input id="modelQuery" aria-label="搜索模型" autocomplete="off" placeholder="搜索模型" spellcheck="false"></label>'+ib('refreshModels','reset','刷新模型列表')+'</div><div class="results">'+modelResults('')+'</div>';
   }else if(id==='service'){
-    const selected=serviceNetwork(translation.provider)?'custom':translation.provider;
-    html=list(localServices,(k,[name,icon])=>k==='apple'&&platform!=='macos'?'':(k==='custom'?rule:'')+
+    const selected=customProtocol(translation.provider)?'custom':translation.provider;
+    html=list(servicePresets,(k,[name,icon])=>k==='apple'&&platform!=='macos'?'':(k==='custom'?rule:'')+
       menuItem('chooseService:'+k,k===selected?'check':icon,name));
   }else if(id==='protocol'){
     html=list(protocols,(k,[name,icon,family])=>btn('chooseProtocol:'+k,i(k===translation.provider?'check':icon,14)+
@@ -2787,10 +2808,10 @@ function popup(id,anchor){
   Object.assign(menu.style,{left:x+'px',top:Math.max(8,y)+'px'});
   if(id==='models')$('#modelQuery').focus({preventScroll:true});
 }
-function confirmAction(title,body,act,submit,danger=false){
+function confirmAction(title,body,act,submit,danger=false,alternative=''){
   stage.insertAdjacentHTML('beforeend',`<div class="scrim"><div class="dialog float" role="dialog" aria-label="${title}" aria-modal="true">
     <h3>${title}</h3><div class="desc">${body}</div><footer class="row g6">
-    ${btn('dismiss','取消','btn')}${btn(act,submit,'btn '+(danger?'stop':'primary'))}</footer></div></div>`);
+    ${btn('dismiss','取消','btn')}${alternative}${btn(act,submit,'btn '+(danger?'stop':'primary'))}</footer></div></div>`);
   $('.dialog button').focus({preventScroll:true});
 }
 function changeMode(mode){
@@ -2852,7 +2873,33 @@ function choosePNG(){
   $('#pngName').focus({preventScroll:true});
   $('#pngName').setSelectionRange(0,$('#pngName').value.length-4);
 }
+function firstOcr(resume){
+  if(ocrState()==='此版本未包含')return toast('此版本未包含文字识别',true);
+  confirmAction('安装本地文字识别？',
+    '从 Hugging Face 下载 PP-OCRv5 中英模型（约 20.5 MiB），需要时从 GitHub 下载识别引擎。<br><br>识别在本机完成，截图不会上传。安装后继续本次操作。<br>此原型仅模拟安装。',
+    'firstOcr:'+resume,'安装并继续');
+}
+function firstTranslation(resume){
+  confirmAction('使用 B 站免费翻译？',
+    '本次及以后的待译文字会发送给哔哩哔哩，截图留在本机。无需安装翻译模型。<br><br>「始终离线」只用本机服务，部分语言需安装模型。可在设置中更改。<br>此原型不会发送数据。',
+    'firstOnline:'+resume,'使用 B 站',false,btn('firstOffline:'+resume,'始终离线','btn'));
+}
+function needsTranslationSetup(resume){
+  const p=savedService.provider;
+  if(p==='ask'){firstTranslation(resume);return true}
+  if(p!=='firefox'&&!(p==='bergamot'&&!savedService.pack)&&(p!=='auto'||platform==='macos'||savedService.pack))return false;
+  // The prototype's source snippets are English.
+  if(opt.translate==='英语')return false;
+  if(opt.translate!=='简体中文'){toast('当前离线模型不支持该语言方向',true);return true}
+  if(offlinePacks['en-zh'])return false;
+  confirmAction('安装离线翻译模型？',
+    '英语 → 简体中文 · Bergamot（约 35.0 MiB）。<br><br>模型来自 Mozilla，引擎按需从 GitHub 下载。装好后继续本地翻译，原文不会上传。<br>此原型仅模拟安装。',
+    'installAndTranslate:'+resume,'安装并继续');
+  return true;
+}
 function action(id){
+  if((id==='ocr'||id==='globe')&&ocrState()!=='可用')return firstOcr(id);
+  if(id==='globe'&&needsTranslationSetup(id))return;
   if(id==='shield')return detectInSelection();
   if(id==='save')return choosePNG();
   if(id==='scroll'||id==='record'){
@@ -2939,6 +2986,9 @@ function command(actionId,el){
   case 'mode':changeMode(k);break;
   case 'density':opt.density=k;break;
   case 'locale':opt.locale=k;render();return toast('设计稿使用简体中文，原生窗口支持中英文切换。');
+  case 'installPack':
+    if(Object.hasOwn(offlinePacks,k))offlinePacks[k]=true;
+    render();return toast('已模拟安装离线模型');
   case 'syncState':
     opt.syncChecked=true;
     if(k==='toggle')opt.sync=!opt.sync;
@@ -3036,9 +3086,23 @@ function command(actionId,el){
       return setup.fromSettings?settings('general'):go('history');
     }
     return render(false);
+  case 'installAndTranslate':
+    if(!['auto','firefox','bergamot'].includes(savedService.provider))return;
+    offlinePacks['en-zh']=true;
+    return k==='globe'?action(k):command(k);
+  case 'firstOcr':
+    offlinePacks.ocr=true;
+    return k==='pinOCR'?command(k):action(k);
+  case 'firstOffline':case 'firstOnline':{
+    if(savedService.provider!=='ask')return;
+    const draft=serviceChanged();
+    savedService=cleanService(name==='firstOnline'?'bilibili':'auto');
+    if(!draft)serviceDraft(savedService);
+    return k==='globe'?action(k):command(k);
+  }
   case 'chooseService':
-    if(k==='custom'&&serviceNetwork(translation.provider)||k===translation.provider)return;
-    pickService(k==='custom'?(serviceNetwork(savedService.provider)?savedService.provider:'responses'):k);break;
+    if(k==='custom'&&customProtocol(translation.provider)||k===translation.provider)return;
+    pickService(k==='custom'?(customProtocol(savedService.provider)?savedService.provider:'responses'):k);break;
   case 'refreshModels':return popup('models',$('[data-act="popup:models"]'));
   case 'pickModel':{
     const input=$('[data-provider-field="model"]');
@@ -3047,7 +3111,7 @@ function command(actionId,el){
     input.focus({preventScroll:true});return;
   }
   case 'chooseProtocol':
-    if(serviceNetwork(translation.provider)&&k!==translation.provider)pickService(k);
+    if(customProtocol(translation.provider)&&k!==translation.provider)pickService(k);
     break;
   case 'service':
     if(k==='languages')return toast('系统设置 → 通用 → 语言与地区 → 翻译语言');
@@ -3201,7 +3265,7 @@ function command(actionId,el){
   case 'pinQR':
     pinEdit.qr=true;render();popup('pin',$('[data-act="popup:pin"]'));return;
   case 'pinOCR':
-    if(opt.ocrStatus!=='可用')return toast('文字识别不可用',true);
+    if(ocrState()!=='可用')return firstOcr('pinOCR');
     if(!regions(pinKey).length)return toast('未识别到文字');
     Object.assign(pinEdit,{active:false,recognized:true,live:true,selected:[],translated:[],preview:'original'});
     render();return toast('识别到 '+regions(pinKey).length+' 个文本区域');
@@ -3215,6 +3279,7 @@ function command(actionId,el){
   case 'clear-selection':pinEdit.selected=[];break;
   case 'translatePin':case 'translate-selection':
     if(!pinEdit.recognized||name==='translate-selection'&&!pinEdit.selected.length)return;
+    if(needsTranslationSetup(name))return;
     pinEdit.translated=name==='translatePin'?regions(pinKey).map((_,n)=>n):pinEdit.selected.slice();
     pinEdit.preview='in-place';break;
   case 'pinPreview':

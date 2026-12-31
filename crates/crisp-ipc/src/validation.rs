@@ -808,8 +808,25 @@ impl Message {
                 )?;
                 validate_highlights(spans)?;
             }
+            Self::TranslationPackRequired(input) => {
+                require(
+                    crisp_core::translation::offline_pack(&input.target_lang).is_some(),
+                    "invalid offline translation target",
+                )?;
+                validate_highlights(&input.spans)?;
+            }
             Self::TranslateRequest {
                 spans, target_lang, ..
+            }
+            | Self::TranslationChoiceRequired(TranslationInputDto {
+                spans, target_lang, ..
+            })
+            | Self::TranslateFirst {
+                input:
+                    TranslationInputDto {
+                        spans, target_lang, ..
+                    },
+                ..
             } => {
                 require(label(target_lang, 64), "invalid target language")?;
                 validate_highlights(spans)?;

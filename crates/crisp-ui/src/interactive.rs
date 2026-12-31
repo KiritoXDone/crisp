@@ -433,6 +433,16 @@ impl Host {
                     && !self.detached
                     && !editor.view.exporting
                 {
+                    // The CLI owns this file import. Release its temporary
+                    // window before replying so a confirmed retry can open
+                    // the same file immediately. Error ends the overlay.
+                    if action == ipc::CaptureCommitAction::RunOcr
+                        && crate::settings::needs_ocr_install()
+                    {
+                        self.detached = true;
+                        self.close_overlay(app, false)?;
+                        return self.send(request, Message::Error(ipc::ErrorCode::Unsupported));
+                    }
                     editor.view.commit_import(action);
                     app.waker().wake();
                 }
@@ -456,6 +466,22 @@ impl Host {
                 self.pending_pins.retain(|(_, p, _)| p.pin_id != id);
                 if let Some(pin) = self.pins.iter().find(|pin| pin.view.id() == id) {
                     app.close_window(pin.window());
+                }
+            }
+            Message::TranslationChoiceRequired(input) => {
+                if let Some(pin) = self.pins.iter_mut().find(|p| p.request == request) {
+                    pin.view
+                        .prompt_translation(crate::vision_prompt::TranslationPrompt::service(
+                            input,
+                        ));
+                }
+            }
+            Message::TranslationPackRequired(input) => {
+                if let Some(pin) = self.pins.iter_mut().find(|p| p.request == request) {
+                    pin.view
+                        .prompt_translation(crate::vision_prompt::TranslationPrompt::install(
+                            input,
+                        ));
                 }
             }
             Message::TranslationError(error) => {
@@ -1555,6 +1581,44 @@ mod tests {
             Control::read(peer).unwrap(),
             frame(request, Message::SnapshotMapped(desc.key()))
         );
+    }
+
+    #[cfg(feature = "vision")]
+    #[test]
+    fn missing_ocr_releases_the_import_before_the_cli_can_retry() {
+        // Isolate the process-wide capability probe from other desktop tests.
+        if std::env::var_os("CRISP_TEST_MISSING_OCR").is_none() {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env("CRISP_TEST_MISSING_OCR", "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        }
+        crate::settings::install_ocr_probes(|| crisp_core::Availability::Unsupported, || true);
+        let (mut host, peer) = host();
+        cpui::doctest::update(|app| {
+            for id in [1, 2] {
+                host.receive(app, open(id, 1)).unwrap();
+                snapshot(&mut host, app, &peer, id, id);
+                host.receive(
+                    app,
+                    frame(id, Message::OverlayExport(ipc::CaptureCommitAction::RunOcr)),
+                )
+                .unwrap();
+                assert_eq!(
+                    Control::read(&peer).unwrap(),
+                    frame(id, Message::SnapshotReleased(desc(id).key()))
+                );
+                assert_eq!(
+                    Control::read(&peer).unwrap(),
+                    frame(id, Message::Error(ipc::ErrorCode::Unsupported))
+                );
+                assert!(host.editors.is_empty() && host.leases.is_empty() && !host.detached);
+            }
+        });
     }
 
     #[test]

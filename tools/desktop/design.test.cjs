@@ -46,6 +46,54 @@ function exercise(html) {
       throw new Error('misplaced left controls on ' + page + ' ' + JSON.stringify([bounds, left, search]));
     }
   }
+  // Exercise Linux with an empty model directory. Dismissing OCR must never
+  // install a model, recognize the image or choose an online service.
+  function visitLinux(hash) {
+    history.replaceState(null, '', '#' + hash);
+    window.dispatchEvent(new Event('hashchange'));
+  }
+  const first = act => document.querySelector(`#stage [data-act="${act}"]`);
+  visitLinux('prefs/language');
+  if (!first('installPack:ocr') || !document.querySelector('#stage').textContent.includes('可在下方或首次识别时安装')) {
+    throw new Error('missing Linux OCR must show how to install it');
+  }
+  visitLinux('cap/ocr');
+  if (!first('firstOcr:ocr') || !document.querySelector('.dialog').textContent.includes('20.5 MiB')) {
+    throw new Error('missing first-use OCR disclosure on Linux');
+  }
+  first('dismiss').click();
+  if (document.querySelector('.sheet-view')) throw new Error('cancel triggered recognition');
+  visitLinux('pin/image');
+  first('popup:pinText').click();
+  if (!first('firstOcr:pinOCR')) throw new Error('pin did not offer local OCR');
+  first('dismiss').click();
+  visitLinux('cap/qr');
+  if (!first('copy:二维码内容') || document.querySelector('.dialog')) throw new Error('QR requires OCR');
+  visitLinux('cap/globe');
+  first('firstOcr:globe').click();
+  if (!first('firstOnline:globe')) throw new Error('installing OCR bypassed translation consent');
+  first('dismiss').click();
+  visitLinux('prefs/language');
+  if (first('installPack:ocr') || !first('installPack:en-zh') || first('popup:service').dataset.value !== 'ask') {
+    throw new Error('resuming OCR changed translation preferences');
+  }
+  visitLinux('cap/ocr');
+  if (!document.querySelector('.sheet-view') || document.querySelector('.dialog')) throw new Error('OCR prompted twice');
+  // The outer document and iframe start with independent service choices.
+  // Confirm online from a pin here, then test offline in the iframe.
+  history.replaceState(null, '', '#pin/ocr');
+  window.dispatchEvent(new Event('hashchange'));
+  for (const act of ['popup:pinText', 'translatePin', 'firstOnline:translatePin']) {
+    document.querySelector(`#stage [data-act="${act}"]`).click();
+  }
+  if (!document.querySelector('.pin-translation') || document.querySelector('.dialog')) {
+    throw new Error('confirming Bilibili did not resume the pin translation');
+  }
+  history.replaceState(null, '', '#prefs/language');
+  window.dispatchEvent(new Event('hashchange'));
+  if (document.querySelector('[data-act="popup:service"]').dataset.value !== 'bilibili') {
+    throw new Error('the confirmed Bilibili choice was not saved');
+  }
   history.replaceState(null, '', originalURL);
   const frame = document.createElement('iframe');
   frame.style.border = '0';
@@ -98,11 +146,42 @@ function exercise(html) {
     press('Escape');
     check(!find('.menu'), 'Esc closes the menu');
   }
+  function checkFirstTranslation() {
+    open('prefs/language');
+    const service = () => action('popup:service').dataset.value;
+    check(service() === 'ask' && find('.translation-settings').textContent.includes('推荐 B 站免费翻译'),
+      'new users must get a recommendation without a saved service');
+    click('popup:service');
+    click('chooseService:bilibili');
+    click('service:discard');
+    check(service() === 'ask', 'discard leaves the decision open');
+    open('cap/globe');
+    check(find('.dialog').textContent.includes('截图留在本机') && action('firstOnline:globe').classList.contains('primary'),
+      'the first translation must disclose the service');
+    press('Escape');
+    check(!find('.dialog') && !find('.sheet-view'), 'escape cancels without translating');
+    open('pin/ocr');
+    click('popup:pinText');
+    click('translatePin');
+    check(action('firstOffline:translatePin'), 'a pin uses the same first-use choice');
+    click('dismiss');
+    check(!find('.pin-translation'), 'cancel should keep the original pin');
+    open('cap/globe');
+    click('firstOffline:globe');
+    check(find('.sheet-view') && !find('.dialog'), 'choosing offline resumes the pending request');
+    open('cap/globe');
+    check(find('.sheet-view') && !find('.dialog'), 'the choice is remembered');
+    open('prefs/language');
+    check(service() === 'auto', 'always offline should remain selected');
+  }
   function checkTranslation(platform) {
     const current = () => (action('popup:protocol') || action('popup:service')).dataset.value;
     const service = provider => {
-      if (['auto', 'apple', 'bergamot'].includes(provider)) {
+      if (['auto', 'apple', 'bilibili', 'firefox', 'bergamot'].includes(provider)) {
         click('popup:service');
+        check(action('chooseService:firefox').textContent.includes('Bergamot 中英互译') &&
+          action('chooseService:bergamot').textContent.includes('自备离线包'),
+          'managed and user-supplied offline packs should be distinct');
         click('chooseService:' + provider);
       } else {
         if (!action('popup:protocol')) {
@@ -123,7 +202,21 @@ function exercise(html) {
     check(!!action('chooseService:apple') === (platform === 'macos'), 'unsupported provider offered');
     check(!find('.menu').textContent.includes('/'), 'API paths must stay out of the service picker');
     press('Escape');
-    check(content().includes(platform === 'macos' ? 'Apple Vision' : '仅可使用内置词表'), 'incorrect local service');
+    check(content().includes(platform === 'macos' ? 'Apple Vision' : '离线模型未安装'), 'incorrect local service');
+    service('bilibili');
+    check(content().includes('待译文字会发送给哔哩哔哩') && !find(field('key')) &&
+      !find(field('url')) && !action('service:save').disabled, 'public translation needs disclosure but no credentials');
+    click('service:discard');
+    check(current() === 'auto', 'discarding public translation must keep offline default');
+    service('bilibili');
+    click('service:save');
+    check(content().includes('Index-Translate-9B') && content().includes('可选离线模型') &&
+      action('installPack:ocr') && action('installPack:en-zh'), 'online translation installed a local pack');
+    service('firefox');
+    click('service:save');
+    check(content().includes('尚未安装翻译模型') && action('installPack:en-zh'), 'service selection started a download');
+    click('service:reset');
+    click('service:save');
     service('responses');
     check(find(field('model')) && find(field('url')) && find(field('key')).type === 'password' &&
       !find(field('env')) && !find(field('path')) && !find(field('pack')), 'single API key field');
@@ -668,6 +761,7 @@ function exercise(html) {
   open('prefs/hotkeys');
   click('popup:keymap');
   click('resetKeys:local');
+  checkFirstTranslation();
   for (const platform of ['linux', 'windows', 'macos']) {
     click('platform:' + platform);
     for (const page of ['prefs/general', 'prefs/hotkeys', 'prefs/language', 'history', 'history/collapsed', 'home', 'welcome', 'grid']) {
@@ -709,6 +803,31 @@ function exercise(html) {
   }
 
   assign('capture', 'action:scroll action:record record-start record-audio');
+  open('prefs/language');
+  check(action('installPack:ocr') && action('installPack:en-zh'), 'download either local pack independently');
+  click('installPack:ocr');
+  check(!action('installPack:ocr') && action('installPack:en-zh'), 'installing OCR leaves translation optional');
+  click('platform:windows');
+  open('cap/globe');
+  check(action('installAndTranslate:globe') && find('.dialog').textContent.includes('35.0 MiB'),
+      'offer only the requested direction');
+  press('Escape');
+  check(!find('.sheet-view'), 'cancel keeps the original selection');
+  open('prefs/language');
+  check(action('installPack:en-zh') && action('installPack:zh-en') && action('popup:service').dataset.value === 'auto',
+      'declining keeps offline and installs neither direction');
+  open('pin/ocr');
+  click('popup:pinText');
+  click('translatePin');
+  click('installAndTranslate:translatePin');
+  check(find('.pin-translation') && !find('.dialog'), 'resume the pin after installing one direction');
+  open('cap/globe');
+  check(find('.sheet-view') && !find('.dialog'), 'already installed direction works without a second prompt');
+  open('prefs/language');
+  check(!action('installPack:en-zh') && action('installPack:zh-en'), 'opposite direction remains optional');
+  click('installPack:zh-en');
+  check(!action('installPack:zh-en'), 'install reverse direction independently');
+  click('platform:macos');
   assign('record', 'pause stop');
   open('cap');
   press('F1');
@@ -994,7 +1113,9 @@ function exercise(html) {
       open('pin/workspace');
       inside('.dialog button');
       press('Escape');
-      open('grid');
+      // Use the visible tab for a plain page change. Only review states
+      // need a hash navigation inside this repeated viewport sweep.
+      click('page:grid');
       inside('.grid-side .item button');
       open('grid/split');
       inside('.grid-side .toggle,.grid-side input');

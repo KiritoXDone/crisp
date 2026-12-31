@@ -124,6 +124,7 @@ pub struct EditorOverlay {
     intent: CaptureIntent,
     live: Option<record::Launch>,
     translation: translate::Translation,
+    ocr_setup: Option<(crate::pack_setup::Setup, EditorOutcome)>,
     pub beautify: BeautifyBar,
     source: Overlay,
     image_editor: bool,
@@ -218,6 +219,7 @@ impl EditorOverlay {
             intent: CaptureIntent::Standard,
             live: None,
             translation: Default::default(),
+            ocr_setup: None,
             beautify: BeautifyBar::default(),
             image_editor: source.synthetic(),
             viewport: source.bounds(),
@@ -392,6 +394,17 @@ impl EditorOverlay {
     }
     pub fn has_outcome(&self) -> bool {
         self.outcome.is_some()
+    }
+
+    // Only user actions in this editor can open an install prompt. A CLI
+    // import may use the same export machinery without an interactive window.
+    fn request_ocr(&mut self, action: EditorOutcome) {
+        if let Some(setup) = crate::pack_setup::Setup::needed() {
+            self.notice.clear();
+            self.ocr_setup = Some((setup, action));
+        } else {
+            self.outcome = Some(action);
+        }
     }
     pub(crate) fn commit_import(&mut self, action: CaptureCommitAction) {
         self.outcome = Some(EditorOutcome::Commit(action));
@@ -842,7 +855,7 @@ impl EditorOverlay {
                 {
                     match self.intent {
                         CaptureIntent::QuickTranslate => {
-                            self.outcome = Some(EditorOutcome::QuickTranslate)
+                            self.request_ocr(EditorOutcome::QuickTranslate)
                         }
                         CaptureIntent::ScrollSelect | CaptureIntent::RecordSelect => {
                             self.start_live(self.intent)

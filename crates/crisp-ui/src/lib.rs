@@ -12,6 +12,7 @@ pub mod i18n;
 pub mod interactive;
 mod managed;
 pub mod overlay;
+mod pack_setup;
 pub mod pin;
 mod png_input;
 mod png_save;
@@ -23,6 +24,7 @@ pub mod theme;
 mod thumbnail;
 pub mod trim_preview;
 pub mod viewfinder;
+mod vision_prompt;
 pub use interactive::run_interactive_host;
 pub use managed::run as run_managed;
 

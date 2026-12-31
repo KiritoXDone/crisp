@@ -679,6 +679,14 @@ fn translation_config_reloads_in_the_worker_and_keeps_credentials_private() {
     let agent = Agent::start();
     let status = agent.json(&["translate", "status"]);
     assert_eq!(status["config"]["provider"], "auto");
+    assert_eq!(status["needs_choice"], true);
+    // Piped translation keeps its local fallback and cannot dismiss the GUI's
+    // first-use choice. An explicit one-off provider also leaves it untouched.
+    assert!(agent.json(&["translate", "zh", "Hello"])["markdown"].is_string());
+    assert!(
+        agent.json(&["translate", "--provider", "glossary", "zh", "Hello"])["markdown"].is_string()
+    );
+    assert!(!agent.dir.path().join("data/translate.json").exists());
     // Unconfigured protocols never probe a provider on the user's behalf.
     for protocol in [
         "bilibili",

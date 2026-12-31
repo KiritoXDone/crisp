@@ -72,6 +72,8 @@ pub struct PinWindowState {
     saved_until: Option<Instant>,
     anchor: Option<(f64, f64)>,
     translations: Vec<TranslatedBlockDto>,
+    translation_choice: Option<crate::vision_prompt::TranslationPrompt>,
+    ocr_setup: Option<crate::pack_setup::Setup>,
     preview: Preview,
     command: Option<PinCommand>,
     save_png: crate::png_save::PngSave,
@@ -168,6 +170,8 @@ impl PinWindowState {
             saved_until: None,
             anchor: None,
             translations: vec![],
+            translation_choice: None,
+            ocr_setup: None,
             preview: Preview::Original,
             command: None,
             save_png: Default::default(),
@@ -237,6 +241,7 @@ impl PinWindowState {
         }
     }
     pub fn set_highlights(&mut self, spans: Vec<OcrHighlightDto>) {
+        self.translation_choice = None;
         self.clear_selection();
         self.live_text = true;
         self.translations.clear();
@@ -287,6 +292,30 @@ impl PinWindowState {
             .map(|&i| self.highlights[i].text.as_str())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    pub(crate) fn prompt_translation(&mut self, prompt: crate::vision_prompt::TranslationPrompt) {
+        self.panel_open = false;
+        self.notice.clear();
+        self.translation_choice = Some(prompt);
+    }
+
+    fn vision_prompt(&mut self, ui: &mut Ui<'_>, lang: crate::i18n::Locale) {
+        if let Some(setup) = &mut self.ocr_setup {
+            if let Some(resume) = setup.show(ui, lang) {
+                self.ocr_setup = None;
+                if resume && let Err(error) = self.scan(ui, false) {
+                    self.notice = error.to_string();
+                }
+            }
+            return;
+        }
+        if let Some(message) =
+            crate::vision_prompt::translation(ui, lang, &mut self.translation_choice)
+        {
+            self.command = Some(PinCommand::Send(message));
+            ui.waker().wake();
+        }
     }
 
     pub fn set_translation(&mut self, mut blocks: Vec<TranslatedBlockDto>) {
@@ -394,6 +423,13 @@ impl PinWindowState {
     }
 
     fn scan(&mut self, ui: &mut Ui<'_>, qr_only: bool) -> io::Result<()> {
+        if !qr_only && let Some(setup) = crate::pack_setup::Setup::needed() {
+            self.ocr_setup = Some(setup);
+            self.panel_open = false;
+            self.notice.clear();
+            ui.request_repaint();
+            return Ok(());
+        }
         let editor = self.editor()?;
         let (prepared, write) = editor.prepare_export(crisp_ipc::CaptureCommitAction::RunOcr)?;
         let (tx, rx) = std::sync::mpsc::channel();
@@ -624,8 +660,13 @@ impl PinWindowState {
         if ui.input().pressed && !self.panel_open && !self.click_through && !ui.input().cancel {
             ui.focus_window();
         }
+        let choosing = self.translation_choice.is_some() || self.ocr_setup.is_some();
+        if choosing && crate::vision_prompt::compact(ui) {
+            self.vision_prompt(ui, lang);
+            return;
+        }
         let prior_zoom = self.zoom;
-        if !self.save_png.pending() && self.keyboard(ui, image, keys) {
+        if !choosing && !self.save_png.pending() && self.keyboard(ui, image, keys) {
             self.set_click_through(false);
             ui.set_click_through(false);
             ui.close_window();
@@ -644,7 +685,7 @@ impl PinWindowState {
                 });
             return;
         }
-        let workspace = ui.is_dialog_open(controls::WORKSPACE);
+        let workspace = choosing || ui.is_dialog_open(controls::WORKSPACE);
         if !workspace
             && !self.panel_open
             && !self.is_annotating()
@@ -672,7 +713,7 @@ impl PinWindowState {
                 .pointer()
                 .is_some_and(|(x, y)| Rect::new(0., 0., width, height).contains(x, y));
         self.annotation_input(ui, None);
-        let wheel = self.wheel(ui);
+        let wheel = if choosing { None } else { self.wheel(ui) };
         let active = !workspace && !self.click_through && (hovered || self.panel_open);
         self.show_badges = active && !self.is_annotating();
         let picking = active && !self.panel_open && ui.input().alt && !ui.input().command;
@@ -806,6 +847,9 @@ impl PinWindowState {
         let declared_revision = self.revision;
         let close = active && self.controls(ui, lang, image, scan_ready, keys);
         self.workspace_dialog(ui, lang);
+        if choosing {
+            self.vision_prompt(ui, lang);
+        }
         if let Some(path) = self.save_png.show(ui, lang, &mut self.notice) {
             self.command = Some(PinCommand::SavePng(path));
             ui.waker().wake();

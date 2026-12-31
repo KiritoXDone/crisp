@@ -1722,7 +1722,12 @@ fn service(s: &mut Screen<Panel<SettingsView>>, name: &str) {
         assert!(!s.has("/messages"));
         s.click(if custom { "Custom service" } else { name });
         s.frame();
-        assert!(!s.has("Automatic"), "service menu stayed open");
+        let other = if name == "Always offline" {
+            "Bilibili (free)"
+        } else {
+            "Always offline"
+        };
+        assert!(!s.has(other), "service menu stayed open");
     }
     if custom {
         s.click("API protocol");
@@ -1738,10 +1743,169 @@ fn type_field(s: &mut Screen<Panel<SettingsView>>, name: &str, value: &str) {
     s.frame();
 }
 
+#[cfg(feature = "vision")]
 #[test]
-fn automatic_distinguishes_glossary_from_installed_translation_without_exposing_json() {
+fn built_in_qr_and_managed_model_status_are_independent_of_system_ocr() {
+    let info = AUTOMATIC.replace(
+        r#""providers":{"#,
+        r#""bergamot_directions":{"en-zh":"Available"},"providers":{"ppocr":"Available","#,
+    );
+    let s = translation(930., &info);
+    assert!(s.has("QR scanning") && s.has("Built in"));
+    assert!(s.has("Chinese and English OCR") && s.has("Installed"));
+    assert!(s.has("Bergamot · Chinese ↔ English") && !s.has("Offline model not installed"));
+    assert!(s.app.messages.is_empty());
+}
+
+#[test]
+fn first_translation_can_be_decided_in_settings_without_an_implicit_save() {
+    let first = AUTOMATIC.replacen('{', r#"{"needs_choice":true,"#, 1);
+    let mut s = translation(670., &first);
+    s.snapshot("translation-first-use");
+    assert!(s.has("Recommended · Bilibili (free)"));
+    assert!(s.has("Choose now or when you first translate."));
+    assert!(!s.has("Save") && s.app.messages.is_empty());
+    service(&mut s, "Bilibili (free)");
+    s.click("Discard");
+    assert!(s.has("Choose now or when you first translate.") && s.app.messages.is_empty());
+    service(&mut s, "Always offline");
+    s.click("Save");
+    assert_eq!(
+        s.app.messages.pop(),
+        Some(Message::TranslationConfig(TranslationSettingsDto {
+            provider: Some("auto".into()),
+            ..Default::default()
+        }))
+    );
+    s.app
+        .view
+        .handle(Message::TranslationInfo(AUTOMATIC.into()));
+    s.frame();
+    assert!(
+        s.has("Use an offline service on this device.")
+            && !s.has("Choose now or when you first translate.")
+    );
+    assert!(!s.has("Save"));
+}
+
+#[test]
+fn bilibili_needs_explicit_selection_and_save_without_a_connection_form() {
+    let mut s = translation(670., AUTOMATIC);
+    service(&mut s, "Bilibili (free)");
+    assert!(s.has("Bilibili receives the text you translate. Images stay on this device."));
+    assert!(!s.has("API Key") && !s.has("Base URL") && !s.has("Model"));
+    assert!(s.app.messages.is_empty());
+    s.click("Discard");
+    assert!(s.has("Offline model not installed") && !s.has("Save") && s.app.messages.is_empty());
+    service(&mut s, "Bilibili (free)");
+    s.click("Save");
+    assert_eq!(
+        s.app.messages.pop(),
+        Some(Message::TranslationConfig(TranslationSettingsDto {
+            provider: Some("bilibili".into()),
+            ..Default::default()
+        }))
+    );
+    let active = r#"{"config":{"provider":"bilibili"},"providers":{"bilibili":"Available"}}"#;
+    s.app.view.handle(Message::TranslationInfo(active.into()));
+    s.frame();
+    assert!(s.has("Index-Translate-9B") && !s.has("Save"));
+    assert!(s.app.messages.is_empty());
+}
+
+#[test]
+fn a_translation_override_keeps_the_online_disclosure_visible_while_editing() {
+    let mut s = translation(
+        670.,
+        r#"{"config":{"provider":"bilibili"},"saved_config":{"provider":"auto"}}"#,
+    );
+    service(&mut s, "Bergamot · Chinese ↔ English");
+    assert!(s.has("An override sends translation text to Bilibili."));
+    assert!(s.has("Environment settings still take priority after saving."));
+    assert!(!s.has("Save to apply. Text stays on this device."));
+    let mut s = translation(
+        670.,
+        r#"{"config":{"provider":"auto"},"saved_config":{"provider":"apple"}}"#,
+    );
+    service(&mut s, "Bilibili (free)");
+    assert!(s.has("An override is active. Bilibili receives only text when used."));
+    assert!(s.app.messages.is_empty());
+}
+
+#[cfg(feature = "vision")]
+#[test]
+fn choosing_a_service_never_installs_a_pack_and_each_install_is_independent() {
+    // Settings windows share the active OCR job. Keep this mock and the
+    // refresh it triggers out of concurrently running window tests.
+    if std::env::var_os("CRISP_TEST_SETTINGS_INSTALL").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env("CRISP_TEST_SETTINGS_INSTALL", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
+    static REQUESTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    crisp_ui::settings::install_ocr_probes(|| Availability::Unsupported, || true);
+    crisp_ui::settings::install_pack_manager(|kind| {
+        REQUESTS.lock().unwrap().push(kind.into());
+        Ok(())
+    });
+    let mut s = translation(950., AUTOMATIC);
+    assert!(s.has("Not installed"));
+    assert!(s.has("Install OCR below or on first use for screen translation."));
+    let ocr = "Install Chinese and English OCR 20.5 MiB";
+    let translate = "Install English → Simplified Chinese 35.0 MiB";
+    let reverse = "Install Simplified Chinese → English 47.6 MiB";
+    assert!(s.has("Optional offline models") && s.has(ocr) && s.has(translate));
+    service(&mut s, "Bergamot · Chinese ↔ English");
+    s.click("Discard");
+    service(&mut s, "Bilibili (free)");
+    s.click("Discard");
+    assert!(REQUESTS.lock().unwrap().is_empty());
+    s.click(ocr);
+    let wait = |s: &mut Screen<Panel<SettingsView>>| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while s.app.messages.is_empty() {
+            assert!(std::time::Instant::now() < deadline);
+            s.frame();
+        }
+        // CPUI can run several passes per click. This offscreen panel has no
+        // host to mark the refresh in flight between passes. Consume every
+        // refresh for this install before starting the next one.
+        for message in s.app.messages.drain(..) {
+            assert_eq!(message, Message::TranslationStatus);
+        }
+    };
+    wait(&mut s);
+    assert_eq!(*REQUESTS.lock().unwrap(), ["ocr"]);
+    let installed = AUTOMATIC.replace(r#""glossary":"Available""#, r#""ppocr":"Available""#);
+    s.app.view.handle(Message::TranslationInfo(installed));
+    s.frame();
+    assert!(!s.has("Install OCR below or on first use for screen translation."));
+    assert!(!s.has(ocr) && s.has(translate) && s.has("Offline model not installed"));
+    s.click(translate);
+    wait(&mut s);
+    assert_eq!(*REQUESTS.lock().unwrap(), ["ocr", "en-zh"]);
+    s.app
+        .view
+        .handle(Message::TranslationInfo(AUTOMATIC.replace(
+            r#""providers":{"#,
+            r#""bergamot_directions":{"en-zh":"Available"},"providers":{"ppocr":"Available","#,
+        )));
+    s.frame();
+    assert!(!s.has(translate) && s.has(reverse));
+    s.click(reverse);
+    wait(&mut s);
+    assert_eq!(*REQUESTS.lock().unwrap(), ["ocr", "en-zh", "zh-en"]);
+}
+
+#[test]
+fn automatic_distinguishes_missing_from_installed_translation_without_exposing_json() {
     let mut s = translation(560., AUTOMATIC);
-    assert!(s.has("Glossary only"));
+    assert!(s.has("Offline model not installed"));
     assert!(!s.has("Base URL") && !s.has("Save") && !s.has("Variable name"));
     assert!(!s.has(AUTOMATIC));
     let refresh = s.point("Refresh translation status");
@@ -1752,7 +1916,7 @@ fn automatic_distinguishes_glossary_from_installed_translation_without_exposing_
     ));
     s.frame();
     assert_eq!(refresh, s.point("Refresh translation status"));
-    assert!(s.has("Apple Translation") && !s.has("Glossary only"));
+    assert!(s.has("Apple Translation") && !s.has("Offline model not installed"));
     assert!(s.has("Screenshot OCR"));
     assert!(s.app.messages.is_empty());
 }
@@ -2072,7 +2236,7 @@ fn translation_channels_append_a_path_once_and_drop_keys_after_base_url_changes(
 #[test]
 fn offline_pack_and_ollama_show_only_their_own_configuration() {
     let mut s = translation(460., AUTOMATIC);
-    service(&mut s, "Bergamot");
+    service(&mut s, "Custom offline pack");
     assert!(!s.has("Model") && !s.has("Base URL") && !s.has("Key source"));
     let pack = std::env::temp_dir();
     type_field(&mut s, "Pack directory", pack.to_str().unwrap());

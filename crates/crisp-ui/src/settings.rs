@@ -15,13 +15,27 @@ use crisp_ipc::{
 use crisp_platform::{Native, PermissionPane, Platform, open_permission_settings};
 use std::{io, time::Duration};
 
-// Probe the installed OCR provider only in translation settings or diagnostics. No vision
-// runtime is loaded by the resident agent or linked into the UI crate.
+// Settings can verify the installed provider. A capture only needs the
+// lightweight missing-pack check. The UI crate links no vision runtime.
 static OCR_PROBE: std::sync::OnceLock<fn() -> Availability> = std::sync::OnceLock::new();
+static OCR_MISSING: std::sync::OnceLock<fn() -> bool> = std::sync::OnceLock::new();
 
 #[cfg(feature = "vision")]
-pub fn install_ocr_probe(probe: fn() -> Availability) {
+pub fn install_ocr_probes(probe: fn() -> Availability, missing: fn() -> bool) {
     OCR_PROBE.get_or_init(|| probe);
+    OCR_MISSING.get_or_init(|| missing);
+}
+
+pub(crate) fn needs_ocr_install() -> bool {
+    OCR_MISSING.get().is_some_and(|missing| missing())
+}
+
+type PackInstaller = fn(&str) -> io::Result<()>;
+pub(crate) static PACK_INSTALLER: std::sync::OnceLock<PackInstaller> = std::sync::OnceLock::new();
+
+#[cfg(feature = "vision")]
+pub fn install_pack_manager(install: PackInstaller) {
+    PACK_INSTALLER.get_or_init(|| install);
 }
 
 mod permissions;
@@ -282,6 +296,7 @@ pub struct SettingsView {
     pub preferences: UiPreferencesDto,
     pub(crate) session_only: bool,
     pub capabilities: PlatformCapabilities,
+    ocr_installable: bool,
     permission: Permissions,
     login_item: Option<std::io::Result<bool>>,
     pub warm_idle: Duration,
@@ -307,6 +322,7 @@ impl SettingsView {
             setup: None,
             hotkeys: Default::default(),
             translation: translation::Panel::default(),
+            ocr_installable: false,
             translation_error: None,
             translation_request: None,
             preferences: UiPreferencesDto::default(),
@@ -570,6 +586,11 @@ impl SettingsView {
         } else if let Some(probe) = OCR_PROBE.get() {
             self.capabilities.offline_ocr = probe();
         }
+        // Reuse the first-use check only on refresh. A broken or explicitly
+        // configured adapter must not be described as a missing model.
+        self.ocr_installable = self.capabilities.offline_ocr == Availability::Unsupported
+            && PACK_INSTALLER.get().is_some()
+            && needs_ocr_install();
     }
 
     pub fn show(&mut self, ui: &mut Ui<'_>) -> Option<Message> {

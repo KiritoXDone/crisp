@@ -4,6 +4,12 @@ A standalone Rust workspace builds the CPU engine. The resident agent, UI and or
 
 ## Installation
 
+If Linux or Windows has neither a system OCR engine nor a configured pack, the first action that needs OCR offers to install PP-OCRv5 in a packaged build. Confirm to download the Chinese and English models (about 20.5 MiB) and their engine. The selection or pin stays local and resumes automatically. Cancel to keep editing, or retry if setup fails. Choosing **Continue in background** leaves the download running and lets you run OCR later. This action neither installs translation models nor opts you into a translation service.
+
+Choosing **Always offline** saves your preference first. If local services cannot translate the text and the required Bergamot direction is missing, Crisp asks separately before downloading it. Accept to install that direction and continue translating locally. Cancel to skip the download and stay offline. The original text stays local even if the translation service changes during installation.
+
+To prepare models in advance, open Settings → Translation → Optional offline models. Install OCR, English to Simplified Chinese, or Simplified Chinese to English independently. Installation preserves your provider choice. The CLI also works before the agent has started.
+
 ```sh
 crisp models status
 crisp models install ocr

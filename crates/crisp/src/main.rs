@@ -48,10 +48,12 @@ const USAGE: &str = "Usage: crisp [COMMAND]
   translate status | translate config [--reset] [--provider NAME] [--endpoint URL]
     [--model NAME] [--api-key-file PATH | --api-key-env VAR] [--pack-dir PATH]
     Providers: auto, apple, bergamot, firefox, bilibili, ollama, openai, responses, messages, deepl, glossary
+    First interactive translation offers Bilibili (text only) or always offline (auto).
+    Scripts use auto until a service is selected. --provider applies to one request.
   models [status|install ocr|en-zh|zh-en|translate|all [--from CACHE_DIR]]
   math TEXT [--svg]
   qr INPUT.png                    Scan QR codes locally without OCR
-  ocr INPUT.png
+  ocr INPUT.png                   Offer local OCR setup in a terminal if needed
   media gif|apng|webp|h264|hevc OUTPUT FRAME_MS INPUT.png ... [--trim START_MS END_MS]
   record select | record start FORMAT OUTPUT|- FPS X Y W H [--countdown N] [--preview] [--audio]
     --audio captures system output only (supported MP4 encoders, off by default)
@@ -212,6 +214,30 @@ fn models(args: &[&str]) -> io::Result<()> {
     models(&[])
 }
 
+#[cfg(feature = "vision")]
+fn install_from_ui(kind: &str) -> io::Result<()> {
+    // The UI can exit at any point after its last visible window closes. Let
+    // a separate CLI process own the download, validation and staging files.
+    use std::process::{Command, Stdio};
+    let mut command = Command::new(env::current_exe()?);
+    command
+        .args(["models", "install", kind])
+        .env("CRISP_DATA_DIR", agent::data_dir()?)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    if command.status()?.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other("model setup failed"))
+    }
+}
+
 fn dispatch(args: &[&str]) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     let args = finder_args(args);
@@ -222,7 +248,15 @@ fn dispatch(args: &[&str]) -> io::Result<()> {
     ))]
     if matches!(args, ["ui", "--interactive" | "--managed"]) {
         #[cfg(feature = "vision")]
-        crisp_ui::settings::install_ocr_probe(|| crisp_vision::capabilities().ocr);
+        {
+            crisp_ui::settings::install_ocr_probes(
+                || crisp_vision::capabilities().ocr,
+                crisp_vision::needs_ocr_install,
+            );
+            if crisp_vision::models::CAN_INSTALL {
+                crisp_ui::settings::install_pack_manager(install_from_ui);
+            }
+        }
         #[cfg(any(
             feature = "hardware-mp4",
             all(target_os = "linux", feature = "linux-ffmpeg")

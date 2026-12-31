@@ -375,7 +375,7 @@ impl EditorOverlay {
         } else {
             self.set_capture_intent(CaptureIntent::QuickTranslate);
             if self.candidate().is_none() && self.selection().is_some() {
-                self.outcome = Some(EditorOutcome::QuickTranslate);
+                self.request_ocr(EditorOutcome::QuickTranslate);
             }
         }
     }
@@ -598,6 +598,7 @@ impl EditorOverlay {
         }
         if !self.exporting
             && !self.save_png.pending()
+            && self.ocr_setup.is_none()
             && self.text.at.is_none()
             && self.mask_input.is_none()
             && !self.translation.pending()
@@ -610,6 +611,8 @@ impl EditorOverlay {
             self.toolbar.pressed = None;
         }
         if !self.save_png.pending()
+            && self.ocr_setup.is_none()
+            && self.translation.choice.is_none()
             && !ui.is_dialog_open("capture-qr")
             && let Err(error) = self.interact(ui)
         {
@@ -663,6 +666,17 @@ impl EditorOverlay {
             self.mask_entry(ui, s);
         }
         self.qr_dialog(ui);
+        self.translation_dialog(ui);
+        if let Some((setup, _)) = &mut self.ocr_setup
+            && let Some(resume) = setup.show(ui, self.locale)
+        {
+            let (_, action) = self.ocr_setup.take().unwrap();
+            if resume {
+                self.outcome = Some(action);
+            } else if action == EditorOutcome::QuickTranslate {
+                self.set_capture_intent(CaptureIntent::Standard);
+            }
+        }
         self.launch_bar(ui);
         if self.style_options {
             self.beautify.show(ui, self.viewport.w, self.locale);

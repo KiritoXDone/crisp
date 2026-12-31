@@ -808,6 +808,21 @@ pub struct TranslationSettingsDto {
     pub pack_dir: Option<String>,
 }
 
+/// The first translation waits in the requesting window, never in the agent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TranslationInputDto {
+    #[serde(deserialize_with = "bounded_vec::<_, _, MAX_SPANS>")]
+    pub spans: Vec<OcrHighlightDto>,
+    pub target_lang: String,
+    pub side_by_side: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FirstTranslationChoice {
+    Offline,
+    Bilibili,
+}
+
 pub const RECENT_CAPTURES: u16 = 6;
 pub const MAX_HOTKEYS: usize = 32;
 

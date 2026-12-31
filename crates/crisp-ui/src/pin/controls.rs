@@ -850,12 +850,15 @@ impl PinWindowState {
                                 .align(Align::Center)
                                 .w(288)
                                 .children(|ui| {
-                                    if scan_ready {
+                                    if scan_ready || self.ocr_setup.is_some() {
                                         // Let the next press select text, even under this popover.
                                         ui.close_popover();
                                         ui.request_repaint();
                                     } else {
                                         self.live_text(ui, lang, keys);
+                                        if self.ocr_setup.is_some() {
+                                            ui.close_popover();
+                                        }
                                     }
                                 })
                                 .is_some();

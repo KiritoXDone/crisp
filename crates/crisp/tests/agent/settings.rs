@@ -346,6 +346,49 @@ fn settings_window() -> io::Result<()> {
         );
         serve.join().unwrap()?;
         assert!(!super::super::data_dir()?.join("translate.json").exists());
+        // A pin can cancel and ask again without saving anything. A stale
+        // prompt from a second window must never override the offline choice.
+        // This test runs the worker on a Rust test thread. Use a preserved
+        // code block here; Apple Translation needs the executable's main thread.
+        let source = "~~~\npwd\n~~~";
+        let translate = Message::TranslateRequest {
+            spans: vec![ipc::OcrHighlightDto {
+                text: source.into(),
+                x: 0.,
+                y: 0.,
+                w: 1.,
+                h: 1.,
+                confidence: 1.,
+            }],
+            target_lang: "zh".into(),
+            side_by_side: true,
+        };
+        let Message::TranslationChoiceRequired(input) = request(translate.clone())? else {
+            panic!("first translation must wait for a service choice");
+        };
+        assert_eq!(input.spans[0].text, source);
+        assert_eq!(input.target_lang, "zh");
+        assert!(input.side_by_side);
+        assert_eq!(
+            request(translate.clone())?,
+            Message::TranslationChoiceRequired(input.clone())
+        );
+        assert!(!super::super::data_dir()?.join("translate.json").exists());
+        let reply = request(Message::TranslateFirst {
+            input: input.clone(),
+            choice: ipc::FirstTranslationChoice::Offline,
+        })?;
+        assert!(
+            matches!(&reply, Message::TranslateResponse { blocks, .. } if blocks[0].translated == source)
+        );
+        assert!(matches!(
+            request(Message::TranslateFirst {
+                input,
+                choice: ipc::FirstTranslationChoice::Bilibili,
+            })?,
+            Message::TranslationError(_)
+        ));
+        assert_eq!(reply, request(translate)?);
         // The private desktop session, agent and vision worker must all agree
         // on the new key-only message. No reply may echo the value.
         let written = info(request(Message::TranslationKey(ipc::TranslationKeyDto {

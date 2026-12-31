@@ -4,14 +4,21 @@ use crisp_core::translation::{route, strip_route, valid_model};
 use serde_json::Value;
 mod models;
 
-const LOCAL_SERVICES: [&str; 4] = ["auto", "apple", "bergamot", "glossary"];
+const BUILT_INS: [&str; 6] = [
+    "bilibili", "auto", "apple", "firefox", "bergamot", "glossary",
+];
 const PROTOCOLS: [&str; 5] = ["responses", "messages", "openai", "ollama", "deepl"];
 
 fn service(l: Locale, name: &str) -> (&'static str, IconName) {
     match name {
-        "auto" => (t(l, "自动选择", "Automatic"), IconName::Sparkle),
+        "auto" => (t(l, "始终离线", "Always offline"), IconName::Laptop),
         "apple" => (t(l, "Apple 翻译", "Apple Translation"), IconName::Laptop),
-        "bergamot" => ("Bergamot", IconName::Cpu),
+        "bilibili" => (t(l, "B 站免费翻译", "Bilibili (free)"), IconName::Globe),
+        "firefox" => (
+            t(l, "Bergamot 中英互译", "Bergamot · Chinese ↔ English"),
+            IconName::Cpu,
+        ),
+        "bergamot" => (t(l, "自备离线包", "Custom offline pack"), IconName::Cpu),
         "glossary" => (t(l, "内置词表", "Built-in glossary"), IconName::Bookmark),
         _ => (t(l, "自定义服务", "Custom service"), IconName::Server),
     }
@@ -68,7 +75,7 @@ impl TranslationDraft {
 
     fn read(config: &Value) -> Option<Self> {
         let name = config["provider"].as_str()?;
-        let provider = LOCAL_SERVICES
+        let provider = BUILT_INS
             .into_iter()
             .chain(PROTOCOLS)
             .find(|&p| p == name)?;
@@ -148,7 +155,7 @@ impl TranslationDraft {
     // Omitted fields survive a sparse patch. Empty strings explicitly clear a preference.
     fn patch(&self, saved: &Self) -> TranslationSettingsDto {
         let provider = self.provider();
-        let same = provider == saved.provider();
+        let same = self.provider == saved.provider;
         let mut out = TranslationSettingsDto {
             provider: (!same).then(|| provider.to_owned()),
             ..Default::default()
@@ -178,7 +185,12 @@ pub(super) struct Panel {
     draft: TranslationDraft,
     active: Option<&'static str>,
     apple: Option<Availability>,
-    bergamot: Option<Availability>,
+    custom_pack: Option<Availability>,
+    en_zh: Option<Availability>,
+    zh_en: Option<Availability>,
+    legacy: bool,
+    ppocr: Option<Availability>,
+    installing: Option<(&'static str, crate::pack_setup::Install)>,
     ready: Option<Availability>,
     overridden: bool,
     key: String,
@@ -216,11 +228,11 @@ impl Panel {
     }
 
     fn choose(&mut self, provider: &'static str) {
-        if self.draft.provider() == provider {
+        if self.draft.provider == Some(provider) {
             return;
         }
         // Never let changing a selection migrate another service's credentials.
-        let mut form = if self.saved.provider() == provider {
+        let mut form = if self.saved.provider == Some(provider) {
             self.saved.clone()
         } else {
             TranslationDraft {
@@ -251,9 +263,15 @@ impl Panel {
         let Some(current) = TranslationDraft::read(active) else {
             return false;
         };
-        let Some(saved) = TranslationDraft::read(doc.get("saved_config").unwrap_or(active)) else {
+        let Some(mut saved) = TranslationDraft::read(doc.get("saved_config").unwrap_or(active))
+        else {
             return false;
         };
+        // No selection yet and a saved offline choice share the same local
+        // engine. Keep them distinct so selecting Always offline can be saved.
+        if doc["needs_choice"] == true {
+            saved.provider = None;
+        }
         let hydrate = saving || !self.dirty();
         self.overridden = doc.get("saved_config").is_some();
         self.active = Some(current.provider());
@@ -263,7 +281,13 @@ impl Panel {
             self.load(self.saved.clone());
         }
         self.apple = availability(&doc["providers"]["apple"]);
-        self.bergamot = availability(&doc["providers"]["bergamot"]);
+        self.custom_pack = availability(&doc["custom_pack"]);
+        self.en_zh = availability(&doc["bergamot_directions"]["en-zh"]);
+        self.zh_en = availability(&doc["bergamot_directions"]["zh-en"]);
+        self.legacy = ["en-zh", "zh-en"].iter().any(|pair| {
+            availability(&doc["legacy_directions"][pair]) == Some(Availability::Available)
+        });
+        self.ppocr = availability(&doc["providers"]["ppocr"]);
         self.ready = availability(&doc["providers"][current.provider()]);
         // A config acknowledgment contains persisted settings only. Ask the
         // worker for the effective provider and fresh language availability.
@@ -456,8 +480,8 @@ impl Panel {
         );
         let words = t(
             l,
-            "只替换常用词，无法翻译整句。",
-            "Limited to common words. Full sentences need a language pack.",
+            "整句翻译可选在线服务或安装离线模型。",
+            "Choose an online service or install an offline model for sentences.",
         );
         let apple = t(l, "Apple 翻译", "Apple Translation");
         let install = self.apple == Some(Availability::NeedsUserGesture);
@@ -465,17 +489,29 @@ impl Panel {
             (t(l, "正在保存…", "Saving…"), "", false)
         } else if self.dirty() {
             let draft = self.draft.provider();
-            let detail = if self.reset {
+            let detail = if self.overridden {
                 t(
                     l,
-                    "保存后清除自定义配置，恢复自动选择。",
-                    "Save to clear custom settings and use Automatic.",
+                    "保存后，环境变量仍优先于这里的配置。",
+                    "Environment settings still take priority after saving.",
+                )
+            } else if self.reset {
+                t(
+                    l,
+                    "保存后清除自定义配置，设为始终离线。",
+                    "Save to clear custom settings and use Always offline.",
                 )
             } else if self.saved.provider() != draft && http(self.saved.provider()) {
                 t(
                     l,
                     "保存后替换原服务的连接配置。",
                     "Saving replaces the previous connection settings.",
+                )
+            } else if draft == "bilibili" {
+                t(
+                    l,
+                    "保存后使用 B 站在线翻译，无需下载模型。",
+                    "Save to use Bilibili online. No translation download needed.",
                 )
             } else {
                 t(
@@ -487,14 +523,82 @@ impl Panel {
             (t(l, "更改尚未保存", "Unsaved changes"), detail, false)
         } else if self.refresh {
             (t(l, "正在检查翻译服务…", "Checking service…"), "", false)
+        } else if self.active.is_some() && self.draft.provider.is_none() {
+            (
+                t(l, "推荐 B 站免费翻译", "Recommended · Bilibili (free)"),
+                t(
+                    l,
+                    "仅发送待译文字，截图留在本机。也可以选择始终离线。",
+                    "Only text goes to Bilibili. Images stay local. You can also choose Always offline.",
+                ),
+                false,
+            )
         } else if let Some(current) = self.active {
             match current {
+                "bilibili" => (
+                    "Index-Translate-9B",
+                    t(
+                        l,
+                        "翻译时联网，无需 API 密钥或本地翻译模型。",
+                        "Uses the internet. No API key or local translation model needed.",
+                    ),
+                    false,
+                ),
                 "auto" | "apple" if self.apple == Some(Availability::Available) => {
                     (apple, offline, true)
                 }
-                "auto" | "bergamot" if self.bergamot == Some(Availability::Available) => (
-                    t(l, "Bergamot 离线翻译", "Bergamot offline"),
-                    offline,
+                "auto" | "bergamot" if self.custom_pack == Some(Availability::Available) => {
+                    (service(l, "bergamot").0, offline, false)
+                }
+                "bergamot" if self.custom_pack.is_some() => (
+                    t(l, "未找到可用的语言包", "No compatible pack"),
+                    t(
+                        l,
+                        "请选择支持英语译为简体中文的语言包目录。",
+                        "Choose a pack for English → Simplified Chinese.",
+                    ),
+                    false,
+                ),
+                "auto" | "firefox" | "bergamot"
+                    if self.en_zh == Some(Availability::Available)
+                        || self.zh_en == Some(Availability::Available) =>
+                {
+                    (
+                        service(l, "firefox").0,
+                        if self.en_zh == self.zh_en {
+                            t(
+                                l,
+                                "已安装中英双向翻译模型。",
+                                "Both translation directions are installed.",
+                            )
+                        } else if self.en_zh == Some(Availability::Available) {
+                            offline
+                        } else {
+                            t(
+                                l,
+                                "可离线将简体中文译为英语。",
+                                "Simplified Chinese → English works offline.",
+                            )
+                        },
+                        false,
+                    )
+                }
+                "auto" | "firefox" if self.legacy => (
+                    t(l, "已安装旧版离线翻译", "Previous offline model installed"),
+                    t(
+                        l,
+                        "仍可使用原有模型。安装 Bergamot 后将优先使用新模型。",
+                        "You can keep using it. Install Bergamot below to switch.",
+                    ),
+                    false,
+                ),
+                "firefox" | "bergamot" => (
+                    t(l, "尚未安装翻译模型", "Translation model not installed"),
+                    t(
+                        l,
+                        "请在下方安装，或选择其他翻译服务。",
+                        "Install it below or choose another service.",
+                    ),
                     false,
                 ),
                 "apple" if install => (
@@ -515,20 +619,16 @@ impl Panel {
                     ),
                     false,
                 ),
-                "bergamot" => (
-                    t(l, "未找到可用的语言包", "No compatible pack"),
+                "auto" => (
+                    t(l, "离线模型未安装", "Offline model not installed"),
                     t(
                         l,
-                        "请选择支持英语译为简体中文的语言包目录。",
-                        "Choose a pack for English → Simplified Chinese.",
+                        "翻译时可按需安装对应方向的模型。",
+                        "Install the direction you need on first use.",
                     ),
-                    false,
+                    install,
                 ),
-                "auto" | "glossary" => (
-                    t(l, "仅可使用内置词表", "Glossary only"),
-                    words,
-                    install && current == "auto",
-                ),
+                "glossary" => (t(l, "仅使用内置词表", "Glossary only"), words, false),
                 _ if self.ready == Some(Availability::Available) => (
                     t(l, "配置已就绪", "Configured"),
                     t(
@@ -562,11 +662,36 @@ impl Panel {
         let label = t(l, "翻译服务", "Translation service");
         let provider = self.draft.provider();
         let custom = http(provider);
-        let hint = if self.overridden {
+        let undecided = self.active.is_some() && self.draft.provider.is_none();
+        let hint = if undecided {
+            t(
+                l,
+                "首次翻译时询问，也可以现在选择。",
+                "Choose now or when you first translate.",
+            )
+        } else if self.overridden && self.active == Some("bilibili") {
+            t(
+                l,
+                "环境变量指定了 B 站在线翻译，待译文字会发送给 B 站。",
+                "An override sends translation text to Bilibili.",
+            )
+        } else if self.overridden && provider == "bilibili" {
+            t(
+                l,
+                "环境变量优先。使用 B 站时只发送待译文字，截图留在本机。",
+                "An override is active. Bilibili receives only text when used.",
+            )
+        } else if self.overridden {
             t(
                 l,
                 "环境变量会优先于这里保存的配置。",
                 "An environment override is active.",
+            )
+        } else if provider == "bilibili" {
+            t(
+                l,
+                "待译文字会发送给哔哩哔哩，截图留在本机。",
+                "Bilibili receives the text you translate. Images stay on this device.",
             )
         } else if custom {
             t(
@@ -588,7 +713,11 @@ impl Panel {
             )
         };
         option_row(ui, label, hint, |ui| {
-            let (name, icon) = service(l, provider);
+            let (name, icon) = if undecided {
+                (t(l, "首次使用时选择", "Ask on first use"), IconName::Globe)
+            } else {
+                service(l, provider)
+            };
             let trigger = ui
                 .button(name)
                 .ghost()
@@ -601,7 +730,7 @@ impl Panel {
             ui.dropdown_menu(&trigger)
                 .align(cpui::Align::End)
                 .children(|ui| {
-                    for option in LOCAL_SERVICES {
+                    for option in BUILT_INS {
                         if (option == "glossary"
                             || (option == "apple" && !cfg!(target_os = "macos")))
                             && self.saved.provider() != option
@@ -611,7 +740,7 @@ impl Panel {
                         let (name, icon) = service(l, option);
                         if ui
                             .menu_item(name)
-                            .icon(if provider == option {
+                            .icon(if self.draft.provider == Some(option) {
                                 IconName::Check
                             } else {
                                 icon
@@ -927,6 +1056,26 @@ impl SettingsView {
         l: Locale,
         message: &mut Option<Message>,
     ) {
+        if self.translation.installing.is_none() {
+            self.translation.installing = crate::pack_setup::running();
+        }
+        if let Some((kind, job)) = self.translation.installing.take() {
+            match job.get().copied() {
+                None => {
+                    self.translation.installing = Some((kind, job));
+                    ui.request_repaint_after(Duration::from_millis(300));
+                }
+                Some(true) => {
+                    self.translation_error = None;
+                    self.probe_ocr();
+                    self.translation.refresh = true;
+                }
+                Some(false) => self.translation_failure(t(l,
+                    "下载或验证失败，请检查网络、磁盘空间和已安装的模型目录。",
+                    "Installation failed. Check the network, free space and existing model folder.",
+                ).into()),
+            }
+        }
         let panel = &mut self.translation;
         if panel.refresh && self.translation_request.is_none() {
             *message = Some(Message::TranslationStatus);
@@ -950,9 +1099,9 @@ impl SettingsView {
         let connection_busy = self.translation_request.is_some() || panel.refresh;
         let mut clear = false;
         rows(ui, |ui| {
-            let old = panel.draft.provider();
+            let old = panel.draft.provider;
             panel.selector(ui, l);
-            if old != panel.draft.provider() {
+            if old != panel.draft.provider {
                 ui.clear_focus();
                 clear = true;
             }
@@ -1059,7 +1208,7 @@ impl SettingsView {
                     if can_reset
                         && !panel.reset
                         && ui
-                            .button(t(l, "恢复默认", "Reset defaults"))
+                            .button(t(l, "重置为离线", "Reset to offline"))
                             .ghost()
                             .small()
                             .disabled(panel.saving)
@@ -1105,12 +1254,24 @@ impl SettingsView {
             group_title(ui, t(l, "文字识别", "Text recognition"));
             rows(ui, |ui| {
                 let ocr = self.capabilities.offline_ocr;
-                let label = if cfg!(target_os = "macos") && ocr == Availability::Available {
+                let can_install = self.ocr_installable
+                    && !panel.unavailable
+                    && panel.ppocr != Some(Availability::Available)
+                    && ocr == Availability::Unsupported;
+                let label = if can_install {
+                    t(l, "未安装", "Not installed")
+                } else if cfg!(target_os = "macos") && ocr == Availability::Available {
                     "Apple Vision"
                 } else {
                     i18n::availability_label(l, ocr)
                 };
-                let detail = if ocr == Availability::Available {
+                let detail = if can_install {
+                    t(
+                        l,
+                        "划屏翻译需要文字识别。可在下方或首次识别时安装。",
+                        "Install OCR below or on first use for screen translation.",
+                    )
+                } else if ocr == Availability::Available {
                     t(
                         l,
                         "在本机识别截图中的文字。",
@@ -1126,7 +1287,95 @@ impl SettingsView {
                 option_row(ui, t(l, "截图识别", "Screenshot OCR"), detail, |ui| {
                     ui.text(label).muted();
                 });
+                ui.separator();
+                option_row(
+                    ui,
+                    t(l, "识别二维码", "QR scanning"),
+                    t(
+                        l,
+                        "本地识别，无需文字识别模型。",
+                        "Runs locally without an OCR model.",
+                    ),
+                    |ui| {
+                        ui.text(if cfg!(feature = "vision") && !panel.unavailable {
+                            t(l, "已内置", "Built in")
+                        } else {
+                            t(l, "不可用", "Unavailable")
+                        })
+                        .muted();
+                    },
+                );
             });
+        }
+        if cfg!(feature = "vision") && !panel.unavailable {
+            group_title(ui, t(l, "可选离线模型", "Optional offline models"));
+            rows(ui, |ui| {
+                for (kind, label, detail, size, ready) in [
+                    (
+                        "ocr",
+                        t(l, "中英文字识别", "Chinese and English OCR"),
+                        "PP-OCRv5 · 20.5 MiB",
+                        "20.5 MiB",
+                        panel.ppocr,
+                    ),
+                    (
+                        "en-zh",
+                        t(l, "英语 → 简体中文", "English → Simplified Chinese"),
+                        "Bergamot · 35.0 MiB",
+                        "35.0 MiB",
+                        panel.en_zh,
+                    ),
+                    (
+                        "zh-en",
+                        t(l, "简体中文 → 英语", "Simplified Chinese → English"),
+                        "Bergamot · 47.6 MiB",
+                        "47.6 MiB",
+                        panel.zh_en,
+                    ),
+                ] {
+                    if kind != "ocr" {
+                        ui.separator();
+                    }
+                    option_row(ui, label, detail, |ui| {
+                        if ready == Some(Availability::Available) {
+                            ui.text(t(l, "已安装", "Installed")).muted();
+                        } else if let Some(&install) = PACK_INSTALLER.get() {
+                            let busy = panel.installing.as_ref().is_some_and(|(id, _)| *id == kind);
+                            let caption = if busy {
+                                t(l, "安装中…", "Installing…")
+                            } else {
+                                t(l, "安装", "Install")
+                            };
+                            if ui
+                                .button(caption)
+                                .small()
+                                .aria_label(format!("{caption} {label} {size}"))
+                                .disabled(panel.installing.is_some() || connection_busy)
+                                .clicked()
+                            {
+                                let task = crate::pack_setup::start(kind, install);
+                                match task {
+                                    Ok(handle) => {
+                                        panel.installing = Some((kind, handle));
+                                        ui.request_repaint();
+                                    }
+                                    Err(e) => self.translation_error = Some(e.to_string()),
+                                }
+                            }
+                        } else {
+                            ui.text(t(l, "使用发行版安装", "Use a release build"))
+                                .muted();
+                        }
+                    });
+                }
+            });
+            ui.text(t(
+                l,
+                "确认后才会下载。识别模型来自 Hugging Face，翻译模型来自 Mozilla，引擎来自 GitHub。",
+                "Install downloads OCR from Hugging Face, translation from Mozilla and the engine from GitHub.",
+            ))
+            .text_sm()
+            .muted();
         }
         if save {
             match panel.request(l) {
