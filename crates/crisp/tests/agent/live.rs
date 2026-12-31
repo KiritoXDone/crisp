@@ -13,6 +13,7 @@ use std::{
 
 const WORKER: &str = "agent::live::tests::worker";
 const ROLE: &str = "CRISP_TEST_LIVE_SOURCE";
+const AFTER_CACHE_RELEASE: Duration = Duration::from_millis(2200);
 
 #[test]
 fn worker() -> io::Result<()> {
@@ -124,6 +125,25 @@ impl Stream {
                 return Ok(m);
             }
         }
+    }
+    fn expect_idle(&self, idle: Duration) {
+        let result = ipc::read_until(&self.channel, Instant::now() + idle);
+        assert!(
+            matches!(&result, Err(e) if e.kind() == io::ErrorKind::TimedOut),
+            "an idle preview must not finish on its own: {result:?}"
+        );
+    }
+    fn idle_preview(&self, idle: Duration) -> io::Result<ipc::RecordPreviewDto> {
+        assert!(matches!(
+            self.next()?,
+            Message::RecordStatus { active: true, .. }
+        ));
+        self.send(STOP)?;
+        let Message::RecordPreviewReady(preview) = self.transition()? else {
+            panic!("expected preview")
+        };
+        self.expect_idle(idle);
+        Ok(preview)
     }
     fn exited(&mut self) -> io::Result<()> {
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -329,6 +349,7 @@ fn system_audio_survives_pause_trim_and_retry_without_changing_silent_mp4() -> i
     worker.send(export(RecordFormat::Gif))?;
     assert_eq!(worker.next()?, Message::Error(ipc::ErrorCode::Unsupported));
     assert!(!worker._dir.path().join("out.gif").exists());
+    worker.expect_idle(AFTER_CACHE_RELEASE);
     worker.send(export(RecordFormat::Mp4H264))?;
     let Message::RecordStatus {
         active: false,
@@ -521,6 +542,81 @@ fn pause_excludes_wall_time_and_preview_seeks_real_shm_before_sparse_gif_export(
     Ok(())
 }
 
+fn export_after_idle(idle: Duration) -> io::Result<()> {
+    let mut worker = Stream::open(0)?;
+    let preview = worker.idle_preview(idle)?;
+    let export = |output_path| {
+        Message::RecordPreviewExport(RecordPreviewExportDto {
+            trim_start_ms: 0,
+            trim_end_ms: preview.duration_ms,
+            format: RecordFormat::Gif,
+            action: Action::SavePng(None),
+            output_path,
+        })
+    };
+    // A destination may appear while the user is away. Keep both it and
+    // the recording when the first export cannot publish its encoded GIF.
+    let occupied = worker._dir.path().join("occupied.gif");
+    std::fs::write(&occupied, b"existing file")?;
+    worker.send(export(Some(occupied.to_str().unwrap().into())))?;
+    assert!(matches!(worker.next()?, Message::Error(_)));
+    assert_eq!(std::fs::read(occupied)?, b"existing file");
+    worker.send(export(None))?;
+    let Message::RecordStatus {
+        active: false,
+        output_path: Some(path),
+        ..
+    } = worker.next()?
+    else {
+        panic!("expected saved recording")
+    };
+    worker.exited()?;
+    assert_eq!(path, preview.default_output_path);
+    assert!(std::fs::read(path)?.starts_with(b"GIF89a"));
+    Ok(())
+}
+
+#[test]
+fn export_rebuilds_the_idle_preview_cache() -> io::Result<()> {
+    export_after_idle(AFTER_CACHE_RELEASE)
+}
+
+#[test]
+#[ignore = "waits across the original five-minute preview expiry"]
+fn idle_preview_keeps_the_unexported_recording() -> io::Result<()> {
+    export_after_idle(Duration::from_secs(301))
+}
+
+#[test]
+fn idle_preview_still_validates_the_session_on_wake() -> io::Result<()> {
+    let mut worker = Stream::open(0)?;
+    worker.idle_preview(AFTER_CACHE_RELEASE)?;
+    let mut wrong = worker.start.reply(Message::RecordPreviewDiscard);
+    wrong.session_id = crisp_core::SessionId(wrong.session_id.0 ^ 1);
+    wrong.write(&worker.channel)?;
+    assert_eq!(
+        worker.next()?,
+        Message::Error(ipc::ErrorCode::CaptureFailed)
+    );
+    worker.exited()
+}
+
+#[cfg(unix)]
+#[test]
+fn closing_the_command_pipe_releases_an_idle_preview() -> io::Result<()> {
+    let mut worker = Stream::open(0)?;
+    let preview = worker.idle_preview(AFTER_CACHE_RELEASE)?;
+    // Keep the read end so we can observe the worker's final reply on EOF.
+    worker.channel.shutdown(std::net::Shutdown::Write)?;
+    assert_eq!(
+        worker.next()?,
+        Message::Error(ipc::ErrorCode::CaptureFailed)
+    );
+    worker.exited()?;
+    assert!(!std::path::Path::new(&preview.default_output_path).exists());
+    Ok(())
+}
+
 #[test]
 fn discard_while_paused_exits_without_output() -> io::Result<()> {
     let mut worker = Stream::open(0)?;
@@ -561,7 +657,13 @@ fn interactive_live_roundtrip() -> io::Result<()> {
     if let Ok(scenario) = std::env::var(HOST) {
         return host(&scenario);
     }
-    for scenario in ["record", "disconnect", "scroll", "paused-scroll"] {
+    for scenario in [
+        "record",
+        "seek-error",
+        "disconnect",
+        "scroll",
+        "paused-scroll",
+    ] {
         let dir = tempfile::tempdir()?;
         let (tx, rx) = mpsc::sync_channel(32);
         let mut agent = Agent::new(Default::default(), tx, dir.path().join("data"));
@@ -578,7 +680,20 @@ fn interactive_live_roundtrip() -> io::Result<()> {
                 .recv_timeout(Duration::from_secs(10))
                 .expect("live session stalled")
             {
-                Event::Reply(id, f) if id == session => agent.desktop_reply(f)?,
+                Event::Reply(id, f) if id == session => {
+                    if scenario == "seek-error"
+                        && matches!(f.message, Message::RecordPreviewExport(_))
+                    {
+                        // Force a worker-side failure while export waits behind a seek.
+                        // No read of the worker's reply can occur until the export is queued.
+                        let job = agent.media.as_mut().unwrap();
+                        let preview = job.preview.as_mut().unwrap();
+                        preview.seeking = true;
+                        job.peer
+                            .send(job.id, Message::RecordPreviewSeek(preview.frames))?;
+                    }
+                    agent.desktop_reply(f)?;
+                }
                 Event::Reply(_, f) => agent.media_reply(f),
                 Event::Preview(_, f, resume) => {
                     agent.preview_frame(f)?;
@@ -610,7 +725,7 @@ fn interactive_live_roundtrip() -> io::Result<()> {
             }
             assert_eq!(
                 output.read_dir()?.count(),
-                usize::from(scenario == "record")
+                usize::from(matches!(scenario, "record" | "seek-error"))
             );
         }
     }

@@ -74,11 +74,47 @@ pub struct FrameSpool {
     first_ms: u64,
     last_ms: u64,
     end_ms: u64,
+    frame_bytes: usize,
+    scratch: Option<Scratch>,
+}
+
+// The cached key index is valid only for these mappings. Drop them together.
+struct Scratch {
     key_index: Option<u64>,
     key: MmapMut,
     pixels: MmapMut,
     compressed: MmapMut,
     table: block::CompressTable,
+}
+
+impl Scratch {
+    fn new(len: usize) -> Result<Self> {
+        Ok(Self {
+            key_index: None,
+            key: MmapMut::map_anon(len)?,
+            pixels: MmapMut::map_anon(len)?,
+            compressed: MmapMut::map_anon(block::get_maximum_output_size(len))?,
+            table: block::CompressTable::default(),
+        })
+    }
+
+    fn get(slot: &mut Option<Self>, len: usize) -> Result<&mut Self> {
+        match slot {
+            Some(scratch) => Ok(scratch),
+            None => Ok(slot.insert(Self::new(len)?)),
+        }
+    }
+
+    fn decode(&mut self, data: &mut File, info: FrameInfo) -> Result<()> {
+        let compressed = &mut self.compressed[..info.lz4_len as usize];
+        data.seek(SeekFrom::Start(info.file_offset))?;
+        data.read_exact(compressed)?;
+        let n = block::decompress_into(compressed, &mut self.pixels).map_err(|_| Error::Corrupt)?;
+        if n != self.pixels.len() {
+            return Err(Error::Corrupt);
+        }
+        Ok(())
+    }
 }
 
 impl FrameSpool {
@@ -98,12 +134,15 @@ impl FrameSpool {
             first_ms: 0,
             last_ms: 0,
             end_ms: 0,
-            key_index: None,
-            key: MmapMut::map_anon(len)?,
-            pixels: MmapMut::map_anon(len)?,
-            compressed: MmapMut::map_anon(block::get_maximum_output_size(len))?,
-            table: block::CompressTable::default(),
+            frame_bytes: len,
+            scratch: Some(Scratch::new(len)?),
         })
+    }
+
+    /// Unmap full-size working buffers without changing the on-disk recording.
+    /// The next read or append rebuilds them, including any needed keyframe.
+    pub fn release_scratch(&mut self) {
+        self.scratch = None;
     }
 
     pub fn size(&self) -> SizeU32 {
@@ -141,32 +180,36 @@ impl FrameSpool {
         if !keyframe {
             self.load_key(self.count - self.count % KEY_INTERVAL)?;
         }
+        let scratch = Scratch::get(&mut self.scratch, self.frame_bytes)?;
         for (src, dst) in bgra
             .chunks(stride as usize)
-            .zip(self.pixels.chunks_exact_mut(row))
+            .zip(scratch.pixels.chunks_exact_mut(row))
         {
             dst.copy_from_slice(&src[..row]);
         }
         if !keyframe {
-            xor(&mut self.pixels, &self.key);
+            xor(&mut scratch.pixels, &scratch.key);
         }
-        let n =
-            block::compress_into_with_table(&self.pixels, &mut self.compressed, &mut self.table)
-                .map_err(|_| Error::Corrupt)?;
+        let n = block::compress_into_with_table(
+            &scratch.pixels,
+            &mut scratch.compressed,
+            &mut scratch.table,
+        )
+        .map_err(|_| Error::Corrupt)?;
         let tail = self.tail.checked_add(n as u64).ok_or(Error::FormatLimit)?;
         let mut record = [0; RECORD_BYTES];
         record[..8].copy_from_slice(&timestamp_ms.to_le_bytes());
         record[8..16].copy_from_slice(&self.tail.to_le_bytes());
         record[16..].copy_from_slice(&(n as u32).to_le_bytes());
         self.data.seek(SeekFrom::Start(self.tail))?;
-        self.data.write_all(&self.compressed[..n])?;
+        self.data.write_all(&scratch.compressed[..n])?;
         self.index
             .seek(SeekFrom::Start(self.count * RECORD_BYTES as u64))?;
         self.index.write_all(&record)?;
         // Publish only after both writes succeed. A retry overwrites any partial tail.
         if keyframe {
-            std::mem::swap(&mut self.pixels, &mut self.key);
-            self.key_index = Some(self.count);
+            std::mem::swap(&mut scratch.pixels, &mut scratch.key);
+            scratch.key_index = Some(self.count);
         }
         if self.count == 0 {
             self.first_ms = timestamp_ms;
@@ -204,7 +247,7 @@ impl FrameSpool {
             keyframe: index.is_multiple_of(KEY_INTERVAL),
         };
         if info.lz4_len == 0
-            || info.lz4_len as usize > self.compressed.len()
+            || info.lz4_len as usize > block::get_maximum_output_size(self.frame_bytes)
             || info
                 .file_offset
                 .checked_add(u64::from(info.lz4_len))
@@ -216,23 +259,13 @@ impl FrameSpool {
         Ok(info)
     }
 
-    fn decode(&mut self, info: FrameInfo) -> Result<()> {
-        let compressed = &mut self.compressed[..info.lz4_len as usize];
-        self.data.seek(SeekFrom::Start(info.file_offset))?;
-        self.data.read_exact(compressed)?;
-        let n = block::decompress_into(compressed, &mut self.pixels).map_err(|_| Error::Corrupt)?;
-        if n != self.pixels.len() {
-            return Err(Error::Corrupt);
-        }
-        Ok(())
-    }
-
     fn load_key(&mut self, index: u64) -> Result<()> {
-        if self.key_index != Some(index) {
+        if self.scratch.as_ref().and_then(|s| s.key_index) != Some(index) {
             let info = self.frame_info(index)?;
-            self.decode(info)?;
-            std::mem::swap(&mut self.pixels, &mut self.key);
-            self.key_index = Some(index);
+            let scratch = Scratch::get(&mut self.scratch, self.frame_bytes)?;
+            scratch.decode(&mut self.data, info)?;
+            std::mem::swap(&mut scratch.pixels, &mut scratch.key);
+            scratch.key_index = Some(index);
         }
         Ok(())
     }
@@ -246,14 +279,15 @@ impl FrameSpool {
             self.frame_info(index + 1)?.timestamp_ms
         };
         self.load_key(index - index % KEY_INTERVAL)?;
+        let scratch = self.scratch.as_mut().expect("keyframe loaded");
         if info.keyframe {
-            self.pixels.copy_from_slice(&self.key);
+            scratch.pixels.copy_from_slice(&scratch.key);
         } else {
-            self.decode(info)?;
-            xor(&mut self.pixels, &self.key);
+            scratch.decode(&mut self.data, info)?;
+            xor(&mut scratch.pixels, &scratch.key);
         }
         Ok(Frame {
-            bgra: &mut self.pixels,
+            bgra: &mut scratch.pixels,
             timestamp_ms: info.timestamp_ms,
             source_timestamp_ms: info.timestamp_ms,
             duration_ms: end
@@ -399,5 +433,43 @@ mod tests {
             .unwrap();
         assert_eq!(clip.frame_count(), 1);
         assert!(clip.read(0).is_err());
+    }
+
+    #[test]
+    fn idle_scratch_release_preserves_keyframes_deltas_and_trim() -> Result<()> {
+        let mut spool = FrameSpool::new(2, 1)?;
+        let pixels = |i: u64| [i as u8, 5, 7, 255, 11, !(i as u8), 13, 255];
+        for i in 0..=KEY_INTERVAL + 1 {
+            if i == KEY_INTERVAL || i == KEY_INTERVAL + 1 {
+                // Both a new keyframe and a delta can follow a cold cache.
+                spool.release_scratch();
+            }
+            spool.push(i * 10, &pixels(i), 8)?;
+        }
+        let bytes = spool.storage_bytes();
+        for i in [KEY_INTERVAL + 1, 0, KEY_INTERVAL, 1, KEY_INTERVAL - 1] {
+            spool.release_scratch();
+            assert!(spool.scratch.is_none());
+            assert_eq!(spool.frame_info(i)?.timestamp_ms, i * 10);
+            assert_eq!(spool.storage_bytes(), bytes);
+            assert!(spool.scratch.is_none(), "index queries need no pixels");
+            assert_eq!(spool.read(i)?.bgra, pixels(i));
+            assert!(spool.scratch.is_some());
+        }
+        spool.release_scratch();
+        let mut clip = spool.trim(TrimRange {
+            start_ms: (KEY_INTERVAL - 1) * 10,
+            end_ms: (KEY_INTERVAL + 1) * 10 + 4,
+        })?;
+        assert_eq!(clip.frame_count(), 3);
+        assert_eq!(clip.duration_ms(), 24);
+        assert!(clip.spool.scratch.is_none());
+        for i in 0..3 {
+            let frame = clip.read(i)?;
+            assert_eq!(frame.bgra, pixels(KEY_INTERVAL - 1 + i));
+            assert_eq!(frame.timestamp_ms, i * 10);
+            assert_eq!(frame.duration_ms, if i == 2 { 4 } else { 10 });
+        }
+        Ok(())
     }
 }

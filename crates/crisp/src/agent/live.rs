@@ -462,14 +462,22 @@ impl Agent {
                 }
             }
             (_, Message::Error(_)) if job.preview.is_some() => {
-                job.stopping = false;
                 job.deadline = None;
                 let p = job.preview.as_mut().unwrap();
-                p.action = None;
                 p.seeking = false;
-                p.queued = None;
-                job.tell(self, &message);
-                job.answer(&message);
+                if p.queued.is_some() {
+                    // A failed seek can precede a queued export or discard.
+                    // The pending client is waiting for that command's result.
+                    if job.drain_preview().is_err() {
+                        self.media = Some(job);
+                        return self.stop_media(None);
+                    }
+                } else {
+                    job.stopping = false;
+                    p.action = None;
+                    job.tell(self, &message);
+                    job.answer(&message);
+                }
             }
             (Some(Kind::Recording), Message::RecordStatus { active: true, .. })
             | (Some(Kind::Scroll), Message::ScrollCaptureStatus { active: true, .. })

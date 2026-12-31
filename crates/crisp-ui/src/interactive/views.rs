@@ -381,7 +381,7 @@ impl Host {
                     .iter()
                     .position(|p| p.request == request)
                 {
-                    // The worker also stops on preview expiry or cancellation.
+                    // A preview ends after export, explicit discard or cancellation.
                     if finished {
                         let panel = self.views.previews.remove(i);
                         app.close_window(panel.window());

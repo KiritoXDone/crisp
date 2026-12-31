@@ -193,25 +193,40 @@ impl Control<'_> {
         self.request.reply(message).write(self.channel)
     }
 
+    fn command(&self, frame: Frame) -> io::Result<Message> {
+        let global = frame.request_id == 0
+            && matches!(
+                frame.message,
+                Message::Shutdown | Message::Cancel | Message::MemoryPressure
+            );
+        if frame.session_id != self.request.session_id
+            || (frame.request_id != self.request.request_id && !global)
+        {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        Ok(frame.message)
+    }
+
     fn wait(&self, deadline: Instant) -> io::Result<Option<Message>> {
         match self
             .rx
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
         {
-            Ok(f)
-                if f.session_id == self.request.session_id
-                    && (f.request_id == self.request.request_id
-                        || (f.request_id == 0
-                            && matches!(
-                                f.message,
-                                Message::Shutdown | Message::Cancel | Message::MemoryPressure
-                            ))) =>
-            {
-                Ok(Some(f.message))
-            }
+            Ok(frame) => self.command(frame).map(Some),
             Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
-            _ => Err(io::ErrorKind::Interrupted.into()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(io::ErrorKind::Interrupted.into()),
         }
+    }
+
+    #[cfg(feature = "media")]
+    fn preview_command(&self, spool: &mut crisp_media::FrameSpool) -> io::Result<Message> {
+        if let Some(command) = self.wait(Instant::now() + Duration::from_secs(2))? {
+            return Ok(command);
+        }
+        // The user still owns the unsaved recording. Reclaim the decode cache
+        // once, then sleep until the agent sends a command or closes its pipe.
+        spool.release_scratch();
+        self.command(self.rx.recv().map_err(|_| io::ErrorKind::Interrupted)?)
     }
 }
 
@@ -484,9 +499,8 @@ fn preview(
     let mut lease = None;
     let mut serial = 0u64;
     loop {
-        let command = control.wait(Instant::now() + Duration::from_secs(300))?;
-        match command {
-            Some(Message::RecordPreviewSeek(index)) if index < frames && lease.is_none() => {
+        match control.preview_command(spool)? {
+            Message::RecordPreviewSeek(index) if index < frames && lease.is_none() => {
                 serial = serial.checked_add(1).ok_or(io::ErrorKind::InvalidData)?;
                 let desc = crisp_platform::DisplayInfo {
                     id: serial,
@@ -500,23 +514,30 @@ fn preview(
                     is_primary: false,
                 }
                 .descriptor(Generation(serial))?;
-                let image = spool.read(index.into()).map_err(io::Error::other)?;
-                let snapshot = crisp_platform::PreviewSnapshot::new(image.bgra)?;
+                let snapshot = match spool
+                    .read(index.into())
+                    .map_err(io::Error::other)
+                    .and_then(|frame| crisp_platform::PreviewSnapshot::new(frame.bgra))
+                {
+                    Ok(snapshot) => snapshot,
+                    Err(e) => {
+                        // A failed allocation on wake must leave the spool
+                        // available for a later seek or export.
+                        control.send(error(e))?;
+                        continue;
+                    }
+                };
                 control.send(Message::SnapshotReady(desc))?;
                 snapshot.send(control.channel)?;
                 lease = Some((desc.key(), snapshot, false));
             }
-            Some(Message::SnapshotMapped(key))
-                if lease.as_ref().is_some_and(|l| l.0 == key && !l.2) =>
-            {
+            Message::SnapshotMapped(key) if lease.as_ref().is_some_and(|l| l.0 == key && !l.2) => {
                 lease.as_mut().unwrap().2 = true;
             }
-            Some(Message::SnapshotReleased(key))
-                if lease.as_ref().is_some_and(|l| l.0 == key && l.2) =>
-            {
+            Message::SnapshotReleased(key) if lease.as_ref().is_some_and(|l| l.0 == key && l.2) => {
                 lease = None;
             }
-            Some(Message::RecordPreviewExport(req)) => {
+            Message::RecordPreviewExport(req) => {
                 match super::media::export_preview(
                     spool,
                     track.as_deref_mut(),
@@ -528,13 +549,10 @@ fn preview(
                     Err(e) => control.send(error(e))?,
                 }
             }
-            None
-            | Some(
-                Message::RecordPreviewDiscard
-                | Message::Cancel
-                | Message::MemoryPressure
-                | Message::Shutdown,
-            ) => {
+            Message::RecordPreviewDiscard
+            | Message::Cancel
+            | Message::MemoryPressure
+            | Message::Shutdown => {
                 return Ok(stopped(frames, duration_ms, None));
             }
             _ => control.send(Message::Error(ErrorCode::InvalidRequest))?,
