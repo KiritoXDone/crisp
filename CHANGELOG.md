@@ -3,6 +3,25 @@
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and [Semantic Versioning](https://semver.org/).
 
+## [0.3.0-rc.1] - 2026-12-31
+
+### Added
+
+- Scan QR codes offline on macOS, Windows and Linux from a selection, a pinned image or `crisp qr image.png`. Scanning keeps links closed and leaves the clipboard untouched.
+- Start Crisp in the background at sign-in. Enable this per user in General settings or with `crisp autostart enable`.
+- Smart snapping finds windows, controls and visible panels. Use Tab and Shift+Tab to cycle through nested targets, press U to toggle snapping for this capture, or drag a custom region.
+- When system OCR is unavailable, the first recognition request can install the optional Chinese and English PP-OCRv5 pack (about 20.5 MiB plus the engine) and retry. Use `crisp models status` to inspect installed packs.
+- On first translation, choose Bilibili or Always offline. Bilibili receives only the selected text after confirmation. Existing provider choices are preserved. Offline translation prefers local services and can install English-to-Chinese or Chinese-to-English Bergamot models separately (about 35–48 MiB each).
+
+### Changed
+
+- Capture, color picking, pins and PNG export use sRGB consistently.
+- Scrolling capture stitches the rows you scroll into view. Crisp no longer injects scroll events. Region selection works without Accessibility permission.
+
+### Fixed
+
+- On macOS, the Save PNG sheet stays visible above the foreground app when saving a capture or pin.
+
 ## [0.2.2] - 2026-12-30
 
 ### Fixed
@@ -156,6 +175,7 @@ Windows and Linux packages and ran the extracted executables with `--help`.
 Live desktop smoke testing is ongoing on both platforms. The Linux ARM64
 VM and Xvfb results in the report cover a separate environment.
 
+[0.3.0-rc.1]: https://github.com/KiritoXDone/crisp/releases/tag/v0.3.0-rc.1
 [0.2.2]: https://github.com/KiritoXDone/crisp/releases/tag/v0.2.2
 [0.2.1]: https://github.com/KiritoXDone/crisp/releases/tag/v0.2.1
 [0.2.0]: https://github.com/KiritoXDone/crisp/releases/tag/v0.2.0

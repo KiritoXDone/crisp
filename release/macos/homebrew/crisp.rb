@@ -1,8 +1,8 @@
 cask "crisp" do
   arch arm: "arm64"
 
-  version "0.2.2"
-  sha256 "3004a36172518154da2ab1f1e1ad0067d4ac6aab045042ee0b1dbba9da2384da"
+  version "0.3.0-rc.1"
+  sha256 "0000000000000000000000000000000000000000000000000000000000000000"
 
   url "https://github.com/KiritoXDone/crisp/releases/download/v#{version}/Crisp-macos-#{arch}.dmg"
   name "Crisp"
