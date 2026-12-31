@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 use super::*;
+use crate::{linux_transfer::TEXT, privacy::KDE_HINT};
 use std::fs::File;
 
 const FIRST: u32 = 0xff00_0000;
@@ -208,6 +209,34 @@ fn ext_preferred_and_wlr_fallback_read_real_pipes_and_conceal_secrets() {
         assert!(snapshot.exclusion_flags().concealed);
         drop(board);
         assert_eq!(peer.0.socket.read(&mut [0]).unwrap(), 0);
+    }
+}
+
+#[test]
+fn unfulfilled_password_hint_rejects_one_read_but_keeps_monitor_alive() {
+    for hint in [KDE_HINT, crate::privacy::KDE_APP_HINT] {
+        let (mut peer, board) = Peer::open(&[EXT], EXT, &[TEXT, hint]);
+        let reader = read(&board);
+        File::from(peer.receive(FIRST, TEXT))
+            .write_all(b"private")
+            .unwrap();
+        drop(peer.receive(FIRST, hint));
+        peer.sync();
+        assert_eq!(
+            reader.join().unwrap().unwrap_err().kind(),
+            io::ErrorKind::Interrupted
+        );
+        assert_eq!(board.change_count().unwrap(), 1);
+
+        let reader = read(&board);
+        drop(peer.receive(FIRST, TEXT));
+        File::from(peer.receive(FIRST, hint))
+            .write_all(b"secret")
+            .unwrap();
+        peer.sync();
+        let snapshot = reader.join().unwrap().unwrap();
+        assert!(snapshot.native[0].bytes.is_empty());
+        assert!(snapshot.exclusion_flags().concealed);
     }
 }
 

@@ -6,8 +6,8 @@
 pub use crate::wayland::WaylandClipboard;
 use crate::{
     Bytes, ClipboardBackend, ClipboardSnapshot, NativeRepresentation, Platform,
-    linux_transfer::{Incoming, LIMIT, validate},
-    x11_transfer::{CHUNK, MIME, Outgoing, TIMEOUT, targets},
+    linux_transfer::{Incoming, LIMIT, MIME, stage},
+    x11_transfer::{CHUNK, Outgoing, TIMEOUT, compatible_type, converted_target, targets},
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::{
@@ -151,10 +151,9 @@ impl Display {
         let mut snapshot = ClipboardSnapshot::default();
         let mut remaining = LIMIT;
         for (atom, name) in targets(&self.mime, &offered)? {
-            let bytes = match self.convert(atom, remaining, deadline) {
-                // A provider can advertise a target but decline its conversion.
-                Err(e) if e.kind() == io::ErrorKind::Unsupported => continue,
-                result => result?,
+            let Some(bytes) = converted_target(name, self.convert(atom, remaining, deadline))?
+            else {
+                continue;
             };
             remaining -= bytes.len();
             snapshot
@@ -247,9 +246,7 @@ impl Display {
                 let valid = if target == a.TARGETS {
                     reply.format == 32 && reply.type_ == Atom::from(AtomEnum::ATOM)
                 } else {
-                    reply.format == 8
-                        && (reply.type_ == target
-                            || (target == self.mime[1] && reply.type_ == self.mime[0]))
+                    reply.format == 8 && compatible_type(&self.mime, target, reply.type_)
                 };
                 if !valid || reply.bytes_after as usize > limit {
                     return Err(io::ErrorKind::InvalidData.into());
@@ -300,16 +297,11 @@ impl Owner {
     fn data(&self, target: Atom) -> Option<&Bytes> {
         let mime = &self.display.mime;
         let i = mime.iter().position(|&atom| atom == target)?;
-        let find = |name| {
-            self.snapshot
-                .native
-                .iter()
-                .find(|rep| rep.format == name)
-                .map(|r| &r.bytes)
-        };
-        // Some X11 toolkits ask only for UTF8_STRING. Expose that alias
-        // only when the current projection actually contains plain text.
-        find(MIME[i]).or_else(|| (i < 2).then(|| find(MIME[1 - i])).flatten())
+        self.snapshot
+            .native
+            .iter()
+            .find(|rep| rep.format == MIME[i])
+            .map(|r| &r.bytes)
     }
 
     fn serve(&mut self, req: SelectionRequestEvent) -> Result<(), ReplyError> {
@@ -640,7 +632,7 @@ impl ClipboardBackend for X11Clipboard {
         snapshot: &ClipboardSnapshot,
         expected: Option<u64>,
     ) -> io::Result<Option<u64>> {
-        validate(snapshot, self.platform(), &MIME)?;
+        let staged = stage(snapshot, self.platform())?;
         let mut writer = self
             .0
             .writer
@@ -648,7 +640,7 @@ impl ClipboardBackend for X11Clipboard {
             .map_err(|_| io::ErrorKind::BrokenPipe)?;
         writer
             .requests
-            .send((snapshot.clone(), expected))
+            .send((staged, expected))
             .map_err(|_| io::ErrorKind::BrokenPipe)?;
         writer.wake.write_all(&[1])?;
         writer
@@ -691,7 +683,7 @@ fn roundtrip_x11_direct_incr_and_foreign_ownership() -> io::Result<()> {
                 Platform::X11,
                 0,
                 "image/png",
-                Bytes::from(vec![0x8d; CHUNK * 19 + 3]),
+                Bytes::from_owner(memmap2::MmapMut::map_anon(CHUNK * 19 + 3)?.make_read_only()?),
             ),
             NativeRepresentation::new(
                 Platform::X11,
@@ -712,14 +704,37 @@ fn roundtrip_x11_direct_incr_and_foreign_ownership() -> io::Result<()> {
     let read = peer.read()?;
     assert!(read.exclusion_flags().concealed);
     assert_eq!(read, snapshot);
-    let text = ClipboardSnapshot {
-        native: vec![NativeRepresentation::plain_text(Platform::X11, "剪贴板📷")],
+    let after_bitmap = {
+        let shot = ClipboardSnapshot {
+            native: vec![NativeRepresentation::new(
+                Platform::X11,
+                0,
+                "image/bmp",
+                crate::x11_transfer::bmp_5k()?,
+            )],
+        };
+        let generation = owner.write(&shot, Some(first))?.unwrap();
+        assert!(
+            owner.read()? == shot,
+            "5K BMP did not round-trip through X11 INCR"
+        );
+        generation
     };
-    let next = owner.write(&text, Some(first))?.unwrap();
-    assert!(next > first);
+    let text = ClipboardSnapshot {
+        native: vec![NativeRepresentation::new(
+            Platform::X11,
+            0,
+            "text/plain",
+            Bytes::from_static("剪贴板📷".as_bytes()),
+        )],
+    };
+    let next = owner.write(&text, Some(after_bitmap))?.unwrap();
+    assert!(next > after_bitmap);
     let projected = owner.read()?;
     assert_eq!(projected.plain_text(&[])?.as_deref(), Some("剪贴板📷"));
-    assert!(projected.native.iter().any(|r| r.format == "UTF8_STRING"));
+    for alias in ["UTF8_STRING", "text/plain", crate::linux_transfer::TEXT] {
+        assert!(projected.native.iter().any(|r| r.format == alias));
+    }
     let stale = peer.change_count()?;
     assert!(peer.write(&snapshot, Some(stale))?.is_some());
     assert_eq!(owner.write(&text, Some(next))?, None);

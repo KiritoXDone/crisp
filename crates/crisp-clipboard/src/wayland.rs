@@ -6,8 +6,7 @@
 
 use crate::{
     Bytes, ClipboardBackend, ClipboardSnapshot, NativeRepresentation, Platform,
-    linux_transfer::{Incoming, LIMIT, validate},
-    privacy::{KDE_APP_HINT, KDE_HINT},
+    linux_transfer::{Incoming, LIMIT, MIME, stage},
     wayland_wire::{Event, Message, Wire},
 };
 use rustix::{
@@ -34,20 +33,6 @@ const INVALID: io::ErrorKind = io::ErrorKind::InvalidData;
 const UNSUPPORTED: io::ErrorKind = io::ErrorKind::Unsupported;
 const EXT: &str = "ext_data_control_manager_v1";
 const WLR: &str = "zwlr_data_control_manager_v1";
-const TEXT: &str = "text/plain;charset=utf-8";
-const MIME: [&str; 10] = [
-    TEXT,
-    "text/plain",
-    "UTF8_STRING",
-    "text/html",
-    "text/rtf",
-    "image/png",
-    "image/bmp", // Screenshot::project supplies both Linux image formats.
-    "text/uri-list",
-    KDE_HINT,
-    KDE_APP_HINT,
-];
-
 const DISPLAY: u32 = 1;
 const REGISTRY: u32 = 2;
 // ID 3 is the registry sync callback. Client IDs must be allocated densely.
@@ -477,7 +462,14 @@ impl Display {
         // Order selection notifications against EOF, which was delivered
         // over another descriptor and can race the display socket.
         self.roundtrip(deadline)?;
-        if before != self.count() {
+        // A provider that declines a MIME request simply closes the pipe.
+        // An empty password hint is ambiguous, so retry the whole generation.
+        if before != self.count()
+            || snapshot
+                .native
+                .iter()
+                .any(|rep| rep.bytes.is_empty() && rep.platform.is_privacy_marker(&rep.format))
+        {
             return Err(io::ErrorKind::Interrupted.into());
         }
         Ok(snapshot)
@@ -695,20 +687,7 @@ impl ClipboardBackend for WaylandClipboard {
         snapshot: &ClipboardSnapshot,
         expected: Option<u64>,
     ) -> io::Result<Option<u64>> {
-        validate(snapshot, Platform::Wayland, &MIME)?;
-        let mut staged = snapshot.clone();
-        if let Some(text) = snapshot.native.iter().find(|r| r.format == TEXT) {
-            for alias in ["text/plain", "UTF8_STRING"] {
-                if !snapshot.native.iter().any(|r| r.format == alias) {
-                    staged.native.push(NativeRepresentation::new(
-                        Platform::Wayland,
-                        0,
-                        alias,
-                        text.bytes.clone(),
-                    ));
-                }
-            }
-        }
+        let staged = stage(snapshot, self.platform())?;
         self.request(|deadline, reply| Command::Write(deadline, staged, expected, reply))
     }
 }

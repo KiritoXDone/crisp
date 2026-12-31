@@ -1,19 +1,35 @@
-//! Shared bounds for X11 and Wayland selection data.
+//! Shared formats, staging and bounds for X11 and Wayland selection data.
 #![forbid(unsafe_code)]
 
-use crate::{Bytes, ClipboardSnapshot, Platform, Transfer};
+use crate::{
+    Bytes, ClipboardSnapshot, NativeRepresentation, Platform, Transfer,
+    privacy::{KDE_APP_HINT, KDE_HINT},
+};
 use memmap2::MmapMut;
 use std::io;
 
 pub const LIMIT: usize = 256 << 20;
+pub const TEXT: &str = "text/plain;charset=utf-8";
+pub const MIME: [&str; 10] = [
+    "UTF8_STRING",
+    TEXT,
+    "text/plain",
+    "text/html",
+    "text/rtf",
+    "image/png",
+    "image/bmp",
+    "text/uri-list",
+    KDE_HINT,
+    KDE_APP_HINT,
+];
 
-pub fn validate(snapshot: &ClipboardSnapshot, platform: Platform, mime: &[&str]) -> io::Result<()> {
+pub fn stage(snapshot: &ClipboardSnapshot, platform: Platform) -> io::Result<ClipboardSnapshot> {
     let mut remaining = LIMIT;
     for (i, rep) in snapshot.native.iter().enumerate() {
         if rep.platform != platform
             || rep.item_index != 0
             || rep.transfer != Transfer::Immediate
-            || !mime.contains(&rep.format.as_str())
+            || !MIME.contains(&rep.format.as_str())
             || snapshot.native[..i].iter().any(|r| r.format == rep.format)
         {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -22,7 +38,37 @@ pub fn validate(snapshot: &ClipboardSnapshot, platform: Platform, mime: &[&str])
             .checked_sub(rep.bytes.len())
             .ok_or(io::ErrorKind::InvalidInput)?;
     }
-    Ok(())
+    // Some clients request just one spelling. Preserve explicit targets and
+    // only offer an unlabelled text/plain payload as UTF-8 if it decodes.
+    let mut staged = snapshot.clone();
+    let find = |name: &str| snapshot.native.iter().find(|rep| rep.format == name);
+    let text = find(TEXT)
+        .or_else(|| find("UTF8_STRING"))
+        .or_else(|| find("text/plain"));
+    if let Some(text) = text
+        && text.bytes.len() <= remaining
+        && (text.format != "text/plain" || std::str::from_utf8(&text.bytes).is_ok())
+    {
+        let aliases = if platform == Platform::X11 {
+            [TEXT, "UTF8_STRING", "text/plain"]
+        } else {
+            [TEXT, "text/plain", "UTF8_STRING"]
+        };
+        // Each alias borrows the same storage, but a reader may request all
+        // of them. Charge wire bytes after reserving every native format.
+        for alias in aliases {
+            if find(alias).is_none() && text.bytes.len() <= remaining {
+                remaining -= text.bytes.len();
+                staged.native.push(NativeRepresentation::new(
+                    platform,
+                    0,
+                    alias,
+                    text.bytes.clone(),
+                ));
+            }
+        }
+    }
+    Ok(staged)
 }
 
 // The INCR announcement is a lower bound, never a trusted allocation size.
@@ -87,18 +133,72 @@ fn incr_accepts_unknown_or_lower_bound_lengths_but_rejects_overflow_and_truncati
 
 #[test]
 fn staging_rejects_wrong_platform_duplicate_mime_and_non_immediate_data() {
-    use crate::NativeRepresentation;
-    let mime = ["text/plain;charset=utf-8"];
     let text = NativeRepresentation::plain_text(Platform::Wayland, "ok");
     let mut clip = ClipboardSnapshot {
         native: vec![text.clone()],
     };
-    assert!(validate(&clip, Platform::Wayland, &mime).is_ok());
-    assert!(validate(&clip, Platform::X11, &mime).is_err());
-    assert!(validate(&clip, Platform::Wayland, &[]).is_err());
+    assert!(stage(&clip, Platform::Wayland).is_ok());
+    assert!(stage(&clip, Platform::X11).is_err());
     clip.native.push(text);
-    assert!(validate(&clip, Platform::Wayland, &mime).is_err());
+    assert!(stage(&clip, Platform::Wayland).is_err());
     clip.native.pop();
     clip.native[0].transfer = Transfer::Stream;
-    assert!(validate(&clip, Platform::Wayland, &mime).is_err());
+    assert!(stage(&clip, Platform::Wayland).is_err());
+    clip.native[0].transfer = Transfer::Immediate;
+    clip.native[0].format = "application/unknown".into();
+    assert!(stage(&clip, Platform::Wayland).is_err());
+}
+
+#[test]
+fn text_aliases_share_storage_but_still_fit_the_total_read_budget() -> io::Result<()> {
+    let data = Bytes::from_owner(MmapMut::map_anon(LIMIT / 2)?.make_read_only()?);
+    for platform in [Platform::X11, Platform::Wayland] {
+        let mut clip = ClipboardSnapshot {
+            native: vec![NativeRepresentation::new(platform, 0, TEXT, data.clone())],
+        };
+        let staged = stage(&clip, platform)?;
+        assert_eq!(staged.native.len(), 2);
+        assert_eq!(
+            staged.native[1].format,
+            if platform == Platform::X11 {
+                "UTF8_STRING"
+            } else {
+                "text/plain"
+            }
+        );
+        assert_eq!(staged.native[1].bytes.as_ptr(), data.as_ptr());
+        assert!(stage(&staged, platform).is_ok());
+
+        clip.native.push(NativeRepresentation::new(
+            platform,
+            0,
+            KDE_HINT,
+            Bytes::from_static(b"secret"),
+        ));
+        let staged = stage(&clip, platform)?;
+        assert_eq!(staged.native.len(), 2);
+        assert!(staged.exclusion_flags().concealed);
+    }
+    Ok(())
+}
+
+#[test]
+fn text_aliases_preserve_explicit_targets_and_leave_binary_data_alone() {
+    for platform in [Platform::X11, Platform::Wayland] {
+        let rep = |name, bytes: &'static [u8]| {
+            NativeRepresentation::new(platform, 0, name, Bytes::from_static(bytes))
+        };
+        let mut clip = ClipboardSnapshot {
+            native: vec![rep("image/png", b"image"), rep(KDE_HINT, b"secret")],
+        };
+        assert_eq!(stage(&clip, platform).unwrap(), clip);
+        clip.native.push(rep("text/plain", b"\xff"));
+        assert_eq!(stage(&clip, platform).unwrap(), clip);
+        clip.native.push(rep("UTF8_STRING", "截图".as_bytes()));
+        let staged = stage(&clip, platform).unwrap();
+        assert_eq!(staged.native[..4], clip.native);
+        assert_eq!(staged.native[4..], [rep(TEXT, "截图".as_bytes())]);
+        assert!(staged.exclusion_flags().concealed);
+        assert_eq!(stage(&staged, platform).unwrap(), staged);
+    }
 }
