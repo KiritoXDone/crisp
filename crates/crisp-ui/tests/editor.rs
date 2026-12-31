@@ -641,12 +641,16 @@ fn cpui_composition_color_copy_and_action_bar_use_one_window() {
     let out = ctx.frame(&mut screen, &mut e);
     let (id, dialog) = out.file_dialog.unwrap();
     assert_eq!(dialog.kind, cpui::FileDialogKind::SaveFile);
-    assert_eq!(out.always_on_top, Some(false));
+    // An AppKit sheet stays above other apps only while its parent floats.
+    // A separate system dialog needs the canvas to yield its place instead.
+    assert!(e.options().always_on_top);
+    let separate_dialog = cfg!(not(target_os = "macos"));
+    assert_eq!(out.always_on_top, separate_dialog.then_some(false));
     assert!(!out.close_window && !e.has_outcome());
     let selection = e.selection();
     ctx.input.file_dialog = Some((id, vec![]));
     let cancel = ctx.frame(&mut screen, &mut e);
-    assert_eq!(cancel.always_on_top, Some(true));
+    assert_eq!(cancel.always_on_top, separate_dialog.then_some(true));
     assert!(!cancel.close_window && !e.has_outcome());
     assert_eq!(e.selection(), selection);
     assert_eq!(e.document().layers().len(), 1);

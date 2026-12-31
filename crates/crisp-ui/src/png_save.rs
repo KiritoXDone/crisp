@@ -27,7 +27,10 @@ impl PngSave {
                     .duration_since(SystemTime::UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_secs();
-                // The capture canvas and pins normally float above ordinary windows.
+                // An AppKit sheet inherits its parent's level. Lowering a
+                // nonactivating panel hides both behind the foreground app.
+                // Other hosts use a separate dialog above the canvas.
+                #[cfg(not(target_os = "macos"))]
                 ui.set_always_on_top(false);
                 ui.show_file_dialog(
                     ID,
@@ -51,6 +54,7 @@ impl PngSave {
             )),
         };
         *self = Self::Idle;
+        #[cfg(not(target_os = "macos"))]
         ui.set_always_on_top(true);
         ui.focus_window();
         match result {
