@@ -1038,11 +1038,6 @@ impl Agent {
                 let reply = self.save_preferences(&prefs).unwrap_or_else(failure);
                 self.desktop.send(id, reply)?;
             }
-            Message::HistoryOrgRequest(ref request) => {
-                // The history UI follows QueueNext with an explicit paste.
-                let reply = self.organize(request, true).unwrap_or_else(failure);
-                self.desktop.send(id, reply)?;
-            }
             #[cfg(feature = "sync")]
             Message::SyncControlRequest(request) => self.sync_ui(session, id, request),
             #[cfg(not(feature = "sync"))]
@@ -1053,18 +1048,10 @@ impl Agent {
                 let reply = self.desktop_clipboard_status().unwrap_or_else(failure);
                 self.desktop.send(id, reply)?;
             }
-            Message::SettingsRequest(_) | Message::HistorySearch(_) | Message::HistoryAction(_) => {
-                let mut reply = self.history_request(&frame.message).unwrap_or_else(failure);
-                if let Message::HistoryAction(ipc::HistoryActionDto::Paste { event_id, .. }) =
-                    frame.message
-                    && self.desktop.queue_next.take() == Some(event_id)
-                    && matches!(reply, Message::HistoryActionResult(_))
-                    && let Err(e) = self
-                        .history()
-                        .and_then(|db| db.consume_next(event_id).map_err(io::Error::other))
-                {
-                    reply = failure(e);
-                }
+            Message::HistoryOrgRequest(_)
+            | Message::SettingsRequest(_)
+            | Message::HistoryAction(_) => {
+                let reply = self.history_request(&frame.message).unwrap_or_else(failure);
                 self.desktop.send(id, reply)?;
             }
             Message::PinWorkspaceRequest(ref request) => {
@@ -1235,7 +1222,7 @@ impl Agent {
                     self.stop_vision(Some(Message::Shutdown));
                 }
             }
-            Message::OverlayCancel | Message::HistoryClose | Message::HistorySearchCancel => {}
+            Message::OverlayCancel | Message::HistoryClose => {}
             _ => return Err(io::Error::other("unexpected interactive reply")),
         }
         Ok(())

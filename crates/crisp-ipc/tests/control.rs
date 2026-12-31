@@ -250,6 +250,100 @@ fn page() -> HistorySearchResultsDto {
 }
 
 #[test]
+fn scoped_history_keeps_the_original_query_encoding() {
+    for (code, scope) in [
+        (0, HistoryScopeDto::Images),
+        (1, HistoryScopeDto::Text),
+        (2, HistoryScopeDto::Queue),
+    ] {
+        golden(
+            134,
+            Message::HistoryBrowse {
+                scope,
+                search: search(),
+            },
+            &[
+                code, 3, 0xe5, 0x9b, 0xbe, 1, 0, 1, 1, b't', 1, 6, 0x80, 2, 1, 4, 3, 8, 5,
+            ],
+        );
+        reject(
+            134,
+            (
+                scope,
+                HistorySearchDto {
+                    limit: 0,
+                    ..search()
+                },
+            ),
+            |(scope, search)| Message::HistoryBrowse { scope, search },
+        );
+    }
+}
+
+#[test]
+fn scoped_semantic_queries_have_a_bounded_private_request() {
+    use crisp_core::HistoryCollection::*;
+    for (code, collection) in [(0, All), (1, Images), (2, Text), (3, Favorites)] {
+        golden(
+            135,
+            Message::HistorySemantic {
+                collection,
+                query: "图".into(),
+                limit: 64,
+            },
+            &[code, 3, 0xe5, 0x9b, 0xbe, 64],
+        );
+    }
+    for (query, limit) in [(" ", 64), ("a\0b", 64), ("x", 0), ("x", 257)] {
+        reject(
+            135,
+            (Images, query.to_owned(), limit),
+            |(collection, query, limit)| Message::HistorySemantic {
+                collection,
+                query,
+                limit,
+            },
+        );
+    }
+}
+
+#[test]
+fn an_invalid_reply_does_not_damage_the_next_frame() {
+    let good = frame(Message::HistorySearchResults(page()));
+    let mut invalid = page().hits;
+    invalid[0].format_names[0] = "bad\nlabel".into();
+    let bad = frame(Message::ShelfState(invalid));
+    let mut huge = page();
+    huge.hits[0].preview_text = "x".repeat(MAX_PREVIEW_BYTES);
+    huge.hits = vec![huge.hits[0].clone(); MAX_HITS];
+    let mut bytes = Vec::new();
+    for reply in [
+        bad,
+        frame(Message::HistorySearchResults(huge)),
+        good.clone(),
+    ] {
+        reply.write_reply(&mut bytes).unwrap();
+    }
+    let mut input = bytes.as_slice();
+    for _ in 0..2 {
+        assert_eq!(
+            Frame::read(&mut input).unwrap(),
+            frame(Message::Error(ErrorCode::InvalidRequest))
+        );
+    }
+    assert_eq!(Frame::read(&mut input).unwrap(), good);
+    assert!(input.is_empty());
+
+    // Once the header is on the wire, a failed write is a transport failure.
+    let mut header = [0; HEADER_LEN];
+    assert_eq!(
+        good.write_reply(&mut header[..]).unwrap_err().kind(),
+        ErrorKind::WriteZero
+    );
+    assert_eq!(Envelope::decode(header).unwrap().kind, 29);
+}
+
+#[test]
 fn history_and_clipboard_tags() {
     golden(27, Message::HistoryOpen, &[]);
     golden(

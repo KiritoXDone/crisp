@@ -347,9 +347,23 @@ fn organization_rules_and_queue_over_ipc() {
     );
     a.copy("second", false);
     until(|| a.json(&["clip", "status"])["total_events"] == 2);
-    for id in ["1", "2", "1"] {
+    for id in ["1", "1", "2", "1"] {
         a.run(&["clip", "queue", "enqueue", id]);
     }
+    a.run(&["clip", "paste", "1"]);
+    let generation = a.board.change_count().unwrap();
+    a.restart_with(&[], |command| {
+        command.env("CRISP_NO_CLIPBOARD", "1");
+    });
+    a.fails(&["clip", "queue", "pop"]);
+    assert_eq!(a.board.change_count().unwrap(), generation);
+    assert_eq!(
+        a.json(&["clip", "queue"])["Queue"],
+        serde_json::json!([1, 1, 2, 1])
+    );
+    a.restart(&[]);
+    assert_eq!(a.json(&["clip", "queue", "pop"])["QueueNext"], 1);
+    assert_ne!(a.board.change_count().unwrap(), generation);
     assert_eq!(
         a.json(&["clip", "queue"])["Queue"],
         serde_json::json!([1, 2, 1])
@@ -371,7 +385,9 @@ fn organization_rules_and_queue_over_ipc() {
         1
     );
     a.run(&["clip", "queue", "clear"]);
+    let generation = a.board.change_count().unwrap();
     assert!(a.json(&["clip", "queue", "pop"])["QueueNext"].is_null());
+    assert_eq!(a.board.change_count().unwrap(), generation);
 }
 
 #[test]

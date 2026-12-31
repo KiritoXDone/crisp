@@ -113,6 +113,14 @@ pub struct HistorySearchDto {
     pub cursor: Option<HistoryCursorDto>,
 }
 
+/// Private desktop scopes. The regular CLI and desktop search keep tag 28.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HistoryScopeDto {
+    Images,
+    Text,
+    Queue,
+}
+
 /// The wire type is independent of the agent's SQLite-backed history crate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HistoryOriginDto {

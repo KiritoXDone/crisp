@@ -95,6 +95,10 @@ fn label(value: &str, limit: usize) -> bool {
     value.len() <= limit && !value.trim().is_empty() && !value.chars().any(char::is_control)
 }
 
+fn semantic_query(query: &str, limit: u16) -> bool {
+    (1..=MAX_HITS).contains(&usize::from(limit)) && label(query, MAX_QUERY_BYTES)
+}
+
 fn name(value: &str) -> bool {
     label(value, MAX_NAME_BYTES)
 }
@@ -140,9 +144,7 @@ fn valid_org_request(request: &HistoryOrgRequest) -> bool {
         | GetFormats(id)
         | QueueEnqueue(id)
         | ApplyTransform { event_id: id, .. } => valid_event(*id),
-        SemanticSearch { query, limit } => {
-            (1..=MAX_HITS).contains(&usize::from(*limit)) && label(query, MAX_QUERY_BYTES)
-        }
+        SemanticSearch { query, limit } => semantic_query(query, *limit),
     }
 }
 
@@ -572,7 +574,10 @@ impl Message {
             Self::HistoryAction(HistoryActionDto::CopyTransformed { event_id, .. }) => {
                 require(valid_event(*event_id), "invalid transform event")?;
             }
-            Self::HistorySearch(search) => {
+            Self::HistorySemantic { query, limit, .. } => {
+                require(semantic_query(query, *limit), "invalid semantic query")?;
+            }
+            Self::HistorySearch(search) | Self::HistoryBrowse { search, .. } => {
                 if !(1..=MAX_HITS).contains(&usize::from(search.limit))
                     || search.query.len() > MAX_QUERY_BYTES
                 {

@@ -1,7 +1,7 @@
 use crate::{dto::*, invalid, validation::bounded_vec};
 use crisp_core::{
-    ColorSpaceRef, EventId, Generation, PixelFormat, PointI32, Rational, RectI32, SessionId,
-    SizeU32, SnapshotId,
+    ColorSpaceRef, EventId, Generation, HistoryCollection, PixelFormat, PointI32, Rational,
+    RectI32, SessionId, SizeU32, SnapshotId,
 };
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
@@ -605,6 +605,9 @@ messages! {
     /// Private UI → agent. Pin edits echo their SnapshotReady request.
     /// Decorated overlays echo OverlayOpen. Both retain the original lease.
     133 => SnapshotCommit { commit: OverlayCommitDto, decoration: SnapshotLayoutDto },
+    /// Filter before paginating. Queue cursors follow enqueue order.
+    134 => HistoryBrowse { scope: HistoryScopeDto, search: HistorySearchDto },
+    135 => HistorySemantic { collection: HistoryCollection, query: String, limit: u16 },
 }
 
 impl TranslationInputDto {
@@ -632,8 +635,26 @@ impl Frame {
         Self { message, ..*self }
     }
 
-    pub fn write(&self, mut writer: impl Write) -> io::Result<()> {
-        let (kind, payload) = self.message.encode()?;
+    pub fn write(&self, writer: impl Write) -> io::Result<()> {
+        self.write_encoded(writer, self.message.encode()?)
+    }
+
+    /// A local validation or size error can fail a single request without
+    /// closing the channel. Never retry a transport error after a partial write.
+    pub fn write_reply(&self, writer: impl Write) -> io::Result<()> {
+        match self.message.encode() {
+            Ok(encoded) => self.write_encoded(writer, encoded),
+            Err(_) => self
+                .reply(Message::Error(ErrorCode::InvalidRequest))
+                .write(writer),
+        }
+    }
+
+    fn write_encoded(
+        &self,
+        mut writer: impl Write,
+        (kind, payload): (u16, Vec<u8>),
+    ) -> io::Result<()> {
         writer.write_all(
             &Envelope {
                 version: VERSION,

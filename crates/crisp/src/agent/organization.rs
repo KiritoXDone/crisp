@@ -83,31 +83,24 @@ pub(super) fn transformed_text(
 }
 
 impl Agent {
-    pub(super) fn organize(&mut self, r: &Request, ui: bool) -> io::Result<Message> {
+    pub(super) fn organize(&mut self, r: &Request) -> io::Result<Message> {
         use Request::*;
         if let SemanticSearch { query, limit } = r {
-            let rows = self
-                .history()?
-                .semantic_search(query, (*limit).into())
-                .map_err(io::Error::other)?;
-            return Ok(Message::HistoryOrgResponse(Response::SemanticHits(
-                self.hits(rows.into_iter().map(|(id, _)| id))?,
-            )));
+            return self.semantic_search(crisp_core::HistoryCollection::All, query, *limit, None);
         }
         if let QueuePopNext = r {
-            // The private history panel issues Paste on QueueNext. Public CLI
-            // calls complete here. Never consume a failed clipboard write.
+            // The agent serializes requests. Keep the write and conditional
+            // dequeue together so no later copy can consume this request.
             let next = self
                 .history()?
                 .peek_all()
                 .map_err(io::Error::other)?
                 .first()
                 .copied();
-            if ui {
-                self.desktop.queue_next = next;
-            } else if let Some(id) = next {
+            if let Some(id) = next {
                 self.paste(id, false, false)?;
                 self.history()?.consume_next(id).map_err(io::Error::other)?;
+                self.changed();
             }
             return Ok(Message::HistoryOrgResponse(Response::QueueNext(next)));
         }
@@ -172,12 +165,15 @@ impl Agent {
                     db.native_format_details(*id)?
                         .into_iter()
                         .take(ipc::MAX_FORMATS)
-                        .map(|n| ipc::FormatDetailDto {
-                            platform: n.platform,
-                            format_name: n.format_name,
-                            item_order: n.item_order,
-                            transfer_semantics: n.transfer_semantics,
-                            byte_len: n.byte_len,
+                        .map(|mut n| {
+                            super::search::display_label(&mut n.format_name);
+                            ipc::FormatDetailDto {
+                                platform: n.platform,
+                                format_name: n.format_name,
+                                item_order: n.item_order,
+                                transfer_semantics: n.transfer_semantics,
+                                byte_len: n.byte_len,
+                            }
                         })
                         .collect(),
                 ),
@@ -218,7 +214,15 @@ impl Agent {
         .map_err(io::Error::other)?;
         if matches!(
             r,
-            MoveToFolder { .. } | DeleteFolder(_) | AddTag { .. } | RemoveTag { .. }
+            CreateFolder { .. }
+                | MoveToFolder { .. }
+                | DeleteFolder(_)
+                | SetSnippet { .. }
+                | RemoveSnippet(_)
+                | AddTag { .. }
+                | RemoveTag { .. }
+                | QueueEnqueue(_)
+                | QueueClear
         ) {
             self.changed();
         }
@@ -247,20 +251,17 @@ fn tag_counts_cover_all_live_pages_and_follow_edits() -> Result<(), Box<dyn std:
         event_id: recent,
         tag: "work".into(),
     };
-    agent.organize(&edit, true)?;
+    agent.organize(&edit)?;
     let list = Message::HistoryOrgRequest(Request::ListTags);
     assert_eq!(
         agent.history_request(&list)?,
         Message::HistoryOrgResponse(Response::Tags(vec![("work".into(), 2), ("截图".into(), 1)]))
     );
     assert_eq!(agent.history()?.tag_counts(1)?, [("work".into(), 2)]);
-    agent.organize(
-        &Request::RemoveTag {
-            event_id: oldest,
-            tag: "work".into(),
-        },
-        true,
-    )?;
+    agent.organize(&Request::RemoveTag {
+        event_id: oldest,
+        tag: "work".into(),
+    })?;
     agent.history()?.delete(recent)?;
     assert_eq!(
         agent.history_request(&list)?,

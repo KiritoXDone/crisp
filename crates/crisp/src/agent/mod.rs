@@ -10,6 +10,7 @@ mod organization;
 mod peer;
 mod preferences;
 mod rules;
+mod search;
 mod studio;
 #[cfg(feature = "sync")]
 mod sync;
@@ -52,7 +53,7 @@ struct Client {
 impl Client {
     fn reply(mut self, message: Message) {
         // A disconnected CLI must never tear down another client's session.
-        let _ = self.request.reply(message).write(&mut self.channel);
+        let _ = self.request.reply(message).write_reply(&mut self.channel);
     }
 }
 
@@ -61,6 +62,8 @@ enum Event {
     #[cfg(feature = "sync")]
     Remote(SessionId, Box<crate::sync_data::Transfer>),
     Reply(SessionId, Frame),
+    HistorySearch(Frame, std::sync::Arc<std::sync::atomic::AtomicBool>),
+    HistoryPruned,
     Preview(SessionId, Frame, mpsc::Sender<()>),
     Disconnected(SessionId),
     Copied(
@@ -662,6 +665,10 @@ impl Agent {
                         eprintln!("history: {e}");
                     }
                 }
+                Event::HistoryPruned => {
+                    self.finish_maintenance()?;
+                    self.changed();
+                }
                 Event::Foreground => refresh = Instant::now(),
                 Event::TrayOpened => {
                     // Load persisted counts lazily, even before the first new copy.
@@ -687,6 +694,14 @@ impl Agent {
                 }
                 Event::Disconnected(session) if self.desktop.session() == Some(session) => {
                     self.stop_desktop(None)
+                }
+                Event::HistorySearch(frame, cancel)
+                    if self.desktop.session() == Some(frame.session_id) =>
+                {
+                    if let Err(e) = self.desktop_search(&frame, cancel) {
+                        eprintln!("interactive UI: {e}");
+                        self.stop_desktop(Some(Message::Shutdown));
+                    }
                 }
                 Event::Reply(session, frame) if self.desktop.session() == Some(session) => {
                     if let Err(e) = self.desktop_reply(frame) {

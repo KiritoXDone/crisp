@@ -5,9 +5,48 @@ use crisp_ipc::{self as ipc, Channel, Frame, Leases, Message};
 use std::{
     env, io,
     process::{Child, Command},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
+
+// Cancellation must reach SQLite while the coordinator is still in the query.
+// The channel reader owns this list for one session. Only the bounded event
+// queue and the currently running search keep tokens alive.
+#[derive(Default)]
+struct Searches(Vec<(u64, Weak<AtomicBool>)>);
+
+impl Searches {
+    fn start(&mut self, id: u64) -> Arc<AtomicBool> {
+        self.0.retain(|(_, token)| token.strong_count() != 0);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.0.push((id, Arc::downgrade(&cancel)));
+        cancel
+    }
+
+    fn cancel(&self, id: u64) {
+        for (request, token) in &self.0 {
+            if *request == id
+                && let Some(cancel) = token.upgrade()
+            {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+impl Drop for Searches {
+    fn drop(&mut self) {
+        for (_, token) in &self.0 {
+            if let Some(cancel) = token.upgrade() {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+}
 
 pub(super) struct Peer {
     pub child: Child,
@@ -77,12 +116,17 @@ impl Peer {
     }
 
     pub fn send(&self, request_id: u64, message: Message) -> io::Result<()> {
-        Frame {
+        let frame = Frame {
             request_id,
             session_id: self.session,
             message,
+        };
+        match frame.message {
+            Message::HistorySearchResults(_)
+            | Message::HistoryOrgResponse(_)
+            | Message::ShelfState(_) => frame.write_reply(&self.channel),
+            _ => frame.write(&self.channel),
         }
-        .write(&mut &self.channel)
     }
 
     pub fn snapshot(&mut self, snapshot: ipc::Snapshot) -> io::Result<()> {
@@ -121,7 +165,30 @@ impl Peer {
         thread::Builder::new()
             .name("child-replies".into())
             .spawn(move || {
+                let mut searches = Searches::default();
                 while let Ok(frame) = Frame::read(&mut reader) {
+                    if frame.session_id == session {
+                        match frame.message {
+                            Message::HistorySearch(_)
+                            | Message::HistoryBrowse { .. }
+                            | Message::HistorySemantic { .. }
+                            | Message::HistoryOrgRequest(
+                                ipc::HistoryOrgRequest::SemanticSearch { .. },
+                            ) => {
+                                let token = searches.start(frame.request_id);
+                                let event = Event::HistorySearch(frame, token);
+                                if events.send(event).is_err() {
+                                    return;
+                                }
+                                continue;
+                            }
+                            Message::HistorySearchCancel => {
+                                searches.cancel(frame.request_id);
+                                continue;
+                            }
+                            _ => {}
+                        }
+                    }
                     #[cfg(feature = "sync")]
                     if sync
                         && frame.session_id == session
@@ -151,6 +218,7 @@ impl Peer {
                         return;
                     }
                 }
+                drop(searches);
                 let _ = events.send(Event::Disconnected(session));
             })?;
         self.ready = true;

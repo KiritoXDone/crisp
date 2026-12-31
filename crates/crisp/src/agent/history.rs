@@ -56,58 +56,7 @@ pub(super) fn origin(value: Origin) -> ipc::HistoryOriginDto {
         Origin::Pin => ipc::HistoryOriginDto::Pin,
     }
 }
-fn hit(
-    event: db::HistoryEvent,
-    thumbnails: &std::path::Path,
-    highlights: impl Iterator<Item = db::OcrSpan>,
-) -> ipc::HistoryHitDto {
-    let preview = event
-        .derived
-        .iter()
-        .flat_map(|d| std::iter::once(&d.searchable_text).chain(d.ocr.iter().map(|s| &s.text)))
-        .find(|s| !s.is_empty());
-    ipc::HistoryHitDto {
-        event_id: event.event_id,
-        timestamp_ms: event.timestamp_ms,
-        origin: origin(event.origin),
-        source_app: event.source_app.bundle_id.or(event.source_app.exe),
-        preview_text: preview.map_or_else(String::new, |text| {
-            text.chars().take(ipc::HISTORY_PREVIEW_CHARS).collect()
-        }),
-        has_image: event.native.iter().any(|n| {
-            matches!(
-                n.format_name.as_str(),
-                "public.png" | "public.tiff" | "public.jpeg" | "PNG" | "CF_DIB" | "CF_DIBV5"
-            ) || n.format_name.starts_with("image/")
-        }),
-        format_names: event
-            .native
-            .into_iter()
-            .take(ipc::MAX_FORMATS)
-            .map(|n| n.format_name)
-            .collect(),
-        favorite: event.favorite,
-        pinned: event.pinned,
-        use_count: event.use_count,
-        thumbnail_path: event.derived.iter().find_map(|d| d.thumbnail).map(|hash| {
-            thumbnails
-                .join(hash.to_hex().as_str())
-                .to_string_lossy()
-                .into_owned()
-        }),
-        ocr_highlights: highlights
-            .take(ipc::MAX_SPANS)
-            .map(|s| ipc::OcrHighlightDto {
-                text: s.text,
-                x: s.x,
-                y: s.y,
-                w: s.w,
-                h: s.h,
-                confidence: s.confidence as f32,
-            })
-            .collect(),
-    }
-}
+
 fn native_tags(platform: &str, transfer: &str) -> io::Result<(Platform, Transfer)> {
     let invalid = || io::Error::from(io::ErrorKind::InvalidData);
     let platform = match platform {
@@ -207,21 +156,6 @@ fn stored_tags_roundtrip() {
 }
 
 impl Agent {
-    pub(super) fn hits(
-        &mut self,
-        ids: impl IntoIterator<Item = EventId>,
-    ) -> io::Result<Vec<ipc::HistoryHitDto>> {
-        let thumbnails = self.data.join("thumbnails");
-        let db = self.history()?;
-        let mut hits = Vec::new();
-        for id in ids.into_iter().take(ipc::MAX_HITS) {
-            if let Some(event) = db.get(id).map_err(io::Error::other)? {
-                hits.push(hit(event, &thumbnails, std::iter::empty()));
-            }
-        }
-        Ok(hits)
-    }
-
     pub(super) fn finish_maintenance(&mut self) -> io::Result<()> {
         if let Some(worker) = self.maintenance.take() {
             self.db = worker
@@ -248,6 +182,7 @@ impl Agent {
         // Move the sole writer to one bounded background job so GC cannot
         // stall foreground projection, shutdown requests or child watchdogs.
         let data = self.data.clone();
+        let events = self.events.clone();
         let (tx, rx) = std::sync::mpsc::sync_channel::<Option<History>>(1);
         let worker = std::thread::Builder::new()
             .name("maintenance".into())
@@ -267,10 +202,16 @@ impl Agent {
                         Err(e) => eprintln!("history maintenance: {e}"),
                     }
                 }
-                if let Some(history) = &mut db
-                    && let Err(e) = history.prune(now(), None)
-                {
-                    eprintln!("history cleanup: {e}");
+                if let Some(history) = &mut db {
+                    match history.prune(now(), None) {
+                        Ok(0) => {}
+                        Ok(_) => {
+                            // Never block on the coordinator: it may be waiting
+                            // for this worker to hand the database back.
+                            let _ = events.try_send(super::Event::HistoryPruned);
+                        }
+                        Err(e) => eprintln!("history cleanup: {e}"),
+                    }
                 }
                 if cold { None } else { db }
             });
@@ -516,78 +457,6 @@ impl Agent {
         Ok(id)
     }
 
-    pub fn search(
-        &mut self,
-        query: &ipc::HistorySearchDto,
-    ) -> io::Result<ipc::HistorySearchResultsDto> {
-        let paused = self.paused;
-        let thumbnails = self.data.join("thumbnails");
-        let history = self.history()?;
-        let mut search = db::Search::new(&query.query);
-        search.limit = query.limit.into();
-        search.folder_id = query.folder_id;
-        search.tag = query.tag.as_deref();
-        search.favorites_only = query.favorites_only;
-        if query.substring {
-            search.mode = db::SearchMode::Substring
-        }
-        search.after = query.cursor.map(|c| db::Cursor {
-            quality: c.quality,
-            uses: c.uses,
-            recency: c.recency,
-            id: c.id,
-        });
-        let rows = history.search(search).map_err(io::Error::other)?;
-        let mut page = ipc::HistorySearchResultsDto {
-            hits: Vec::new(),
-            next_cursor: None,
-            paused,
-            total_events: history.count().map_err(io::Error::other)?,
-        };
-        let mut remaining = ipc::MAX_FRAME - 1024;
-        let mut cursor = None;
-        for row in rows {
-            let Some(event) = history.get(row.event_id).map_err(io::Error::other)? else {
-                continue;
-            };
-            let hit = hit(
-                event,
-                &thumbnails,
-                row.highlights.into_iter().map(|(_, s)| s),
-            );
-            let bytes = 128
-                + hit.preview_text.len()
-                + hit.source_app.as_ref().map_or(0, String::len)
-                + hit.thumbnail_path.as_ref().map_or(0, String::len)
-                + hit.format_names.iter().map(|s| s.len() + 5).sum::<usize>()
-                + hit
-                    .ocr_highlights
-                    .iter()
-                    .map(|s| s.text.len() + 42)
-                    .sum::<usize>();
-            if bytes > remaining {
-                if cursor.is_none() {
-                    return Err(io::Error::other("history hit exceeds frame limit"));
-                }
-                page.next_cursor = cursor;
-                break;
-            }
-            remaining -= bytes;
-            let c = row.cursor;
-            cursor = Some(ipc::HistoryCursorDto {
-                quality: c.quality,
-                uses: c.uses,
-                recency: c.recency,
-                id: c.id,
-            });
-            page.hits.push(hit);
-        }
-        if page.hits.len() == usize::from(query.limit) {
-            page.next_cursor = cursor;
-        }
-        Ok(page)
-    }
-
     pub(super) fn paste(&mut self, id: EventId, plain: bool, path: bool) -> io::Result<()> {
         let db = self.history()?;
         let event = db
@@ -673,11 +542,9 @@ impl Agent {
                     .map_err(io::Error::other)?;
             }
         }
-        // Publishing a transform leaves the source and the current preview
-        // intact. A HistoryChanged broadcast would clear the open inspector.
-        if !matches!(action, Action::CopyTransformed { .. }) {
-            self.changed();
-        }
+        // Copies (including transformed copies) can change usage ranking.
+        // The view retains its editor when the selected event survives.
+        self.changed();
         Ok(Message::HistoryActionResult(ipc::HistoryActionResultDto {
             ok: true,
             paused: self.paused,
@@ -701,7 +568,7 @@ impl Agent {
     pub fn history_request(&mut self, message: &Message) -> io::Result<Message> {
         match message {
             Message::SettingsRequest(r) => self.settings(r),
-            Message::HistoryOrgRequest(r) => self.organize(r, false),
+            Message::HistoryOrgRequest(r) => self.organize(r),
             Message::HistorySearch(query) => self.search(query).map(Message::HistorySearchResults),
             Message::HistoryAction(action) => self.act(*action),
             Message::ClipboardStatusRequest => {
@@ -820,13 +687,10 @@ fn transformed_copy_uses_full_event_text_and_preserves_privacy_markers()
         (Tx::SingleLine, format!("{prefix}📷 end")),
         (Tx::Uppercase, original.to_uppercase()),
     ] {
-        let preview = agent.organize(
-            &HistoryOrgRequest::ApplyTransform {
-                event_id,
-                transform,
-            },
-            true,
-        )?;
+        let preview = agent.organize(&HistoryOrgRequest::ApplyTransform {
+            event_id,
+            transform,
+        })?;
         let Message::HistoryOrgResponse(HistoryOrgResponse::Transformed { preview, .. }) = preview
         else {
             panic!("expected transform preview");
@@ -915,7 +779,7 @@ fn clipboard_bitmap_hits_have_png_thumbnails_only_outside_the_vault() -> io::Res
 fn maintenance_prunes_expired_rows_and_idle_paths() -> io::Result<()> {
     use std::fs;
     let root = private_tempdir()?;
-    let (events, _receiver) = std::sync::mpsc::sync_channel(2);
+    let (events, receiver) = std::sync::mpsc::sync_channel(2);
     let mut agent = Agent::new(Default::default(), events, root.path().to_path_buf());
     let mut event = db::NewEvent::new(1, Origin::Capture);
     event.expiry_ms = Some(2);
@@ -938,6 +802,16 @@ fn maintenance_prunes_expired_rows_and_idle_paths() -> io::Result<()> {
     fs::write(&current, b"current")?;
     agent.maintain()?;
     assert_eq!(agent.history()?.count().map_err(io::Error::other)?, 0);
+    assert!(matches!(
+        receiver.try_recv(),
+        Ok(super::Event::HistoryPruned)
+    ));
+    agent.maintain()?;
+    agent.finish_maintenance()?;
+    assert!(
+        receiver.try_recv().is_err(),
+        "idle cleanup must not trigger a reload"
+    );
     assert!(!expired.exists());
     assert!(current.exists());
     Ok(())
