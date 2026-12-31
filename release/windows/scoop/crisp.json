@@ -1,6 +1,6 @@
 {
-    "##": "x64 and arm64 hashes match published v0.3.0-rc.1 SHA256SUMS.txt.",
-    "version": "0.3.0-rc.1",
+    "##": "Replace placeholder hashes with published v0.3.0-rc.2 SHA256SUMS.txt digests after release.",
+    "version": "0.3.0-rc.2",
     "description": "Native screenshot and clipboard manager with annotation and searchable history.",
     "homepage": "https://github.com/KiritoXDone/crisp",
     "license": {
@@ -9,12 +9,12 @@
     },
     "architecture": {
         "64bit": {
-            "url": "https://github.com/KiritoXDone/crisp/releases/download/v0.3.0-rc.1/crisp-windows-x86_64.zip",
-            "hash": "c09adc4c8b7bea29dcfabc0ddf73d5420895f8d7e2b11ed879ce0270299f4d10"
+            "url": "https://github.com/KiritoXDone/crisp/releases/download/v0.3.0-rc.2/crisp-windows-x86_64.zip",
+            "hash": "0000000000000000000000000000000000000000000000000000000000000000"
         },
         "arm64": {
-            "url": "https://github.com/KiritoXDone/crisp/releases/download/v0.3.0-rc.1/crisp-windows-arm64.zip",
-            "hash": "e8ab619530409c9c5d37b10fd265417c27ec707c6ea0721ff98e5789d2ebfc59"
+            "url": "https://github.com/KiritoXDone/crisp/releases/download/v0.3.0-rc.2/crisp-windows-arm64.zip",
+            "hash": "0000000000000000000000000000000000000000000000000000000000000000"
         }
     },
     "bin": "crisp.exe",

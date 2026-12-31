@@ -3,6 +3,21 @@
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and [Semantic Versioning](https://semver.org/).
 
+## [0.3.0-rc.2] - 2026-12-31
+
+### Changed
+
+- Clipboard History opens as a compact list that updates automatically. Click to select, double-click to copy the full original and keep browsing, or press Enter to copy and close. Press Space with the list focused to preview an entry.
+- Filter with the six sidebar icons or expand the sidebar for folders and tags. Manage clipboard monitoring in Settings → Clipboard.
+- History searches read bounded previews and cancel superseded queries. Filters apply before pagination, and new arrivals preserve the selected entry and scroll position.
+- Updated to CPUI 0.5.0 and aligned window controls, spacing and themes across macOS, Windows and Linux.
+
+### Fixed
+
+- Keep the source and privacy restrictions when exporting edited screenshots and pins. A failed export can be retried without losing edits.
+- Preserve native clipboard formats and privacy markers on X11 and Wayland. A failed copy leaves the next queued entry in place.
+- Keep unexported recordings available during idle periods while releasing temporary buffers.
+
 ## [0.3.0-rc.1] - 2026-12-31
 
 ### Added
@@ -175,6 +190,7 @@ Windows and Linux packages and ran the extracted executables with `--help`.
 Live desktop smoke testing is ongoing on both platforms. The Linux ARM64
 VM and Xvfb results in the report cover a separate environment.
 
+[0.3.0-rc.2]: https://github.com/KiritoXDone/crisp/releases/tag/v0.3.0-rc.2
 [0.3.0-rc.1]: https://github.com/KiritoXDone/crisp/releases/tag/v0.3.0-rc.1
 [0.2.2]: https://github.com/KiritoXDone/crisp/releases/tag/v0.2.2
 [0.2.1]: https://github.com/KiritoXDone/crisp/releases/tag/v0.2.1

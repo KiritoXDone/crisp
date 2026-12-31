@@ -3,7 +3,7 @@
 ; architecture, staged files, and output location.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.3.0-rc.1"
+  #define MyAppVersion "0.3.0-rc.2"
 #endif
 #ifndef MyAppArch
   #define MyAppArch "x86_64"
