@@ -4,8 +4,9 @@
 //!
 //! Send OverlayOpen before its display_count snapshots when promoting the
 //! managed child. Each mapping ack/release echoes its SnapshotReady request.
-//! OverlayCommit and OverlayClosed echo OverlayOpen. The agent must consume
-//! the private file before replying OverlayResult on that same request.
+//! OverlayCommit and OverlayClosed echo OverlayOpen. SnapshotCommit echoes
+//! the source lease request even for a pin. The agent consumes the private
+//! file before replying OverlayResult on that same request.
 //! For PII detection the agent forwards only the selected crop to vision and
 //! echoes the snapshot request ID and generation (job ID) on the response.
 //! A pin may borrow a live lease by exact descriptor. Pin OCR/QR updates use
@@ -130,7 +131,7 @@ impl<T> Panel<T> {
 
 enum Destination {
     Agent,
-    Import,
+    Pin,
     Translate,
     Qr,
 }
@@ -152,6 +153,13 @@ impl Encoding {
         waker: Waker,
     ) -> io::Result<Self> {
         let (prepared, write) = editor.prepare_export(action)?;
+        // The agent gives each pin snapshot a separate generation-based
+        // request. Its window can close while this edit is still in flight.
+        let request = if matches!(destination, Destination::Pin) {
+            editor.descriptor().generation.0
+        } else {
+            request
+        };
         let (tx, result) = mpsc::channel();
         thread::Builder::new()
             .name("crisp-ui-export".into())
@@ -179,51 +187,6 @@ fn confirms_output(action: &ipc::CaptureCommitAction, result: &ipc::OverlayResul
     }
 }
 
-fn import_png(prepared: PreparedCommit) -> io::Result<()> {
-    let action = prepared.dto.action;
-    let path = prepared
-        .dto
-        .sanitized_png_path
-        .ok_or_else(|| io::Error::other("missing sanitized PNG"))?;
-    let message = Message::ImportPng {
-        path,
-        action: action.clone(),
-    };
-    // The private close and the client request can arrive in either order.
-    for attempt in 0..4 {
-        match crate::client::request(message.clone())? {
-            Message::OverlayResult(result) => {
-                if !confirms_output(&action, &result) {
-                    return Err(io::Error::other("PNG destination was not confirmed"));
-                }
-                if action == ipc::CaptureCommitAction::RunOcr && !result.message.is_empty() {
-                    let reply = crate::client::request(Message::PinOpen(PinOpenDto {
-                        pin_id: 1,
-                        title: "OCR".into(),
-                        snapshot_desc: None,
-                        text_snippet: Some(result.message),
-                        qr_payloads: vec![],
-                    }))?;
-                    if !matches!(reply, Message::PinOpened(_)) {
-                        return Err(io::Error::other("could not open OCR result"));
-                    }
-                }
-                return Ok(());
-            }
-            Message::Error(ipc::ErrorCode::Busy) if attempt < 3 => {
-                thread::sleep(Duration::from_millis(25))
-            }
-            Message::Error(code) => {
-                return Err(io::Error::other(format!(
-                    "agent rejected import ({code:?})"
-                )));
-            }
-            _ => return Err(io::Error::other("unexpected import response")),
-        }
-    }
-    unreachable!()
-}
-
 #[derive(Clone, Copy)]
 struct PiiScan {
     request: u64,
@@ -247,10 +210,9 @@ struct Host {
     leases: Vec<Lease>,
     editors: Vec<Panel<EditorOverlay>>,
     pins: Vec<Panel<PinWindowState>>,
-    // Pin edits and retries have no live agent overlay. A commit consumes
-    // its agent request even on error, so a retry needs a fresh PNG import.
+    // Pin edits have no live overlay. A failed capture commit keeps its
+    // original overlay and source leases available for retry.
     detached: bool,
-    consumed: bool,
     pending_pins: Vec<(u64, PinOpenDto, Option<ipc::PinLayoutDto>)>,
     history: Option<Panel<HistoryView>>,
     views: views::Views,
@@ -258,9 +220,9 @@ struct Host {
     preferences_supported: bool,
     open_view: Option<(u64, Message)>,
     encoding: Option<Encoding>,
-    import: Option<Receiver<io::Result<()>>>,
+    cli_import: Option<u64>,
     // A direct pin save has no editor to detach or close. Keep the window
-    // tag through both encoding and import so only that pin receives feedback.
+    // tag until the agent replies so only that pin receives feedback.
     saving_pin: Option<u32>,
     commit: Option<(u64, PreparedCommit)>,
     vision: Option<PiiScan>,
@@ -306,7 +268,24 @@ impl Host {
             match frame.message {
                 Message::OverlayResult(result) => {
                     let ok = confirms_output(&prepared.dto.action, &result);
-                    return self.commit_reply(app, ok);
+                    let history_failed = ok
+                        && self.cli_import.is_none()
+                        && result.message == ipc::OverlayResultDto::HISTORY_FAILED
+                        && matches!(
+                            prepared.dto.action,
+                            ipc::CaptureCommitAction::SavePng(_)
+                                | ipc::CaptureCommitAction::CopyImage
+                                | ipc::CaptureCommitAction::CopyPath
+                        );
+                    self.commit_reply(app, ok)?;
+                    if history_failed {
+                        self.history_write_failed(
+                            app,
+                            frame.request_id,
+                            result.saved_path.is_some(),
+                        );
+                    }
+                    return Ok(());
                 }
                 Message::Error(_) => return self.commit_reply(app, false),
                 _ => {}
@@ -382,14 +361,8 @@ impl Host {
                 // The ordered channel carries OverlayExport after the last
                 // handle, so keep a completed rejection until the next open.
                 self.rejected.retain(|&(_, remaining)| remaining != 0);
-                // ImportPng comes back on this channel as a single synthetic
-                // full-monitor batch. Keep the original editor parked.
-                let possible_import = self.import.is_some()
-                    && mode == CaptureMode::FullMonitor
-                    && display_count == 1
-                    && windows.is_empty();
                 if self.batch.is_some()
-                    || (!self.editors.is_empty() && !possible_import)
+                    || !self.editors.is_empty()
                     || self.encoding.is_some()
                     || self.commit.is_some()
                 {
@@ -408,26 +381,6 @@ impl Host {
                 self.open_ready(app)?;
             }
             Message::OverlayExport(action) => {
-                if self.import.is_some()
-                    && self.batch.as_ref().is_some_and(|b| b.request == request)
-                {
-                    self.batch = None;
-                    let lease = self
-                        .leases
-                        .iter_mut()
-                        .find(|l| !l.claimed && l.request == request)
-                        .ok_or_else(|| io::Error::other("missing import lease"))?;
-                    lease.claimed = true;
-                    let editor = EditorOverlay::from_overlay(lease.source.clone(), vec![])?;
-                    // Use only the matching returned lease, never the parked
-                    // document or its path, even if another importer races us.
-                    match Encoding::start(request, &editor, action, Destination::Agent, app.waker())
-                    {
-                        Ok(job) => self.encoding = Some(job),
-                        Err(_) => self.fail_import_batch(request)?,
-                    }
-                    return Ok(());
-                }
                 if let [editor] = self.editors.as_mut_slice()
                     && editor.request == request
                     && !self.detached
@@ -443,13 +396,13 @@ impl Host {
                         self.close_overlay(app, false)?;
                         return self.send(request, Message::Error(ipc::ErrorCode::Unsupported));
                     }
+                    self.cli_import = Some(request);
                     editor.view.commit_import(action);
                     app.waker().wake();
                 }
             }
             Message::OverlayCancel | Message::Cancel => {
-                if self.import.is_none()
-                    && self.commit.is_none()
+                if self.commit.is_none()
                     && (self.batch.as_ref().is_some_and(|b| b.request == request)
                         || self.editors.iter().any(|e| e.request == request))
                 {
@@ -672,11 +625,6 @@ impl Host {
     // An intent may precede OverlayOpen or arrive just after the lease. The
     // history lookup and the choice of pixels stay with the agent.
     fn capture_intent(&mut self, request: u64, intent: CaptureIntent) -> io::Result<()> {
-        if self.import.is_some() && self.batch.as_ref().is_some_and(|b| b.request == request) {
-            self.batch = None;
-            self.rejected.push((request, 1));
-            return self.send(request, Message::Error(ipc::ErrorCode::Busy));
-        }
         if self.detached
             || self.commit.is_some()
             || self.encoding.is_some()
@@ -803,20 +751,6 @@ impl Host {
         if self.leases.iter_mut().filter(belongs).count() < batch.count {
             return Ok(());
         }
-        if self.import.is_some() {
-            // The agent follows an imported synthetic lease with OverlayExport.
-            // A physical capture that raced our import must still be rejected.
-            if let Some(lease) = self.leases.iter_mut().find(belongs)
-                && !lease.source.synthetic()
-            {
-                lease.claimed = true;
-                self.batch = None;
-                self.rejected.push((request, 0));
-                self.send(request, Message::Error(ipc::ErrorCode::Busy))?;
-                self.release_unused()?;
-            }
-            return Ok(());
-        }
         // Freeze all monitors before making any of the panels visible.
         let batch = self.batch.take().unwrap();
         let intent = self
@@ -899,6 +833,7 @@ impl Host {
 
     fn close_overlay(&mut self, app: &mut AppControl<'_>, cancel: bool) -> io::Result<()> {
         self.intent = None;
+        self.cli_import = None;
         let request = if let Some(batch) = self.batch.take() {
             let mut remaining = batch.count;
             for lease in self
@@ -929,7 +864,6 @@ impl Host {
             app.close_window(editor.window());
         }
         self.release_unused()?;
-        self.consumed = false;
         if std::mem::take(&mut self.detached) {
             return Ok(());
         }
@@ -951,7 +885,6 @@ impl Host {
             if !self.editors.is_empty()
                 || self.batch.is_some()
                 || self.encoding.is_some()
-                || self.import.is_some()
                 || self.commit.is_some()
             {
                 self.pins[i].view.notice =
@@ -970,7 +903,7 @@ impl Host {
                     request,
                     &editor,
                     ipc::CaptureCommitAction::SavePng(Some(path)),
-                    Destination::Import,
+                    Destination::Pin,
                     app.waker(),
                 ) {
                     Ok(job) => {
@@ -1023,7 +956,11 @@ impl Host {
             }
         }
         self.pin_commands(app, l);
-        if self.import.is_some() || self.commit.is_some() {
+        self.editor_outcomes(app, l)
+    }
+
+    fn editor_outcomes(&mut self, app: &mut AppControl<'_>, l: Locale) -> io::Result<()> {
+        if self.commit.is_some() {
             return Ok(());
         }
         for i in 0..self.editors.len() {
@@ -1055,7 +992,7 @@ impl Host {
                     self.editors[i].view.notice =
                         t(l, "正在等待敏感信息检测结果…", "Waiting for PII detection…").into()
                 }
-                EditorOutcome::AutoRedactPii if self.detached || self.consumed => {
+                EditorOutcome::AutoRedactPii if self.detached => {
                     self.editors[i].view.notice = t(
                         l,
                         "请使用遮盖工具手动隐藏敏感信息",
@@ -1069,13 +1006,10 @@ impl Host {
                 | EditorOutcome::QuickTranslate
                 | EditorOutcome::ScanQr => {
                     let (action, destination) = if let EditorOutcome::Commit(action) = outcome {
-                        let import = self.detached
-                            || self.consumed
-                            || self.editors[i].view.beautify.preset.is_some();
                         (
                             action,
-                            if import {
-                                Destination::Import
+                            if self.detached {
+                                Destination::Pin
                             } else {
                                 Destination::Agent
                             },
@@ -1098,7 +1032,7 @@ impl Host {
                                 editor.view.saving();
                             }
                         }
-                        Err(_) => self.editors[i].view.export_failed(),
+                        Err(_) => return self.export_failed(app),
                     }
                 }
             }
@@ -1106,33 +1040,51 @@ impl Host {
         Ok(())
     }
 
-    fn fail_import_batch(&mut self, request: u64) -> io::Result<()> {
-        self.send(request, Message::Error(ipc::ErrorCode::CaptureFailed))?;
-        self.release_unused()
-    }
-
-    fn detach(&mut self, request: u64) -> io::Result<()> {
-        if !self.detached {
-            self.send(request, Message::OverlayClosed)?;
-            self.detached = true;
-        }
-        Ok(())
-    }
-
     fn commit_reply(&mut self, app: &mut AppControl<'_>, ok: bool) -> io::Result<()> {
         let (request, _) = self.commit.take().unwrap();
-        if self.import.is_some() {
-            // The import client receives a separate reply. Only it can
-            // resolve the parked document (including follow-up OCR errors).
-            self.send(request, Message::OverlayClosed)?;
+        if self.saving_pin.is_some() {
+            self.finish_pin_save(ok);
             return self.release_unused();
         }
-        if ok {
+        if self.editors.is_empty() {
+            // Native destruction can bypass close_requested while waiting
+            // for the agent. The overlay has already sent its close.
+            return self.release_unused();
+        }
+        if ok || self.cli_import == Some(request) {
             return self.close_overlay(app, false);
         }
-        self.consumed = true;
-        self.export_failed();
-        Ok(())
+        self.export_failed(app)
+    }
+
+    fn history_write_failed(&mut self, app: &mut AppControl<'_>, request: u64, saved: bool) {
+        let l = resolve_locale(self.preferences.language);
+        let text = if saved {
+            t(
+                l,
+                "PNG 已保存，未能写入历史记录",
+                "PNG saved. Could not add to history.",
+            )
+        } else {
+            t(
+                l,
+                "已复制，未能写入历史记录",
+                "Copied. Could not add to history.",
+            )
+        };
+        if let Some(panel) = self
+            .views
+            .hud
+            .iter_mut()
+            .find(|p| p.request == request && !p.view.active)
+        {
+            panel.view.notice = text.into();
+            return;
+        }
+        let view = crate::hud::Hud::notice(text);
+        let options = view.options();
+        let panel = self.open(app, request, view, options);
+        self.views.hud.push(panel);
     }
 
     fn finish_pin_save(&mut self, ok: bool) {
@@ -1144,36 +1096,17 @@ impl Host {
         }
     }
 
-    fn export_failed(&mut self) {
+    fn export_failed(&mut self, app: &mut AppControl<'_>) -> io::Result<()> {
+        if let Some(request) = self.cli_import.take() {
+            self.detached = true;
+            self.close_overlay(app, false)?;
+            return self.send(request, Message::Error(ipc::ErrorCode::CaptureFailed));
+        }
         self.finish_pin_save(false);
         for editor in &mut self.editors {
             editor.view.export_failed();
         }
-    }
-
-    fn poll_import(&mut self, app: &mut AppControl<'_>) -> io::Result<()> {
-        // The client can wake first. Finish the matching private exchange
-        // before closing the parent or enabling another retry.
-        if self.batch.is_some() || self.commit.is_some() || self.encoding.is_some() {
-            return Ok(());
-        }
-        let Some(rx) = &self.import else {
-            return Ok(());
-        };
-        let result = rx.try_recv();
-        if matches!(result, Err(mpsc::TryRecvError::Empty)) {
-            return Ok(());
-        }
-        self.import = None;
-        let ok = matches!(result, Ok(Ok(())));
-        if self.saving_pin.is_some() {
-            self.finish_pin_save(ok);
-        } else if ok {
-            self.close_overlay(app, false)?;
-        } else {
-            self.export_failed();
-        }
-        Ok(())
+        self.release_unused()
     }
 
     fn finish_export(&mut self, app: &mut AppControl<'_>) -> io::Result<()> {
@@ -1190,11 +1123,7 @@ impl Host {
             return self.release_unused();
         }
         if result.is_err() {
-            if self.import.is_some() {
-                return self.fail_import_batch(job.request);
-            }
-            self.export_failed();
-            return Ok(());
+            return self.export_failed(app);
         }
         if matches!(job.destination, Destination::Translate | Destination::Qr) {
             // Scanning and translation only need a temporary sanitized crop.
@@ -1214,38 +1143,10 @@ impl Host {
             }
             return Ok(());
         }
-        // The agent checks both the original display bounds and the PNG
-        // dimensions against crop. Give a resized canvas its own lease through
-        // the existing PNG import flow. Never widen or forge the source crop.
-        if matches!(job.destination, Destination::Import) {
-            if !self.detached && self.saving_pin.is_none() {
-                for editor in &mut self.editors {
-                    if editor.view.make_private().is_err() {
-                        self.export_failed();
-                        return Ok(());
-                    }
-                }
-                self.release_unused()?;
-                self.detach(job.request)?;
-            }
-            let (tx, rx) = mpsc::channel();
-            let waker = app.waker();
-            let spawn = thread::Builder::new()
-                .name("crisp-ui-import".into())
-                .spawn(move || {
-                    let _ = tx.send(import_png(job.prepared));
-                    waker.wake();
-                });
-            if spawn.is_ok() {
-                self.import = Some(rx);
-            } else {
-                self.export_failed();
-            }
-            return Ok(());
-        }
         self.send(
             job.request,
-            Message::OverlayCommit(job.prepared.dto.clone()),
+            job.prepared
+                .message(matches!(job.destination, Destination::Pin)),
         )?;
         self.commit = Some((job.request, job.prepared));
         Ok(())
@@ -1329,7 +1230,6 @@ impl Host {
             }
         }
         self.finish_export(app)?;
-        self.poll_import(app)?;
         let now = Instant::now();
         let windows = self.activity();
         let deadline = self.idle.deadline_for(now, self.ttl, windows);
@@ -1501,7 +1401,6 @@ impl Host {
             editors: vec![],
             pins: vec![],
             detached: false,
-            consumed: false,
             pending_pins: vec![],
             history: None,
             views: views::Views::default(),
@@ -1509,7 +1408,7 @@ impl Host {
             preferences_supported: false,
             open_view: None,
             encoding: None,
-            import: None,
+            cli_import: None,
             saving_pin: None,
             commit: None,
             vision: None,
@@ -1581,6 +1480,55 @@ mod tests {
             Control::read(peer).unwrap(),
             frame(request, Message::SnapshotMapped(desc.key()))
         );
+    }
+
+    fn encoded(host: &mut Host, app: &mut AppControl<'_>, peer: &Channel) -> Control {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while host.encoding.is_some() {
+            assert!(Instant::now() < deadline);
+            host.finish_export(app).unwrap();
+            thread::yield_now();
+        }
+        Control::read(peer).unwrap()
+    }
+
+    #[test]
+    fn failed_cli_export_closes_temporary_editor_before_immediate_retry() {
+        let (mut host, peer) = host();
+        cpui::doctest::update(|app| {
+            for id in [1, 2] {
+                host.receive(app, open(id, 1)).unwrap();
+                snapshot(&mut host, app, &peer, id, id);
+                host.receive(
+                    app,
+                    frame(
+                        id,
+                        Message::OverlayExport(ipc::CaptureCommitAction::CopyImage),
+                    ),
+                )
+                .unwrap();
+                host.editor_outcomes(app, Locale::En).unwrap();
+                let sent = encoded(&mut host, app, &peer);
+                assert_eq!(sent.request_id, id);
+                assert!(matches!(sent.message, Message::OverlayCommit(_)));
+                host.receive(
+                    app,
+                    frame(id, Message::Error(ipc::ErrorCode::PermissionDenied)),
+                )
+                .unwrap();
+                assert_eq!(
+                    Control::read(&peer).unwrap(),
+                    frame(id, Message::SnapshotReleased(desc(id).key()))
+                );
+                assert_eq!(
+                    Control::read(&peer).unwrap(),
+                    frame(id, Message::OverlayClosed)
+                );
+                assert!(
+                    host.editors.is_empty() && host.leases.is_empty() && host.cli_import.is_none()
+                );
+            }
+        });
     }
 
     #[cfg(feature = "vision")]
@@ -2110,7 +2058,7 @@ mod tests {
 
     #[test]
     fn pin_save_encodes_without_opening_an_editor_or_retiring_a_pin_request() {
-        let (mut host, _peer) = host();
+        let (mut host, peer) = host();
         cpui::doctest::update(|app| {
             let source = Overlay::fixture_for(desc(3)).unwrap();
             let mut pin = PinWindowState::from_overlay(
@@ -2140,23 +2088,33 @@ mod tests {
             host.pin_commands(app, Locale::En);
             assert_eq!(host.saving_pin, Some(9));
             assert!(host.editors.is_empty() && !host.detached);
-            let job = host.encoding.take().unwrap();
-            assert!(matches!(job.destination, Destination::Import));
+            let job = host.encoding.as_ref().unwrap();
+            assert!(matches!(job.destination, Destination::Pin));
             assert_eq!(
                 job.prepared.dto.action,
                 ipc::CaptureCommitAction::SavePng(Some(destination.to_str().unwrap().into()))
             );
-            job.result
-                .recv_timeout(Duration::from_secs(5))
-                .unwrap()
-                .unwrap();
-            let path = job.prepared.dto.sanitized_png_path.as_ref().unwrap();
-            assert!(std::fs::read(path).unwrap().starts_with(b"\x89PNG"));
-            // Substitute the authenticated client's acknowledgement.
-            let (tx, result) = mpsc::channel();
-            host.import = Some(result);
-            tx.send(Ok(())).unwrap();
-            host.poll_import(app).unwrap();
+            let sent = encoded(&mut host, app, &peer);
+            assert_eq!(sent.request_id, 3);
+            let Message::SnapshotCommit { commit, .. } = sent.message else {
+                panic!("missing pin commit");
+            };
+            let path = commit.sanitized_png_path.unwrap();
+            assert!(std::fs::read(&path).unwrap().starts_with(b"\x89PNG"));
+            host.receive(
+                app,
+                frame(
+                    3,
+                    Message::OverlayResult(ipc::OverlayResultDto {
+                        message: "ok".into(),
+                        event_id: None,
+                        saved_path: Some(destination.to_str().unwrap().into()),
+                        pasted_path: None,
+                    }),
+                ),
+            )
+            .unwrap();
+            assert!(!std::path::Path::new(&path).exists());
             assert!(host.saving_pin.is_none() && host.pins[0].view.is_open());
             let pin = &mut host.pins[0].view;
             let now = std::time::Instant::now();
@@ -2342,98 +2300,264 @@ mod tests {
     }
 
     #[test]
-    fn failed_commit_and_import_preserve_annotations_until_success() {
+    fn destroyed_editor_releases_pending_lease_on_late_result_or_cancellation() {
+        for reply in [
+            Message::Error(ipc::ErrorCode::Cancelled),
+            Message::OverlayResult(ipc::OverlayResultDto {
+                event_id: None,
+                saved_path: None,
+                pasted_path: None,
+                message: "done".into(),
+            }),
+        ] {
+            let (mut host, peer) = host();
+            cpui::doctest::update(|app| {
+                host.receive(app, open(9, 1)).unwrap();
+                snapshot(&mut host, app, &peer, 9, 1);
+                let editor = &mut host.editors[0].view;
+                host.commit = Some((9, editor.export(ipc::CaptureCommitAction::RunOcr).unwrap()));
+                editor.saving();
+                // The offscreen app no longer lists this editor window.
+                host.outcomes(app).unwrap();
+                assert_eq!(
+                    Control::read(&peer).unwrap(),
+                    frame(9, Message::OverlayCancel)
+                );
+                assert_eq!(
+                    Control::read(&peer).unwrap(),
+                    frame(9, Message::OverlayClosed)
+                );
+                assert_eq!(host.leases.len(), 1);
+                host.receive(app, frame(9, reply)).unwrap();
+                assert_eq!(
+                    Control::read(&peer).unwrap(),
+                    frame(9, Message::SnapshotReleased(desc(1).key()))
+                );
+                assert!(host.leases.is_empty() && host.activity().overlays == 0);
+            });
+        }
+    }
+
+    #[test]
+    fn completed_outputs_release_the_editor_and_report_history_write_failures() {
+        use ipc::CaptureCommitAction::{CopyImage, SavePng};
+        for save in [true, false] {
+            let (mut host, peer) = host();
+            cpui::doctest::update(|app| {
+                host.preferences.language = ipc::UiLanguageDto::ZhCn;
+                host.receive(app, open(9, 1)).unwrap();
+                snapshot(&mut host, app, &peer, 9, 1);
+                let saved_path = save.then(|| "chosen.png".to_owned());
+                let action = if save {
+                    SavePng(saved_path.clone())
+                } else {
+                    CopyImage
+                };
+                let editor = &mut host.editors[0].view;
+                host.commit = Some((9, editor.export(action).unwrap()));
+                editor.saving();
+                host.receive(
+                    app,
+                    frame(
+                        9,
+                        Message::OverlayResult(ipc::OverlayResultDto {
+                            event_id: None,
+                            saved_path,
+                            pasted_path: None,
+                            message: ipc::OverlayResultDto::HISTORY_FAILED.into(),
+                        }),
+                    ),
+                )
+                .unwrap();
+                assert_eq!(
+                    Control::read(&peer).unwrap(),
+                    frame(9, Message::SnapshotReleased(desc(1).key()))
+                );
+                assert_eq!(
+                    Control::read(&peer).unwrap(),
+                    frame(9, Message::OverlayClosed)
+                );
+                assert!(host.editors.is_empty() && host.leases.is_empty() && host.commit.is_none());
+                let notice = &host.views.hud[0].view;
+                assert!(!notice.active && notice.notice.contains("未能写入历史记录"));
+                assert!(
+                    notice
+                        .notice
+                        .contains(if save { "已保存" } else { "已复制" })
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn decorated_capture_and_retries_keep_the_original_overlay_and_leases() {
+        use crate::editor::Tool;
+        use crisp_core::{AspectPreset, PointI32, SizeU32};
+        use crisp_document::BeautifyPreset;
+        use ipc::CaptureCommitAction::CopyImage;
+        let (mut host, peer) = host();
+        cpui::doctest::update(|app| {
+            host.preferences.language = ipc::UiLanguageDto::ZhCn;
+            host.receive(app, open(9, 2)).unwrap();
+            snapshot(&mut host, app, &peer, 9, 1);
+            snapshot(&mut host, app, &peer, 9, 2);
+            let editor = &mut host.editors[1].view;
+            editor.set_tool(Tool::Rect);
+            editor.pointer_down(PointI32 { x: 2, y: 3 });
+            editor.pointer_up(PointI32 { x: 9, y: 10 }).unwrap();
+            let crop = editor.selection().unwrap();
+            for attempt in 0..3 {
+                let editor = &mut host.editors[1].view;
+                editor.beautify.preset = (attempt != 1).then_some(BeautifyPreset::Ocean);
+                editor.beautify.aspect = AspectPreset::Ratio1x1;
+                editor.commit_import(CopyImage);
+                host.editor_outcomes(app, Locale::ZhCn).unwrap();
+                assert!(matches!(
+                    host.encoding.as_ref().unwrap().destination,
+                    Destination::Agent
+                ));
+                // A change after submission cannot alter the encoded geometry.
+                host.editors[1].view.beautify.preset = None;
+                let sent = encoded(&mut host, app, &peer);
+                assert_eq!(sent.request_id, 9);
+                let (commit, expected) = match sent.message {
+                    Message::OverlayCommit(dto) if attempt == 1 => (dto, crop.size),
+                    Message::SnapshotCommit { commit, decoration } if attempt != 1 => {
+                        assert_eq!(decoration.generation, desc(2).generation);
+                        assert!(decoration.padded);
+                        assert_eq!(decoration.aspect, AspectPreset::Ratio1x1);
+                        (
+                            commit,
+                            SizeU32 {
+                                width: 176,
+                                height: 176,
+                            },
+                        )
+                    }
+                    other => panic!("unexpected capture message: {other:?}"),
+                };
+                assert_eq!(commit.display_id, desc(2).id);
+                assert_eq!(commit.crop, crop);
+                let path = commit.sanitized_png_path.unwrap();
+                assert!(crisp_document::is_flat_png(
+                    &std::fs::read(&path).unwrap(),
+                    expected
+                ));
+                assert!(host.editors.iter().all(|p| p.view.exporting));
+                assert!(!host.close_requested(host.editors[0].window()));
+                host.receive(app, frame(100, Message::Error(ipc::ErrorCode::Busy)))
+                    .unwrap();
+                assert!(host.commit.is_some() && host.editors[0].view.exporting);
+                if attempt == 2 {
+                    host.receive(
+                        app,
+                        frame(
+                            9,
+                            Message::OverlayResult(ipc::OverlayResultDto {
+                                message: "ok".into(),
+                                event_id: None,
+                                saved_path: None,
+                                pasted_path: None,
+                            }),
+                        ),
+                    )
+                    .unwrap();
+                } else {
+                    host.receive(
+                        app,
+                        frame(9, Message::Error(ipc::ErrorCode::PermissionDenied)),
+                    )
+                    .unwrap();
+                    host.release_unused().unwrap();
+                    assert_eq!(host.leases.len(), 2);
+                    assert!(!host.detached && host.cli_import.is_none());
+                    let editor = &mut host.editors[1].view;
+                    assert!(!editor.exporting && editor.notice.contains("重试"));
+                    assert_eq!(editor.selection(), Some(crop));
+                    editor.undo();
+                    assert!(editor.document().layers().is_empty());
+                    editor.redo();
+                    assert_eq!(editor.document().layers().len(), 1);
+                }
+                assert!(!std::path::Path::new(&path).exists());
+            }
+            for id in [2, 1] {
+                assert_eq!(
+                    Control::read(&peer).unwrap(),
+                    frame(9, Message::SnapshotReleased(desc(id).key()))
+                );
+            }
+            assert_eq!(
+                Control::read(&peer).unwrap(),
+                frame(9, Message::OverlayClosed)
+            );
+            assert!(host.editors.is_empty() && host.leases.is_empty());
+        });
+    }
+
+    #[test]
+    fn pin_edits_retry_after_the_pin_closes_and_release_only_after_success() {
         use crate::editor::Tool;
         use crisp_core::PointI32;
         use ipc::CaptureCommitAction::CopyImage;
         let (mut host, peer) = host();
         cpui::doctest::update(|app| {
             host.preferences.language = ipc::UiLanguageDto::ZhCn;
-            host.receive(app, open(9, 1)).unwrap();
-            snapshot(&mut host, app, &peer, 9, 1);
+            host.receive(
+                app,
+                frame(
+                    9,
+                    Message::PinOpen(PinOpenDto {
+                        pin_id: 9,
+                        title: String::new(),
+                        snapshot_desc: Some(desc(10)),
+                        text_snippet: None,
+                        qr_payloads: vec![],
+                    }),
+                ),
+            )
+            .unwrap();
+            snapshot(&mut host, app, &peer, 10, 10);
+            host.pins[0].view.request_reannotation();
+            host.pin_commands(app, Locale::ZhCn);
             let editor = &mut host.editors[0].view;
             editor.set_tool(Tool::Rect);
             editor.pointer_down(PointI32 { x: 2, y: 3 });
             editor.pointer_up(PointI32 { x: 9, y: 10 }).unwrap();
             let crop = editor.selection();
-            let prepared = editor.export(CopyImage).unwrap();
-            let path = prepared.dto.sanitized_png_path.clone().unwrap();
-            let (tx, result) = mpsc::channel();
-            tx.send(Ok(())).unwrap();
-            host.encoding = Some(Encoding {
-                request: 9,
-                prepared,
-                result,
-                cancelled: false,
-                destination: Destination::Agent,
-            });
-            editor.saving();
-            host.finish_export(app).unwrap();
-            assert!(matches!(
-                Control::read(&peer).unwrap().message,
-                Message::OverlayCommit(_)
-            ));
-            assert!(std::path::Path::new(&path).exists());
-            assert!(host.editors[0].view.exporting);
-            assert!(!host.close_requested(host.editors[0].window()));
-            host.receive(app, frame(100, Message::Error(ipc::ErrorCode::Busy)))
-                .unwrap();
-            assert!(host.commit.is_some() && host.editors[0].view.exporting);
-            host.receive(
-                app,
-                frame(9, Message::Error(ipc::ErrorCode::PermissionDenied)),
-            )
-            .unwrap();
-            assert!(!std::path::Path::new(&path).exists());
-            assert!(host.consumed);
-            host.editors[0].view.make_private().unwrap();
+            let mut pin = host.pins.pop().unwrap();
+            host.send(9, pin.view.close().unwrap()).unwrap();
+            assert_eq!(
+                Control::read(&peer).unwrap(),
+                frame(9, Message::PinClose(9))
+            );
             host.release_unused().unwrap();
-            host.detach(9).unwrap();
-            assert_eq!(
-                Control::read(&peer).unwrap(),
-                frame(9, Message::SnapshotReleased(desc(1).key()))
-            );
-            assert_eq!(
-                Control::read(&peer).unwrap(),
-                frame(9, Message::OverlayClosed)
-            );
             for retry in 0..2 {
                 let editor = &mut host.editors[0].view;
-                assert!(!editor.exporting && editor.notice.contains("重试"));
                 assert_eq!(editor.selection(), crop);
                 assert_eq!(editor.document().layers().len(), 1);
-                editor.undo();
-                assert!(editor.document().layers().is_empty());
-                editor.redo();
-                editor.saving();
-                let (tx, rx) = mpsc::channel();
-                host.import = Some(rx);
+                editor.commit_import(CopyImage);
+                host.editor_outcomes(app, Locale::ZhCn).unwrap();
+                let sent = encoded(&mut host, app, &peer);
+                assert_eq!(sent.request_id, 10);
+                assert!(matches!(sent.message, Message::SnapshotCommit { .. }));
                 if retry == 0 {
-                    tx.send(Err(io::Error::other("import failed"))).unwrap();
+                    host.receive(
+                        app,
+                        frame(10, Message::Error(ipc::ErrorCode::PermissionDenied)),
+                    )
+                    .unwrap();
+                    assert_eq!(host.leases.len(), 1);
+                    let editor = &mut host.editors[0].view;
+                    assert!(!editor.exporting && editor.notice.contains("重试"));
+                    editor.undo();
+                    assert!(editor.document().layers().is_empty());
+                    editor.redo();
                 } else {
-                    host.receive(app, open(12, 1)).unwrap();
-                    let id = (1 << 63) | 2;
-                    snapshot(&mut host, app, &peer, 12, id);
-                    host.receive(app, frame(12, Message::OverlayExport(CopyImage)))
-                        .unwrap();
-                    assert_eq!(host.editors.len(), 1);
-                    tx.send(Ok(())).unwrap();
-                    host.poll_import(app).unwrap();
-                    assert!(host.import.is_some());
-                    let deadline = Instant::now() + Duration::from_secs(5);
-                    while host.encoding.is_some() {
-                        assert!(Instant::now() < deadline);
-                        host.finish_export(app).unwrap();
-                        thread::yield_now();
-                    }
-                    assert!(matches!(
-                        Control::read(&peer).unwrap().message,
-                        Message::OverlayCommit(_)
-                    ));
                     host.receive(
                         app,
                         frame(
-                            12,
+                            10,
                             Message::OverlayResult(ipc::OverlayResultDto {
                                 message: "ok".into(),
                                 event_id: None,
@@ -2445,14 +2569,9 @@ mod tests {
                     .unwrap();
                     assert_eq!(
                         Control::read(&peer).unwrap(),
-                        frame(12, Message::OverlayClosed)
-                    );
-                    assert_eq!(
-                        Control::read(&peer).unwrap(),
-                        frame(12, Message::SnapshotReleased(desc(id).key()))
+                        frame(10, Message::SnapshotReleased(desc(10).key()))
                     );
                 }
-                host.poll_import(app).unwrap();
             }
             assert!(host.editors.is_empty() && host.leases.is_empty());
         });

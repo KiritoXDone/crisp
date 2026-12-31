@@ -1,11 +1,25 @@
 use super::*;
+use crisp_ipc::{Message, SnapshotLayoutDto};
 use std::fs::File;
 
 /// The host keeps this directory alive until OverlayResult, even when the
 /// last panel closes earlier. Send only the DTO over the private channel.
 pub struct PreparedCommit {
     pub dto: OverlayCommitDto,
+    decoration: SnapshotLayoutDto,
     _directory: tempfile::TempDir,
+}
+
+impl PreparedCommit {
+    pub(crate) fn message(&self, pin: bool) -> Message {
+        let commit = self.dto.clone();
+        let decoration = self.decoration;
+        if pin || decoration.padded || decoration.aspect != doc::AspectPreset::Auto {
+            Message::SnapshotCommit { commit, decoration }
+        } else {
+            Message::OverlayCommit(commit)
+        }
+    }
 }
 
 impl EditorOverlay {
@@ -71,6 +85,14 @@ impl EditorOverlay {
             .into_os_string()
             .into_string()
             .map_err(|_| io::Error::other("non-UTF8 temporary path"))?;
+        // Freeze the geometry with the exact scene handed to the encoder.
+        // A watermark alone does not change the dimensions.
+        let spec = self.beautify.spec();
+        let decoration = SnapshotLayoutDto {
+            generation: d.generation,
+            padded: spec.padding != 0,
+            aspect: spec.aspect,
+        };
         let prepared = PreparedCommit {
             dto: OverlayCommitDto {
                 display_id: d.id,
@@ -79,9 +101,9 @@ impl EditorOverlay {
                 sanitized_png_path: Some(path),
                 annotation_summary: None,
             },
+            decoration,
             _directory: directory,
         };
-        let spec = self.beautify.spec();
         Ok((prepared, move || {
             #[cfg(unix)]
             let bytes = source.bytes();

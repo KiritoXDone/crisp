@@ -11,6 +11,36 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+/// The privacy decision is bound to the exact image and source. Resolving it
+/// does not publish history or sync anything before the output succeeds.
+pub(super) struct CaptureRecord<'a> {
+    source: &'a ForegroundAppIdentity,
+    inherited: Option<ForegroundAppIdentity>,
+    snapshot: &'a ClipboardSnapshot,
+    parent: Option<EventId>,
+    policy: PrivacyPolicy,
+}
+
+impl CaptureRecord<'_> {
+    pub(super) fn write(
+        self,
+        agent: &mut Agent,
+        spans: &[ipc::OcrHighlightDto],
+    ) -> io::Result<Option<EventId>> {
+        if !self.policy.allow_history && !self.policy.allow_sync {
+            return Ok(None);
+        }
+        agent.store(
+            Origin::Capture,
+            self.inherited.as_ref().unwrap_or(self.source),
+            self.snapshot,
+            spans,
+            self.policy,
+            self.parent,
+        )
+    }
+}
+
 fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -336,12 +366,59 @@ impl Agent {
         parent: Option<EventId>,
         copied: bool,
     ) -> io::Result<Option<EventId>> {
-        let policy = if copied {
+        self.prepare_capture(source, snapshot, parent, copied)?
+            .write(self, spans)
+    }
+
+    pub(super) fn prepare_capture<'a>(
+        &mut self,
+        source: &'a ForegroundAppIdentity,
+        snapshot: &'a ClipboardSnapshot,
+        parent: Option<EventId>,
+        copied: bool,
+    ) -> io::Result<CaptureRecord<'a>> {
+        let policy = if self.paused {
+            PrivacyPolicy {
+                allow_history: false,
+                allow_sync: false,
+            }
+        } else if copied {
             self.copy_policy()
         } else {
             PrivacyPolicy::default()
         };
-        self.store(Origin::Capture, source, snapshot, spans, policy, parent)
+        let mut record = CaptureRecord {
+            source,
+            inherited: None,
+            snapshot,
+            parent,
+            policy: snapshot.privacy_policy(policy, source),
+        };
+        if let Some(id) = parent
+            && (record.policy.allow_history || record.policy.allow_sync)
+        {
+            // A pin, recall or pending OCR can outlive its original entry.
+            // Allow the requested output without resurrecting deleted content.
+            let Some((app, original)) = self
+                .history()?
+                .source_policy(id)
+                .map_err(io::Error::other)?
+            else {
+                record.policy.allow_history = false;
+                record.policy.allow_sync = false;
+                return Ok(record);
+            };
+            let inherited = ForegroundAppIdentity {
+                bundle_id: app.bundle_id.or_else(|| source.bundle_id.clone()),
+                executable: app.exe.unwrap_or_else(|| source.executable.clone()),
+                ..Default::default()
+            };
+            record.policy.allow_history &= original.allow_history;
+            record.policy.allow_sync &= original.allow_sync;
+            record.policy = snapshot.privacy_policy(record.policy, &inherited);
+            record.inherited = Some(inherited);
+        }
+        Ok(record)
     }
 
     fn store(

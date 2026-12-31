@@ -51,12 +51,26 @@ pub struct OverlayCommitDto {
     pub annotation_summary: Option<String>,
 }
 
+/// Only a preset's geometry can change the output dimensions. Keep the
+/// selection in source coordinates and bind this export to its original lease.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotLayoutDto {
+    pub generation: crisp_core::Generation,
+    pub padded: bool,
+    pub aspect: crisp_core::AspectPreset,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OverlayResultDto {
     pub event_id: Option<EventId>,
     pub saved_path: Option<String>,
     pub pasted_path: Option<String>,
     pub message: String,
+}
+
+impl OverlayResultDto {
+    /// The requested file or clipboard write succeeded. Do not repeat it.
+    pub const HISTORY_FAILED: &'static str = "Output complete. Could not add to history.";
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

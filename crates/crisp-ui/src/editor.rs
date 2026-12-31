@@ -269,10 +269,6 @@ impl EditorOverlay {
         self.descriptor() == desc && self.source.shared()
     }
 
-    pub(crate) fn make_private(&mut self) -> io::Result<()> {
-        self.source.make_private()
-    }
-
     pub(crate) fn saving(&mut self) {
         self.exporting = true;
         self.notice = i18n::t(self.locale, "正在导出…", "Exporting…").into();

@@ -60,6 +60,13 @@ impl Leases {
             .map(|lease| lease.request_id)
     }
 
+    /// Only a live, acknowledged lease may supply a screenshot commit.
+    pub fn mapped_snapshot(&self, key: LeaseKey, request_id: u64) -> Option<SnapshotDesc> {
+        let lease = self.active.get(&key.id)?;
+        let desc = lease.snapshot.desc();
+        (lease.mapped && lease.request_id == request_id && desc.key() == key).then_some(desc)
+    }
+
     fn lookup(&mut self, key: LeaseKey) -> io::Result<&mut Lease> {
         self.active
             .get_mut(&key.id)

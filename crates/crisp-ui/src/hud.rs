@@ -39,6 +39,13 @@ impl Hud {
         view.update(message).then_some(view)
     }
 
+    /// An inactive HUD displays only its notice and a dismiss button.
+    pub(crate) fn notice(text: &str) -> Self {
+        let mut view = Self::inactive(Job::Scroll { height: 0 });
+        view.notice = text.into();
+        view
+    }
+
     pub(crate) fn inactive(job: Job) -> Self {
         Self {
             job,

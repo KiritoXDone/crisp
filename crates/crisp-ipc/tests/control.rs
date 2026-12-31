@@ -165,6 +165,49 @@ fn capture_and_pin_tags() {
     golden(26, Message::OverlayClosed, &[]);
 }
 
+#[test]
+fn decorated_commits_keep_the_source_crop_and_only_allow_known_aspects() {
+    let commit = OverlayCommitDto {
+        display_id: SnapshotId(5),
+        crop: window().bounds,
+        action: CaptureCommitAction::CopyImage,
+        sanitized_png_path: Some("p".into()),
+        annotation_summary: None,
+    };
+    let decoration = SnapshotLayoutDto {
+        generation: Generation(7),
+        padded: true,
+        aspect: crisp_core::AspectPreset::Ratio1x1,
+    };
+    let wrap = |(commit, decoration)| Message::SnapshotCommit { commit, decoration };
+    let mut body = [5, 1, 4, 3, 4, 0, 1, 1, b'p', 0, 7, 1, 3];
+    golden(133, wrap((commit.clone(), decoration)), &body);
+    body[12] = 4;
+    assert!(Frame::read(&wire(133, &body)[..]).is_err());
+    reject(
+        133,
+        (
+            commit.clone(),
+            SnapshotLayoutDto {
+                generation: Generation(0),
+                ..decoration
+            },
+        ),
+        wrap,
+    );
+    reject(
+        133,
+        (
+            OverlayCommitDto {
+                crop: RectI32::default(),
+                ..commit
+            },
+            decoration,
+        ),
+        wrap,
+    );
+}
+
 const CURSOR: HistoryCursorDto = HistoryCursorDto {
     quality: 2,
     uses: 3,

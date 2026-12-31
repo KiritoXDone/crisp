@@ -559,7 +559,10 @@ impl Message {
                     return Err(invalid("invalid overlay geometry or window list"));
                 }
             }
-            Self::OverlayCommit(commit) => {
+            Self::SnapshotCommit { decoration, .. } if decoration.generation.0 == 0 => {
+                return Err(invalid("invalid snapshot commit generation"));
+            }
+            Self::OverlayCommit(commit) | Self::SnapshotCommit { commit, .. } => {
                 if commit.display_id.0 == 0 || !valid_rect(commit.crop) {
                     return Err(invalid("invalid overlay crop or snapshot"));
                 }

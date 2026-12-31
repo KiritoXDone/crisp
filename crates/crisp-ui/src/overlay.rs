@@ -248,17 +248,6 @@ impl Overlay {
         matches!(&*self.source, Pixels::Shared(_))
     }
 
-    // Once a display request closes the agent may immediately issue the
-    // same display ID again. Keep a retryable source in private pages.
-    pub(crate) fn make_private(&mut self) -> io::Result<()> {
-        if self.shared() {
-            let mut map = MmapMut::map_anon(self.bytes().len())?;
-            map.copy_from_slice(self.bytes());
-            self.source = Arc::new(Pixels::Mapped(map.make_read_only()?));
-        }
-        Ok(())
-    }
-
     pub(crate) fn bytes(&self) -> &[u8] {
         self.source.bytes()
     }

@@ -602,6 +602,9 @@ messages! {
     131 => TranslateFirst { input: TranslationInputDto, choice: FirstTranslationChoice },
     /// The selected offline service needs a model for this target.
     132 => TranslationPackRequired(TranslationInputDto),
+    /// Private UI → agent. Pin edits echo their SnapshotReady request.
+    /// Decorated overlays echo OverlayOpen. Both retain the original lease.
+    133 => SnapshotCommit { commit: OverlayCommitDto, decoration: SnapshotLayoutDto },
 }
 
 impl TranslationInputDto {

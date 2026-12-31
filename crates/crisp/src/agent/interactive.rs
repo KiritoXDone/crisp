@@ -5,7 +5,7 @@ use crisp_clipboard::{
     Bytes, ClipboardSnapshot, ForegroundAppIdentity, NativeRepresentation,
     Platform as ClipboardPlatform,
 };
-use crisp_core::{Availability, RectI32, SessionId, SizeU32};
+use crisp_core::{Availability, EventId, Generation, RectI32, SessionId, SizeU32};
 use crisp_ipc::{
     self as ipc, CaptureCommitAction as Action, CaptureMode, ErrorCode, Frame, Message,
     OverlayCommitDto, OverlayResultDto, PinOpenDto, Snapshot, SnapshotDesc,
@@ -27,7 +27,7 @@ struct Overlay {
     displays: Vec<SnapshotDesc>,
     consumed: bool,
     importer: Option<Client>,
-    saved_import: Option<OverlayResultDto>,
+    import_reply: Option<Message>,
 }
 
 impl Overlay {
@@ -35,10 +35,7 @@ impl Overlay {
         if let Some(client) = self.importer {
             // A completed export remains successful even if the UI disconnected
             // between receiving its result and acknowledging the close.
-            client.reply(
-                self.saved_import
-                    .map_or(Message::Error(error), Message::OverlayResult),
-            );
+            client.reply(self.import_reply.unwrap_or(Message::Error(error)));
         }
     }
 }
@@ -54,18 +51,105 @@ enum OverlayIntent {
 }
 
 #[derive(Default)]
+struct PinSource {
+    app: ForegroundAppIdentity,
+    parent: Option<EventId>,
+    busy: bool,
+}
+
+struct CommitSource {
+    key: ipc::LeaseKey,
+    app: ForegroundAppIdentity,
+    parent: Option<EventId>,
+    client: Option<Client>,
+}
+
+enum CommitOutput {
+    Ocr(Snapshot, ClipboardSnapshot),
+    Finished {
+        recorded: io::Result<Option<EventId>>,
+        pin: Option<Image>,
+    },
+}
+
+#[derive(Default)]
 pub(super) struct Desktop {
     pub host: Option<Peer>,
     overlay: Option<Overlay>,
     pub(super) pins: BTreeMap<u64, Option<crisp_history::SavedPin>>,
+    // An editor or encoder may keep a pin's snapshot alive after its window
+    // closes. Retire the provenance with the lease, independently of layout.
+    pin_sources: BTreeMap<Generation, PinSource>,
     // File cards borrow a path for this session and have no history event.
     file_pins: BTreeSet<u64>,
-    pub(super) queue_next: Option<crisp_core::EventId>,
     pii_scan: Option<u64>,
     awaiting_map: BTreeMap<crisp_core::Generation, Instant>,
 }
 
 impl Desktop {
+    fn begin_commit(
+        &mut self,
+        id: u64,
+        dto: &OverlayCommitDto,
+        decoration: Option<ipc::SnapshotLayoutDto>,
+    ) -> Option<CommitSource> {
+        let overlay = self.overlay.as_mut().filter(|o| o.id == id && !o.consumed);
+        let key = match decoration {
+            Some(d) => ipc::LeaseKey {
+                id: dto.display_id,
+                generation: d.generation,
+            },
+            None => overlay
+                .as_ref()?
+                .displays
+                .iter()
+                .find(|d| d.id == dto.display_id)?
+                .key(),
+        };
+        let desc = self.host.as_ref()?.leases.mapped_snapshot(key, id)?;
+        if bounds(desc).intersection(dto.crop) != Some(dto.crop) {
+            return None;
+        }
+        let (source, parent, client) = if let Some(pin) = self.pin_sources.get_mut(&key.generation)
+        {
+            if pin.busy || decoration.is_none() {
+                return None;
+            }
+            pin.busy = true;
+            (&pin.app, pin.parent, None)
+        } else {
+            let overlay = overlay.filter(|o| o.displays.contains(&desc))?;
+            overlay.consumed = true;
+            (&overlay.source, overlay.parent, overlay.importer.take())
+        };
+        Some(CommitSource {
+            key,
+            app: ForegroundAppIdentity {
+                bundle_id: source.bundle_id.clone(),
+                executable: source.executable.clone(),
+                ..Default::default()
+            },
+            parent,
+            client,
+        })
+    }
+
+    fn commit_active(&self, session: SessionId, id: u64, key: ipc::LeaseKey) -> bool {
+        let Some(host) = self.host.as_ref().filter(|h| h.session == session) else {
+            return false;
+        };
+        let Some(desc) = host.leases.mapped_snapshot(key, id) else {
+            return false;
+        };
+        self.pin_sources
+            .get(&key.generation)
+            .is_some_and(|p| p.busy)
+            || self
+                .overlay
+                .as_ref()
+                .is_some_and(|o| o.id == id && o.consumed && o.displays.contains(&desc))
+    }
+
     pub(super) fn deadline(&self) -> Option<Instant> {
         self.awaiting_map.values().copied().min()
     }
@@ -245,6 +329,17 @@ impl Agent {
         event: Option<crisp_core::EventId>,
         restored: Option<crisp_history::SavedPin>,
     ) -> io::Result<Message> {
+        self.open_pin_from(text, image, event, restored, PinSource::default())
+    }
+
+    fn open_pin_from(
+        &mut self,
+        text: Option<String>,
+        image: Option<&Image>,
+        event: Option<EventId>,
+        restored: Option<crisp_history::SavedPin>,
+        mut source: PinSource,
+    ) -> io::Result<Message> {
         let id = self.next()?.0;
         let snapshot = image.map(|i| i.snapshot(self.next()?)).transpose()?;
         let pin = event.map(|event_id| crisp_history::SavedPin {
@@ -295,6 +390,12 @@ impl Agent {
             self.desktop
                 .awaiting_map
                 .insert(generation, Instant::now() + super::CAPTURE_TIMEOUT);
+            source.parent = restored
+                .as_ref()
+                .map(|p| p.event_id)
+                .or(event)
+                .or(source.parent);
+            self.desktop.pin_sources.insert(generation, source);
         }
         self.desktop.pins.insert(id, restored.or(pin));
         Ok(Message::PinOpened(id))
@@ -604,7 +705,7 @@ impl Agent {
             displays,
             consumed: false,
             importer: None,
-            saved_import: None,
+            import_reply: None,
         });
         Ok(())
     }
@@ -613,31 +714,36 @@ impl Agent {
         &mut self,
         session: SessionId,
         id: u64,
+        key: ipc::LeaseKey,
         client: Option<Client>,
         reply: Message,
         path: Option<String>,
     ) {
         if self.desktop.session() == Some(session) {
-            if matches!(reply, Message::OverlayResult(_)) {
-                if let Some(path) = path
-                    && let Err(e) = fs::remove_file(path)
-                    && e.kind() != io::ErrorKind::NotFound
-                {
-                    eprintln!("export cleanup: {e}");
-                }
-            } else if let Some(overlay) = self.desktop.overlay.as_mut().filter(|o| o.id == id) {
+            let success = matches!(reply, Message::OverlayResult(_));
+            if let Some(pin) = self.desktop.pin_sources.get_mut(&key.generation) {
+                pin.busy = false;
+            } else if client.is_none()
+                && !success
+                && let Some(overlay) = self.desktop.overlay.as_mut().filter(|o| o.id == id)
+            {
                 overlay.consumed = false;
             }
-            // The next ImportPng can arrive immediately after the client reads
-            // success. Wait for the matching OverlayClosed to free the slot.
-            // Interactive failures must still reach the editor for retry.
+            if success
+                && let Some(path) = path
+                && let Err(e) = fs::remove_file(path)
+                && e.kind() != io::ErrorKind::NotFound
+            {
+                eprintln!("export cleanup: {e}");
+            }
+            // A CLI caller may retry immediately after either result. Wait for
+            // its temporary overlay to close before releasing the caller.
             if self.desktop.send(id, reply.clone()).is_ok()
                 && client.is_some()
                 && let Some(overlay) = self.desktop.overlay.as_mut().filter(|o| o.id == id)
-                && let Message::OverlayResult(result) = reply
             {
                 overlay.importer = client;
-                overlay.saved_import = Some(result);
+                overlay.import_reply = Some(reply);
                 return;
             }
         }
@@ -646,32 +752,33 @@ impl Agent {
         }
     }
 
-    fn commit(&mut self, session: SessionId, id: u64, dto: OverlayCommitDto) -> io::Result<()> {
-        let overlay = self
-            .desktop
-            .overlay
-            .as_mut()
-            .filter(|o| o.id == id && !o.consumed)
-            .ok_or(io::ErrorKind::InvalidInput)?;
-        let desc = overlay
-            .displays
-            .iter()
-            .find(|d| d.id == dto.display_id)
-            .ok_or(io::ErrorKind::InvalidInput)?;
-        if bounds(*desc).intersection(dto.crop) != Some(dto.crop) {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        let parent = overlay.parent;
-        overlay.consumed = true;
-        let source = ForegroundAppIdentity {
-            bundle_id: overlay.source.bundle_id.clone(),
-            executable: overlay.source.executable.clone(),
-            ..Default::default()
+    fn commit(
+        &mut self,
+        session: SessionId,
+        id: u64,
+        dto: OverlayCommitDto,
+        decoration: Option<ipc::SnapshotLayoutDto>,
+    ) -> io::Result<()> {
+        let Some(CommitSource {
+            key,
+            app: source,
+            parent,
+            client,
+        }) = self.desktop.begin_commit(id, &dto, decoration)
+        else {
+            return self
+                .desktop
+                .send(id, Message::Error(ErrorCode::InvalidRequest));
         };
         let export = dto.sanitized_png_path;
-        let client = overlay.importer.take();
         let copied = matches!(dto.action, Action::CopyImage | Action::CopyPath);
-        let result = (|| -> io::Result<_> {
+        let mut result = OverlayResultDto {
+            event_id: None,
+            saved_path: None,
+            pasted_path: None,
+            message: "ok".into(),
+        };
+        let output = (|| -> io::Result<_> {
             let root = self
                 .desktop
                 .host
@@ -679,18 +786,28 @@ impl Agent {
                 .and_then(|h| h.exports.as_ref())
                 .ok_or(io::ErrorKind::PermissionDenied)?;
             let path = export.as_deref().ok_or(io::ErrorKind::InvalidInput)?;
+            // The trusted source crop stays inside its original display. Only
+            // the known preset layout may expand the flattened output canvas.
+            let expected = match decoration {
+                Some(d) if d.padded || d.aspect != crisp_core::AspectPreset::Auto => {
+                    crisp_document::BeautifyPreset::canvas_size(dto.crop.size, d.padded, d.aspect)
+                        .map_err(io::Error::other)?
+                }
+                _ => dto.crop.size,
+            };
             let png = read_export(root.path(), Path::new(path))?;
-            if !crisp_document::is_flat_png(&png, dto.crop.size) {
+            if !crisp_document::is_flat_png(&png, expected) {
                 return Err(io::Error::other("expected a metadata-free export"));
             }
             let image = Image::decode(io::Cursor::new(&png))?;
-            let mut result = OverlayResultDto {
-                event_id: None,
-                saved_path: None,
-                pasted_path: None,
-                message: "ok".into(),
-            };
-            let mut ocr = None;
+            let clipboard = png_clipboard(png.clone());
+            if dto.action == Action::RunOcr {
+                return Ok(CommitOutput::Ocr(image.snapshot(self.next()?)?, clipboard));
+            }
+            // Decide whether the image can be retained or synced before
+            // publishing it. An unavailable history cannot widen this policy.
+            let record = self.prepare_capture(&source, &clipboard, parent, copied);
+            let mut pin = None;
             match dto.action {
                 Action::CopyImage | Action::CopyPath => {
                     result.pasted_path = self.image_clipboard()?.copy_image(
@@ -699,8 +816,12 @@ impl Agent {
                         &image,
                         dto.action == Action::CopyPath,
                     )?;
+                    drop(image);
                 }
                 Action::SavePng(path) => {
+                    // Do not retain a full decoded display while persisting the
+                    // file and generating a thumbnail for history.
+                    drop(image);
                     let output = if let Some(path) = path {
                         PathBuf::from(path)
                     } else {
@@ -716,92 +837,128 @@ impl Agent {
                     file.persist_noclobber(&output).map_err(|e| e.error)?;
                     result.saved_path = Some(output.to_string_lossy().into_owned());
                 }
-                Action::Pin => {
-                    // Link the pin to the sanitized capture once persistence succeeds.
-                    return Ok((result, png, ocr, Some(image)));
-                }
-                Action::RunOcr => ocr = Some(image.snapshot(self.next()?)?),
+                Action::Pin => pin = Some(image),
+                Action::RunOcr => unreachable!(),
             }
-            Ok((result, png, ocr, None))
+            Ok(CommitOutput::Finished {
+                recorded: record.and_then(|record| record.write(self, &[])),
+                pin,
+            })
         })();
-        let (mut result, png, ocr, pin) = match result {
-            Ok(data) => data,
+        match output {
             Err(e) => {
                 eprintln!("capture commit failed: {e}");
-                self.finish_commit(session, id, client, failure(e), export);
-                return Ok(());
+                self.finish_commit(session, id, key, client, failure(e), export);
             }
-        };
-        let clipboard = png_clipboard(png);
-        if let Some(snapshot) = ocr {
-            let persist = !self.paused;
-            self.recognize(
-                snapshot,
-                ipc::VisionJobKind::Ocr,
-                vec![],
-                Box::new(move |agent, reply| {
-                    let message = match reply {
-                        Message::VisionResponse(dto) => {
-                            let saved = if persist {
-                                agent.record_capture(&source, &clipboard, &dto.spans, parent, false)
-                            } else {
-                                Ok(None)
-                            };
-                            match saved {
-                                Ok(event) => {
-                                    result.event_id = event;
-                                    result.message = dto
-                                        .spans
-                                        .into_iter()
-                                        .map(|span| span.text)
-                                        .collect::<Vec<_>>()
-                                        .join("\n");
-                                    if client.is_none()
-                                        && agent.desktop.session() == Some(session)
-                                        && !result.message.is_empty()
-                                    {
-                                        let _ = agent.pin_event(
-                                            Some(result.message.clone()),
-                                            None,
-                                            event,
-                                        );
+            Ok(CommitOutput::Ocr(snapshot, clipboard)) => {
+                let persist = !self.paused;
+                self.recognize(
+                    snapshot,
+                    ipc::VisionJobKind::Ocr,
+                    vec![],
+                    Box::new(move |agent, reply| {
+                        // A late OCR result must not create history or new windows
+                        // after its originating desktop or snapshot has gone.
+                        if !agent.desktop.commit_active(session, id, key) {
+                            // A forced native close can retire the overlay
+                            // before its pending commit releases the lease.
+                            if let Some(host) = &agent.desktop.host
+                                && host.session == session
+                                && host.leases.mapped_snapshot(key, id).is_some()
+                            {
+                                let _ = host.send(id, Message::Error(ErrorCode::Cancelled));
+                            }
+                            if let Some(client) = client {
+                                client.reply(Message::Error(ErrorCode::Cancelled));
+                            }
+                            return;
+                        }
+                        let message = match reply {
+                            Message::VisionResponse(dto) => {
+                                let saved = if persist {
+                                    agent.record_capture(
+                                        &source, &clipboard, &dto.spans, parent, false,
+                                    )
+                                } else {
+                                    Ok(None)
+                                };
+                                match saved {
+                                    Ok(event) => {
+                                        result.event_id = event;
+                                        result.message = dto
+                                            .spans
+                                            .into_iter()
+                                            .map(|span| span.text)
+                                            .collect::<Vec<_>>()
+                                            .join("\n");
+                                        if client.is_none()
+                                            && agent.desktop.session() == Some(session)
+                                            && !result.message.is_empty()
+                                        {
+                                            let _ = agent.pin_event(
+                                                Some(result.message.clone()),
+                                                None,
+                                                event,
+                                            );
+                                        }
+                                        Message::OverlayResult(result)
                                     }
-                                    Message::OverlayResult(result)
+                                    Err(e) => {
+                                        eprintln!("capture history record failed: {e}");
+                                        failure(e)
+                                    }
+                                }
+                            }
+                            other => other,
+                        };
+                        agent.finish_commit(session, id, key, client, message, export);
+                    }),
+                );
+            }
+            Ok(CommitOutput::Finished { recorded, pin }) => {
+                let message = match recorded {
+                    Ok(event) => {
+                        result.event_id = event;
+                        if let Some(image) = pin {
+                            let origin = PinSource {
+                                app: source,
+                                parent,
+                                busy: false,
+                            };
+                            match self.open_pin_from(None, Some(&image), event, None, origin) {
+                                Ok(Message::PinOpened(pin)) => {
+                                    result.message = format!("pin_id={pin}")
                                 }
                                 Err(e) => {
-                                    eprintln!("capture history record failed: {e}");
-                                    failure(e)
+                                    self.finish_commit(
+                                        session,
+                                        id,
+                                        key,
+                                        client,
+                                        failure(e),
+                                        export,
+                                    );
+                                    return Ok(());
                                 }
+                                _ => unreachable!(),
                             }
                         }
-                        other => other,
-                    };
-                    agent.finish_commit(session, id, client, message, export);
-                }),
-            );
-        } else {
-            let recorded = self.record_capture(&source, &clipboard, &[], parent, copied);
-            let message = match recorded {
-                Ok(event) => {
-                    result.event_id = event;
-                    if let Some(image) = pin {
-                        match self.pin_event(None, Some(&image), event) {
-                            Ok(Message::PinOpened(pin)) => result.message = format!("pin_id={pin}"),
-                            Err(e) => {
-                                self.finish_commit(session, id, client, failure(e), export);
-                                return Ok(());
-                            }
-                            _ => unreachable!(),
+                        Message::OverlayResult(result)
+                    }
+                    Err(e) => {
+                        eprintln!("capture history record failed: {e}");
+                        if pin.is_some() {
+                            failure(e)
+                        } else {
+                            // persist_noclobber or clipboard publication already
+                            // succeeded. A retry would collide or copy twice.
+                            result.message = OverlayResultDto::HISTORY_FAILED.into();
+                            Message::OverlayResult(result)
                         }
                     }
-                    Message::OverlayResult(result)
-                }
-                Err(e) => {
-                    eprintln!("capture history record failed: {e}");
-                    failure(e)
-                }
-            };
-            self.finish_commit(session, id, client, message, export);
+                };
+                self.finish_commit(session, id, key, client, message, export);
+            }
         }
         Ok(())
     }
@@ -847,6 +1004,7 @@ impl Agent {
                     self.stats.mapped += 1;
                 } else {
                     leases.release(key)?;
+                    self.desktop.pin_sources.remove(&key.generation);
                     self.stats.released += 1;
                     self.preview_released(key)?;
                 }
@@ -952,7 +1110,10 @@ impl Agent {
                     overlay.finish_import(code);
                 }
             }
-            Message::OverlayCommit(dto) => self.commit(session, id, dto)?,
+            Message::OverlayCommit(dto) => self.commit(session, id, dto, None)?,
+            Message::SnapshotCommit { commit, decoration } => {
+                self.commit(session, id, commit, Some(decoration))?
+            }
             Message::OverlayClosed => {
                 let overlay = self
                     .desktop
@@ -1080,6 +1241,10 @@ impl Agent {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/agent/capture.rs"]
+mod capture_tests;
 
 #[cfg(all(test, unix))]
 mod tests {
