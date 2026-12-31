@@ -72,3 +72,5 @@ target/release/crisp models status
 ```
 
 An ordinary Cargo build without a pinned artifact can still use installed packs. To install directly from a trusted local build, invoke the standalone executable with `install ocr DATA_DIRECTORY [MODEL_CACHE]` or `install translate DATA_DIRECTORY [MODEL_CACHE]`. No model download is needed for unit tests.
+
+Run `python3 tools/vision-pack/smoke.py /path/to/crisp /path/to/crisp-vision-pack-<target>` against an extracted release. CI checks background login, QR, provider selection without downloads and the matching installer with no network access. On macOS it also checks Apple Vision with both packs absent. Add `--cache /path/to/cache` to test each pack independently, both translation directions, preservation of the selected provider, installation retries and missing-file detection. The test uses a synthetic bilingual image and a private temporary data directory.

@@ -27,7 +27,7 @@ defaults:
 
 jobs:
   fmt:
-    strategy: &platforms
+    strategy:
       fail-fast: false
       matrix:
         os: [macos-15, ubuntu-24.04, windows-latest]
@@ -218,6 +218,7 @@ jobs:
           tar -xzf "target/release/${{ matrix.package }}" -C "$RUNNER_TEMP"
           codesign --verify --deep --strict "$RUNNER_TEMP/Crisp.app"
           "$RUNNER_TEMP/Crisp.app/Contents/MacOS/crisp" --help
+          python3 tools/vision-pack/smoke.py "$RUNNER_TEMP/Crisp.app/Contents/MacOS/crisp" "target/release/${{ matrix.engine }}"
           dmg=$(release/macos/build_dmg.sh --reuse-app)
           mkdir -p target/release/dist
           cp -f "target/release/${{ matrix.package }}" "$dmg" target/release/dist/
@@ -246,6 +247,7 @@ jobs:
           # Require readelf on the extracted artifact even if the local build skipped it.
           release/linux/check_glibc.sh "$tar_dir/bin/crisp"
           "$tar_dir/bin/crisp" --help
+          python3 tools/vision-pack/smoke.py "$tar_dir/bin/crisp" "target/release/${{ matrix.engine }}"
           # Exercise the subsecond expiry queries missing from Jammy's system SQLite.
           (
             state=$(mktemp -d "$RUNNER_TEMP/history.XXXXXX")
@@ -357,6 +359,8 @@ jobs:
           Expand-Archive -LiteralPath $zip -DestinationPath "$env:RUNNER_TEMP/package"
           & "$env:RUNNER_TEMP/package/crisp.exe" --help
           if ($LASTEXITCODE -ne 0) { throw "crisp.exe --help failed" }
+          python tools/vision-pack/smoke.py "$env:RUNNER_TEMP/package/crisp.exe" "target/release/${{ matrix.engine }}"
+          if ($LASTEXITCODE -ne 0) { throw "Packaged vision and login smoke test failed" }
 
           $hasIscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue) -or
             (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") -or
