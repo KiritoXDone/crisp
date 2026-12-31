@@ -14,6 +14,13 @@ use crisp_ui::{
 
 #[test]
 fn winc_tokens_and_chrome_share_each_presets_colors() {
+    struct Primary;
+    impl App for Primary {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            ui.button("Save").primary().w(90);
+        }
+    }
+
     for (preset, colors, tokens, dark) in [
         (
             Preset::Dark,
@@ -73,7 +80,15 @@ fn winc_tokens_and_chrome_share_each_presets_colors() {
         assert_eq!(palette.selected_inactive, colors.muted);
         assert_eq!(palette.rail_bg, mixed(0.035, 0.03));
         assert_eq!(palette.hover, ink.alpha(if dark { 0.05 } else { 0.045 }));
-        assert_eq!(colors.actions.unwrap().primary, palette.accent_fill);
+        assert_eq!(colors.accent_hover, palette.accent_fill.alpha(0.85));
+        let mut target = Offscreen::new(90., 44., 1.).unwrap();
+        Context::new(colors).frame(&mut target, &mut Primary);
+        // Sample away from the rounded corners and label. Dark themes use a
+        // different accent for text, so check the actual painted button.
+        assert_eq!(
+            target.snapshot().pixels[14 * 90 + 10],
+            0xff000000 | tokens[8]
+        );
         assert_eq!(
             palette.selected,
             colors

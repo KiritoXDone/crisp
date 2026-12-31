@@ -2,8 +2,8 @@
 //! hits by page, and edit local preferences through the same controls. Opening a
 //! service-backed panel is explicit: typing must not run a probe or start a job.
 use super::{
-    Locale, Message, SECTIONS, SettingsSection, SettingsView, group_title, hotkeys, i18n,
-    option_row, row_group, t,
+    Locale, Message, SECTIONS, SettingsSection, SettingsView, heading, hotkeys, i18n, option_row,
+    row_group, t,
 };
 use cpui::{IconName, Ui};
 
@@ -202,7 +202,7 @@ impl SettingsView {
             option_row(ui, label, detail, |ui| match state {
                 Ok(original) => {
                     let mut on = *original;
-                    ui.switch(&mut on, "").aria_label(label);
+                    crate::theme::switch(ui, &mut on, "").aria_label(label);
                     if on != *original {
                         match autostart::set_enabled(on) {
                             Ok(value) => *original = value,
@@ -235,7 +235,7 @@ impl SettingsView {
         let original = *value ^ inverse;
         let mut enabled = original;
         option_row(ui, label, detail, |ui| {
-            ui.switch(&mut enabled, "").aria_label(label);
+            crate::theme::switch(ui, &mut enabled, "").aria_label(label);
         });
         if enabled != original {
             *value = enabled ^ inverse;
@@ -268,15 +268,13 @@ impl SettingsView {
             if hits.peek().is_none() {
                 continue;
             }
-            found = true;
             ui.key(page as u8, |ui| {
-                group_title(ui, title);
+                heading(ui, title, found, 0.);
+                found = true;
                 row_group(ui).children(|ui| {
                     for (i, entry) in hits.enumerate() {
                         if i != 0 {
-                            ui.row().w_fill().px(super::INSET).children(|ui| {
-                                ui.separator();
-                            });
+                            ui.row().w_fill().px(super::INSET).children(super::divider);
                         }
                         ui.key(entry as u8, |ui| {
                             if matches!(entry, Panel | Commands) {
@@ -284,13 +282,14 @@ impl SettingsView {
                                 let mut clicked = false;
                                 let theme = cpui::Theme {
                                     row_height: 40.,
+                                    secondary: p.hover,
                                     motion: 0.,
                                     ..ui.theme()
                                 };
                                 ui.with_theme(theme, |ui| {
                                     ui.sidebar_item(&mut clicked, true, label)
                                         .icon(IconName::ChevronRight)
-                                        .hover_background(p.hover);
+                                        .row_style(crate::theme::sidebar_row);
                                 });
                                 if clicked {
                                     if page == SettingsSection::Shortcuts {

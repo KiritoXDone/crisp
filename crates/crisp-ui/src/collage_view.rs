@@ -90,12 +90,9 @@ pub struct CollageView {
 
 impl CollageView {
     pub fn options() -> Options {
-        Options::new("Collage and split")
+        crate::theme::window("Collage and split")
             .size(980, 650)
             .min_size(750, 480)
-            .decorations(!crate::CLIENT_CAPTIONS)
-            .integrated_title_bar(true)
-            .centered()
     }
 
     pub fn from_events<'a>(
@@ -534,9 +531,7 @@ impl CollageView {
             let name = t(l, "切片数", "Slices");
             ui.text(format_args!("{name} · {slices}")).font_semibold();
             self.dirty |= ui.slider(slices, 2..=256).aria_label(name).changed();
-            self.dirty |= ui
-                .switch(vertical, t(l, "纵向切分", "Vertical cuts"))
-                .changed();
+            self.dirty |= theme::switch(ui, vertical, t(l, "纵向切分", "Vertical cuts")).changed();
             return;
         }
         for (label, value) in [

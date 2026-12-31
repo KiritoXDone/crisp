@@ -28,6 +28,26 @@ static void verify(NSWindow *w) {
         fail("panel must remain passive and entirely on the built-in display");
 }
 
+// Verify the native controls independently of the application's surface.
+// NSButton frame coordinates are local to the container chosen by AppKit.
+static CGFloat verifyTitleBar(NSWindow *w) {
+    const NSWindowButton kinds[] = { NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton };
+    CGFloat previous = 0;
+    for (size_t i = 0; i < 3; i++) {
+        NSButton *button = [w standardWindowButton:kinds[i]];
+        if (!button || button.hidden) fail("missing traffic light");
+        NSRect rect = [button convertRect:button.bounds toView:nil];
+        CGFloat left = NSMinX(rect);
+        CGFloat center = NSHeight(w.frame) - NSMidY(rect);
+        if ((i == 0 ? fabs(left - 20) > 0.5 : left <= previous) || fabs(center - 26) > 0.5) {
+            fprintf(stderr, "traffic light %zu left %g center %g\n", i, left, center);
+            fail("misaligned native title bar");
+        }
+        previous = NSMaxX(rect);
+    }
+    return previous;
+}
+
 static IOSurface *backing(CALayer *layer) {
     if ([layer.contents isKindOfClass:IOSurface.class]) return layer.contents;
     for (CALayer *child in layer.sublayers) {
@@ -63,13 +83,13 @@ static void saveFrame(NSWindow *w, NSString *name) {
 
 // Local events only. Shift onto a row, wait beyond the tooltip delay, then
 // compare both rounded ends with the unhovered group and with its middle.
-static void advance(NSWindow *w) {
-    static const struct {
+static void advance(NSWindow *w, BOOL history) {
+    static const struct Step {
         int tick;
         CGFloat x, y;
-        BOOL select;
+        int clicks;
         const char *frame;
-    } steps[] = {
+    } settingsSteps[] = {
         {5, 0, 0, NO, "appearance"}, {6, 137, 159, YES, NULL}, {12, 0, 0, NO, "idle"},
         {13, 460, 163, NO, NULL}, {17, 0, 0, NO, "middle"},
         {18, 222, 163, NO, NULL}, {28, 0, 0, NO, "left"},
@@ -80,25 +100,41 @@ static void advance(NSWindow *w) {
         {55, 137, 377, YES, NULL}, {61, 0, 0, NO, "about"},
         {62, 137, 99, YES, NULL}, {68, 0, 0, NO, "general"},
     };
+    static const struct Step historySteps[] = {
+        // x = -1 targets the sidebar button next to the live traffic lights.
+        {5, 0, 0, 0, "history"}, {7, -1, 26, 1, NULL}, {12, 0, 0, 0, "expanded"},
+        {15, -1, 26, 1, NULL}, {20, 180, 109, 1, NULL}, {25, 0, 0, 0, "selection"},
+        {33, 180, 109, 1, NULL}, {36, 180, 109, 2, NULL}, {43, 0, 0, 0, "copied"},
+        {51, 0, 0, 0, "resized"}
+    };
+    const struct Step *steps = history ? historySteps : settingsSteps;
+    size_t count = (history ? sizeof(historySteps) : sizeof(settingsSteps)) / sizeof(*steps);
     static int tick, index;
     verify(w);
     int phase = ++tick - steps[index].tick;
     if (phase < 0) return;
     if (steps[index].frame) {
         if (!w.visible) fail("window was not presented");
+        verifyTitleBar(w);
         saveFrame(w, [NSString stringWithUTF8String:steps[index].frame]);
+        if (history && !strcmp(steps[index].frame, "copied")) {
+            NSRect frame = NSInsetRect(w.frame, -40, -20);
+            if (!NSContainsRect(w.screen.visibleFrame, frame)) fail("no room to resize the panel");
+            [w setFrame:frame display:YES];
+        }
     } else {
-        NSPoint pos = NSMakePoint(steps[index].x, NSHeight(w.contentView.bounds) - steps[index].y);
+        CGFloat x = steps[index].x < 0 ? verifyTitleBar(w) + 24 : steps[index].x;
+        NSPoint pos = NSMakePoint(x, NSHeight(w.contentView.bounds) - steps[index].y);
         NSEventType kinds[] = {NSEventTypeMouseMoved, NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp};
         NSEvent *event = [NSEvent mouseEventWithType:kinds[phase] location:pos modifierFlags:0
             timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:w.windowNumber
-            context:nil eventNumber:tick clickCount:phase ? 1 : 0 pressure:phase == 1 ? 1 : 0];
+            context:nil eventNumber:tick clickCount:phase ? steps[index].clicks : 0 pressure:phase == 1 ? 1 : 0];
         if (phase == 0) [w.contentView mouseMoved:event];
         if (phase == 1) [w.contentView mouseDown:event];
         if (phase == 2) [w.contentView mouseUp:event];
-        if (steps[index].select && phase < 2) return;
+        if (steps[index].clicks && phase < 2) return;
     }
-    if (++index == sizeof(steps) / sizeof(*steps)) _exit(0);
+    if (++index == count) _exit(0);
 }
 
 // Exercise the capture view itself. Never post input to the system, move the
@@ -170,7 +206,8 @@ void crisp_test_guard_panel(void) {
     }
     for (NSWindow *w in NSApp.windows) {
         BOOL editor = [w.title isEqualToString:@"Crisp Capture"];
-        if (!editor && ![w.title isEqualToString:@"Crisp settings"]) continue;
+        BOOL history = [w.title isEqualToString:@"Clipboard history"];
+        if (!editor && !history && ![w.title isEqualToString:@"Crisp settings"]) continue;
         if (w.visible || NSApp.active || w.keyWindow) fail("expected a hidden test panel");
         NSRect r = target().visibleFrame;
         w.ignoresMouseEvents = YES;
@@ -187,7 +224,7 @@ void crisp_test_guard_panel(void) {
         }
         [NSTimer scheduledTimerWithTimeInterval:0.07 repeats:YES block:^(NSTimer *timer) {
             if (editor) advanceEditor(w);
-            else advance(w);
+            else advance(w, history);
         }];
         return;
     }

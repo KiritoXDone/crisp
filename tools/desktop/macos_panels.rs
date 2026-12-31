@@ -1,12 +1,13 @@
 // Built only by macos_panels.py. No resident agent, system hotkeys or clipboard.
 use cpui::{App, Frame, Rect, Ui};
-use crisp_core::{Generation, Rational};
+use crisp_core::{EventId, Generation, Rational, SessionId};
 use crisp_ipc::{
     CaptureCommitAction, HotkeyActionDto, HotkeyBindingDto, HotkeysStateDto, Message, PiiBoxDto,
     UiLanguageDto, UiPreferencesDto, UiThemeDto,
 };
 use crisp_ui::{
     editor::{EditorOutcome, EditorOverlay, Tool},
+    history_view::HistoryView,
     overlay::Overlay,
     settings::SettingsView,
 };
@@ -47,6 +48,134 @@ impl App for Settings {
             ui.request_repaint();
         }
     }
+}
+
+// The peer is one end of an in-process socket pair. A double click must
+// request the full record once. Never connect this test to a live agent.
+struct History {
+    view: HistoryView,
+    peer: crisp_ipc::Channel,
+    copied: bool,
+}
+
+impl App for History {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        use crisp_ipc::{Frame, HistoryActionDto, HistoryActionResultDto};
+        appkit::guard();
+        crisp_ui::theme::apply_theme(ui, UiThemeDto::Light);
+        crisp_ui::i18n::apply_language(ui, UiLanguageDto::ZhCn);
+        self.view.show(ui).unwrap();
+        ui.release_keyboard();
+        assert!(!self.view.closed());
+        // show() and read() run sequentially on this thread, so a request
+        // is either fully written to the local socket or absent.
+        match Frame::read(&self.peer) {
+            Ok(request) => {
+                assert!(
+                    std::path::Path::new("selection.png").is_file(),
+                    "single click must not copy"
+                );
+                assert!(!self.copied);
+                let event_id = EventId(2);
+                assert_eq!(self.view.selected().unwrap().event_id, event_id);
+                assert_eq!(
+                    request.message,
+                    Message::HistoryAction(HistoryActionDto::Copy { event_id })
+                );
+                self.view
+                    .handle(
+                        request.reply(Message::HistoryActionResult(HistoryActionResultDto {
+                            ok: true,
+                            paused: false,
+                            message: String::new(),
+                        })),
+                    )
+                    .unwrap();
+                self.copied = true;
+                std::fs::write("copy-2", []).unwrap();
+                ui.request_repaint();
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(error) => panic!("unexpected history request: {error}"),
+        }
+    }
+}
+
+fn history() -> Result<(), cpui::Error> {
+    use crisp_ipc::{
+        Channel, ClipboardStatusDto, Frame, HistoryHitDto, HistoryOriginDto,
+        HistorySearchResultsDto,
+    };
+    let (peer, client) = Channel::pair().unwrap();
+    peer.set_nonblocking(true).unwrap();
+    let mut view = HistoryView::new(&client, SessionId(1)).unwrap();
+    let status = Frame::read(&peer).unwrap();
+    let search = Frame::read(&peer).unwrap();
+    assert_eq!(status.message, Message::ClipboardStatusRequest);
+    assert!(matches!(search.message, Message::HistorySearch(_)));
+    let hits: Vec<_> = [
+        "周五下午两点，三楼会议室讨论新版设计。",
+        "https://example.org/design/review",
+        "#3067CA",
+        "cargo test --workspace --locked",
+        "设计笔记 · 交互细节",
+        "会议纪要.md",
+        "Capture once. Paste anywhere.",
+        "更新快捷键后重新打开剪贴板",
+        "~/Desktop/Crisp",
+        "结算清单 · 十二月",
+        "rgb(46, 165, 139)",
+        "明天上午十点前发送修改稿",
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, line)| HistoryHitDto {
+        event_id: EventId(i as u64 + 1),
+        origin: HistoryOriginDto::Clipboard,
+        timestamp_ms: 1,
+        source_app: None,
+        preview_text: line.into(),
+        format_names: vec!["public.utf8-plain-text".into()],
+        favorite: i == 4,
+        pinned: false,
+        use_count: 0,
+        has_image: false,
+        thumbnail_path: None,
+        ocr_highlights: vec![],
+    })
+    .collect();
+    let total_events = hits.len() as u64;
+    view.handle(
+        status.reply(Message::ClipboardStatusResponse(ClipboardStatusDto {
+            total_events,
+            paused: false,
+            smart_paste_owned: false,
+            projection: Default::default(),
+            last_app: None,
+        })),
+    )
+    .unwrap();
+    view.handle(
+        search.reply(Message::HistorySearchResults(HistorySearchResultsDto {
+            hits,
+            total_events,
+            paused: false,
+            next_cursor: None,
+        })),
+    )
+    .unwrap();
+    let mut options = HistoryView::options().nonactivating().click_through(true);
+    options.centered = false;
+    options.initial_hover = false;
+    assert!(!options.focused && options.nonactivating);
+    cpui::run(
+        options,
+        History {
+            view,
+            peer,
+            copied: false,
+        },
+    )
 }
 
 struct Editor {
@@ -156,6 +285,7 @@ fn main() -> Result<(), cpui::Error> {
     view.preferences.language = UiLanguageDto::ZhCn;
     view.preferences.theme = match std::env::args().nth(1).as_deref() {
         Some("editor") => return editor(),
+        Some("history") => return history(),
         Some("light") => UiThemeDto::Light,
         Some("dark") => UiThemeDto::Dark,
         Some("rice-paper") => UiThemeDto::RicePaper,

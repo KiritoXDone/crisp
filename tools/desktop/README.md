@@ -4,8 +4,8 @@ Use an isolated desktop for native input tests. Each driver creates a new profil
 
 | Check | What must succeed | Evidence |
 |---|---|---|
-| [Linux desktop](linux_smoke.sh) | Finish setup, copy the selected record twice through a reorder, retain the edit on cancellation and write failure, save the exact crop, reopen a moved export from history, and restart paused | Screenshots, decoded crop, worker and driver logs |
-| [Windows desktop](windows-smoke.ps1) | Capture with the registered hotkey, draw black and custom masks, undo and redo, cancel, reject an invalid extension, then save a 512 × 288 PNG through the native chooser. Record and export a separate 320 × 180 GIF | Win32 log, Windows Imaging Component and System.Drawing pixel comparisons |
+| [Linux desktop](linux_smoke.sh) | Finish setup, verify automatic updates, direct snippet filtering from the icon rail, external additions and removals, single-click selection, double-click copy, Space preview, Esc, the context menu and selection through a reorder, copy a repeated queue item by number after an external enqueue, advance the FIFO queue while filtered, retain the edit on cancellation and write failure, save the exact crop, reopen a moved export from history, and restart paused | Screenshots, decoded crop, worker and driver logs |
+| [Windows desktop](windows-smoke.ps1) | Verify clipboard exclusions, automatic history updates, single-click selection, double-click copy, group filtering and copy-and-close. Capture with the registered hotkey, draw black and custom masks, undo and redo, cancel, refuse to replace an existing file, then save a 512 × 288 PNG through the native chooser. Record and export a separate 320 × 180 GIF | Win32 log, Windows Imaging Component and System.Drawing pixel comparisons |
 | [macOS editor](macos_smoke.py) | Reopen the same edit after cancellation. Run the keyboard check on an unlocked test desktop to exercise first-picker focus, Escape, a chosen directory and Return | ImageIO pixel comparison, editor lease and picker logs |
 | [macOS auto snap](macos_snap.m) | Select an AppKit card without Accessibility and a focused button with Accessibility. Cancel and reopen the save sheet over the foreground app. | Independent ScreenCaptureKit sample compared with the clipboard or file PNG |
 | [Linux recording](linux_audio_smoke.py) | Decode video and audio across a pause, trim, retry, and loss of the source. A white frame or a silent track fails the test | Per-frame timing and RGB, stereo samples, active monitor and output checks |
@@ -62,13 +62,13 @@ To test the visible-edge detector against [Winc 0.4.0](https://github.com/DEEIX-
 bash tools/desktop/linux_smoke.sh wayland-2x "$pkg/bin/crisp" target/desktop-qa/winc-2x snap /path/to/winc
 ```
 
-The scripts retain evidence in `target/desktop-qa/linux/{x11,x11-composited,wayland}`. A third argument selects another evidence directory. All three sessions must allow title dragging, corner resizing and closing the active panel. Openbox also verifies the absence of an external frame, minimize, maximize, restore and double-click. Sway verifies that full screen hides the controls. A fixture on a separate session bus supplies GNOME's button layout and changes it while the real window is open. The close button must move and remain clickable without restarting the UI.
+The scripts retain evidence in `target/desktop-qa/linux/{x11,x11-composited,wayland}`. A third argument selects another evidence directory. All three sessions must allow title dragging, corner resizing and closing the active panel. Openbox also verifies the absence of an external frame, minimize, maximize, restore and double-click. Sway verifies that full screen hides the controls. The frame tests inspect all four corners against the desktop background for floating, maximized, tiled and fullscreen windows. X11 and Wayland must both keep opaque square corners. Floating and tiled windows show two strokes of one logical point each. The history test verifies the 6-point frame and the gap between the two cards after expanding the sidebar. A fixture on a separate session bus supplies GNOME's button layout and changes it while the real window is open. A single-sided layout keeps the desktop order. A split layout must group the controls on the right. The close button must remain clickable without restarting the UI.
 
 Draw one black mask, enter a custom color through the palette and draw another mask. Undo must clear just the second mask. Redo must restore its color. On Sway 1.7, verify the chooser receives keyboard focus without a click. Cancel with Esc, then deliberately save to a read-only directory. The original selection, both masks and the editor process must survive. Decode the successful retry and compare every PNG pixel, including alpha and the edges of both masks. The launcher must still open that capture after its exported file has moved.
 
 All three sessions also close and reopen setup, open Collage from the launcher, and record an off-centre region through the countdown. The driver clicks Pause, changes the desktop color, resumes and stops. It then closes the preview, cancels discard with Esc and saves the GIF. Decode every frame and require exactly the two expected solid colors in order. Check the red recording border and amber pause border outside the crop on Sway and composited X11. On plain X11 the border must be absent. The decoded GIF catches misplaced controls and a countdown that survives into the first recorded frame.
 
-The additional `wayland-2x` run isolates the recording path at 2880 × 1800 with 200% scaling. The same 320 × 180 logical selection must produce a 640 × 360 GIF.
+The additional `wayland-2x` run checks the clipboard frame, icon and label filters, search editing, preview navigation, double-click copy and recording path at 2880 × 1800 with 200% scaling. The same 320 × 180 logical selection must produce a 640 × 360 GIF.
 
 Two opt-in tests need their own X server. The first reads both corners of the display into a buffer with padded rows. Missing capture access fails an explicit run. The second replaces the clipboard and checks large incremental transfers and ownership changes.
 
@@ -108,19 +108,22 @@ For the optional native control check, grant the guest copy of Crisp Accessibili
 
 After activation and `READY`, start capture over the **Run** text. The first choice must match the printed button bounds. Tab steps to the enclosing card, a small pointer movement keeps the card selected, and Shift+Tab returns to the full button. The focus ring around the label must not add a layer. Click the button, press ⌘S and check that the sheet appears **above** the AppKit window. Press Esc and confirm the crop remains. Reopen the sheet, use ⌘⇧G to choose the folder, name the file `button.png` and press Return. The helper reads only the chosen PNG in file mode. A timeout, changed geometry, wrong dimensions or any mismatched pixel fails the check. Use `crisp status` to confirm the capture lease was released.
 
-### Settings and editor on the built-in display
+### Settings, Clipboard History and editor on the built-in display
 
 With an external primary display and a separate, extended built-in screen, run
 
 ```sh
 python3 -B tools/desktop/macos_panels.py
+python3 -B tools/desktop/macos_panels.py --history
 python3 -B tools/desktop/macos_panels.py --editor
 ```
 
 Pass one or more of `light`, `dark`, `rice-paper` and `distant-hills` to limit the run.
 The [driver](macos_panels.m) positions a hidden, click-through NSPanel before its first presentation. It fails if the panel would appear on the primary screen, the display layout changes or the test takes focus. It dispatches local AppKit events to the [native views](macos_panels.rs). No agent runs and no system hotkeys are registered.
 
-The test reads only its CPUI surface. It checks navigation, pointer entry from the middle and both rounded ends, the inline Edit link and the full rounded highlight after 500 ms, pointer exit and the selected sidebar row. The `edit-link.png` frame isolates the inline action from the background check. It excludes the search caret and fading scrollbar from frame equality. Inspect PNGs under `target/desktop-qa/macos/settings/<theme>/`. The frames omit system window controls. This check does not exercise keyboard focus or the system save picker.
+The driver only reads its own CPUI surface. For History and Settings it also measures all three native AppKit buttons independently, checking the 20-point left inset and 26-point vertical center. The settings test checks all four themes. It checks navigation, pointer entry from the middle and both rounded ends, the inline Edit link and the full rounded highlight after 500 ms, pointer exit and the selected sidebar row. The `edit-link.png` frame isolates the inline action from the background check. It excludes the search caret and fading scrollbar from frame equality. Inspect PNGs under `target/desktop-qa/macos/settings/<theme>/`. The frames omit system window controls. This check does not exercise keyboard focus or the system save picker.
+
+The history case presents the Chinese 448 × 480 picker on a 2× display. A local socket pair supplies synthetic entries and acknowledges Copy without accessing the system clipboard. The driver clicks the second row, double-clicks it, and verifies the selected row, one request for the original event and an open window. Inspect `target/desktop-qa/macos/history/`.
 
 The editor case uses a synthetic image on a 2× built-in display. It clicks the redaction tool, switches to Mosaic, Gaussian blur and back, drags black, white and custom masks, then clicks the shield. Three fixture detections exercise exclusion, clipping and a fully contained hit. Local ⌘Z and ⇧⌘Z must remove and restore both accepted hits together. ImageIO checks the live selection interiors and every pixel of the sanitized PNG under `target/desktop-qa/macos/editor/`. The separate `native_redaction_worker_sees_only_the_selected_column_and_returns_no_ocr_text` integration test exercises Apple Vision.
 
@@ -166,9 +169,11 @@ Use an unlocked, disposable Windows VM with one display, 100% scaling, at least 
 .\tools\desktop\windows-smoke.ps1 -IsolatedDesktop -Exe .\package\crisp.exe -RecordGif
 ```
 
-Each invocation prints its own temporary directory with the log and exported file. The driver uses the Windows input APIs and a job object for cleanup. The PNG test covers a white area with black and a black area with `#1A7BCE`. Both masks must survive the failed save, and both decoders must match every pixel and its alpha after retry.
+Each invocation prints its own temporary directory with the log and exported file. History and Settings must retain opaque, resizable native windows. On a physical Windows 11 desktop, also check the DWM shadow, rounded corners, resizing and Snap Layouts, then maximize and restore. Microsoft [documents when corners remain square](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/ui/apply-rounded-corners), including in a VM and while snapped. The driver uses the Windows input APIs and a job object for cleanup. The PNG test covers a white area with black and a black area with `#1A7BCE`. The driver accepts the system replace prompt only for a fixture it creates in its fresh output directory. The original bytes, editor and both masks must survive the refused save. Both decoders must match every pixel and its alpha after retry. The CPUI workbench also tests a picker returning an explicit non-PNG extension, since some system pickers append `.png` automatically.
 
 The GIF run changes the background only during pause, resumes, stops, cancels discard and exports. Both decoders must see white followed by black with no controls inside the frame. A Wine run checks compatibility with that environment. Record native MSVC, DPI, compositor, keyboard registration, clipboard and WASAPI results separately.
+
+On an isolated Wine/Xvfb desktop use a standard PC keyboard layout. In Wine 12.0-rc3 the Xvfb multimedia layout assigned the same scan code (`0x21`) to F and F20, so Ctrl+F arrived as Ctrl+F20. With the XKB `pc+us` symbols the keys no longer collided. Check the layout if Delete opens a confirmation after Find. Keep the filter switch in the test so it exercises focus returning to search.
 
 ### Windows auto snap
 

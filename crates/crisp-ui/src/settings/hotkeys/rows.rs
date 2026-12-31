@@ -157,14 +157,11 @@ fn draw_name_and_keys(
     colors.control_height_sm = CHIP_H;
     colors.foreground = p.accent;
     colors.secondary_foreground = colors.muted_foreground;
-    colors.secondary = if hovered {
+    let keycap = if hovered {
         p.hover_on(p.selected_inactive)
     } else {
         p.selected_inactive
     };
-    if let Some(actions) = &mut colors.actions {
-        actions.secondary_hover = colors.secondary;
-    }
     let label = format!("{} {}", t(l, "录制", "Record shortcut for"), row.label);
     ui.with_theme(colors, |ui| {
         if links {
@@ -192,9 +189,7 @@ fn draw_name_and_keys(
                     .h(CHIP_H)
                     .children(|ui| {
                         let mut clear = ui.theme();
-                        if let Some(a) = &mut clear.actions {
-                            a.ghost_hover = a.ghost_hover.alpha(0.);
-                        }
+                        clear.secondary = clear.secondary.alpha(0.);
                         ui.with_theme(clear, |ui| {
                             ui.button("")
                                 .small()
@@ -215,7 +210,12 @@ fn draw_name_and_keys(
             }
             let clicked = ui.key(("chip", i), |ui| {
                 let chip = compact(ui, text, *w - 13.);
-                ui.button(chip).small().w(*w).aria_label(&label).clicked()
+                let mut key = ui.theme();
+                key.secondary = keycap;
+                key.muted = keycap;
+                ui.with_theme(key, |ui| {
+                    ui.button(chip).small().w(*w).aria_label(&label).clicked()
+                })
             });
             if clicked {
                 part = Some(Part::Edit(row.target));

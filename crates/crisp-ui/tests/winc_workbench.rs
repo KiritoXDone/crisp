@@ -243,6 +243,13 @@ fn shortcut_row_highlight_and_input_use_the_same_full_width() {
         for x in [left + 4., right - 5.] {
             assert_eq!(settings_pixel(&s, x, y - 13.), hover);
         }
+        // Winc's shortcut groups use a 10 pt radius. A regular 12 pt
+        // settings group would clip the highlight at these Retina pixels.
+        if scale == 2. {
+            for x in [left + 2., right - 3.] {
+                assert_eq!(settings_pixel(&s, x, y - 13.), hover);
+            }
+        }
         for x in [left, right - 1. / scale] {
             assert_eq!(settings_pixel(&s, x, y - 17.), sheet);
         }
@@ -797,6 +804,32 @@ fn auto_snap_edits_the_same_preference_in_capture_and_search() {
 }
 
 #[test]
+fn search_fields_keep_their_full_height_for_clicks_and_accessibility() {
+    let mut s = settings(560.);
+    s.click("Shortcuts");
+    s.app.view.handle(default_hotkeys());
+    s.frame();
+    for dy in [-13., 13.] {
+        for name in ["Search settings", "Search commands"] {
+            let tree = s.ctx.accessibility();
+            let (id, node) = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(name))
+                .unwrap();
+            let bounds = node.bounds().unwrap();
+            assert_eq!(bounds.y1 - bounds.y0, 28., "{name}");
+            let (x, y) = s.point(name);
+            s.ctx.input.pointer = Some((x, y + dy));
+            s.ctx.input.pressed = true;
+            s.ctx.input.released = true;
+            s.frame();
+            assert_eq!(s.ctx.accessibility().focus, *id, "{name} at {dy}");
+        }
+    }
+}
+
+#[test]
 fn settings_search_keeps_the_rail_and_edits_the_real_startup_preference() {
     let mut s = settings(560.);
     let rail = ["General", "Clipboard", "About"].map(|name| s.point(name));
@@ -1205,6 +1238,7 @@ fn clipboard_settings_keep_the_running_monitor_separate_from_startup_and_list_pr
     ));
     s.frame();
     s.point("271 entries");
+    assert!(!s.has("Refresh clipboard status"));
     s.click("Open clipboard history");
     assert_eq!(s.app.messages.pop(), Some(Message::HistoryOpen));
     s.click("Record clipboard history");
@@ -1304,13 +1338,26 @@ fn shortcut_groups_keep_launch_actions_with_their_window_commands() {
     assert!(
         matches!(s.app.messages.pop(), Some(Message::HotkeysUpdate(bindings)) if bindings[0].shortcut.as_deref()==Some("F7"))
     );
+    // CPUI keeps offscreen actions in the accessibility tree with empty bounds.
+    let visible = |ctx: &Context, name: &str| {
+        let tree = ctx.accessibility();
+        let (_, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(name))
+            .unwrap();
+        !node.bounds().unwrap().is_empty()
+    };
+    let first = "Record shortcut for Capture Region";
+    let last = "Record shortcut for Discard";
+    assert!(visible(&s.ctx, first) && !visible(&s.ctx, last));
     s.ctx.input.pointer = Some((450., 360.));
     s.ctx.input.scroll = 10000.;
     s.frame();
     s.frame();
     assert_eq!(s.point("Search commands"), search);
     assert_eq!(s.point("Keymap"), keymap);
-    assert!(s.point("Record shortcut for Capture Region").1 < 0.);
+    assert!(!visible(&s.ctx, first) && visible(&s.ctx, last));
     s.click("Search commands");
     s.ctx.input.text = "Live ink".into();
     s.frame();
@@ -1651,17 +1698,13 @@ fn settings_navigate_all_sections_and_only_send_requested_changes() {
     s.click("Clipboard");
     assert_eq!(s.app.messages.pop(), Some(Message::ClipboardStatusRequest));
     s.click("General");
-    if cfg!(any(windows, target_os = "linux")) {
-        s.click("Interface language");
-    }
+    s.click("Interface language");
     s.click("简体中文");
     assert!(
         matches!(s.app.messages.pop(),Some(Message::UpdateUiPreferences(p)) if p.language==Language::ZhCn)
     );
     assert_eq!(s.ctx.locale(), cpui::Locale::zh_cn());
-    if cfg!(any(windows, target_os = "linux")) {
-        s.click("界面语言");
-    }
+    s.click("界面语言");
     s.click("English");
     s.app.messages.clear();
     s.click("Shortcuts");
@@ -2640,7 +2683,7 @@ mod workbench {
     use crisp_core::{ClipboardProjectionMode, SessionId};
     use crisp_ipc::{
         Channel, ClipboardStatusDto, Frame, HistoryCursorDto, HistoryOrgRequest as Request,
-        HistoryOrgResponse as Reply, HistorySearchResultsDto,
+        HistoryOrgResponse as Reply, HistoryScopeDto as Scope, HistorySearchResultsDto,
     };
     use crisp_ui::history_view::HistoryView;
 
@@ -2653,7 +2696,13 @@ mod workbench {
         })
     }
 
-    fn history() -> (Channel, Panel<HistoryView>) {
+    fn history_with_sidebar() -> (Channel, Panel<HistoryView>) {
+        let (agent, mut app) = picker();
+        app.view.set_sidebar_visible(true);
+        (agent, app)
+    }
+
+    fn picker() -> (Channel, Panel<HistoryView>) {
         let (agent, client) = Channel::pair().unwrap();
         crisp_ipc::set_timeout(&agent, Some(Duration::from_secs(2))).unwrap();
         let mut view = HistoryView::new(&client, SessionId(9)).unwrap();
@@ -2700,16 +2749,600 @@ mod workbench {
         (agent, app)
     }
 
+    impl Screen<Panel<HistoryView>> {
+        fn preview_row(&mut self, row: &str) {
+            self.click(row);
+            assert!(!self.has("Hide preview") && !self.has("收起预览"));
+            self.ctx.input.push_shortcut(Shortcut::new(Key::Space));
+            self.frame();
+            self.frame();
+            assert!(
+                self.has("Hide preview")
+                    || self.has("收起预览")
+                    || self.has("Back to list")
+                    || self.has("返回列表"),
+                "preview {row}"
+            );
+        }
+
+        fn context(&mut self, name: &str) {
+            self.ctx.input.pointer = Some(self.point(name));
+            self.ctx.input.secondary = true;
+            self.frame();
+            self.frame();
+        }
+    }
+
+    #[test]
+    fn the_default_picker_shows_icon_filters_and_restores_the_same_row_after_a_preview() {
+        let options = HistoryView::options();
+        assert_eq!(options.size, (448., 480.));
+        let lines = [
+            "周五下午两点，三楼会议室讨论新版设计。\n请带上评审记录。",
+            "https://example.org/design/review",
+            "#3067CA",
+            "cargo test --workspace --locked",
+            "设计笔记 · 交互细节",
+            "会议纪要.png",
+            "Capture once. Paste anywhere.",
+            "更新快捷键后重新打开剪贴板",
+            "~/Desktop/Crisp",
+            "结算清单 · 十二月",
+            "rgb(46, 165, 139)",
+            "明天上午十点前发送修改稿",
+            "let theme = Theme::daylight();",
+            "完成同步",
+        ];
+        for preset in [
+            Preset::Light,
+            Preset::Dark,
+            Preset::RicePaper,
+            Preset::DistantHills,
+        ] {
+            let (agent, mut app) = picker();
+            app.theme = preset;
+            app.language = Language::ZhCn;
+            app.view.refresh().unwrap();
+            let request = Frame::read(&agent).unwrap();
+            let items = lines
+                .iter()
+                .enumerate()
+                .map(|(i, line)| {
+                    let mut item = hit(10 + i as u64, line, i == 5);
+                    item.favorite = i == 4;
+                    item
+                })
+                .collect();
+            app.view.handle(request.reply(page(items, None))).unwrap();
+            let mut s = Screen::new(options.size.0, options.size.1, app);
+            #[cfg(target_os = "macos")]
+            s.ctx
+                .set_title_bar_insets(cpui::TitleBarInsets::new(80., 0., 28.));
+            s.frame();
+            s.advance(240);
+            for name in [
+                "剪贴板菜单",
+                "更早",
+                "今天",
+                "内容",
+                "详情",
+                "收起侧栏",
+                "分组",
+                "收起预览",
+                "更多操作",
+                "设置",
+                "复制并关闭 ↵",
+            ] {
+                assert!(!s.has(name), "unexpected default action {name}");
+            }
+            let title = lines[0].lines().next().unwrap();
+            let second = s.point(lines[1]);
+            assert_eq!(second.1 - s.point(title).1, 34.);
+            assert!(s.has(lines[10]));
+            let toggle = s.point("展开侧栏");
+            assert!(!s.has("剪贴板"));
+            let search = s.point("搜索剪贴板、OCR 文字或代码…");
+            assert!(toggle.0 < search.0);
+            assert_eq!(toggle.1, 26.);
+            assert!((toggle.1 - search.1).abs() <= 1.);
+            for name in ["全部", "图片", "文本", "收藏", "快捷片段", "粘贴队列"] {
+                let (x, y) = s.point(name);
+                assert!(x < 44. && y > 52., "{name} must be an icon in the rail");
+            }
+            s.snapshot(&format!("picker-{preset:?}"));
+            s.preview_row(title);
+            assert!(s.has(lines[0]) && !s.has(lines[1]));
+            s.snapshot(&format!("picker-preview-{preset:?}"));
+            s.ctx.input.push_key(Key::Escape);
+            s.frame();
+            s.frame();
+            assert_eq!(s.point(lines[1]), second);
+            assert_eq!(s.app.view.selected().unwrap().event_id, EventId(10));
+            s.click("展开侧栏");
+            s.advance(180);
+            assert!(s.has("全部") && s.has("工作") && s.has(title));
+            assert_eq!(toggle, s.point("收起侧栏"));
+            let expanded = s.point("搜索剪贴板、OCR 文字或代码…");
+            assert!(expanded.0 > search.0 && expanded.1 == search.1);
+            s.snapshot(&format!("picker-rail-{preset:?}"));
+            s.click("工作");
+            assert!(
+                matches!(Frame::read(&agent).unwrap().message, Message::HistorySearch(q) if q.tag.as_deref()==Some("工作"))
+            );
+            assert!(s.has("工作 ×") && s.has("展开侧栏") && !s.has("工作"));
+        }
+    }
+
+    #[test]
+    fn compact_preview_preserves_the_scroll_anchor_and_never_uses_space_during_ime() {
+        let (agent, mut app) = picker();
+        app.view.refresh().unwrap();
+        let first = Frame::read(&agent).unwrap();
+        let rows = (1..=64)
+            .map(|id| hit(id, &format!("row {id}"), false))
+            .collect();
+        app.view.handle(first.reply(page(rows, None))).unwrap();
+        let mut s = Screen::new(448., 480., app);
+        s.ctx.input.pointer = Some((129., 191.));
+        s.ctx.input.scroll = 34. * 19.;
+        s.frame();
+        s.frame();
+        let before = s.point("row 22");
+        s.click("row 22");
+        s.ctx.input.preedit = "拼".into();
+        s.ctx.input.push_shortcut(Shortcut::new(Key::Space));
+        s.frame();
+        assert!(!s.has("Back to list"));
+        s.ctx.input.preedit.clear();
+        s.ctx.input.push_shortcut(Shortcut::new(Key::Space));
+        s.frame();
+        s.frame();
+        assert!(s.has("Back to list") && !s.has("row 21"));
+        s.click("Back to list");
+        s.advance(200);
+        assert_eq!(s.app.view.selected().unwrap().event_id, EventId(22));
+        assert_eq!(s.point("row 22"), before);
+        s.ctx.input.push_shortcut(Shortcut::command('1'));
+        s.frame();
+        assert_eq!(
+            Frame::read(&agent).unwrap().message,
+            Message::HistoryAction(Action::Paste {
+                event_id: EventId(20),
+                plain_text: false
+            })
+        );
+    }
+
+    #[test]
+    fn live_updates_keep_the_viewport_and_numbered_keys_when_the_selection_is_offscreen() {
+        let (agent, mut app) = picker();
+        let rows = |start| {
+            page(
+                (start..start + 64)
+                    .map(|id| hit(id, &format!("row {id}"), false))
+                    .collect(),
+                None,
+            )
+        };
+        app.view.refresh().unwrap();
+        let first = Frame::read(&agent).unwrap();
+        app.view.handle(first.reply(rows(2))).unwrap();
+        let mut s = Screen::new(448., 480., app);
+        s.ctx.input.pointer = Some((129., 191.));
+        s.ctx.input.scroll = 34. * 19. + 7.;
+        s.advance(180);
+        let before = s.point("row 22");
+        assert_eq!(s.app.view.selected().unwrap().event_id, EventId(2));
+        s.app
+            .view
+            .handle(first.reply(Message::HistoryChanged))
+            .unwrap();
+        let status = Frame::read(&agent).unwrap();
+        assert_eq!(status.message, Message::ClipboardStatusRequest);
+        let request = Frame::read(&agent).unwrap();
+        s.app.view.handle(request.reply(rows(1))).unwrap();
+        s.advance(180);
+        assert_eq!(s.point("row 22"), before);
+        assert_eq!(s.app.view.selected().unwrap().event_id, EventId(2));
+        s.click("row 22");
+        s.ctx.input.push_shortcut(Shortcut::new(Key::Space));
+        s.frame();
+        s.frame();
+        s.click("Back to list");
+        s.advance(180);
+        assert_eq!(s.point("row 22"), before);
+        s.ctx.input.push_shortcut(Shortcut::command('1'));
+        s.frame();
+        assert_eq!(
+            Frame::read(&agent).unwrap().message,
+            Message::HistoryAction(Action::Paste {
+                event_id: EventId(21),
+                plain_text: false
+            })
+        );
+    }
+
+    #[test]
+    fn live_updates_keep_the_viewport_on_later_pages() {
+        let (agent, mut app) = picker();
+        let rows = |start: u64, last: bool| {
+            let cursor = (!last).then_some(HistoryCursorDto {
+                quality: 0,
+                uses: 0,
+                recency: 1,
+                id: EventId(start + 63),
+            });
+            page(
+                (start..start + 64)
+                    .map(|id| hit(id, &format!("row {id}"), false))
+                    .collect(),
+                cursor,
+            )
+        };
+        let answer = |app: &mut Panel<HistoryView>, start, last| {
+            let request = Frame::read(&agent).unwrap();
+            assert!(matches!(request.message, Message::HistorySearch(_)));
+            app.view.handle(request.reply(rows(start, last))).unwrap();
+        };
+        app.view.refresh().unwrap();
+        answer(&mut app, 2, false);
+        app.view.load_more().unwrap();
+        answer(&mut app, 66, true);
+        let mut s = Screen::new(448., 480., app);
+        s.ctx.input.pointer = Some((129., 191.));
+        s.ctx.input.scroll = 34. * 82. + 11.;
+        s.advance(180);
+        let before = s.point("row 87");
+        for start in [1, 2] {
+            s.app.view.refresh().unwrap();
+            answer(&mut s.app, start, false);
+            s.frame();
+            answer(&mut s.app, start + 64, true);
+            s.advance(180);
+            assert_eq!(s.point("row 87"), before);
+            s.click("row 87");
+        }
+        assert_eq!(s.app.view.selected().unwrap().event_id, EventId(87));
+    }
+
+    #[test]
+    fn clipboard_changes_replace_the_list_while_search_is_being_edited() {
+        let (agent, app) = picker();
+        let mut s = Screen::new(448., 480., app);
+        s.ctx.input.text = "notes".into();
+        s.frame();
+        let search = Frame::read(&agent).unwrap();
+        assert!(matches!(&search.message,Message::HistorySearch(q) if q.query=="notes"));
+        let previous = hit(3, "notes from last week", false);
+        s.app
+            .view
+            .handle(search.reply(page(vec![previous.clone()], None)))
+            .unwrap();
+        s.frame();
+        s.app
+            .view
+            .handle(search.reply(Message::HistoryChanged))
+            .unwrap();
+        assert_eq!(
+            Frame::read(&agent).unwrap().message,
+            Message::ClipboardStatusRequest
+        );
+        s.frame();
+        assert!(
+            s.has("notes from last week"),
+            "an in-flight reload blanked the list"
+        );
+        let next = Frame::read(&agent).unwrap();
+        assert!(matches!(&next.message,Message::HistorySearch(q) if q.query=="notes"));
+        s.app
+            .view
+            .handle(next.reply(page(
+                vec![hit(6, "notes from today", false), previous],
+                None,
+            )))
+            .unwrap();
+        s.frame();
+        assert!(s.has("notes from today") && s.has("notes from last week"));
+        assert_eq!(s.app.view.selected().unwrap().event_id, EventId(3));
+        s.ctx.input.text = " from".into();
+        s.frame();
+        assert!(
+            matches!(Frame::read(&agent).unwrap().message,Message::HistorySearch(q) if q.query=="notes from")
+        );
+    }
+
+    #[test]
+    fn background_updates_follow_live_selection_until_the_new_page_arrives() {
+        let (agent, app) = picker();
+        let mut s = Screen::new(448., 480., app);
+        let update = Frame {
+            request_id: 0,
+            session_id: SessionId(9),
+            message: Message::HistoryChanged,
+        };
+        s.app.view.handle(update.clone()).unwrap();
+        assert_eq!(
+            Frame::read(&agent).unwrap().message,
+            Message::ClipboardStatusRequest
+        );
+        let next = Frame::read(&agent).unwrap();
+        s.frame();
+        s.preview_row("notes");
+        s.click("Info");
+        for detail in [
+            Request::GetFormats(EventId(3)),
+            Request::GetTimeline(EventId(3)),
+        ] {
+            assert_eq!(
+                Frame::read(&agent).unwrap().message,
+                Message::HistoryOrgRequest(detail)
+            );
+        }
+        s.app
+            .view
+            .handle(next.reply(page(
+                vec![hit(1, "#f0a", false), hit(3, "notes\nImportant", false)],
+                None,
+            )))
+            .unwrap();
+        s.frame();
+        assert_eq!(s.app.view.selected().unwrap().event_id, EventId(3));
+        assert!(s.has("Provenance timeline") && s.has("Back to list"));
+        s.app.view.handle(update).unwrap();
+        assert_eq!(
+            Frame::read(&agent).unwrap().message,
+            Message::ClipboardStatusRequest
+        );
+        let removal = Frame::read(&agent).unwrap();
+        s.app
+            .view
+            .handle(removal.reply(page(vec![hit(1, "#f0a", false)], None)))
+            .unwrap();
+        s.frame();
+        assert_eq!(s.app.view.selected().unwrap().event_id, EventId(1));
+        assert!(!s.has("Provenance timeline") && s.has("HEX"));
+    }
+
+    #[test]
+    fn double_clicking_a_snippet_only_copies_its_original() {
+        let (agent, app) = picker();
+        let mut s = Screen::new(448., 480., app);
+        s.click("Snippets");
+        let list = Frame::read(&agent).unwrap();
+        assert_eq!(
+            list.message,
+            Message::HistoryOrgRequest(Request::ListSnippets)
+        );
+        let event_id = EventId(72);
+        s.app
+            .view
+            .handle(list.reply(Message::HistoryOrgResponse(Reply::Snippets(vec![
+                crisp_ipc::SnippetDto {
+                    event_id,
+                    shortcut: "signed".into(),
+                    preview: "abbreviated text".into(),
+                },
+            ]))))
+            .unwrap();
+        s.advance(250);
+        s.click("signed");
+        assert!(!s.has("Back to list") && !s.has("Remove snippet"));
+        s.advance(80);
+        s.click("signed");
+        assert_eq!(
+            Frame::read(&agent).unwrap().message,
+            Message::HistoryAction(Action::Copy { event_id })
+        );
+        assert!(!s.app.view.closed());
+    }
+
+    #[test]
+    fn small_picker_preserves_native_captions_and_a_single_stable_toggle() {
+        let options = HistoryView::options();
+        for (w, h) in [
+            options.min_size.unwrap(),
+            options.size,
+            (605., 410.),
+            (606., 410.),
+        ] {
+            let (_agent, app) = picker();
+            let mut s = Screen::new(w, h, app);
+            #[cfg(target_os = "macos")]
+            s.ctx
+                .set_title_bar_insets(cpui::TitleBarInsets::new(84., 0., 28.));
+            s.frame();
+            #[cfg(any(windows, target_os = "linux"))]
+            s.check_captions(w);
+            let (x, y) = s.point("Search clipboard, OCR text, or code…");
+            let toggle = s.point("Expand sidebar");
+            assert!(x < w - 80. && x > toggle.0 && y < 32.);
+            assert!(!s.has("Clipboard"));
+            #[cfg(any(windows, target_os = "linux"))]
+            assert_eq!(toggle, (28., 26.));
+            assert!(!s.has("Clipboard menu") && !s.has("Groups"));
+            s.snapshot(&format!("picker-en-{w}"));
+            s.click("Expand sidebar");
+            s.advance(180);
+            assert!(s.has("Groups") && !s.has("Expand sidebar"));
+            assert_eq!(toggle, s.point("Collapse sidebar"));
+            let field = s.point("Search clipboard, OCR text, or code…");
+            assert!(field.0 > x && field.1 == y);
+            #[cfg(any(windows, target_os = "linux"))]
+            s.check_captions(w);
+            s.snapshot(&format!("picker-en-expanded-{w}"));
+            s.click("Collapse sidebar");
+            s.advance(180);
+            assert!(!s.has("Groups") && !s.app.view.closed());
+            s.preview_row("notes");
+            assert!(s.has("notes\nImportant"));
+            s.snapshot(&format!("picker-preview-en-{w}"));
+            s.click(if w < 606. {
+                "Back to list"
+            } else {
+                "Hide preview"
+            });
+            assert!(s.has("notes") && !s.has("Content"));
+        }
+    }
+
+    #[test]
+    fn compact_filters_apply_directly_and_preserve_the_search_position() {
+        for (name, scope) in [
+            ("Images", Some(Scope::Images)),
+            ("Text", Some(Scope::Text)),
+            ("Favorites", None),
+            ("Paste queue", Some(Scope::Queue)),
+        ] {
+            let (agent, app) = picker();
+            let mut s = Screen::new(448., 480., app);
+            let field = s.point("Search clipboard, OCR text, or code…");
+            let button = s.point("Expand sidebar");
+            s.click(name);
+            let request = Frame::read(&agent).unwrap();
+            match &request.message {
+                Message::HistoryBrowse {
+                    scope: collection, ..
+                } => assert_eq!(scope.as_ref(), Some(collection)),
+                Message::HistorySearch(q) => assert!(scope.is_none() && q.favorites_only),
+                _ => panic!("wrong query for {name}"),
+            }
+            s.app
+                .view
+                .handle(request.reply(page(vec![], None)))
+                .unwrap();
+            s.frame();
+            assert_eq!(field, s.point("Search clipboard, OCR text, or code…"));
+            assert_eq!(button, s.point("Expand sidebar"));
+            assert!(!s.has("Groups") && !s.has("Collapse sidebar"));
+            s.click("All");
+            assert!(
+                matches!(Frame::read(&agent).unwrap().message,Message::HistorySearch(q) if !q.favorites_only && q.tag.is_none())
+            );
+        }
+    }
+
+    #[test]
+    fn single_click_leaves_the_list_still_and_double_click_copies_the_complete_original() {
+        let (agent, app) = picker();
+        let mut s = Screen::new(448., 480., app);
+        let row = s.point("notes");
+        let first = s.point("微信截图");
+        s.click("notes");
+        assert_eq!(s.app.view.selected().unwrap().event_id, EventId(3));
+        assert_eq!((s.point("notes"), s.point("微信截图")), (row, first));
+        assert!(!s.has("Content") && !s.has("More actions") && !s.has("notes\nImportant"));
+        s.click("notes");
+        let request = Frame::read(&agent).unwrap();
+        assert_eq!(
+            request.message,
+            Message::HistoryAction(Action::Copy {
+                event_id: EventId(3)
+            })
+        );
+        s.app
+            .view
+            .handle(request.reply(Message::HistoryActionResult(
+                crisp_ipc::HistoryActionResultDto {
+                    ok: true,
+                    paused: false,
+                    message: String::new(),
+                },
+            )))
+            .unwrap();
+        s.frame();
+        assert!(s.has("Copied") && !s.app.view.closed() && !s.has("Content"));
+        s.snapshot("history-quick-copy");
+        // A third click is not the start of another copy.
+        s.click("notes");
+        s.ctx.input.push_key(Key::Enter);
+        s.frame();
+        assert!(matches!(
+            Frame::read(&agent).unwrap().message,
+            Message::HistoryAction(Action::Paste {
+                event_id: EventId(3),
+                plain_text: false
+            })
+        ));
+    }
+
+    #[test]
+    fn double_click_never_copies_an_item_that_replaced_the_first_click() {
+        let (agent, mut s) = with_hits(vec![hit(81, "original", false)]);
+        s.click("original");
+        let at = s.point("original");
+        s.app.view.refresh().unwrap();
+        let request = Frame::read(&agent).unwrap();
+        s.app
+            .view
+            .handle(request.reply(page(vec![hit(92, "replaced", false)], None)))
+            .unwrap();
+        s.frame();
+        s.frame();
+        assert_eq!(at, s.point("replaced"));
+        s.click("replaced");
+        assert!(!s.has("Content"));
+        s.app.view.refresh().unwrap();
+        assert!(matches!(
+            Frame::read(&agent).unwrap().message,
+            Message::HistorySearch(_)
+        ));
+    }
+
+    #[test]
+    fn context_commands_follow_the_pointer_and_space_is_reserved_for_editing() {
+        let (agent, app) = history_with_sidebar();
+        let mut s = Screen::new(920., 600., app);
+        s.ctx.input.push_shortcut(Shortcut::new(Key::Space));
+        s.frame();
+        let request = Frame::read(&agent).unwrap();
+        assert!(matches!(&request.message,Message::HistorySearch(q) if q.query==" "));
+        s.app
+            .view
+            .handle(request.reply(page(vec![hit(4, "one", false), hit(5, "two", false)], None)))
+            .unwrap();
+        s.frame();
+        s.frame();
+        assert!(!s.has("Hide preview"));
+        s.context("two");
+        s.advance(220);
+        s.snapshot("history-context");
+        assert_eq!(s.app.view.selected().unwrap().event_id, EventId(5));
+        assert!(s.has("Preview") && s.has("Copy") && s.has("Transform"));
+        s.click("Preview");
+        s.frame();
+        assert!(s.has("Hide preview") && s.has("Content"));
+        s.ctx.input.push_shortcut(Shortcut::new(Key::Space));
+        s.frame();
+        s.frame();
+        assert!(!s.has("Hide preview"));
+        s.snapshot("history-before-context");
+        s.advance(240);
+        s.context("one");
+        s.advance(220);
+        s.snapshot("history-context-one");
+        assert_eq!(s.app.view.selected().unwrap().event_id, EventId(4));
+        s.click("Copy");
+        assert_eq!(
+            Frame::read(&agent).unwrap().message,
+            Message::HistoryAction(Action::Copy {
+                event_id: EventId(4)
+            })
+        );
+        assert!(!s.app.view.closed() && !s.has("Content"));
+    }
+
     #[test]
     fn launcher_keeps_shortcuts_when_escaping_a_pending_gallery_request() {
-        let (agent, mut app) = history();
+        let (agent, mut app) = history_with_sidebar();
         app.language = Language::ZhCn;
         let mut s = Screen::new(920., 600., app);
         if std::env::var_os("CRISP_UI_FRAMES").is_some() {
             s.target = Offscreen::new(920., 600., 2.).unwrap();
             s.frame();
         }
-        s.click("启动器 · 最近截图");
+        s.ctx.input.push_shortcut(Shortcut::command('l'));
+        s.frame();
+        s.frame();
         let bindings = Frame::read(&agent).unwrap();
         assert_eq!(bindings.message, Message::HotkeysRequest);
         s.app
@@ -2738,12 +3371,14 @@ mod workbench {
         assert!(s.has(history_key) && !s.has("暂无截图"));
         // A click on the keycap itself must activate the whole tile.
         s.click(history_key);
-        assert!(s.has("启动器 · 最近截图") && s.has("notes"));
+        assert!(
+            s.has("搜索剪贴板、OCR 文字或代码…") && s.has("notes") && !s.has("启动器 · 最近截图")
+        );
     }
 
     #[test]
     fn launcher_reopens_the_selected_capture_and_returns_to_the_same_preview() {
-        let (agent, app) = history();
+        let (agent, app) = history_with_sidebar();
         let dir = tempfile::tempdir().unwrap();
         let thumb = dir.path().join("capture.png");
         thumbnail_file(&thumb, [24, 97, 209], 64);
@@ -2753,9 +3388,11 @@ mod workbench {
             assert!(!HistoryView::options().decorations);
             s.check_captions(920.);
         }
-        s.click("notes");
+        s.preview_row("notes");
         assert!(s.has("Hide preview"));
-        s.click("Launcher · Recent captures");
+        s.ctx.input.push_shortcut(Shortcut::command('l'));
+        s.frame();
+        s.frame();
         #[cfg(target_os = "linux")]
         s.check_captions(920.);
         let bindings = Frame::read(&agent).unwrap();
@@ -2801,8 +3438,22 @@ mod workbench {
         s.frame();
         assert!(!s.has("notes") && s.has("Editor"));
         s.snapshot("recent-captures");
-        s.click("Refresh recent captures");
+        assert!(!s.has("Refresh recent captures"));
+        s.app
+            .view
+            .handle(first.reply(Message::HistoryChanged))
+            .unwrap();
         let refresh = Frame::read(&agent).unwrap();
+        assert_eq!(
+            Frame::read(&agent).unwrap().message,
+            Message::ClipboardStatusRequest
+        );
+        let entries = Frame::read(&agent).unwrap();
+        assert!(matches!(entries.message, Message::HistorySearch(_)));
+        s.app
+            .view
+            .handle(entries.reply(page(vec![hit(3, "notes\nImportant", false)], None)))
+            .unwrap();
         assert_eq!(refresh.message, Message::RecentCaptures);
         s.app
             .view
@@ -2851,7 +3502,7 @@ mod workbench {
 
     #[test]
     fn a_history_page_cannot_turn_an_offline_monitor_green() {
-        let (agent, mut app) = history();
+        let (agent, mut app) = history_with_sidebar();
         let mut prefs = settings(560.);
         prefs.click("Permissions");
         assert_eq!(
@@ -2895,12 +3546,12 @@ mod workbench {
                 .set_title_bar_insets(cpui::TitleBarInsets::new(0., 138., 32.));
             screen.frame();
             assert!(screen.point(label).1 < 46.);
-            assert!(screen.point("Settings").0 < 760. - 138.);
+            assert!(screen.point("Search clipboard, OCR text, or code…").0 < 760. - 138.);
+            assert!(!screen.has("Settings") && !screen.has("Pause history"));
             assert!(!screen.has(&format!("{label} · 270 entries")));
-            screen.app.view.toggle_paused().unwrap();
             app = screen.app;
         }
-        // Read the next request, ensuring an offline toggle never emitted SetPaused.
+        // Read the next request, ensuring no offline status emitted SetPaused.
         app.view.refresh().unwrap();
         assert!(matches!(
             Frame::read(&agent).unwrap().message,
@@ -2911,7 +3562,7 @@ mod workbench {
     #[test]
     fn numbered_paste_skips_headers_and_uses_the_first_visible_item() {
         for split in [false, true] {
-            let (agent, mut app) = history();
+            let (agent, mut app) = history_with_sidebar();
             app.view.set_preview_visible(split);
             app.view.refresh().unwrap();
             let search = Frame::read(&agent).unwrap();
@@ -3002,9 +3653,10 @@ mod workbench {
                 Action::ToggleFavorite { event_id: id },
             ),
         ] {
-            let (agent, app) = history();
+            let (agent, app) = history_with_sidebar();
             let mut s = Screen::new(1100., 690., app);
-            s.click("Show preview");
+            s.preview_row("#f0a");
+            s.click("More actions");
             s.click("Tag & Folder");
             s.ctx.input.push_shortcut(Shortcut::command('f'));
             s.frame();
@@ -3029,9 +3681,42 @@ mod workbench {
     }
 
     #[test]
+    fn find_after_filtering_returns_delete_and_backspace_to_the_empty_search_field() {
+        let (agent, app) = picker();
+        let mut s = Screen::new(448., 480., app);
+        s.click("Expand sidebar");
+        s.click("Images");
+        let images = Frame::read(&agent).unwrap();
+        s.app.view.handle(images.reply(page(vec![], None))).unwrap();
+        s.frame();
+        assert!(s.has("Expand sidebar"));
+        s.click("All");
+        let all = Frame::read(&agent).unwrap();
+        s.app
+            .view
+            .handle(all.reply(page(vec![hit(17, "keep me", false)], None)))
+            .unwrap();
+        s.frame();
+        s.ctx.input.push_shortcut(Shortcut::command('f'));
+        s.frame();
+        for key in [Key::Delete, Key::Backspace] {
+            s.ctx.input.push_key(key);
+            s.frame();
+            s.frame();
+            assert!(!s.has("Confirm delete"));
+            assert_eq!(s.app.view.selected().unwrap().event_id, EventId(17));
+        }
+        s.ctx.input.text.push('k');
+        s.frame();
+        assert!(
+            matches!(Frame::read(&agent).unwrap().message, Message::HistorySearch(q) if q.query == "k")
+        );
+    }
+
+    #[test]
     fn editing_and_ime_take_precedence_over_deleting_an_entry() {
         for key in [Key::Backspace, Key::Delete] {
-            let (agent, app) = history();
+            let (agent, app) = history_with_sidebar();
             let mut s = Screen::new(1100., 690., app);
             s.ctx.input.preedit = "图".into();
             s.ctx.input.push_key(Key::Escape);
@@ -3074,17 +3759,20 @@ mod workbench {
 
     #[test]
     fn deleting_requires_confirmation_for_the_original_entry_even_after_a_refresh() {
-        let (agent, app) = history();
+        let (agent, app) = history_with_sidebar();
         let mut s = Screen::new(920., 600., app);
-        s.click("Show preview");
+        s.preview_row("#f0a");
+        s.click("More actions");
         s.click("Delete");
         assert!(s.has("Confirm delete"));
         s.ctx.input.push_key(Key::Escape);
         s.frame();
         s.frame();
         assert!(!s.app.view.closed() && s.has("Hide preview"));
+        s.click("More actions");
         s.click("Delete");
         s.click("Cancel");
+        s.click("More actions");
         s.click("Delete");
         s.ctx.input.push_shortcut(Shortcut::command('2'));
         s.frame();
@@ -3107,7 +3795,7 @@ mod workbench {
 
     #[test]
     fn delete_key_on_a_row_prompts_and_defaults_to_cancel() {
-        let (agent, mut app) = history();
+        let (agent, mut app) = history_with_sidebar();
         app.language = Language::ZhCn;
         let mut s = Screen::new(920., 600., app);
         s.click("notes");
@@ -3133,15 +3821,15 @@ mod workbench {
     }
 
     #[test]
-    fn clipboard_uses_full_height_settings_navigation_and_dated_groups_in_all_themes() {
+    fn expanded_clipboard_uses_labelled_navigation_and_dated_groups_in_all_themes() {
         for (preset, frame, card, elev) in [
-            (Preset::Light, 0xfffbfbfc, 0xfff3f3f4, 0xffffffff),
-            (Preset::Dark, 0xff1b1e24, 0xff23262c, 0xff23272e),
-            (Preset::RicePaper, 0xfff7f4ee, 0xfff0ede7, 0xfffcfaf6),
-            (Preset::DistantHills, 0xff252930, 0xff2d3037, 0xff2c3038),
+            (Preset::Light, 0xffe9ebef, 0xfffbfbfc, 0xffffffff),
+            (Preset::Dark, 0xff15171c, 0xff1b1e24, 0xff23272e),
+            (Preset::RicePaper, 0xffeae6de, 0xfff7f4ee, 0xfffcfaf6),
+            (Preset::DistantHills, 0xff1e2127, 0xff252930, 0xff2c3038),
         ] {
             for lang in [Language::ZhCn, Language::En] {
-                let (agent, mut app) = history();
+                let (agent, mut app) = history_with_sidebar();
                 app.theme = preset;
                 app.language = lang;
                 app.view.set_card_layout(true);
@@ -3169,7 +3857,7 @@ mod workbench {
                             "收藏",
                             "分组",
                             "归档与标签",
-                            "加入队列",
+                            "加入粘贴队列",
                         ]
                     };
                 let nav = [all, images, text, favorites].map(|name| s.point(name));
@@ -3178,42 +3866,51 @@ mod workbench {
                         .all(|pair| pair[0].1 < pair[1].1 && pair[0].0 < 166.)
                 );
                 assert!(s.point("OCR").1 > nav[3].1 && s.point("OCR").0 < 166.);
-                assert!(s.point(groups).0 > 210. && !s.has(organize));
+                assert!(s.point(groups).0 < 210. && !s.has(organize));
                 let pixels = &s.target.snapshot().pixels;
-                // The rail runs from the window controls to the bottom edge.
-                // Dated records share a surface, with exposed sheet below the final group.
+                // Winc uses 6 pt of background around and between two
+                // equally colored cards. Corner pixels belong to the frame.
                 for (x, y, color) in [
-                    (3, 6, card),
-                    (3, 480, card),
+                    (3, 6, frame),
+                    (6, 6, frame),
+                    (3, 480, frame),
+                    (6, 480, card),
                     (185, 588, card),
-                    (213, 122, frame),
-                    (234, 160, card),
-                    (234, 480, frame),
-                    (521, 160, card),
-                    (543, 480, frame),
+                    (215, 480, card),
+                    (216, 480, frame),
+                    (221, 480, frame),
+                    (222, 480, card),
+                    (234, 480, card),
+                    (543, 480, card),
+                    (913, 480, card),
+                    (914, 480, frame),
+                    (415, 593, card),
+                    (415, 594, frame),
                     (917, 480, frame),
                 ] {
                     assert_eq!(pixels[y * 920 + x], color, "({x}, {y}) {lang:?}");
                 }
                 assert!(pixels.contains(&0xff1ec02a));
-                s.click(if lang == Language::En {
-                    "Show preview"
-                } else {
-                    "显示预览"
-                });
+                s.preview_row("#f0a");
                 if lang == Language::ZhCn {
                     s.snapshot(&format!("history-expanded-{preset:?}"));
                 }
                 let pixels = &s.target.snapshot().pixels;
                 assert!(pixels.contains(&elev));
-                // The divider between the list and preview reaches the last pixel.
-                let divider = 210 + (710_f32 * 0.41).round() as usize;
-                assert_ne!(pixels[170 * 920 + divider], frame);
-                assert_eq!(pixels[599 * 920 + divider], pixels[170 * 920 + divider]);
-                assert!(s.point(organize).0 > 750.);
+                // The internal divider ends with the main card.
+                let divider = 222 + (692_f32 * 0.41).round() as usize;
+                assert_ne!(pixels[170 * 920 + divider], card);
+                assert_eq!(pixels[593 * 920 + divider], pixels[170 * 920 + divider]);
+                assert_eq!(pixels[594 * 920 + divider], frame);
+                assert!(!s.has(organize));
+                s.click(if lang == Language::En {
+                    "More actions"
+                } else {
+                    "更多操作"
+                });
+                assert!(s.point(organize).0 > 500.);
                 assert_eq!(s.point(images), nav[1]);
                 assert!(s.point("微信截图").0 < 500. && s.point("HEX").0 > 500.);
-                s.click(organize);
                 s.click(enqueue);
                 assert_eq!(
                     Frame::read(&agent).unwrap().message,
@@ -3224,7 +3921,7 @@ mod workbench {
     }
 
     fn with_hits(items: Vec<HistoryHitDto>) -> (Channel, Screen<Panel<HistoryView>>) {
-        let (agent, mut app) = history();
+        let (agent, mut app) = history_with_sidebar();
         app.view.refresh().unwrap();
         let search = Frame::read(&agent).unwrap();
         app.view.handle(search.reply(page(items, None))).unwrap();
@@ -3251,18 +3948,13 @@ mod workbench {
                 .iter()
                 .any(|(_, n)| n.label() == Some("All") && n.description() == Some("270"))
         );
-        for name in [
-            "Today",
-            "Yesterday",
-            "Earlier",
-            "first line",
-            "Show preview",
-        ] {
+        for name in ["Today", "Yesterday", "Earlier", "first line"] {
             assert!(s.has(name), "{name}");
         }
         for name in [
             "second line",
             "Hide preview",
+            "Show preview",
             "#1",
             "#2",
             "#3",
@@ -3288,14 +3980,15 @@ mod workbench {
         s.click("Text");
         let request = Frame::read(&agent).unwrap();
         assert!(
-            matches!(&request.message,Message::HistorySearch(query) if !query.substring && !query.favorites_only)
+            matches!(&request.message,Message::HistoryBrowse { scope: Scope::Text, search: query } if !query.substring && !query.favorites_only)
         );
         s.app.view.handle(request.reply(page(items, None))).unwrap();
         s.frame();
-        assert!(!s.has("270") && s.has("2"));
+        assert!(!s.has("270") && !s.has("2"));
+        assert_eq!(s.app.view.hits().len(), 2);
         assert!(!s.has("Yesterday"));
         assert!(s.app.view.hits().iter().all(|h| !h.has_image));
-        s.click("first line");
+        s.preview_row("first line");
         assert_eq!(s.app.view.selected().unwrap().event_id, EventId(3));
         assert!(s.has("first line\nsecond line") && s.has("Hide preview") && !s.has("Earlier"));
         assert!(!s.has("List") && !s.has("Split"));
@@ -3306,7 +3999,7 @@ mod workbench {
 
     #[test]
     fn switching_layouts_keeps_a_scrolled_selection_and_pastes_only_the_visible_original() {
-        let (agent, mut app) = history();
+        let (agent, mut app) = history_with_sidebar();
         app.language = Language::ZhCn;
         app.view.refresh().unwrap();
         let request = Frame::read(&agent).unwrap();
@@ -3350,11 +4043,11 @@ mod workbench {
         let mut s = Screen::new(920., 600., app);
         let stride = s.point("备忘录 3").1 - s.point("备忘录 2").1;
         s.ctx.input.pointer = Some((430., 330.));
-        s.ctx.input.scroll = 40. + stride * 27.;
+        s.ctx.input.scroll = 28. + stride * 27.;
         s.frame();
         s.frame();
         let title = description.lines().next().unwrap();
-        s.click(title);
+        s.preview_row(title);
         s.frame();
         assert_eq!(s.app.view.selected().unwrap().event_id, EventId(30));
         assert!(s.has(description) && s.point(description).0 > 500.);
@@ -3364,6 +4057,7 @@ mod workbench {
         assert!(!s.has(description) && s.has("收起预览"));
         s.ctx.input.push_key(Key::Up);
         s.frame();
+        s.click("更多操作");
         s.click("文本处理");
         s.click("单行压缩");
         let preview = Frame::read(&agent).unwrap();
@@ -3408,7 +4102,7 @@ mod workbench {
         let text = "a".repeat(512);
         let event_id = EventId(7);
         let (agent, mut s) = with_hits(vec![hit(7, &text, false)]);
-        s.click("Show preview");
+        s.preview_row(&"a".repeat(120));
         let body = s
             .ctx
             .accessibility()
@@ -3423,7 +4117,7 @@ mod workbench {
             body.x0 >= 500.0 && body.x1 <= 920.0 && body.y1 - body.y0 > 30.0,
             "text must wrap inside the preview: {body:?}"
         );
-        for label in ["Copy", "Copy & close ↵", "Transform"] {
+        for label in ["More actions", "Copy & close ↵", "Hide preview"] {
             let (x, y) = s.point(label);
             assert!(
                 (500.0..920.0).contains(&x) && (0.0..600.0).contains(&y),
@@ -3432,6 +4126,7 @@ mod workbench {
         }
         assert!(s.has("Paint · Preview up to 512 characters · Copies full text"));
         s.snapshot("history-unbroken");
+        s.click("More actions");
         s.click("Transform");
         s.click("Single line");
         let first = Frame::read(&agent).unwrap();
@@ -3470,6 +4165,9 @@ mod workbench {
             ("Copy result & close ↵", false, false),
             ("Copy result & close ↵", true, true),
         ] {
+            if button == "Copy result" {
+                s.click("More actions");
+            }
             s.click(button);
             assert!(!s.app.view.closed());
             let write = Frame::read(&agent).unwrap();
@@ -3511,8 +4209,9 @@ mod workbench {
             hit(8, "next", false),
         ]);
         let event_id = EventId(7);
-        s.click("Show preview");
-        assert!(s.has("Transform") && !s.has("Original"));
+        s.preview_row("  hello");
+        assert!(!s.has("Transform") && !s.has("Original"));
+        s.click("More actions");
         s.click("Transform");
         for chip in [
             "Original",
@@ -3583,6 +4282,7 @@ mod workbench {
         assert!(s.has("Copy & close ↵") && !s.has("Original"));
         s.ctx.input.push_key(Key::Up);
         s.frame();
+        s.click("More actions");
         s.click("Transform");
         s.click("Trim");
         let read = Frame::read(&agent).unwrap();
@@ -3635,7 +4335,7 @@ mod workbench {
 
     #[test]
     fn json_is_verbatim_until_requested_and_can_be_copied_in_chinese() {
-        let (agent, mut app) = history();
+        let (agent, mut app) = history_with_sidebar();
         app.language = Language::ZhCn;
         app.view.refresh().unwrap();
         let request = Frame::read(&agent).unwrap();
@@ -3645,7 +4345,8 @@ mod workbench {
             .unwrap();
         let mut s = Screen::new(760., 480., app);
         assert!(s.has(raw));
-        s.click(raw);
+        s.preview_row(raw);
+        s.click("更多操作");
         s.click("文本处理");
         assert!(s.has(raw));
         s.click("格式化 JSON");
@@ -3693,10 +4394,14 @@ mod workbench {
 
     #[test]
     fn adaptive_actions_copy_rgb_ocr_and_native_text_without_crossing_item_types() {
-        let (agent, app) = history();
+        let (agent, app) = history_with_sidebar();
         let mut s = Screen::new(760., 480., app);
-        s.click("#f0a");
-        assert!(!s.has("Stage") && !s.has("Transform") && !s.has("Copy path"));
+        s.preview_row("#f0a");
+        s.click("More actions");
+        assert!(s.has("Copy RGB") && !s.has("Stage") && !s.has("Transform") && !s.has("Copy path"));
+        s.ctx.input.push_key(Key::Escape);
+        s.frame();
+        s.frame();
         for (label, fmt) in [
             ("HEX", crisp_ui::editor::ColorFormat::Hex),
             ("RGB", crisp_ui::editor::ColorFormat::Rgb),
@@ -3741,7 +4446,7 @@ mod workbench {
             hit(10, "text", false),
         ]);
         assert!(s.has("Image thumbnail") && s.target.snapshot().pixels.contains(&0xff1327e8));
-        s.click("Shot");
+        s.preview_row("Shot");
         let frame = s.target.snapshot();
         assert!(
             frame
@@ -3749,14 +4454,19 @@ mod workbench {
                 .chunks_exact(frame.width as usize)
                 .any(|row| row[540..].contains(&0xff1327e8))
         );
+        s.click("More actions");
         assert!(s.has("Pin") && s.has("Stage") && s.has("Copy path") && !s.has("Transform"));
+        s.ctx.input.push_key(Key::Escape);
+        s.frame();
+        s.frame();
         s.click("第二行");
         assert!(s.has("Show all matches"));
         s.click("Show all matches");
         assert_eq!(s.copied("Copy OCR").as_deref(), Some("first\n第二行"));
         s.frame();
         assert!(s.has("OCR text copied"));
-        assert_eq!(s.copied("Copy text ⇧↵").as_deref(), Some("first\n第二行"));
+        s.click("More actions");
+        assert_eq!(s.copied("Copy text").as_deref(), Some("first\n第二行"));
         s.frame();
         s.ctx.input.push_shortcut(Shortcut::new(Key::Enter).shift());
         assert_eq!(
@@ -3765,11 +4475,16 @@ mod workbench {
         );
         s.app.view.move_selection(1);
         s.frame();
-        assert!(s.has("Copy & close ↵") && !s.has("Copy text ⇧↵") && !s.has("Plain text ⇧↵"));
+        s.click("More actions");
+        assert!(s.has("Copy & close ↵") && !s.has("Copy text") && !s.has("Plain text"));
+        s.ctx.input.push_key(Key::Escape);
+        s.frame();
+        s.frame();
         s.app.view.move_selection(1);
         s.frame();
+        s.click("More actions");
         assert!(!s.has("Pin") && !s.has("Copy path") && s.has("Transform") && s.has("Stage"));
-        s.click("Plain text ⇧↵");
+        s.click("Plain text");
         assert_eq!(
             Frame::read(&agent).unwrap().message,
             Message::HistoryAction(Action::Paste {
@@ -3781,7 +4496,7 @@ mod workbench {
 
     #[test]
     fn navigation_search_filters_only_the_rail_and_preserves_the_record_query() {
-        let (agent, app) = history();
+        let (agent, app) = history_with_sidebar();
         let mut s = Screen::new(920., 600., app);
         s.ctx.input.text.push_str("test");
         s.frame();
@@ -3791,7 +4506,11 @@ mod workbench {
             .handle(query.reply(page(vec![hit(7, "test file", false)], None)))
             .unwrap();
         s.frame();
-        s.click("Filter groups and tags");
+        assert!(!s.has("Filter sidebar"));
+        s.click("Groups");
+        s.click("Filter sidebar");
+        s.frame();
+        assert!(s.has("Filter sidebar"));
         s.ctx.input.text.push('工');
         s.frame();
         assert!(s.has("工作") && !s.has("稍后处理") && !s.has("Favorites"));
@@ -3809,8 +4528,8 @@ mod workbench {
     }
 
     #[test]
-    fn minimum_history_width_keeps_navigation_stable_as_single_rows_open_and_close_the_preview() {
-        let (agent, mut app) = history();
+    fn narrow_split_keeps_navigation_stable_as_the_preview_opens_and_closes() {
+        let (agent, mut app) = history_with_sidebar();
         app.language = Language::ZhCn;
         let mut s = Screen::new(760., 480., app);
         s.frame();
@@ -3819,22 +4538,28 @@ mod workbench {
         let entry = s.point("微信截图");
         assert!(group < 162. && tag.0 < 162. && tag.1 < 455.);
         assert!(!s.has("HEX") && !s.has("notes\nImportant"));
-        assert!((s.point("notes").1 - entry.1 - 46.).abs() < 1.);
+        assert!((s.point("notes").1 - entry.1 - 34.).abs() < 1.);
         s.snapshot("history-minimum");
-        s.click("显示预览");
+        s.preview_row("#f0a");
         let preview = s.point("HEX").0;
         assert!(s.point("微信截图").0 > 190. && s.point("微信截图").0 < preview && preview < 760.);
         assert_eq!(s.point("工作"), tag);
-        assert!(s.has("内容") && s.point("复制并关闭 ↵").0 < s.point("归档与标签").0);
+        assert!(s.has("内容") && !s.has("归档与标签") && s.point("复制并关闭 ↵").0 < 760.);
         s.snapshot("history-expanded-minimum");
         s.click("微信截图");
+        s.click("更多操作");
+        s.advance(240);
+        s.snapshot("history-minimum-actions");
         for label in ["复制路径", "置顶贴图", "暂存", "收藏", "删除", "复制"] {
             let (x, y) = s.point(label);
             assert!(
-                (190. ..760.).contains(&x) && (46. ..90.).contains(&y),
+                (400. ..760.).contains(&x) && (90. ..480.).contains(&y),
                 "{label} at {x}, {y}"
             );
         }
+        s.ctx.input.push_key(Key::Escape);
+        s.frame();
+        s.frame();
         s.click("收起预览");
         assert_eq!(s.point("微信截图"), entry);
         assert!(!s.has("HEX"));
@@ -3843,6 +4568,7 @@ mod workbench {
         s.target = Offscreen::new(920., 600., 1.).unwrap();
         s.frame();
         assert!(s.has("展开侧栏") && !s.has("工作"));
+        s.advance(240);
         s.click("展开侧栏");
         s.target = Offscreen::new(760., 480., 1.).unwrap();
         s.frame();
@@ -3853,13 +4579,13 @@ mod workbench {
 
     #[test]
     fn tag_dot_label_and_count_share_one_highlight_and_hit_area() {
-        for x in [13., 27., 184., 196.] {
-            let (agent, app) = history();
+        for x in [18., 32., 189., 201.] {
+            let (agent, app) = history_with_sidebar();
             let mut s = Screen::new(920., 600., app);
             let y = s.point("工作").1;
             let row = |s: &Screen<Panel<HistoryView>>, y: f32| {
                 let frame = s.target.snapshot();
-                [13, 140, 196].map(|x| frame.pixels[y as usize * 920 + x])
+                [18, 145, 201].map(|x| frame.pixels[y as usize * 920 + x])
             };
             let base = row(&s, y);
             let current = row(&s, s.point("All").1);
@@ -3903,7 +4629,7 @@ mod workbench {
 
     #[test]
     fn sidebar_filters_global_tags_and_collapses_without_losing_the_current_search() {
-        let (agent, app) = history();
+        let (agent, app) = history_with_sidebar();
         let mut s = Screen::new(920., 600., app);
         s.click("工作");
         let tag = Frame::read(&agent).unwrap();
@@ -3915,13 +4641,13 @@ mod workbench {
             .handle(tag.reply(page(vec![hit(88, "工作记录", false)], None)))
             .unwrap();
         s.frame();
-        s.click("Hide sidebar");
+        s.click("Collapse sidebar");
         assert!(s.has("工作 ×") && s.has("工作记录") && !s.has("稍后处理"));
-        s.click("Show sidebar");
+        assert!(s.point("Images").0 < 44.);
         s.click("Images");
         let images = Frame::read(&agent).unwrap();
         assert!(
-            matches!(&images.message,Message::HistorySearch(q) if q.tag.is_none() && !q.favorites_only)
+            matches!(&images.message,Message::HistoryBrowse { scope: Scope::Images, search: q } if q.tag.is_none() && !q.favorites_only)
         );
         s.app
             .view
@@ -3933,13 +4659,17 @@ mod workbench {
         s.frame();
         assert_eq!(s.app.view.hits().len(), 1);
         assert_eq!(s.app.view.selected().unwrap().event_id, EventId(90));
-        s.click("Tag selected item");
+        assert!(!s.has("Tag selected item"));
+        s.context("image");
+        s.advance(180);
+        s.click("Tag & Folder");
+        s.frame();
         assert!(s.has("Add tag"));
     }
 
     #[test]
     fn folder_and_tag_filters_reset_in_one_click_and_escape_dismisses_popover_first() {
-        let (agent, mut app) = history();
+        let (agent, mut app) = history_with_sidebar();
         app.view.organize(Request::ListFolders).unwrap();
         let request = Frame::read(&agent).unwrap();
         app.view
@@ -3959,9 +4689,15 @@ mod workbench {
         s.frame();
         assert!(!s.app.view.closed());
         s.click("Groups");
-        s.click("Design");
+        s.advance(240);
+        s.snapshot("history-groups");
+        s.click("Folder · Design");
         let request = Frame::read(&agent).unwrap();
-        assert!(matches!(&request.message,Message::HistorySearch(q) if q.folder_id==Some(5)));
+        assert!(
+            matches!(&request.message,Message::HistorySearch(q) if q.folder_id==Some(5)),
+            "{:?}",
+            request.message
+        );
         s.app
             .view
             .handle(request.reply(page(vec![], None)))
@@ -3976,45 +4712,117 @@ mod workbench {
             .handle(request.reply(page(vec![], None)))
             .unwrap();
         s.click("Groups");
-        s.click("Folder or tag name");
-        s.ctx.input.text.push_str("OCR");
+        assert!(s.has("New folder name") && !s.has("Filter by name"));
+        s.click("Filter sidebar");
+        s.ctx.input.text.push_str("Rare");
         s.frame();
-        s.click("Filter by name");
+        s.click("Filter by tag name");
         let request = Frame::read(&agent).unwrap();
         assert!(
-            matches!(&request.message,Message::HistorySearch(q) if q.tag.as_deref()==Some("OCR"))
+            matches!(&request.message,Message::HistorySearch(q) if q.tag.as_deref()==Some("Rare"))
         );
         s.app
             .view
             .handle(request.reply(page(vec![], None)))
             .unwrap();
-        s.click("OCR ×");
+        s.click("Rare ×");
         assert!(
             matches!(Frame::read(&agent).unwrap().message,Message::HistorySearch(q) if q.tag.is_none())
         );
     }
 
     #[test]
-    fn queue_pill_filters_members_and_snippet_group_supports_removal() {
-        let (agent, app) = history();
+    fn copy_next_keeps_the_queue_open_on_failure_and_empty_replies() {
+        let (agent, app) = history_with_sidebar();
         let mut s = Screen::new(920., 600., app);
-        s.click("Groups");
-        s.click("Paste queue · 1");
-        let request = Frame::read(&agent).unwrap();
+        s.click("Paste queue");
+        let search = Frame::read(&agent).unwrap();
         s.app
             .view
-            .handle(request.reply(page(vec![hit(1, "no", false), hit(2, "yes", true)], None)))
+            .handle(search.reply(page(vec![hit(2, "queued", false)], None)))
+            .unwrap();
+        for (reply, notice) in [
+            (
+                Message::Error(crisp_ipc::ErrorCode::PermissionDenied),
+                "Copy failed (PermissionDenied)",
+            ),
+            (
+                Message::HistoryOrgResponse(Reply::QueueNext(None)),
+                "Queue empty",
+            ),
+        ] {
+            s.click("Copy next");
+            let pop = Frame::read(&agent).unwrap();
+            assert_eq!(
+                pop.message,
+                Message::HistoryOrgRequest(Request::QueuePopNext)
+            );
+            assert!(!s.app.view.closed() && s.has("queued"));
+            s.app.view.handle(pop.reply(reply)).unwrap();
+            s.frame();
+            assert!(!s.app.view.closed() && s.has(notice));
+        }
+        assert!(s.app.view.organization().queue.is_empty());
+        assert!(!s.has("queued"));
+    }
+
+    #[test]
+    fn queue_keeps_repeated_rows_in_copy_order_and_snippets_support_removal() {
+        let (agent, app) = history_with_sidebar();
+        let mut s = Screen::new(920., 600., app);
+        s.click("Paste queue");
+        let request = Frame::read(&agent).unwrap();
+        assert!(matches!(
+            &request.message,
+            Message::HistoryBrowse {
+                scope: Scope::Queue,
+                ..
+            }
+        ));
+        let older = hit(2, "first", true);
+        let mut newer = hit(1, "second", false);
+        newer.timestamp_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let items = vec![older.clone(), newer, older];
+        s.app
+            .view
+            .handle(request.reply(page(items.clone(), None)))
             .unwrap();
         s.frame();
-        assert_eq!(s.app.view.hits().len(), 1);
-        assert!(s.has("yes") && s.has("Copy next") && s.has("Clear queue"));
+        assert_eq!(s.app.view.hits(), items);
+        assert!(!s.has("Today") && !s.has("Earlier"));
+        assert!(s.has("second") && s.has("Copy next") && s.has("Clear queue"));
+        // Copying refreshes history. Returning to the first occurrence of
+        // the same event would make the next arrow key move to the wrong row.
+        s.app.view.move_selection(2);
+        s.app.view.refresh().unwrap();
+        let first = Frame::read(&agent).unwrap();
+        let cursor = HistoryCursorDto {
+            quality: 0,
+            uses: 1,
+            recency: 2,
+            id: items[1].event_id,
+        };
+        s.app
+            .view
+            .handle(first.reply(page(items[..2].to_vec(), Some(cursor))))
+            .unwrap();
+        assert!(s.app.view.selected().is_none());
+        let rest = Frame::read(&agent).unwrap();
+        s.app
+            .view
+            .handle(rest.reply(page(items[2..].to_vec(), None)))
+            .unwrap();
+        s.app.view.move_selection(-1);
+        assert_eq!(s.app.view.selected(), Some(&items[1]));
         s.click("Paste queue ×");
         let request = Frame::read(&agent).unwrap();
         s.app
             .view
             .handle(request.reply(page(vec![], None)))
             .unwrap();
-        s.click("Groups");
         s.click("Snippets");
         let request = Frame::read(&agent).unwrap();
         assert_eq!(
@@ -4035,8 +4843,13 @@ mod workbench {
             .unwrap();
         s.frame();
         assert!(s.has("Snippets ×") && s.has("sig") && !s.has("Copy & close ↵"));
-        s.click("regards");
+        s.preview_row("regards");
         assert!(s.has("Copy & close ↵"));
+        assert!(!s.has("Remove snippet"));
+        s.click("Hide preview");
+        s.advance(230);
+        s.context("sig");
+        s.advance(180);
         s.click("Remove snippet");
         assert_eq!(
             Frame::read(&agent).unwrap().message,
@@ -4045,9 +4858,39 @@ mod workbench {
     }
 
     #[test]
+    fn semantic_fallback_preserves_the_active_category() {
+        use crisp_core::HistoryCollection;
+        for (title, category) in [
+            ("Images", HistoryCollection::Images),
+            ("Text", HistoryCollection::Text),
+            ("Favorites", HistoryCollection::Favorites),
+        ] {
+            let (agent, app) = history_with_sidebar();
+            let mut s = Screen::new(920., 600., app);
+            s.ctx.input.text.push_str("snapshot");
+            s.frame();
+            let query = Frame::read(&agent).unwrap();
+            s.app.view.handle(query.reply(page(vec![], None))).unwrap();
+            s.click(title);
+            let scoped = Frame::read(&agent).unwrap();
+            s.app.view.handle(scoped.reply(page(vec![], None))).unwrap();
+            s.frame();
+            s.click("Try semantic");
+            assert_eq!(
+                Frame::read(&agent).unwrap().message,
+                Message::HistorySemantic {
+                    collection: category,
+                    query: "snapshot".into(),
+                    limit: 64
+                }
+            );
+        }
+    }
+
+    #[test]
     fn empty_fts_offers_one_shot_fallback_then_restores_word_search() {
         for semantic in [true, false] {
-            let (agent, app) = history();
+            let (agent, app) = history_with_sidebar();
             let mut s = Screen::new(920., 600., app);
             s.ctx.input.text.push_str("剪贴板");
             s.frame();
@@ -4084,24 +4927,28 @@ mod workbench {
     }
 
     #[test]
-    fn history_keeps_search_in_the_upper_right_and_title_draggable() {
+    fn history_keeps_search_in_the_main_card_and_the_trailing_space_draggable() {
         assert!(HistoryView::options().integrated_title_bar);
         for left in [0., 80.] {
-            let (_agent, app) = history();
+            let (_agent, app) = history_with_sidebar();
             let mut s = Screen::new(920., 600., app);
             s.ctx
                 .set_title_bar_insets(cpui::TitleBarInsets::new(left, 0., 28.));
             s.frame();
             let (x, y) = s.point("Search clipboard, OCR text, or code…");
-            let (px, py) = s.point("Show preview");
-            let (launcher, ly) = s.point("Launcher · Recent captures");
-            let (keys, ky) = s.point("Shortcuts");
-            let (settings, sy) = s.point("Settings");
-            assert!(px > left && px < 460. && x > 600. && x < launcher && launcher < keys);
-            assert!((ly - y).abs() < 2.);
-            assert!(keys < settings && settings < 920.);
-            assert!((ky - y).abs() < 2. && (sy - y).abs() < 2.);
+            let (px, py) = s.point("Collapse sidebar");
+            assert!(px > left && px < 210. && x > 222. && x < 920. && !s.has("Clipboard"));
             assert!((y - py).abs() < 2. && y < 28.);
+            for name in [
+                "Show preview",
+                "Launcher · Recent captures",
+                "Shortcuts",
+                "Settings",
+                "Refresh history",
+                "More actions",
+            ] {
+                assert!(!s.has(name), "{name} must stay out of the title bar");
+            }
             for (point, drag) in [((x, y), false), ((px, py), false), ((490., 3.), true)] {
                 s.ctx.input.pointer = Some(point);
                 s.ctx.input.pressed = true;
@@ -4121,7 +4968,8 @@ mod workbench {
         let first = hit(41, "first", false);
         let second = hit(42, "second", false);
         let (agent, mut s) = with_hits(vec![second.clone(), first.clone()]);
-        s.click("first");
+        s.preview_row("first");
+        s.click("More actions");
         s.click("Copy");
         let request = Frame::read(&agent).unwrap();
         assert_eq!(
@@ -4178,7 +5026,7 @@ mod workbench {
         let target = hit(31, "chosen", false);
         let previous = hit(32, "other", false);
         let (agent, mut s) = with_hits(vec![previous.clone(), target.clone()]);
-        s.click("chosen");
+        s.preview_row("chosen");
         s.app.view.refresh().unwrap();
         let stale = Frame::read(&agent).unwrap();
         s.app.view.refresh().unwrap();
@@ -4215,6 +5063,7 @@ mod workbench {
             .unwrap();
         s.frame();
         assert_eq!(s.app.view.selected().unwrap().event_id, target.event_id);
+        s.click("More actions");
         s.click("Copy");
         assert_eq!(
             Frame::read(&agent).unwrap().message,
@@ -4246,9 +5095,13 @@ mod workbench {
                 Message::HistorySearchCancel
             );
             let search = Frame::read(&agent).unwrap();
-            assert!(
-                matches!(&search.message, Message::HistorySearch(q) if q.query == if category {""} else {"entry"})
-            );
+            if category {
+                assert!(
+                    matches!(&search.message, Message::HistoryBrowse { scope: Scope::Text, search: q } if q.query.is_empty())
+                );
+            } else {
+                assert!(matches!(&search.message, Message::HistorySearch(q) if q.query == "entry"));
+            }
             s.app
                 .view
                 .handle(search.reply(page(vec![first.clone(), target.clone()], None)))
@@ -4265,9 +5118,9 @@ mod workbench {
     #[test]
     fn history_only_closes_after_copy_and_close_succeeds() {
         for (label, event_id) in [("notes", EventId(3)), ("rgb(30, 192, 42)", EventId(4))] {
-            let (agent, app) = history();
+            let (agent, app) = history_with_sidebar();
             let mut s = Screen::new(760., 480., app);
-            s.click(label);
+            s.preview_row(label);
             let finish = Action::Paste {
                 event_id,
                 plain_text: false,
@@ -4277,6 +5130,9 @@ mod workbench {
                 ("Copy & close ↵", finish, false, false),
                 ("Copy & close ↵", finish, true, true),
             ] {
+                if button == "Copy" {
+                    s.click("More actions");
+                }
                 s.click(button);
                 assert!(!s.app.view.closed());
                 let request = Frame::read(&agent).unwrap();
@@ -4302,40 +5158,57 @@ mod workbench {
 
     #[test]
     fn history_keeps_controls_in_the_header_and_escape_dismisses_one_layer() {
-        let (agent, app) = history();
+        let (agent, app) = history_with_sidebar();
         let mut s = Screen::new(920., 600., app);
         assert!(!s.has("270 entries") && !s.has("Active · 270 entries"));
-        for button in ["Shortcuts", "Settings"] {
-            assert!(
-                s.point(button).1 < 46.,
-                "{button} must stay in the title bar"
-            );
+        assert!(!s.has("Clipboard") && s.point("Collapse sidebar").1 < 46.);
+        for command in [
+            "Clipboard menu",
+            "Shortcuts",
+            "Settings",
+            "Launcher · Recent captures",
+            "Refresh history",
+            "Refresh queue",
+            "Pause history",
+            "Resume history",
+        ] {
+            assert!(!s.has(command));
         }
-        s.app.view.toggle_paused().unwrap();
-        let request = Frame::read(&agent).unwrap();
-        assert_eq!(
-            request.message,
-            Message::HistoryAction(Action::SetPaused(true))
-        );
+        // The Settings window controls monitoring. An open list reflects
+        // its status without a second pause switch or manual refresh.
         s.app
             .view
-            .handle(request.reply(Message::HistoryActionResult(
-                crisp_ipc::HistoryActionResultDto {
-                    ok: true,
-                    paused: true,
-                    message: "stopped".into(),
-                },
-            )))
+            .handle(Frame {
+                session_id: SessionId(9),
+                request_id: 0,
+                message: Message::HistoryChanged,
+            })
             .unwrap();
+        let status = Frame::read(&agent).unwrap();
+        assert_eq!(status.message, Message::ClipboardStatusRequest);
+        let request = Frame::read(&agent).unwrap();
+        assert!(matches!(request.message, Message::HistorySearch(_)));
+        s.app
+            .view
+            .handle(
+                status.reply(Message::ClipboardStatusResponse(ClipboardStatusDto {
+                    smart_paste_owned: false,
+                    projection: ClipboardProjectionMode::ImageOnly,
+                    last_app: None,
+                    total_events: 270,
+                    paused: true,
+                })),
+            )
+            .unwrap();
+        let mut records = page(vec![hit(1, "#f0a", false)], None);
+        if let Message::HistorySearchResults(page) = &mut records {
+            page.paused = true;
+        }
+        s.app.view.handle(request.reply(records)).unwrap();
         s.frame();
-        assert!(s.has("stopped"));
         assert!(s.point("Paused").1 < 46. && !s.has("Paused · 270 entries"));
-        s.app.view.toggle_paused().unwrap();
-        assert_eq!(
-            Frame::read(&agent).unwrap().message,
-            Message::HistoryAction(Action::SetPaused(false))
-        );
-        s.click("Show preview");
+        assert!(!s.has("Resume history"));
+        s.preview_row("#f0a");
         s.click("Info");
         for detail in [
             Request::GetFormats(EventId(1)),
@@ -4352,7 +5225,7 @@ mod workbench {
         assert!(!s.app.view.closed() && !s.has("Provenance timeline") && s.has("HEX"));
         s.ctx.input.push_key(Key::Escape);
         s.frame();
-        assert!(!s.app.view.closed() && !s.has("HEX") && s.has("Show preview"));
+        assert!(!s.app.view.closed() && !s.has("HEX") && !s.has("Hide preview") && s.has("#f0a"));
         s.ctx.input.push_key(Key::Escape);
         s.frame();
         assert!(s.app.view.closed());
@@ -4360,7 +5233,7 @@ mod workbench {
 
     #[test]
     fn failed_image_page_does_not_trigger_a_retry_on_each_frame() {
-        let (agent, app) = history();
+        let (agent, app) = history_with_sidebar();
         let mut s = Screen::new(1100., 690., app);
         s.click("Images");
         let request = Frame::read(&agent).unwrap();
@@ -4390,12 +5263,12 @@ mod workbench {
 
     #[test]
     fn image_pages_keep_exact_cursors_and_inspector_requests_follow_selection() {
-        let (agent, app) = history();
+        let (agent, app) = history_with_sidebar();
         let mut s = Screen::new(900., 500., app);
         s.click("Images");
         let request = Frame::read(&agent).unwrap();
         assert!(
-            matches!(&request.message,Message::HistorySearch(q) if q.cursor.is_none() && !q.favorites_only)
+            matches!(&request.message,Message::HistoryBrowse { scope: Scope::Images, search: q } if q.cursor.is_none() && !q.favorites_only)
         );
         let cursor = HistoryCursorDto {
             quality: 1,
@@ -4409,7 +5282,9 @@ mod workbench {
             .unwrap();
         s.frame();
         let more = Frame::read(&agent).unwrap();
-        assert!(matches!(&more.message,Message::HistorySearch(q) if q.cursor==Some(cursor)));
+        assert!(
+            matches!(&more.message,Message::HistoryBrowse { scope: Scope::Images, search: q } if q.cursor==Some(cursor))
+        );
         s.app
             .view
             .handle(more.reply(page(
@@ -4420,7 +5295,7 @@ mod workbench {
         s.frame();
         assert_eq!(s.app.view.hits().len(), 1);
         assert_eq!(s.app.view.selected().unwrap().event_id, EventId(2));
-        s.click("Photo");
+        s.preview_row("Photo");
         s.click("Info");
         for detail in [
             Request::GetFormats(EventId(2)),
@@ -4435,7 +5310,6 @@ mod workbench {
         assert!(
             matches!(Frame::read(&agent).unwrap().message,Message::HistorySearch(q) if q.favorites_only)
         );
-        s.click("Groups");
         s.click("Snippets");
         assert_eq!(
             Frame::read(&agent).unwrap().message,
@@ -4462,9 +5336,7 @@ fn sync_route_controls_are_bilingual_and_confirmation_is_bound_to_the_prompt() {
         let label = |cn: &'static str, en: &'static str| if zh { cn } else { en };
         if zh {
             s.click("General");
-            if cfg!(any(windows, target_os = "linux")) {
-                s.click("Interface language");
-            }
+            s.click("Interface language");
             s.click("简体中文");
         }
         s.app.messages.clear();

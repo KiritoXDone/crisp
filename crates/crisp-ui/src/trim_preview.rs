@@ -84,12 +84,9 @@ impl TrimPreview {
     }
 
     pub fn options() -> Options {
-        Options::new("Crisp recording")
+        crate::theme::window("Crisp recording")
             .size(840, 620)
             .min_size(620, 420)
-            .decorations(!crate::CLIENT_CAPTIONS)
-            .integrated_title_bar(true)
-            .centered()
     }
 
     pub fn trim(&self) -> (u64, u64) {

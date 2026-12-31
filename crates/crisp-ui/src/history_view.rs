@@ -1,6 +1,8 @@
 //! The agent owns the clipboard and storage. Only the interactive host reads
 //! the shared channel, so opening history never races a snapshot handle.
+mod actions;
 mod feed;
+mod header;
 mod launcher;
 mod organization;
 mod preview;
@@ -12,7 +14,7 @@ use crate::{
     icon_button, locale,
 };
 use cpui::{IconName, Key, Options, Shortcut, Ui};
-use crisp_core::{EventId, SessionId};
+use crisp_core::{EventId, HistoryCollection as Collection, SessionId};
 use crisp_ipc::{
     Channel, Frame, HistoryActionDto as Action, HistoryCursorDto, HistoryHitDto, HistorySearchDto,
     MAX_QUERY_BYTES, Message,
@@ -35,14 +37,6 @@ pub enum Filter {
     Semantic,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Collection {
-    All,
-    Favorites,
-    Images,
-    Text,
-}
-
 #[derive(Clone, Copy)]
 enum AfterAction {
     Copy { close: bool },
@@ -50,12 +44,18 @@ enum AfterAction {
     Refresh,
 }
 
+// The picker starts as one column. Only user-requested panes occupy space.
+const ICON_RAIL: f32 = 44.;
+const SPLIT_MIN: f32 = 550.;
+const FULL_RAIL_MIN: f32 = 680.;
+
 pub struct HistoryView {
     collection: Collection,
     compact: bool,
     sidebar_visible: bool,
     preview_visible: bool,
     navigation_query: String,
+    show_navigation_filter: bool,
     navigation_focused: bool,
     hide_hints: bool,
     feed: feed::Feed,
@@ -73,7 +73,8 @@ pub struct HistoryView {
     selected: usize,
     // A refresh may reorder rows, including immediately after a successful copy.
     // Keep the target and previous page depth until the replacement results arrive.
-    restore_selection: Option<(EventId, usize)>,
+    replacing: bool,
+    restore_selection: Option<feed::Selection>,
     reveal: bool,
     paused: bool,
     service: crate::ClipboardService,
@@ -91,9 +92,10 @@ impl HistoryView {
         let mut view = Self {
             open_view: None,
             compact: false,
-            sidebar_visible: true,
+            sidebar_visible: false,
             preview_visible: false,
             navigation_query: String::new(),
+            show_navigation_filter: false,
             navigation_focused: false,
             hide_hints: false,
             org: Organization::default(),
@@ -105,6 +107,7 @@ impl HistoryView {
             hits: Vec::new(),
             cursor: None,
             selected: 0,
+            replacing: false,
             restore_selection: None,
             reveal: false,
             paused: false,
@@ -127,12 +130,9 @@ impl HistoryView {
     }
 
     pub fn options() -> Options {
-        Options::new("Clipboard history")
-            .size(920, 600)
-            .min_size(760, 480)
-            .decorations(!crate::CLIENT_CAPTIONS)
-            .integrated_title_bar(true)
-            .centered()
+        crate::theme::window("Clipboard history")
+            .size(448, 480)
+            .min_size(388, 360)
     }
 
     pub fn history_card_layout(&self) -> bool {
@@ -235,18 +235,27 @@ impl HistoryView {
         self.reload(true)
     }
 
-    fn reload(&mut self, preserve_selection: bool) -> io::Result<()> {
-        if !preserve_selection {
-            self.restore_selection = None;
-        } else if let Some(hit) = self.selected() {
-            // Bursts of HistoryChanged can cancel a request while hits is empty.
-            // In that case retain the target from the first refresh.
-            self.restore_selection = Some((hit.event_id, self.feed.pages));
+    // An agent broadcast can precede the acknowledgement on the same
+    // channel. Do not cancel the newer read just to request it again.
+    fn refresh_after(&mut self, mutation: u64) -> io::Result<()> {
+        if self.search.is_none_or(|request| request < mutation) {
+            self.refresh()?;
         }
+        Ok(())
+    }
+
+    fn reload(&mut self, preserve_selection: bool) -> io::Result<()> {
         self.cancel_search()?;
-        self.clear_results();
-        if self.org.queue_open() && self.org.queue.is_empty() {
-            return Ok(());
+        // An unsolicited update must not blank the list or tear down the
+        // current editor while the agent is still assembling the first page.
+        self.replacing = preserve_selection && self.selected().is_some();
+        if self.replacing {
+            self.cursor = None;
+        } else {
+            if !preserve_selection {
+                self.restore_selection = None;
+            }
+            self.clear_results();
         }
         if self.org.snippets_open() {
             return self.organize(Request::ListSnippets);
@@ -279,7 +288,8 @@ impl HistoryView {
     }
 
     fn fetch(&mut self, cursor: Option<HistoryCursorDto>) -> io::Result<()> {
-        let id = self.send(Message::HistorySearch(HistorySearchDto {
+        use crisp_ipc::HistoryScopeDto as Scope;
+        let search = HistorySearchDto {
             query: self.query.clone(),
             substring: self.filter == Filter::Substring,
             favorites_only: self.collection == Collection::Favorites,
@@ -287,9 +297,29 @@ impl HistoryView {
             folder_id: self.org.folder,
             limit: 64,
             cursor,
-        }))?;
-        self.search = Some(id);
+        };
+        let scope = match self.collection {
+            _ if self.org.queue_open() => Some(Scope::Queue),
+            Collection::Images => Some(Scope::Images),
+            Collection::Text => Some(Scope::Text),
+            Collection::All | Collection::Favorites => None,
+        };
+        self.search = Some(self.send(match scope {
+            Some(scope) => Message::HistoryBrowse { scope, search },
+            None => Message::HistorySearch(search),
+        })?);
         Ok(())
+    }
+
+    pub fn set_sidebar_visible(&mut self, visible: bool) {
+        if self.sidebar_visible == visible {
+            return;
+        }
+        self.sidebar_visible = visible;
+        self.navigation_focused = false;
+        self.show_navigation_filter = false;
+        self.navigation_query.clear();
+        self.reveal = true;
     }
 
     pub fn set_preview_visible(&mut self, visible: bool) {
@@ -298,12 +328,21 @@ impl HistoryView {
         }
         self.preview_visible = visible;
         self.reveal = true;
-        if !visible {
+        if visible {
+            self.load_preview_image();
+        } else {
+            self.preview.image = None;
             // Never copy a transform that is no longer visible to the user.
             self.preview.drawer = None;
             self.preview.transform = None;
             self.org.clear_transform();
         }
+    }
+
+    fn toggle_preview(&mut self, ui: &mut Ui<'_>) {
+        ui.clear_focus();
+        self.set_preview_visible(!self.preview_visible);
+        ui.request_repaint();
     }
 
     pub fn move_selection(&mut self, delta: isize) {
@@ -381,13 +420,6 @@ impl HistoryView {
         Ok(())
     }
 
-    pub fn toggle_paused(&mut self) -> io::Result<()> {
-        if self.service != crate::ClipboardService::Ready {
-            return Ok(());
-        }
-        self.act(Action::SetPaused(!self.paused))
-    }
-
     /// Late replies from a cancelled search, old page or closed window are ignored.
     pub fn handle(&mut self, frame: Frame) -> io::Result<()> {
         if frame.session_id != self.session {
@@ -438,7 +470,7 @@ impl HistoryView {
                         AfterAction::SetPaused => self.notify(result.message),
                         AfterAction::Refresh => {
                             self.notify(result.message);
-                            self.refresh()?;
+                            self.refresh_after(id)?;
                         }
                     }
                 } else {
@@ -449,25 +481,26 @@ impl HistoryView {
                 self.request_recents()?;
                 self.total = None;
                 self.status = Some(self.send(Message::ClipboardStatusRequest)?);
-                if self.org.initialized {
-                    self.organize(Request::ListTags)?;
-                }
+                // Refresh auxiliary data only when a view consumes it. Ordinary
+                // copies should not read every folder, tag or queue entry.
+                self.org.initialized = false;
                 self.refresh()?;
             }
             Message::Error(code) => {
+                let mut reason = t(self.language, "历史记录请求失败", "History request failed");
                 if let Some((current, after)) = self.action
                     && current == id
                 {
                     self.action = None;
                     if matches!(after, AfterAction::Copy { .. }) {
-                        self.notify(format!(
-                            "{} ({code:?})",
-                            t(self.language, "复制失败", "Copy failed")
-                        ));
-                        return Ok(());
+                        reason = t(self.language, "复制失败", "Copy failed");
                     }
                 } else if self.search == Some(id) {
                     self.search = None;
+                    if self.replacing {
+                        // A failed revalidation must not keep deleted or expired entries.
+                        self.clear_results();
+                    }
                     // Do not retry a failed keyset page on every frame.
                     self.cursor = None;
                     self.restore_selection = None;
@@ -477,6 +510,9 @@ impl HistoryView {
                 } else {
                     match self.org.take(id) {
                         None => return Ok(()),
+                        Some(Request::QueuePopNext) => {
+                            reason = t(self.language, "复制失败", "Copy failed");
+                        }
                         Some(Request::ApplyTransform { .. }) => {
                             self.preview.transform = None;
                             self.notify(
@@ -495,10 +531,7 @@ impl HistoryView {
                         _ => {}
                     }
                 }
-                self.notify(format!(
-                    "{} ({code:?})",
-                    t(self.language, "历史记录请求失败", "History request failed")
-                ));
+                self.notify(format!("{reason} ({code:?})"));
             }
             _ => {}
         }
@@ -506,6 +539,7 @@ impl HistoryView {
     }
 
     fn clear_results(&mut self) {
+        self.replacing = false;
         self.hits.clear();
         self.selected = 0;
         self.reveal = false;
@@ -527,7 +561,11 @@ impl HistoryView {
     ) -> io::Result<()> {
         // The interactive host owns the channel reader for auxiliary requests.
         // Standalone embedders can request these explicitly via organize().
-        if !self.org.initialized {
+        if !self.org.initialized
+            && (self.sidebar_visible
+                || self.org.grouped()
+                || self.preview.drawer == Some(preview::Drawer::Organize))
+        {
             self.organize(Request::QueueStatus)?;
             self.organize(Request::ListFolders)?;
             self.organize(Request::ListTags)?;
@@ -557,17 +595,32 @@ impl HistoryView {
         if self.launcher.is_some() {
             return self.show_launcher(ui, l, keys, controls);
         }
+        if self.pending_delete.is_none() && ui.input().preedit.is_empty() {
+            if keys.hit("launcher", ui.shortcut_pressed(Shortcut::command('l'))) {
+                self.open_launcher()?;
+                ui.clear_focus();
+                ui.request_repaint();
+                return Ok(());
+            }
+            if keys.hit("settings", ui.shortcut_pressed(Shortcut::command(','))) {
+                self.open_view = Some((Self::next_id(), Message::SettingsOpen));
+            }
+        }
         if self.pending_delete.is_none()
             && ui.input().preedit.is_empty()
             && ui.key_pressed(Key::Escape)
         {
             // CPUI consumes Escape first for popovers and IME composition.
             ui.take_key(Key::Escape);
-            if self.navigation_focused && !self.navigation_query.is_empty() {
+            if self.navigation_focused {
                 self.navigation_query.clear();
+                self.navigation_focused = false;
+                ui.clear_focus();
             } else if self.preview.drawer.take().is_none() {
                 if self.preview_visible {
                     self.set_preview_visible(false);
+                } else if self.sidebar_visible && ui.window_size().0 < FULL_RAIL_MIN {
+                    self.set_sidebar_visible(false);
                 } else if self.org.snippets_open() {
                     if self.org.snippet_query.is_empty() {
                         return self.close();
@@ -589,438 +642,135 @@ impl HistoryView {
             ..ui.theme()
         };
         if keys.on("sidebar") {
-            self.sidebar_visible = !self.sidebar_visible;
+            self.toggle_sidebar(ui);
         }
         if !self.org.snippets_open() && !self.navigation_focused && self.selected().is_some() {
             self.preview_shortcut(ui, l, keys);
         }
-        if keys.on("preview") {
-            self.set_preview_visible(!self.preview_visible);
-        } else if matches!(keys.command, Some("info" | "tags" | "transform"))
+        if matches!(keys.command, Some("info" | "tags" | "transform"))
             || TEXT_COMMANDS.iter().any(|(id, ..)| keys.on(id))
         {
             self.set_preview_visible(true);
         }
         ui.with_theme(chrome, |ui| {
-            ui.row().fill().bg(p.card_bg).gap(0).children(|ui| {
-                let w = ui.window_size().0;
-                let expanded = self.sidebar_visible;
-                let captions = crate::theme::captions(ui);
-                let rail = if expanded {
-                    (w * 0.25).round().clamp(172., 210.)
-                } else {
-                    0.
-                };
-                if expanded {
-                    self.sidebar(ui, l, rail - 1., keys, captions.left)?;
-                    ui.column().w(1).h_fill().bg(p.hairline).children(|_| {});
-                } else {
-                    self.navigation_focused = false;
+            let w = ui.window_size().0;
+            if w < FULL_RAIL_MIN && self.preview_visible {
+                self.set_sidebar_visible(false);
+            }
+            use crate::theme::workspace::{self, GAP, MARGIN};
+            let panel = self.sidebar_visible.then_some(if w < FULL_RAIL_MIN {
+                164.
+            } else {
+                (w * 0.25).round().clamp(172., 210.)
+            });
+            let rail = panel.map_or(ICON_RAIL, |width| width + GAP);
+            workspace::show(ui, panel, |ui| {
+                self.toolbar(ui, l, keys, panel)?;
+                if self.closed {
+                    return Ok(());
                 }
-                ui.column().fill().gap(0).children(|ui| {
-                    self.toolbar(ui, l, keys, controls, expanded, captions)?;
-                    if self.closed {
-                        return Ok(());
-                    }
-                    if self.preview_visible {
-                        self.preview_toolbar(ui, l, keys)?;
-                    } else if !expanded {
-                        self.scopes(ui, l)?;
-                    }
-                    let split = self.preview_visible;
-                    let list_width = if split {
-                        ((w - rail) * 0.41).round()
+                ui.row().fill().px(MARGIN).gap(0).children(|ui| {
+                    if let Some(width) = panel {
+                        self.sidebar(ui, l, width, keys)?;
+                        ui.row().w(GAP).children(|_| {});
                     } else {
-                        w - rail
-                    };
+                        self.sidebar(ui, l, ICON_RAIL - 1., keys)?;
+                        divider(ui);
+                    }
                     ui.key("history-body", |ui| {
-                        ui.row().fill().gap(0).children(|ui| -> io::Result<()> {
-                            ui.column()
-                                .w(list_width)
-                                .h_fill()
-                                .gap(0)
-                                .when(split, |s| s.pl(14).pr(10).pt(10))
-                                .when(!split, |s| s.px(20).pb(6))
-                                .overflow_hidden()
-                                .children(|ui| -> io::Result<()> {
-                                    if self.org.snippets_open() {
-                                        self.snippets(ui, l, keys)?;
-                                    } else {
-                                        if self.org.queue_open() {
-                                            self.queue_actions(ui, l)?;
-                                        }
-                                        self.results(ui, l, keys, controls)?;
-                                    }
-                                    Ok(())
-                                })?;
-                            if split {
-                                ui.column().w(1).h_fill().bg(p.hairline).children(|_| {});
-                                // Keep a long unbroken word from setting the inspector's
-                                // minimum width. Its selectable text wraps inside this column.
-                                ui.column()
-                                    .w((w - rail - list_width - 1.).max(0.))
-                                    .h_fill()
-                                    .gap(0)
-                                    .overflow_hidden()
-                                    .children(|ui| self.inspector(ui, tag, l, keys))?;
-                            }
-                            Ok(())
-                        })
-                    })?;
-                    self.show_notice(ui, rail);
-                    Ok::<_, io::Error>(())
-                })
+                        self.body(ui, tag, keys, controls, w - 2. * MARGIN - rail)
+                    })
+                })?;
+                self.show_notice(ui, MARGIN + rail);
+                Ok::<_, io::Error>(())
             })
         })?;
+        // Let focused inputs, buttons, popups and IME composition claim Space first.
+        if self.pending_delete.is_none()
+            && !self.navigation_focused
+            && ui.window_focused()
+            && ui.input().preedit.is_empty()
+            && keys.hit("preview", ui.key_pressed(Key::Space))
+            && (self.preview_visible
+                || if self.org.snippets_open() {
+                    self.org.selected_snippet.is_some()
+                } else {
+                    self.selected().is_some()
+                })
+        {
+            self.toggle_preview(ui);
+        }
         self.confirm_delete(ui, l)
     }
 
-    fn preview_toolbar(
-        &mut self,
-        ui: &mut Ui<'_>,
-        l: Locale,
-        keys: crate::commands::Keys<'_>,
-    ) -> io::Result<()> {
-        let mut refresh = false;
-        ui.row()
-            .w_fill()
-            .h(43)
-            .px(20)
-            .gap(8)
-            .items_center()
-            .children(|ui| -> io::Result<()> {
-                self.groups(ui, l)?;
-                refresh = icon_button(
-                    ui,
-                    IconName::Refresh,
-                    t(l, "刷新记录", "Refresh history"),
-                    false,
-                    false,
-                );
-                ui.spacer();
-                ui.row()
-                    .gap(4)
-                    .items_center()
-                    .disabled(self.action.is_some() || self.org.popping())
-                    .children(|ui| self.preview_actions(ui, l, keys))
-            })?;
-        hairline(ui);
-        if refresh {
-            self.refresh()?;
-        }
-        Ok(())
-    }
-
-    fn preview_button(&mut self, ui: &mut Ui<'_>, l: Locale) {
-        let label = if self.preview_visible {
-            t(l, "收起预览", "Hide preview")
+    fn toggle_sidebar(&mut self, ui: &mut Ui<'_>) {
+        if ui.window_size().0 < FULL_RAIL_MIN && self.preview_visible {
+            self.set_preview_visible(false);
+            self.set_sidebar_visible(true);
         } else {
-            t(l, "显示预览", "Show preview")
-        };
-        let disabled =
-            !self.preview_visible && !self.org.snippets_open() && self.selected().is_none();
-        if icon_button(
-            ui,
-            IconName::PanelRight,
-            label,
-            self.preview_visible,
-            disabled,
-        ) {
-            // Enter must still act on the selected record after a mouse toggle.
-            ui.clear_focus();
-            self.set_preview_visible(!self.preview_visible);
-            ui.request_repaint();
+            self.set_sidebar_visible(!self.sidebar_visible);
         }
+        ui.clear_focus();
+        ui.request_repaint();
     }
 
-    fn toolbar(
+    fn body(
         &mut self,
         ui: &mut Ui<'_>,
-        l: Locale,
+        tag: u32,
         keys: crate::commands::Keys<'_>,
         controls: &crisp_ipc::UiControlsDto,
-        expanded: bool,
-        captions: crate::theme::caption::Captions,
+        width: f32,
     ) -> io::Result<()> {
-        let snippets = self.org.snippets_open();
-        let mut query = if snippets {
-            self.org.snippet_query.clone()
+        let l = self.language;
+        let show_preview = self.preview_visible;
+        let split = show_preview && width >= SPLIT_MIN;
+        let show_list = !show_preview || split;
+        let list_width = if split {
+            (width * 0.41).round()
+        } else if show_list {
+            width
         } else {
-            self.query.clone()
+            0.
         };
-        let bar = ui.title_bar_insets();
-        let client = crate::theme::client_title_bar(bar);
-        let left = if expanded {
-            20.
-        } else if client {
-            12.
-        } else {
-            bar.left.max(20.)
-        };
-        let right = if client { 12. } else { bar.right.max(16.) };
-        let p = crate::palette(ui);
-        let search = ui
-            .row()
-            .w_fill()
-            .min_h(if client { 52. } else { bar.height.max(46.) })
-            .items_center()
-            .pl(left)
-            .pr(right)
-            .drag_window()
-            .gap(5)
-            .children(|ui| {
-                if !expanded {
-                    captions.left.show(ui, l);
-                }
-                if !expanded
-                    && icon_button(
-                        ui,
-                        IconName::SidebarCollapsed,
-                        t(l, "展开侧栏", "Show sidebar"),
-                        false,
-                        false,
-                    )
-                {
-                    self.sidebar_visible = true;
-                }
-                let show_status = self.service != crate::ClipboardService::Unknown
-                    && (self.service != crate::ClipboardService::Ready || self.paused);
-                if !(show_status || client) || ui.window_size().0 >= 900. {
-                    ui.text(t(l, "剪贴板", "Clipboard")).muted();
-                    ui.icon(IconName::ChevronRight).size(13).text_color(p.dim);
-                }
-                if expanded && self.org.grouped() && !self.preview_visible {
-                    self.groups(ui, l)?;
-                } else {
-                    let context = if snippets {
-                        t(l, "快捷片段", "Snippets")
-                    } else if self.org.queue_open() {
-                        t(l, "粘贴队列", "Paste queue")
-                    } else if self.org.grouped() {
-                        t(l, "历史记录", "History")
+        if show_list {
+            let dated = self.sidebar_visible && !self.org.queue_open() && !split;
+            ui.column()
+                .w(list_width)
+                .h_fill()
+                .gap(0)
+                .px(if dated { 12 } else { 7 })
+                .pt(if dated { 0 } else { 6 })
+                .pb(6)
+                .overflow_hidden()
+                .children(|ui| -> io::Result<()> {
+                    if self.org.snippets_open() {
+                        self.snippets(ui, l, keys, true)?;
                     } else {
-                        Self::collections(l)
-                            .into_iter()
-                            .find(|e| e.0 == self.collection)
-                            .unwrap()
-                            .1
-                    };
-                    ui.text(context).truncate();
-                    if expanded && self.collection != Collection::All && self.search.is_none() {
-                        ui.text(format!(
-                            "{}{}",
-                            self.hits.len(),
-                            if self.cursor.is_some() { "+" } else { "" }
-                        ))
-                        .muted()
-                        .text_size(12);
-                    }
-                }
-                self.preview_button(ui, l);
-                if expanded && !self.org.grouped() && !self.preview_visible {
-                    self.groups(ui, l)?;
-                }
-                if show_status {
-                    ui.text(self.service.label(l, self.paused))
-                        .muted()
-                        .text_sm()
-                        .truncate();
-                }
-                ui.spacer();
-                let hint = if snippets {
-                    t(l, "搜索快捷片段…", "Search snippets…")
-                } else {
-                    t(
-                        l,
-                        "搜索剪贴板、OCR 文字或代码…",
-                        "Search clipboard, OCR text, or code…",
-                    )
-                };
-                let colors = crate::theme::search_style(ui, p.card_bg);
-                let scale = ui.scale_factor();
-                let ring = scale.round().max(1.) / scale;
-                // Leave room for the launcher, keyboard, settings and native caption buttons.
-                let reserve = if client { 108. } else { right - 16. };
-                let width = ((ui.window_size().0 * 0.34).clamp(226., 340.) - reserve).max(166.);
-                // Keep focus stable when the header changes after selecting a record.
-                let search = ui.key("history-query", |ui| {
-                    ui.with_theme(colors, |ui| {
-                        let (search, field) = ui
-                            .row()
-                            .w(width)
-                            .h(28)
-                            .items_center()
-                            .gap(4)
-                            .px(7)
-                            .bg(colors.surface)
-                            .rounded(6)
-                            .focus_within(|s| s.bg(p.card_bg).ring(ring, colors.accent))
-                            .children_with_response(|ui| {
-                                let search = ui
-                                    .text_input(&mut query)
-                                    .w_fill()
-                                    .unframed()
-                                    .autofocus()
-                                    .clearable()
-                                    .icon(crate::theme::glyph(IconName::Search))
-                                    .placeholder(if snippets {
-                                        hint
-                                    } else {
-                                        t(l, "搜索剪贴板", "Search clipboard")
-                                    })
-                                    .aria_label(hint)
-                                    .response();
-                                if self.pending_delete.is_none()
-                                    && ui.input().preedit.is_empty()
-                                    && keys
-                                        .hit("search", ui.shortcut_pressed(Shortcut::command('f')))
-                                {
-                                    ui.focus(&search);
-                                }
-                                if !self.hide_hints
-                                    && let Some(key) = crate::commands::binding(
-                                        controls,
-                                        "history",
-                                        "search",
-                                        Some(Shortcut::command('f')),
-                                    )
-                                {
-                                    ui.kbd(key);
-                                }
-                                search
-                            });
-                        if field.clicked() && !search.focused() {
-                            ui.focus(&search);
+                        if self.org.queue_open() {
+                            self.queue_actions(ui, l)?;
                         }
-                        search
-                    })
-                });
-                if icon_button(
-                    ui,
-                    IconName::Modules,
-                    t(l, "启动器 · 最近截图", "Launcher · Recent captures"),
-                    false,
-                    false,
-                ) || keys.on("launcher")
-                {
-                    self.open_launcher()?;
-                    ui.clear_focus();
-                    ui.request_repaint();
-                }
-                self.header_actions(ui, l, controls);
-                captions.right.show(ui, l);
-                Ok::<_, io::Error>(search)
-            })?;
-        let shortened = query.len() > MAX_QUERY_BYTES;
-        while query.len() > MAX_QUERY_BYTES {
-            query.pop();
+                        self.results(ui, l, keys, controls)?;
+                    }
+                    Ok(())
+                })?;
+        } else if self.org.snippets_open() {
+            self.snippets(ui, l, keys, false)?;
+        } else {
+            self.feed.restore_top = true;
         }
-        if snippets {
-            self.org.snippet_query = query;
-        } else if query != self.query {
-            // Fallback searches are one-shot. Editing always resumes FTS.
-            self.start_search(query, Filter::All)?;
+        if split {
+            divider(ui);
         }
-        if shortened {
-            self.notify(
-                t(
-                    l,
-                    "搜索词已截短至 1 KiB",
-                    "Search shortened to fit the 1 KiB limit",
-                )
-                .into(),
-            );
-        }
-        if self.pending_delete.is_some() {
-            return Ok(());
-        }
-        if !expanded
-            && let Some((scope, ..)) = Self::collections(l)
-                .into_iter()
-                .find(|(_, _, _, id)| keys.on(id))
-        {
-            self.change_collection(scope)?;
-        }
-        if keys.on("queue") {
-            self.open_special(organization::Special::Queue)?;
-        } else if keys.on("snippets") {
-            self.open_special(organization::Special::Snippets)?;
-        }
-        if keys.on("settings") {
-            self.open_view = Some((Self::next_id(), Message::SettingsOpen));
-        }
-        if keys.on("refresh") {
-            self.refresh()?;
-        }
-        if keys.on("pause") && self.total.is_some() {
-            self.toggle_paused()?;
-        }
-        if !ui.input().preedit.is_empty() || snippets || self.navigation_focused {
-            return Ok(());
-        }
-        match keys.command {
-            Some("enqueue") if !self.org.queue_open() => {
-                if let Some(hit) = self.selected() {
-                    self.organize(Request::QueueEnqueue(hit.event_id))?;
-                }
-            }
-            Some("next") if self.action.is_none() && !self.org.popping() => {
-                self.organize(Request::QueuePopNext)?
-            }
-            Some("clear-queue") => self.organize(Request::QueueClear)?,
-            Some("refresh-queue") => self.organize(Request::QueueStatus)?,
-            _ => {}
-        }
-        if let Some(hit) = self.selected() {
-            let event_id = hit.event_id;
-            match keys.command {
-                Some("copy") => self.copy_selected(event_id, false)?,
-                Some("root") => self.organize(Request::MoveToFolder {
-                    event_id,
-                    folder_id: None,
-                })?,
-                Some("snippet-remove") => self.organize(Request::RemoveSnippet(event_id))?,
-                Some("path") if hit.has_image => self.act(Action::CopyPath { event_id })?,
-                Some("stage")
-                    if hit.has_image || parse_color_swatch(&hit.preview_text).is_none() =>
-                {
-                    self.open_view = Some((Self::next_id(), crate::shelf::Shelf::add(event_id)));
-                }
-                _ => {}
-            }
-        }
-        let focused = search.focused();
-        for key in &ui.input().keys {
-            if keys.command.is_some() || (!focused && !ui.key_pressed(*key)) {
-                continue;
-            }
-            match key {
-                Key::Down => self.move_selection(1),
-                Key::Up => self.move_selection(-1),
-                _ => {}
-            }
-        }
-        let enter = search.submitted() || ui.key_pressed(Key::Enter);
-        let shift = ui.input().shift
-            || ui
-                .input()
-                .shortcuts
-                .contains(&Shortcut::new(Key::Enter).shift());
-        if keys.hit("paste", enter && !shift) {
-            self.activate(ui, false, l)?;
-        } else if keys.hit("secondary", enter && shift) {
-            self.activate(ui, true, l)?;
-        } else if let Some(event_id) = self.selected().map(|hit| hit.event_id) {
-            if keys.hit("pin", ui.shortcut_pressed(Shortcut::command('p'))) {
-                self.act(Action::TogglePin { event_id })?;
-            } else if keys.hit("favorite", ui.shortcut_pressed(Shortcut::command('d'))) {
-                self.act(Action::ToggleFavorite { event_id })?;
-            } else if keys.hit(
-                "delete",
-                !focused && (ui.key_pressed(Key::Backspace) || ui.key_pressed(Key::Delete)),
-            ) {
-                self.act(Action::Delete { event_id })?;
-            }
+        if show_preview {
+            // A long unbroken word must wrap instead of growing the pane.
+            let inspector_width = width - list_width - if split { 1. } else { 0. };
+            ui.column()
+                .w(inspector_width)
+                .h_fill()
+                .gap(0)
+                .overflow_hidden()
+                .children(|ui| self.inspector(ui, tag, l, keys, split))?;
         }
         Ok(())
     }
@@ -1052,45 +802,11 @@ impl HistoryView {
                 ui.text(text).text_sm().truncate();
             });
     }
+}
 
-    fn header_actions(&mut self, ui: &mut Ui<'_>, l: Locale, controls: &crisp_ipc::UiControlsDto) {
-        let shortcuts = t(l, "快捷键", "Shortcuts");
-        let trigger = ui
-            .button(shortcuts)
-            .icon(crate::theme::glyph(IconName::Keyboard))
-            .icon_only()
-            .tooltip(shortcuts)
-            .small()
-            .ghost()
-            .response();
-        ui.popover(&trigger)
-            .align(cpui::Align::End)
-            .w(276)
-            .children(|ui| {
-                ui.scroll().w_fill().h(300).gap(6).children(|ui| {
-                    for item in crate::commands::list("history", l) {
-                        if let Some(key) =
-                            crate::commands::binding(controls, "history", item.id, item.default)
-                        {
-                            ui.row().w_fill().items_center().children(|ui| {
-                                ui.icon(item.icon).size(13);
-                                ui.text(item.label).w_fill().text_sm();
-                                ui.kbd(key);
-                            });
-                        }
-                    }
-                });
-            });
-        if icon_button(
-            ui,
-            IconName::Settings,
-            t(l, "设置", "Settings"),
-            false,
-            false,
-        ) {
-            self.open_view = Some((Self::next_id(), Message::SettingsOpen));
-        }
-    }
+fn divider(ui: &mut Ui<'_>) {
+    let color = crate::palette(ui).hairline;
+    ui.column().w(1).h_fill().bg(color).children(|_| {});
 }
 
 fn hairline(ui: &mut Ui<'_>) {

@@ -718,15 +718,8 @@ impl Panel {
             } else {
                 service(l, provider)
             };
-            let trigger = ui
-                .button(name)
-                .ghost()
-                .small()
-                .icon(icon)
-                .icon_end(IconName::ChevronUpDown)
-                .aria_label(label)
-                .disabled(self.saving || self.unavailable)
-                .response();
+            let trigger =
+                choice_button(ui, label, name, Some(icon), self.saving || self.unavailable);
             ui.dropdown_menu(&trigger)
                 .align(cpui::Align::End)
                 .children(|ui| {
@@ -770,15 +763,7 @@ impl Panel {
         let selected = self.draft.provider();
         let (name, icon, _) = protocol(l, selected);
         option_row(ui, label, "", |ui| {
-            let trigger = ui
-                .button(name)
-                .ghost()
-                .small()
-                .icon(icon)
-                .icon_end(IconName::ChevronUpDown)
-                .aria_label(label)
-                .disabled(self.saving)
-                .response();
+            let trigger = choice_button(ui, label, name, Some(icon), self.saving);
             ui.dropdown_menu(&trigger)
                 .align(cpui::Align::End)
                 .children(|ui| {
@@ -838,14 +823,14 @@ impl Panel {
             self.remove_key = false;
         }
         if accepts_key(provider) {
-            ui.separator();
+            divider(ui);
             if self.credential(ui, l) {
                 self.models = models::Picker::default();
                 changed = true;
             }
         }
         if provider != "deepl" {
-            ui.separator();
+            divider(ui);
             let hint = match provider {
                 "openai" => "gpt-4o-mini",
                 "ollama" => "llama3.2",
@@ -1108,7 +1093,7 @@ impl SettingsView {
             if http(panel.draft.provider()) && !panel.unavailable {
                 return;
             }
-            ui.separator();
+            divider(ui);
             let status = panel.summary(l);
             let (title, detail) = if panel.unavailable {
                 (
@@ -1172,7 +1157,7 @@ impl SettingsView {
                     ui.clear_focus();
                     clear = true;
                 }
-                ui.separator();
+                divider(ui);
                 clear |= ui.key(panel.draft.provider(), |ui| {
                     panel.connection(ui, l, message, connection_busy)
                 });
@@ -1287,7 +1272,7 @@ impl SettingsView {
                 option_row(ui, t(l, "截图识别", "Screenshot OCR"), detail, |ui| {
                     ui.text(label).muted();
                 });
-                ui.separator();
+                divider(ui);
                 option_row(
                     ui,
                     t(l, "识别二维码", "QR scanning"),
@@ -1334,7 +1319,7 @@ impl SettingsView {
                     ),
                 ] {
                     if kind != "ocr" {
-                        ui.separator();
+                        divider(ui);
                     }
                     option_row(ui, label, detail, |ui| {
                         if ready == Some(Availability::Available) {

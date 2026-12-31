@@ -92,6 +92,7 @@ fn icon_button(ui: &mut Ui<'_>, icon: IconName, label: &str, active: bool, disab
             .children(|ui| {
                 ui.button(label)
                     .icon(theme::glyph(icon))
+                    .icon_size(18)
                     .icon_only()
                     .tooltip(label)
                     .small()

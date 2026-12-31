@@ -474,9 +474,6 @@ fn history_fallback_shortcuts_retry_the_query_only_after_no_matches() {
         |history, ui, controls| history.show_with_tag(ui, 0, controls).unwrap(),
     );
     s.app.view.handle(read().reply(empty.clone())).unwrap();
-    for _ in 0..3 {
-        assert!(matches!(read().message, Message::HistoryOrgRequest(_)));
-    }
     s.press(Key::F6);
     for key in [Key::F5, Key::F6] {
         s.app.view.set_query("文档".into(), Filter::All).unwrap();
@@ -550,15 +547,10 @@ fn history_shortcuts_use_the_current_entry_and_honor_snippet_rebinding() {
             ("history.paste", "f8"),
             ("history.snippet-remove", "f9"),
             ("history.secondary", "f10"),
+            ("history.preview", "f11"),
         ],
         |history, ui, controls| history.show_with_tag(ui, 0, controls).unwrap(),
     );
-    for _ in 0..3 {
-        assert!(matches!(read().message, Message::HistoryOrgRequest(_)));
-    }
-    assert_eq!(s.press(Key::F5).clipboard.as_deref(), Some("#123456AB"));
-    s.press(Key::F6);
-    assert!(s.frame().ime);
     let has = |s: &Window<HistoryView>, label: &str| {
         s.ctx
             .accessibility()
@@ -566,11 +558,45 @@ fn history_shortcuts_use_the_current_entry_and_honor_snippet_rebinding() {
             .into_iter()
             .any(|(_, node)| node.label() == Some(label))
     };
-    assert!(has(&s, "Copy & close F8") && has(&s, "Copy RGB F10"));
+    s.click("#123456ab");
+    s.press(Key::Space);
+    s.frame();
+    assert!(!has(&s, "Hide preview"));
+    s.press(Key::F11);
+    s.frame();
+    assert!(has(&s, "Hide preview"));
+    s.press(Key::F11);
+    s.frame();
+    assert!(!has(&s, "Hide preview"));
+    assert_eq!(s.press(Key::F5).clipboard.as_deref(), Some("#123456AB"));
+    s.press(Key::F6);
+    assert!(s.frame().ime);
+    for _ in 0..3 {
+        assert!(matches!(read().message, Message::HistoryOrgRequest(_)));
+    }
+    assert!(has(&s, "Copy & close F8") && !has(&s, "Copy RGB"));
+    let menu_hint = |s: &Window<HistoryView>| {
+        s.ctx
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find_map(|(_, n)| {
+                (n.label() == Some("Copy RGB")).then(|| n.keyboard_shortcut().map(str::to_owned))
+            })
+            .unwrap()
+    };
+    s.click("More actions");
+    assert_eq!(menu_hint(&s).as_deref(), Some("F10"));
     s.app.controls.hide_key_hints = true;
     s.frame();
-    assert!(has(&s, "Copy & close") && !has(&s, "Copy RGB F10"));
+    assert!(has(&s, "Copy & close") && menu_hint(&s).is_none());
+    s.ctx.input.push_key(Key::Escape);
+    s.frame();
+    s.frame();
+    assert!(!has(&s, "Copy RGB"));
     s.app.controls.hide_key_hints = false;
+    s.press(Key::F6);
+    assert!(s.frame().ime);
     s.ctx.input.text = "待整理".into();
     s.frame();
     s.ctx.input.preedit = "拼音".into();

@@ -286,10 +286,10 @@ mod history {
             },
             false,
         );
-        win.0.toggle_paused().unwrap();
+        win.0.act(Action::SetPaused(true)).unwrap();
         action(&agent, &client, &mut win.0, Action::SetPaused(true), true);
         assert!(win.0.paused());
-        win.0.toggle_paused().unwrap();
+        win.0.act(Action::SetPaused(false)).unwrap();
         action(&agent, &client, &mut win.0, Action::SetPaused(false), false);
         assert!(!win.0.paused());
         win.0.set_query("OCR".into(), Filter::Substring).unwrap();

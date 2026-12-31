@@ -112,7 +112,7 @@ impl SettingsView {
             .enumerate()
             {
                 if idx > 0 {
-                    ui.separator();
+                    divider(ui);
                 }
                 option_row(ui, label, "", |ui| {
                     ui.text(value).muted();
@@ -147,7 +147,7 @@ impl SettingsView {
             .enumerate()
             {
                 if idx > 0 {
-                    ui.separator();
+                    divider(ui);
                 }
                 option_row(ui, label, "", |ui| {
                     let mut colors = ui.theme();

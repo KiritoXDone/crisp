@@ -1,5 +1,5 @@
 //! Winc themes and shared chrome for CPUI windows and custom paint areas.
-use cpui::{Appearance, Color, Frame, ICON_GRID, IconName, IconSource, Rect, Theme, Ui};
+use cpui::{Appearance, Color, IconName, Theme, Ui};
 use crisp_ipc::UiThemeDto;
 
 pub const CAPSULE_RADIUS: f32 = 10.0;
@@ -10,6 +10,8 @@ pub(crate) fn swatch(ui: &mut Ui<'_>, name: &str, color: Color, icon: IconName, 
     let theme = Theme {
         radius: size * 0.5,
         control_height_sm: size,
+        // Document colors do not use the separate Winc accent fill.
+        controls: None,
         accent_hover: color,
         accent_active: color,
         ..ui.theme().with_accent(color)
@@ -27,34 +29,37 @@ pub(crate) fn swatch(ui: &mut Ui<'_>, name: &str, color: Color, icon: IconName, 
 
 pub(crate) mod caption;
 pub(crate) use caption::captions;
+mod controls;
+pub(crate) mod workspace;
+pub(crate) use controls::{segment_style, segmented, slide_value};
+mod icons;
+pub use icons::draw_icon;
+pub(crate) use icons::glyph;
+mod switch;
+pub(crate) use switch::switch;
+
+/// Align real AppKit traffic lights and the desktop caption buttons on
+/// the same axis. Only the full-size interactive windows use this chrome.
+pub(crate) fn window(title: &str) -> cpui::Options {
+    let mut options = cpui::Options::new(title)
+        .decorations(!crate::CLIENT_CAPTIONS)
+        .integrated_title_bar(true)
+        .centered();
+    options.title_bar_buttons = Some((
+        workspace::MARGIN + 14.,
+        workspace::MARGIN + workspace::TOP / 2.,
+    ));
+    options
+}
 
 pub(crate) fn client_title_bar(insets: cpui::TitleBarInsets) -> bool {
     crate::CLIENT_CAPTIONS && insets.left == 0. && insets.right == 0.
 }
 
-// Winc v0.4.0, winc-app/src/icons.rs (grid, fit) and icons/{settings,search}.rs.
-// 24 grid units enclose about 18 units of ink. Keep placement independent
-// of the text size and leave both the layout slot and the hit region intact.
-pub(crate) fn glyph(name: IconName) -> IconSource {
-    let extent = match name {
-        IconName::Keyboard => 15.,
-        IconName::Contrast => 12.,
-        IconName::Info => 11.,
-        IconName::Search => 11.5 * 18. / 15.5,
-        _ => 13.,
-    };
-    let search = name == IconName::Search;
-    IconSource::Stroked {
-        name,
-        side: extent * (ICON_GRID / 18.),
-        width: if search { 1.5 } else { 1.25 },
-        offset: if search { (-0.5, -0.5) } else { (0., 0.) },
-    }
-}
-
 /// Match the full-height navigation rails in Settings and Clipboard.
-pub(crate) fn navigation_style(ui: &Ui<'_>) -> Theme {
+pub(crate) fn navigation_style(ui: &Ui<'_>, hover: Color) -> Theme {
     Theme {
+        secondary: hover,
         motion: 0.,
         row_height: 28.,
         control_height: 28.,
@@ -65,6 +70,22 @@ pub(crate) fn navigation_style(ui: &Ui<'_>) -> Theme {
         selection: ui.theme().muted,
         ..ui.theme()
     }
+}
+
+// The current page stays selected when the pointer crosses the label or badge.
+pub(crate) fn sidebar_row(theme: &Theme, selected: f32, hovered: f32) -> (cpui::Style, f32) {
+    let hover = theme.secondary;
+    let fill = hover.alpha(hover.a * hovered).mix(theme.muted, selected);
+    (
+        cpui::Style::item(theme, selected).bg(fill),
+        theme.font_size + 2.,
+    )
+}
+
+pub(crate) fn navigation_row(theme: &Theme, selected: f32, hovered: f32) -> (cpui::Style, f32) {
+    // The icon center is 16 pt from the edge, the label starts at 32 pt.
+    let (row, _) = sidebar_row(theme, selected, hovered);
+    (row.px(7).gap(7), 18.)
 }
 
 pub(crate) fn search_style(ui: &Ui<'_>, under: Color) -> Theme {
@@ -85,17 +106,27 @@ pub(crate) fn navigation_search(
     query: &mut String,
     placeholder: &str,
 ) -> cpui::Response {
-    let colors = search_style(ui, crate::palette(ui).rail_bg);
+    let mut colors = search_style(ui, crate::palette(ui).rail_bg);
+    colors.motion = 0.;
+    let scale = ui.scale_factor();
+    let ring = scale.round().max(1.) / scale;
     let active = ui.with_theme(colors, |ui| {
-        ui.text_input(query)
-            .filled()
-            .icon(glyph(IconName::Search))
-            .small()
-            .clearable()
-            .placeholder(placeholder)
-            .aria_label(placeholder)
+        ui.row()
             .w_fill()
-            .response()
+            .rounded(colors.radius)
+            .bg(colors.surface)
+            .focus_within(|s| s.bg(colors.background).ring(ring, colors.accent))
+            .children(|ui| {
+                ui.text_input(query)
+                    .unframed_padded(0.)
+                    .icon(glyph(IconName::Search))
+                    .small()
+                    .clearable()
+                    .placeholder(placeholder)
+                    .aria_label(placeholder)
+                    .w_fill()
+                    .response()
+            })
     });
     ui.row().h(3).children(|_| {});
     active
@@ -177,21 +208,8 @@ fn preset(theme: UiThemeDto, dark_hint: bool) -> (Theme, WincPalette) {
         border_strong: ink.alpha(if dark { 0.09 } else { 0.08 }),
         shadow: black.alpha(if dark { 0.5 } else { 0.14 }),
         scrim: black.alpha(if dark { 0.5 } else { 0.3 }),
-        actions: Some(cpui::ActionColors {
-            primary: accent_fill,
-            secondary_hover: selected_inactive,
-            ghost_hover: hover,
-            disabled: hover,
-            disabled_foreground: dim,
-        }),
-        switch_track: Some(cpui::SwitchTrack {
-            width: 32.,
-            height: 18.,
-            off: switch_off,
-            motion: slide(),
-        }),
+        controls: Some(&controls::WINC),
         switch_thumb_off: white,
-        menu_active: Some((accent_fill, white)),
         accent_foreground: white,
         accent_hover: accent_fill.alpha(0.85),
         accent_active: accent_fill.alpha(0.75),
@@ -236,29 +254,6 @@ fn preset(theme: UiThemeDto, dark_hint: bool) -> (Theme, WincPalette) {
         swatch: card_bg,
     };
     (colors, palette)
-}
-
-pub(crate) fn slide() -> cpui::Motion {
-    cpui::Motion::new(0.15).cubic_bezier(1. / 3., 1., 2. / 3., 1.)
-}
-
-pub(crate) fn segment_style(ui: &Ui<'_>, under: Color) -> Theme {
-    let p = crate::palette(ui);
-    let track = p.hover_on(under);
-    let white = Color::hex(0xffffff);
-    let (surface, border) = if p.is_dark {
-        (track.mix(white, 0.09), track.mix(white, 0.14))
-    } else {
-        (p.card_bg.mix(white, 0.7), track.mix(Color::hex(0), 0.08))
-    };
-    Theme {
-        radius: 8.,
-        radius_sm: 6.,
-        muted: p.hover,
-        surface,
-        border,
-        ..ui.theme()
-    }
 }
 
 pub fn night_flight() -> Theme {
@@ -447,27 +442,4 @@ pub fn capsule_surface<R>(
         .border(1, palette.capsule_border)
         .rounded(palette.capsule_radius)
         .children(contents)
-}
-
-/// Draw in the square starting at `rect` with side `rect.w`, like
-/// [`cpui::Painter::icon`]. Width is in logical pixels (2 for a 24 px icon).
-/// The caller's frame clip, including any custom damage, remains in force.
-pub fn draw_icon(
-    frame: &mut Frame<'_>,
-    icon: IconName,
-    rect: Rect,
-    color: Color,
-    stroke_width: f32,
-) {
-    if !(rect.w > 0. && rect.w.is_finite() && stroke_width > 0. && stroke_width.is_finite()) {
-        return;
-    }
-    let scale = frame.scale();
-    // Skip placement and mask lookup when another toolbar item changed.
-    // Allow for CPUI's pixel snapping, placement adjustment and round caps.
-    let pad = 2. / scale + stroke_width * 0.5;
-    if !frame.damaged(Rect::new(rect.x, rect.y, rect.w, rect.w).inset(-pad, -pad)) {
-        return;
-    }
-    cpui::draw_stroked_icon(frame, icon, rect, stroke_width, color, frame.bounds());
 }

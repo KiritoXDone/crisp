@@ -1,4 +1,4 @@
-"""Check native settings or capture on an extended built-in display without taking focus."""
+"""Check native history, settings or capture on an extended built-in display without taking focus."""
 
 import argparse
 import json
@@ -55,6 +55,36 @@ def decode(path, bmp):
     stride = width * 4
     rows = range(-height) if height < 0 else reversed(range(height))
     return width, [data[offset + y * stride:offset + (y + 1) * stride] for y in rows]
+
+
+def check_history(folder, bmp):
+    def selection(name):
+        width, rows = decode(folder / (name + ".png"), bmp)
+        if (width, len(rows)) != (896, 960):
+            raise ValueError(f"Unexpected history size {width} x {len(rows)}")
+        # Read the clear margin between text and numbered shortcuts at 2x.
+        return [rows[y * 2][360 * 8:360 * 8 + 3] for y in (75, 109)]
+
+    for name, size in (("history", (896, 960)), ("expanded", (896, 960)), ("resized", (1056, 1040))):
+        width, rows = decode(folder / (name + ".png"), bmp)
+        if (width, len(rows)) != size:
+            raise ValueError(f"Unexpected {name} size {width} x {len(rows)}")
+        # No text in the first six points of either card's toolbar.
+        frame, card = bytes.fromhex("efebe9"), bytes.fromhex("fcfbfb")
+        def at(x, y):
+            return rows[2 * y][x * 8:x * 8 + 3]
+
+        if at(5, 80) != frame or at(6, 80) != card or at(6, 6) != frame:
+            raise ValueError(f"{name} is missing the Winc frame or rounded card")
+        expected = [frame if name == "expanded" else card] * 6
+        if [at(x, 44) for x in range(170, 176)] != expected:
+            raise ValueError(f"{name} has an unexpected gap between cards")
+
+    selected, idle = selection("history")
+    if selected == idle or selection("selection")[1] != selected:
+        raise ValueError("Single click did not move the selection")
+    if selection("copied")[1] != selected or not (folder / "copy-2").is_file():
+        raise ValueError("Double click did not copy the selected record and keep the list open")
 
 
 def check_editor(folder, bmp):
@@ -138,9 +168,11 @@ def check(folder, bmp):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("themes", nargs="*", help="light, dark, rice-paper or distant-hills (default: all)")
-    parser.add_argument("--editor", action="store_true", help="test capture masks on a 2× built-in display")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--history", action="store_true", help="exercise a local clipboard fixture on a 2× built-in display")
+    mode.add_argument("--editor", action="store_true", help="test capture masks on a 2× built-in display")
     args = parser.parse_args()
-    if args.editor and args.themes:
+    if (args.editor or args.history) and args.themes:
         parser.error("theme names only apply to settings")
     if sys.platform != "darwin" or not set(args.themes).issubset(THEMES):
         parser.error("requires macOS and supported theme names")
@@ -148,16 +180,18 @@ def main():
     with tempfile.TemporaryDirectory(dir=OUT) as work:
         tmp = Path(work)
         binary = build(tmp)
-        cases = ("editor",) if args.editor else (args.themes or THEMES)
+        cases = args.themes or THEMES
+        if args.editor or args.history:
+            cases = ("editor" if args.editor else "history",)
         for case in cases:
             folder = tmp / case
             folder.mkdir()
             try:
                 sp.run([binary, case], cwd=folder, check=True, timeout=20)
-                verify = check_editor if args.editor else check
+                verify = {"editor": check_editor, "history": check_history}.get(case, check)
                 verify(folder, tmp / "frame.bmp")
             finally:
-                dest = OUT / case if args.editor else OUT / "settings" / case
+                dest = OUT / "settings" / case if case in THEMES else OUT / case
                 dest.mkdir(parents=True, exist_ok=True)
                 for frame in folder.glob("*.png"):
                     frame.replace(dest / frame.name)

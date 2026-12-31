@@ -85,14 +85,7 @@ fn feedback(ui: &mut Ui<'_>, l: Locale, problem: Option<&str>, notice: &str, ses
 }
 
 fn card<R>(ui: &mut Ui<'_>, content: impl FnOnce(&mut Ui<'_>) -> R) -> R {
-    let bg = crate::palette(ui).rail_bg;
-    ui.column()
-        .w_fill()
-        .p(14)
-        .gap(10)
-        .bg(bg)
-        .rounded(10)
-        .children(content)
+    row_group(ui).p(INSET).gap(10).children(content)
 }
 
 const SECTIONS: [(SettingsSection, IconName); 10] = [
@@ -108,14 +101,27 @@ const SECTIONS: [(SettingsSection, IconName); 10] = [
     (SettingsSection::About, IconName::Info),
 ];
 
-fn group_title(ui: &mut Ui<'_>, title: &str) {
+fn heading(ui: &mut Ui<'_>, title: &str, after_group: bool, inset: f32) {
     let dim = crate::palette(ui).dim;
-    ui.row().w_fill().h(42).pl(14).pt(19).children(|ui| {
-        ui.text(title).text_size(12).text_color(dim);
-    });
+    let gap = if after_group { GROUP_GAP } else { 0. };
+    ui.row()
+        .w_fill()
+        .h(26. + gap)
+        .pt(gap)
+        .pl(inset)
+        .items_center()
+        .children(|ui| {
+            ui.text(title).text_size(12).text_color(dim);
+        });
+}
+
+fn group_title(ui: &mut Ui<'_>, title: &str) {
+    heading(ui, title, true, 0.);
 }
 
 const INSET: f32 = 14.;
+const GROUP_GAP: f32 = 16.;
+const GROUP_RADIUS: f32 = 12.;
 
 // Winc v0.4.0 winc-theme::SETTINGS_NAV_W and SETTINGS_BOTTOM.
 const NAV_WIDTH: f32 = 200.;
@@ -123,11 +129,47 @@ const SCROLL_BOTTOM: f32 = 24.;
 
 fn row_group<'u, 'a>(ui: &'u mut Ui<'a>) -> cpui::Container<'u, 'a> {
     let bg = crate::palette(ui).rail_bg;
-    ui.column().w_fill().gap(0).rounded(10).bg(bg)
+    ui.column().w_fill().gap(0).rounded(GROUP_RADIUS).bg(bg)
 }
 
 fn rows(ui: &mut Ui<'_>, contents: impl FnOnce(&mut Ui<'_>)) {
     row_group(ui).px(INSET).children(contents);
+}
+
+// Place the rule over the next row's top edge, keeping 40/54 pt row pitches.
+fn divider(ui: &mut Ui<'_>) {
+    ui.row().w_fill().mb(-1).children(|ui| ui.separator());
+}
+
+fn choice_button(
+    ui: &mut Ui<'_>,
+    title: &str,
+    value: &str,
+    icon: Option<IconName>,
+    disabled: bool,
+) -> cpui::Response {
+    let mut theme = ui.theme();
+    theme.foreground = theme.muted_foreground;
+    theme.font_size_sm = theme.font_size;
+    // Let the hover fill extend past the glyph, which aligns with switches.
+    ui.row().mr(-8).children(|ui| {
+        ui.with_theme(theme, |ui| {
+            let button = ui.button(value);
+            let button = if let Some(icon) = icon {
+                button.icon(icon)
+            } else {
+                button
+            };
+            button
+                .icon_end(IconName::ChevronUpDown)
+                .icon_size(12)
+                .aria_label(title)
+                .disabled(disabled)
+                .small()
+                .ghost()
+                .response()
+        })
+    })
 }
 
 fn segments<V: PartialEq>(
@@ -139,9 +181,7 @@ fn segments<V: PartialEq>(
     let p = crate::palette(ui);
     let theme = theme::segment_style(ui, p.rail_bg);
     ui.with_theme(theme, |ui| {
-        ui.segmented(value)
-            .small()
-            .outlined_track(2., theme::slide())
+        theme::segmented(ui, value)
             .aria_label(label)
             .children(choices)
     })
@@ -160,10 +200,7 @@ fn theme_tile(ui: &mut Ui<'_>, preset: UiThemeDto, label: &str, selected: bool) 
             ui.theme().muted_foreground
         },
         muted: current.rail_bg,
-        actions: ui.theme().actions.map(|a| cpui::ActionColors {
-            ghost_hover: current.rail_bg,
-            ..a
-        }),
+        secondary: current.rail_bg,
         motion: 0.,
         ..ui.theme()
     };
@@ -256,7 +293,7 @@ fn option_row(ui: &mut Ui<'_>, title: &str, detail: &str, control: impl FnOnce(&
         .gap(12)
         .items_center()
         .children(|ui| {
-            ui.column().w_fill().gap(3).children(|ui| {
+            ui.column().w_fill().gap(5).children(|ui| {
                 ui.text(title);
                 if !detail.is_empty() {
                     description(ui, detail);
@@ -264,10 +301,6 @@ fn option_row(ui: &mut Ui<'_>, title: &str, detail: &str, control: impl FnOnce(&
             });
             control(ui);
         });
-}
-
-fn caption(ui: &mut Ui<'_>, label: &str) {
-    ui.text(label).muted().text_size(12);
 }
 
 fn description(ui: &mut Ui<'_>, label: &str) {
@@ -342,12 +375,9 @@ impl SettingsView {
     }
 
     pub fn options() -> Options {
-        Options::new("Crisp settings")
+        crate::theme::window("Crisp settings")
             .size(800, 560)
             .min_size(640, 460)
-            .decorations(!crate::CLIENT_CAPTIONS)
-            .integrated_title_bar(true)
-            .centered()
     }
 
     pub fn matrix(&self) -> [(&'static str, Availability); 6] {
@@ -523,7 +553,7 @@ impl SettingsView {
                 }
             });
         let mut selected = self.search.trim().is_empty().then_some(self.section);
-        let theme = theme::navigation_style(ui);
+        let theme = theme::navigation_style(ui, colors.hover);
         ui.with_theme(theme, |ui| {
             ui.column().w_fill().gap(3).children(|ui| {
                 for (section, icon) in SECTIONS {
@@ -531,7 +561,7 @@ impl SettingsView {
                     ui.key(section as u8, |ui| {
                         ui.sidebar_item(&mut selected, Some(section), label)
                             .icon(theme::glyph(icon))
-                            .hover_background(colors.hover);
+                            .row_style(theme::navigation_row);
                     });
                 }
             });
@@ -611,9 +641,13 @@ impl SettingsView {
         let bar = ui.title_bar_insets();
         let client = theme::client_title_bar(bar);
         let captions = theme::captions(ui);
-        let inline_search = client && captions.left.is_empty();
+        // Full screen releases the space reserved for AppKit's traffic lights.
+        let inline_search = ui.window_fullscreen() || (client && captions.left.is_empty());
         let mut message = None;
         let rail = NAV_WIDTH - 1.;
+        let nav_inset = if inline_search { 8. } else { 10. };
+        // Center ordinary groups at up to 680 pt. The shortcuts list spans the pane.
+        let body_inset = ((ui.window_size().0 - NAV_WIDTH - 680.) / 2.).max(20.);
         ui.row().fill().bg(p.card_bg).gap(0).children(|ui| {
             let before = self.section;
             let was_searching = !self.search.trim().is_empty();
@@ -622,7 +656,8 @@ impl SettingsView {
                 .h_fill()
                 .bg(p.rail_bg)
                 .gap(0)
-                .px(if inline_search { 8 } else { 10 })
+                .pl(nav_inset)
+                .pr(nav_inset - 1.)
                 .when(inline_search, |s| s.pt(12))
                 .pb(12)
                 .children(|ui| {
@@ -703,15 +738,6 @@ impl SettingsView {
                             }
                             if crate::icon_button(
                                 ui,
-                                IconName::Refresh,
-                                t(l, "刷新剪贴板状态", "Refresh clipboard status"),
-                                false,
-                                false,
-                            ) {
-                                message = Some(Message::ClipboardStatusRequest);
-                            }
-                            if crate::icon_button(
-                                ui,
                                 IconName::ExternalLink,
                                 t(l, "打开剪贴板历史", "Open clipboard history"),
                                 false,
@@ -728,7 +754,7 @@ impl SettingsView {
                     let target = ui.key("search-results", |ui| {
                         ui.scroll()
                             .fill()
-                            .px(20)
+                            .px(body_inset)
                             .pb(SCROLL_BOTTOM)
                             .gap(0)
                             .children(|ui| self.search_results(ui, l, &mut message))
@@ -749,19 +775,14 @@ impl SettingsView {
                     }
                     ui.scroll()
                         .fill()
-                        .px(20)
+                        .px(body_inset)
                         .pb(SCROLL_BOTTOM)
-                        .gap(10)
-                        .when(
-                            matches!(
-                                section,
-                                SettingsSection::General
-                                    | SettingsSection::Clipboard
-                                    | SettingsSection::About
-                                    | SettingsSection::Translation
-                            ),
-                            |s| s.pt(4).gap(0),
-                        )
+                        .gap(match section {
+                            SettingsSection::Rules
+                            | SettingsSection::Sync
+                            | SettingsSection::Permissions => GROUP_GAP,
+                            _ => 0.,
+                        })
                         .children(|ui| match section {
                             SettingsSection::General => self.general(ui, l, &mut message),
                             SettingsSection::Appearance => self.appearance(ui, l, &mut message),
@@ -781,15 +802,13 @@ impl SettingsView {
     }
 
     fn general(&mut self, ui: &mut Ui<'_>, l: Locale, message: &mut Option<Message>) {
-        ui.row().w_fill().h(24).items_center().children(|ui| {
-            caption(ui, t(l, "语言", "Language"));
-        });
+        heading(ui, t(l, "语言", "Language"), false, 0.);
         rows(ui, |ui| self.language_row(ui, l, message));
         self.startup(ui, l, message);
     }
 
     fn language_row(&mut self, ui: &mut Ui<'_>, l: Locale, message: &mut Option<Message>) {
-        let language_label = t(l, "界面语言", "Language");
+        let language_label = t(l, "界面语言", "Interface language");
         let mut language = self.preferences.language;
         let languages = [
             (UiLanguageDto::System, t(l, "跟随系统", "System")),
@@ -797,31 +816,17 @@ impl SettingsView {
             (UiLanguageDto::En, "English"),
         ];
         option_row(ui, language_label, "", |ui| {
-            if crate::CLIENT_CAPTIONS {
-                let current = languages.iter().find(|(id, _)| *id == language).unwrap().1;
-                let trigger = ui
-                    .button(current)
-                    .small()
-                    .ghost()
-                    .icon_end(IconName::ChevronUpDown)
-                    .aria_label(t(l, "界面语言", "Interface language"))
-                    .response();
-                ui.dropdown_menu(&trigger)
-                    .align(cpui::Align::End)
-                    .children(|ui| {
-                        for (id, label) in languages {
-                            if ui.menu_item(label).clicked() {
-                                language = id;
-                            }
-                        }
-                    });
-            } else {
-                segments(ui, language_label, &mut language, |group| {
+            let current = languages.iter().find(|(id, _)| *id == language).unwrap().1;
+            let trigger = choice_button(ui, language_label, current, None, false);
+            ui.dropdown_menu(&trigger)
+                .align(cpui::Align::End)
+                .children(|ui| {
                     for (id, label) in languages {
-                        group.item(id, label);
+                        if ui.menu_item(label).clicked() {
+                            language = id;
+                        }
                     }
                 });
-            }
         });
         if language != self.preferences.language {
             *message = Some(self.set_language(language));
@@ -832,11 +837,11 @@ impl SettingsView {
         group_title(ui, t(l, "启动与引导", "Startup"));
         rows(ui, |ui| {
             self.toggle_row(ui, l, search::Item::Login, message);
-            ui.separator();
+            divider(ui);
             self.toggle_row(ui, l, search::Item::Global, message);
-            ui.separator();
+            divider(ui);
             self.toggle_row(ui, l, search::Item::Pause, message);
-            ui.separator();
+            divider(ui);
             option_row(
                 ui,
                 t(l, "权限和功能引导", "Permissions and features"),
@@ -873,7 +878,10 @@ impl SettingsView {
                         ui.text(t(l, "读取中…", "Loading…")).muted().text_sm();
                     } else if self.service != crate::ClipboardService::Ready {
                         ui.text(self.service.label(l, false)).muted().text_sm();
-                    } else if ui.switch(&mut enabled, "").aria_label(label).changed() {
+                    } else if theme::switch(ui, &mut enabled, "")
+                        .aria_label(label)
+                        .changed()
+                    {
                         *message = Some(Message::HistoryAction(
                             crisp_ipc::HistoryActionDto::SetPaused(!enabled),
                         ));
@@ -885,20 +893,15 @@ impl SettingsView {
         let mut compact = self.preferences.controls.compact_history;
         rows(ui, |ui| {
             self.toggle_row(ui, l, search::Item::Startup, message);
-            ui.separator();
+            divider(ui);
             let density = t(l, "列表密度", "History density");
             option_row(ui, density, "", |ui| {
-                let trigger = ui
-                    .button(if compact {
-                        t(l, "紧凑", "Compact")
-                    } else {
-                        t(l, "标准", "Standard")
-                    })
-                    .small()
-                    .ghost()
-                    .icon_end(IconName::ChevronUpDown)
-                    .aria_label(density)
-                    .response();
+                let label = if compact {
+                    t(l, "紧凑", "Compact")
+                } else {
+                    t(l, "标准", "Standard")
+                };
+                let trigger = choice_button(ui, density, label, None, false);
                 ui.dropdown_menu(&trigger)
                     .align(cpui::Align::End)
                     .children(|ui| {
@@ -910,7 +913,7 @@ impl SettingsView {
                         }
                     });
             });
-            ui.separator();
+            divider(ui);
             self.toggle_row(ui, l, search::Item::Hints, message);
         });
         if compact != self.preferences.controls.compact_history {
@@ -933,7 +936,7 @@ impl SettingsView {
                         .muted();
                 },
             );
-            ui.separator();
+            divider(ui);
             option_row(
                 ui,
                 t(l, "聊天和未知应用", "Chats and unknown apps"),
@@ -972,9 +975,8 @@ impl SettingsView {
     }
 
     fn mode_row(&mut self, ui: &mut Ui<'_>, l: Locale, message: &mut Option<Message>) {
-        ui.row().w_fill().items_center().gap(3).children(|ui| {
-            let label = t(l, "显示模式", "Mode");
-            ui.text(label).w_fill();
+        let label = t(l, "显示模式", "Mode");
+        option_row(ui, label, "", |ui| {
             let mut mode = match self.preferences.theme {
                 UiThemeDto::RicePaper => UiThemeDto::Light,
                 UiThemeDto::DistantHills => UiThemeDto::Dark,
@@ -998,9 +1000,8 @@ impl SettingsView {
 
     fn density_row(&mut self, ui: &mut Ui<'_>, l: Locale, message: &mut Option<Message>) {
         let mut compact = self.preferences.controls.compact_history;
-        ui.row().w_fill().items_center().children(|ui| {
-            let label = t(l, "剪贴板列表密度", "History density");
-            ui.text(label).w_fill();
+        let label = t(l, "剪贴板列表密度", "History density");
+        option_row(ui, label, "", |ui| {
             segments(ui, label, &mut compact, |g| {
                 g.item(false, t(l, "标准", "Standard"));
                 g.item(true, t(l, "紧凑", "Compact"));
@@ -1030,21 +1031,22 @@ impl SettingsView {
 
     fn appearance(&mut self, ui: &mut Ui<'_>, l: Locale, message: &mut Option<Message>) {
         let c = ui.theme();
-        caption(ui, t(l, "主题", "Theme"));
-        card(ui, |ui| {
+        heading(ui, t(l, "主题", "Theme"), false, 0.);
+        rows(ui, |ui| {
             self.mode_row(ui, l, message);
-            ui.separator();
-            self.theme_grid(ui, l, message);
+            divider(ui);
+            ui.column().w_fill().py(12).children(|ui| {
+                self.theme_grid(ui, l, message);
+            });
         });
-        caption(ui, t(l, "列表与提示", "Lists and hints"));
-        card(ui, |ui| {
+        group_title(ui, t(l, "列表与提示", "Lists and hints"));
+        row_group(ui).px(INSET).pb(INSET).children(|ui| {
             self.density_row(ui, l, message);
             let mut hints = !self.preferences.controls.hide_key_hints;
-            ui.separator();
-            ui.row().w_fill().items_center().children(|ui| {
-                let label = t(l, "显示快捷键提示", "Show shortcut hints");
-                ui.text(label).w_fill();
-                ui.switch(&mut hints, "").aria_label(label);
+            divider(ui);
+            let label = t(l, "显示快捷键提示", "Show shortcut hints");
+            option_row(ui, label, "", |ui| {
+                theme::switch(ui, &mut hints, "").aria_label(label);
             });
             if hints == self.preferences.controls.hide_key_hints {
                 self.preferences.controls.hide_key_hints = !hints;
@@ -1078,10 +1080,10 @@ impl SettingsView {
         let mut items = capsule::layout(&self.preferences);
         rows(ui, |ui| {
             self.toggle_row(ui, l, search::Item::Capture, message);
-            ui.separator();
+            divider(ui);
             self.snap_row(ui, l, message);
         });
-        caption(ui, t(l, "截图工具栏", "Capture toolbar"));
+        group_title(ui, t(l, "截图工具栏", "Capture toolbar"));
         let mut changed = false;
         card(ui, |ui| {
             ui.row().w_fill().items_center().children(|ui| {
@@ -1171,7 +1173,7 @@ impl SettingsView {
         if changed {
             *message = Some(self.set_toolbar(items));
         }
-        caption(ui, t(l, "实时预览", "Live preview"));
+        group_title(ui, t(l, "实时预览", "Live preview"));
         let bar = capsule::Toolbar::new(&self.preferences);
         let p = crate::palette(ui);
         card(ui, |ui| {

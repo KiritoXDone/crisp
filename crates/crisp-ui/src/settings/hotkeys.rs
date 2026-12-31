@@ -4,6 +4,7 @@ use super::{INSET, Locale, Message, t};
 // winc-app/src/app/settings/{shortcuts.rs,../settings.rs} and view/settings/keys.rs.
 // Copyright 2026 Chenyme and DEEIX AI, GPL-3.0-or-later.
 use crate::commands::{self, Chord};
+use crate::theme::CAPSULE_RADIUS;
 use crisp_ipc::{MAX_SHORTCUT_ALIASES, SHORTCUT_SEPARATOR};
 mod edit;
 mod rows;
@@ -198,7 +199,8 @@ impl Shortcuts {
         }
         let width = (ui.window_size().0 - if has_captions { 504. } else { 410. }).clamp(148., 240.);
         let p = crate::palette(ui);
-        let theme = crate::theme::search_style(ui, p.card_bg);
+        let mut theme = crate::theme::search_style(ui, p.card_bg);
+        theme.motion = 0.;
         let prompt = if self.recording {
             t(
                 l,
@@ -210,16 +212,24 @@ impl Shortcuts {
         };
         ui.row().w(width).h(28).gap(0).children(|ui| {
             let input = ui.with_theme(theme, |ui| {
-                ui.text_input(&mut self.query)
-                    .search_action_slot(30.)
-                    .small()
+                ui.row()
                     .w_fill()
-                    .icon(crate::theme::glyph(IconName::Search))
-                    .when(self.recording || self.edit.is_some(), |s| s.read_only())
-                    .autofocus()
-                    .aria_label(label)
-                    .placeholder(prompt)
-                    .response()
+                    .rounded(theme.radius)
+                    .bg(theme.background)
+                    .ring(1, theme.border_strong)
+                    .focus_within(|s| s.ring(1.5, theme.accent))
+                    .children(|ui| {
+                        ui.text_input(&mut self.query)
+                            .unframed_padded(30.)
+                            .small()
+                            .w_fill()
+                            .icon(crate::theme::glyph(IconName::Search))
+                            .when(self.recording || self.edit.is_some(), |s| s.read_only())
+                            .autofocus()
+                            .aria_label(label)
+                            .placeholder(prompt)
+                            .response()
+                    })
             });
             if self.recording && self.recorded.is_some() && !ui.input().shortcuts.is_empty() {
                 let end = self.query.len();
@@ -261,6 +271,7 @@ impl Shortcuts {
                         ui.button("")
                             .aria_label(t(l, "录制按键", "Record keys"))
                             .icon(crate::theme::glyph(IconName::Keyboard))
+                            .icon_size(18)
                             .w(22)
                             .small()
                             .ghost()
@@ -302,12 +313,11 @@ impl Shortcuts {
         ui.row()
             .w_fill()
             .h(54)
-            .pl(INSET)
-            .pr(4)
+            .px(INSET)
             .py(8)
             .gap(6)
             .items_center()
-            .rounded(10)
+            .rounded(CAPSULE_RADIUS)
             .bg(p.rail_bg)
             .children(|ui| {
                 let title = t(l, "键位方案", "Keymap");
@@ -343,17 +353,7 @@ impl Shortcuts {
                     .truncate()
                     .text_color(color);
                 });
-                let mut theme = ui.theme();
-                theme.foreground = theme.muted_foreground;
-                theme.font_size_sm = 13.;
-                let trigger = ui.with_theme(theme, |ui| {
-                    ui.button(name)
-                        .icon_end(IconName::ChevronUpDown)
-                        .aria_label(title)
-                        .small()
-                        .ghost()
-                        .response()
-                });
+                let trigger = super::choice_button(ui, title, name, None, false);
                 ui.dropdown_menu(&trigger)
                     .align(cpui::Align::End)
                     .children(|ui| {
@@ -512,17 +512,11 @@ impl Shortcuts {
                     if shown.peek().is_none() {
                         continue;
                     }
-                    if found {
-                        super::group_title(ui, title);
-                    } else {
-                        let dim = crate::palette(ui).dim;
-                        ui.row().w_fill().h(26).pl(INSET).pt(3).children(|ui| {
-                            ui.text(title).text_size(12).text_color(dim);
-                        });
-                    }
+                    // Winc's shortcut headings align with the command names.
+                    super::heading(ui, title, found, INSET);
                     found = true;
                     ui.key(scope, |ui| {
-                        super::row_group(ui).children(|ui| {
+                        super::row_group(ui).rounded(CAPSULE_RADIUS).children(|ui| {
                             for (index, row) in shown.enumerate() {
                                 ui.key(row.target, |ui| {
                                     let edit =

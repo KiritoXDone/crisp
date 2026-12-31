@@ -490,14 +490,36 @@ mod history {
         p.roundtrip(R::QueueClear, S::Queue(vec![]));
         p.roundtrip(R::QueueStatus, S::Queue(vec![event_id]));
         p.roundtrip(R::QueuePopNext, S::QueueNext(Some(event_id)));
-        assert_eq!(
-            p.read().message,
-            Message::HistoryAction(HistoryActionDto::Paste {
-                event_id,
-                plain_text: false
-            })
-        );
-        assert_eq!(p.read().message, Message::HistoryOrgRequest(R::QueueStatus));
+        assert!(p.view.closed());
+        // The next frame must come from the new window, with no second copy.
+        p.view = HistoryView::new(&p.client, SessionId(1)).unwrap();
+        assert_eq!(p.read().message, Message::ClipboardStatusRequest);
+    }
+
+    #[test]
+    fn late_queue_reply_cannot_close_a_reopened_window_or_trigger_a_copy() {
+        let mut p = Pair::new();
+        let event_id = EventId(42);
+        let paste = HistoryActionDto::Paste {
+            event_id,
+            plain_text: false,
+        };
+        p.view.organize(R::QueuePopNext).unwrap();
+        let pop = p.read();
+        assert_eq!(pop.message, Message::HistoryOrgRequest(R::QueuePopNext));
+        p.view.organize(R::QueuePopNext).unwrap();
+        p.view.act(paste).unwrap();
+        p.view.close().unwrap();
+        assert_eq!(p.read().message, Message::HistorySearchCancel);
+        p.view.organize(R::QueuePopNext).unwrap();
+        p.view = HistoryView::new(&p.client, SessionId(1)).unwrap();
+        assert_eq!(p.read().message, Message::ClipboardStatusRequest);
+        assert!(matches!(p.read().message, Message::HistorySearch(_)));
+        p.reply(pop, S::QueueNext(Some(event_id)));
+        assert!(!p.view.closed());
+        p.view.act(paste).unwrap();
+        assert_eq!(p.read().message, Message::HistoryAction(paste));
+        p.roundtrip(R::QueueStatus, S::Queue(vec![event_id]));
     }
 }
 

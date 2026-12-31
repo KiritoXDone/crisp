@@ -143,7 +143,7 @@ impl SettingsView {
                                             ui.text(label).font_semibold();
                                             description(ui,detail);
                                         });
-                                        ui.switch(flag,"").aria_label(label);
+                                        theme::switch(ui, flag, "").aria_label(label);
                                     });
                                 }
                             });

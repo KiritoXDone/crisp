@@ -72,8 +72,8 @@ impl HistoryView {
                     "{} ({code:?})",
                     t(
                         self.language,
-                        "无法打开，请刷新后重试",
-                        "Could not open. Refresh and try again."
+                        "无法打开，请重试",
+                        "Could not open. Try again."
                     )
                 ));
             }
@@ -134,20 +134,23 @@ impl HistoryView {
         };
         let p = crate::palette(ui);
         let bar = ui.title_bar_insets();
-        let client = crate::theme::client_title_bar(bar);
+        use crate::theme::workspace::{self, MARGIN, TOP};
         let captions = crate::theme::captions(ui);
         let gallery = view.gallery;
         let ready = view.pending.is_none();
         let mut back = ui.take_key(Key::Escape);
-        let mut clipboard = keys.on("launcher");
-        let mut refresh = gallery && keys.on("refresh");
-        let mut command = keys.on("settings").then_some(Message::SettingsOpen);
-        ui.column().fill().gap(0).bg(p.card_bg).children(|ui| {
+        let mut clipboard = keys.hit("launcher", ui.shortcut_pressed(Shortcut::command('l')));
+        let mut open_gallery = false;
+        let mut command = keys
+            .hit("settings", ui.shortcut_pressed(Shortcut::command(',')))
+            .then_some(Message::SettingsOpen);
+        workspace::show(ui, None, |ui| {
             ui.row()
                 .w_fill()
-                .h(if client { 52. } else { bar.height.max(48.) })
-                .pl(if client { 12. } else { bar.left.max(16.) })
-                .pr(if client { 12. } else { bar.right.max(16.) })
+                .h(TOP + MARGIN)
+                .pt(MARGIN)
+                .pl((bar.left + 10.).max(12.))
+                .pr(bar.right.max(12.))
                 .gap(6)
                 .drag_window()
                 .items_center()
@@ -162,15 +165,6 @@ impl HistoryView {
                             .clicked();
                     }
                     ui.spacer();
-                    if gallery {
-                        refresh |= icon_button(
-                            ui,
-                            IconName::Refresh,
-                            t(l, "刷新最近截图", "Refresh recent captures"),
-                            false,
-                            view.loading.is_some(),
-                        );
-                    }
                     if icon_button(
                         ui,
                         IconName::Settings,
@@ -189,7 +183,7 @@ impl HistoryView {
                         _ => command = Some(Message::LauncherAction(tool)),
                     }
                 }
-                refresh |= view.gallery;
+                open_gallery = view.gallery;
                 return;
             }
             let width = (ui.window_size().0 - 76.).min(672.);
@@ -243,7 +237,7 @@ impl HistoryView {
             }
             self.open_view = Some((id, message));
             ui.waker().wake();
-        } else if refresh {
+        } else if open_gallery {
             self.request_recents()?;
         }
         self.show_notice(ui, 0.);
@@ -274,9 +268,7 @@ impl Launcher {
         let p = crate::palette(ui);
         // The tile owns the hover. Keep its keyboard-accessible button clear.
         let mut tile_theme = ui.theme();
-        if let Some(a) = &mut tile_theme.actions {
-            a.ghost_hover = a.ghost_hover.alpha(0.);
-        }
+        tile_theme.secondary = tile_theme.secondary.alpha(0.);
         let tiles = [
             (
                 Tool::CaptureRegion,
@@ -326,7 +318,8 @@ impl Launcher {
                         });
                     ui.text("Crisp").text_size(22).font_semibold();
                 });
-                ui.column().w(414).gap(8).children(|ui| {
+                let width = (ui.window_size().0 - 24.).min(414.);
+                ui.column().w(width).gap(8).children(|ui| {
                     ui.grid_cols(2).w_fill().gap(7).children(|ui| {
                         for (tool, icon, label) in tiles {
                             let active = enabled(tool);

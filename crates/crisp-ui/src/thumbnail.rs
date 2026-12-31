@@ -71,11 +71,13 @@ impl Thumbnails {
         let background = swatch.as_ref().map_or(ui.theme().muted, |&(r, g, b, _)| {
             Color::hex(u32::from_be_bytes([0, r, g, b]))
         });
+        let edge = background.mix(crate::palette(ui).dim, 0.18);
         ui.column()
             .w(w)
             .h(h)
-            .rounded(6)
+            .rounded(5)
             .bg(background)
+            .when(swatch.is_some(), |chip| chip.border(1, edge))
             .items_center()
             .justify_center()
             .children(|ui| {

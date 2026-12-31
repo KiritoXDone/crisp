@@ -187,11 +187,11 @@ impl<'a> Keys<'a> {
     pub fn on(self, id: &str) -> bool {
         self.command == Some(id)
     }
-    pub fn hint(self, id: &str, default: Shortcut) -> Option<Chord> {
+    pub fn hint(self, id: &str, default: impl Into<Option<Shortcut>>) -> Option<Chord> {
         match self.controls {
             Some(controls) if controls.hide_key_hints => None,
-            Some(controls) => binding(controls, self.scope, id, Some(default)),
-            None => Some(Chord(default, None)),
+            Some(controls) => binding(controls, self.scope, id, default.into()),
+            None => default.into().map(|key| Chord(key, None)),
         }
     }
     pub fn hit(self, id: &str, default: bool) -> bool {
@@ -351,13 +351,6 @@ pub(crate) fn list(scope: &str, l: Locale) -> Vec<Item> {
                 "",
             ),
             (
-                "pause",
-                I::Pause,
-                "暂停或继续记录",
-                "Pause or resume history",
-                "",
-            ),
-            (
                 "paste",
                 I::ClipboardCheck,
                 "复制并关闭",
@@ -419,13 +412,6 @@ pub(crate) fn list(scope: &str, l: Locale) -> Vec<Item> {
             ("enqueue", I::Plus, "加入粘贴队列", "Enqueue", ""),
             ("next", I::ClipboardCheck, "复制下一条", "Copy next", ""),
             ("clear-queue", I::Trash, "清空粘贴队列", "Clear queue", ""),
-            (
-                "refresh-queue",
-                I::Refresh,
-                "刷新粘贴队列",
-                "Refresh queue",
-                "",
-            ),
             ("delete", I::Trash, "删除记录", "Delete item", "delete"),
             (
                 "sidebar",
@@ -439,15 +425,14 @@ pub(crate) fn list(scope: &str, l: Locale) -> Vec<Item> {
                 I::PanelRight,
                 "展开或收起预览",
                 "Toggle preview",
-                "",
+                "space",
             ),
-            ("refresh", I::Refresh, "刷新记录", "Refresh history", ""),
             (
                 "launcher",
                 I::Modules,
                 "启动器 · 最近截图",
                 "Launcher · Recent captures",
-                "",
+                "mod-l",
             ),
             ("snippets", I::Zap, "快捷片段", "Snippets", ""),
             ("queue", I::ListOrdered, "粘贴队列", "Paste queue", ""),
@@ -455,7 +440,7 @@ pub(crate) fn list(scope: &str, l: Locale) -> Vec<Item> {
             ("images", I::Image, "图片", "Images", ""),
             ("text", I::Type, "文本", "Text", ""),
             ("favorites", I::Star, "收藏列表", "Favorites", ""),
-            ("settings", I::Settings, "设置", "Settings", ""),
+            ("settings", I::Settings, "设置", "Settings", "mod-,"),
         ],
         "pin" => &[
             ("in", I::ZoomIn, "放大", "Zoom in", "="),

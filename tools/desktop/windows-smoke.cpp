@@ -173,21 +173,24 @@ static void moveTo(int x, int y) {
 }
 
 static void mouse(HWND target, int x, int y, DWORD flags) {
-    moveTo(x, y);
     POINT actual{};
-    // The compositor may still be processing a preceding capture/drag frame.
-    for (int i = 0; i < 20; ++i) {
-        check(GetCursorPos(&actual), "read cursor position");
-        if (actual.x == x && actual.y == y) break;
+    HWND hit = nullptr;
+    // A pending resize can update the window bounds before its hit region
+    // and warp the cursor after a move. Verify both before sending a click.
+    auto end = GetTickCount64() + 5000;
+    do {
         moveTo(x, y);
-    }
-    if (actual.x != x || actual.y != y) {
-        std::fprintf(stderr, "Pointer expected (%d,%d), observed (%ld,%ld)\n",
-                     x, y, actual.x, actual.y);
-        check(false, "cursor reached pixel");
-    }
-    check(GetAncestor(WindowFromPoint({x, y}), GA_ROOT) == target, "test window under cursor");
-    if (flags) mouseButton(flags);
+        check(GetCursorPos(&actual), "read cursor position");
+        hit = GetAncestor(WindowFromPoint(actual), GA_ROOT);
+        if (actual.x == x && actual.y == y && hit == target) {
+            if (flags) mouseButton(flags);
+            return;
+        }
+        pump(120);
+    } while (GetTickCount64() < end);
+    std::fprintf(stderr, "Expected %p at (%d,%d), observed %p at (%ld,%ld)\n",
+                 static_cast<void *>(target), x, y, static_cast<void *>(hit), actual.x, actual.y);
+    check(false, "test window under cursor");
 }
 
 // All application controls are addressed in client coordinates at 100% DPI.
@@ -220,10 +223,42 @@ static void drag(HWND hwnd, int x, int y, int dx, int dy) {
     pump(240);
 }
 
+// The system owns shadows and corner clipping. These styles preserve sizing
+// and Snap even on a VM where DWM deliberately leaves square corners.
+static void checkFrame(HWND hwnd) {
+    check((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_LAYERED) == 0, "opaque DWM window");
+    const auto style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    check((style & WS_THICKFRAME) && (style & WS_MAXIMIZEBOX), "resizable native frame");
+    const auto r = client(hwnd);
+    if (IsZoomed(hwnd)) {
+        MONITORINFO monitor{};
+        monitor.cbSize = sizeof(monitor);
+        check(GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor),
+              "monitor work area");
+        const auto work = monitor.rcWork;
+        // Only an auto-hidden taskbar may reserve a two-pixel reveal strip.
+        auto edge = [](LONG pixels) { return pixels >= 0 && pixels <= 2; };
+        check(edge(r.left - work.left) && edge(r.top - work.top) &&
+                  edge(work.right - r.right) && edge(work.bottom - r.bottom),
+              "maximized client fits the monitor work area");
+    } else {
+        RECT outer{};
+        check(GetWindowRect(hwnd, &outer) && r.top == outer.top && r.bottom <= outer.bottom,
+              "shadow keeps the client origin and bottom edge inside the window");
+    }
+    // Test the system hit target as well as the app's click handler. The
+    // desktop smoke test runs at 96 DPI with three right-aligned controls.
+    until("native Snap Layouts hit target", [&] {
+        DWORD_PTR hit{};
+        return SendMessageTimeoutW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(r.right - 56, r.top + 26),
+                                   SMTO_ABORTIFHUNG, 500, &hit) && hit == HTMAXBUTTON;
+    });
+}
+
 static void windowControls(HWND hwnd) {
+    checkFrame(hwnd);
     RECT frame{};
     auto r = client(hwnd);
-    check(GetWindowRect(hwnd, &frame) && r.top - frame.top < 12, "no extra title bar");
     std::printf("Settings client (%ld,%ld) %ldx%ld\n", r.left, r.top, r.right - r.left,
                 r.bottom - r.top);
     // Winc's three 28 px buttons have 2 px gaps and a 12 px top/right inset.
@@ -262,6 +297,7 @@ static void windowControls(HWND hwnd) {
           "maximized bounds grew");
     std::printf("PASS maximize to %ldx%ld\n", big.right - big.left, big.bottom - big.top);
     pump(350);
+    checkFrame(hwnd);
     caption(hwnd, 56);
     until("restore", [&] {
         auto now = client(hwnd);
@@ -269,6 +305,7 @@ static void windowControls(HWND hwnd) {
     });
     std::puts("PASS restore button returned to original position and size");
     pump(300);
+    checkFrame(hwnd);
     for (bool maximize : {true, false}) {
         r = client(hwnd);
         mouse(hwnd, r.left + 480, r.top + 26, 0);
@@ -332,7 +369,7 @@ static bool boardEquals(HWND owner, const wchar_t *text) {
     return same;
 }
 
-static void save(HWND editor, const std::wstring &path) {
+static void save(HWND editor, const std::wstring &path, bool confirmReplace = false) {
     check(IsWindowVisible(editor) && IsWindowEnabled(editor), "editor ready for Ctrl+S");
     chord('S', true);
     HWND dialog = waitWindow(L"Save PNG");
@@ -351,6 +388,16 @@ static void save(HWND editor, const std::wstring &path) {
             key(0, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, c);
         }
         chord(VK_RETURN);
+        if (confirmReplace) {
+            HWND yes = nullptr;
+            until("replace prompt for test file", [&] {
+                auto prompt = GetForegroundWindow();
+                if (!prompt || GetWindow(prompt, GW_OWNER) != dialog) return false;
+                yes = GetDlgItem(prompt, IDYES);
+                return yes && IsWindowEnabled(yes);
+            });
+            check(PostMessageW(yes, BM_CLICK, 0, 0), "confirm replace prompt");
+        }
     }
     waitWindow(L"Save PNG", false);
     pump(300);
@@ -397,6 +444,9 @@ static void setup(HWND pattern) {
 
 static void historyAndSettings(HWND pattern) {
     auto history = waitWindow(L"Clipboard history");
+    checkFrame(history);
+    const auto area = client(history);
+    check(area.right - area.left == 448 && area.bottom - area.top == 480, "initial clipboard bounds");
     const wchar_t *first = L"Crisp first \u56fe";
     writeBoard(pattern, L"Excluded by owner", L"ExcludeClipboardContentFromMonitorProcessing");
     writeBoard(pattern, L"Excluded from history", L"CanIncludeInClipboardHistory");
@@ -406,16 +456,35 @@ static void historyAndSettings(HWND pattern) {
     writeBoard(pattern, L"Crisp second", L"CanUploadToCloudClipboard");
     expect(L"clip list", "\"preview_text\":\"Crisp second\"");
     std::puts("PASS history exclusions respected, cloud-only exclusion retained locally");
+    click(history, 28, 26);   // Expand from the compact icon column.
+    click(history, 76, 101);  // Images, in the label area of the expanded sidebar.
+    click(history, 178, 109);
+    click(history, 178, 109);
+    check(boardEquals(pattern, L"Crisp second"), "images filter excludes both text rows");
+    click(history, 28, 68);   // All, in the collapsed column.
+    std::puts("PASS expanded Images filter and collapsed All shortcut");
     chord('F', true);
     chord(VK_DELETE);
     chord(VK_BACK);
     expect(L"clip list", "\"total_events\":2");
-    click(history, 352, 156); // Older row opens the split preview.
-    click(history, 887, 68);  // Copy without closing.
+    click(history, 178, 109); // Single click selects the older row.
+    check(boardEquals(pattern, L"Crisp second"), "selection leaves the clipboard alone");
+    chord(VK_SPACE);
+    chord(VK_ESCAPE);
+    pump(GetDoubleClickTime() + 80);
+    check(window(L"Clipboard history") == history, "Esc returned from preview to the same list");
+    click(history, 178, 109);
+    click(history, 178, 109); // Double-click copies the original and keeps the window.
+
     until("copy selected Unicode text", [&] { return boardEquals(pattern, first); });
     check(window(L"Clipboard history") == history, "copy keeps history open");
     expect(L"clip list --limit 1", "\"preview_text\":\"Crisp first ");
-    click(history, 823, 172); // Copy and close after the list reordered.
+    chord(VK_SPACE);
+    pump(170);
+    click(history, 328, 79);   // More actions.
+    click(history, 220, 113);  // Copy without closing.
+    check(window(L"Clipboard history") == history, "menu copy keeps history open");
+    click(history, 388, 79);   // Copy and close after the list reordered.
     waitWindow(L"Clipboard history", false);
     check(boardEquals(pattern, first), "selection stable after copy and reorder");
     std::puts("PASS Unicode clipboard, search editing, Copy and Copy & close");
@@ -423,19 +492,19 @@ static void historyAndSettings(HWND pattern) {
     history = waitWindow(L"Clipboard history");
     std::puts("PASS Ctrl+Alt+V opened Clipboard history");
     pump(250);
-    caption(history, 118); // Settings gear.
+    chord(VK_OEM_COMMA, true); // Settings.
     auto settings = waitWindow(L"Crisp settings");
     pump(250);
     click(settings, 85, 184); // Clipboard section.
-    click(settings, 740, 83);
+    click(settings, 750, 79);
     expect(L"clip status", "\"paused\":true");
     writeBoard(pattern, L"Do not collect while paused");
-    click(settings, 740, 83);
+    click(settings, 750, 79);
     expect(L"clip status", "\"paused\":false");
     writeBoard(pattern, L"Crisp resumed");
     expect(L"clip list", "\"preview_text\":\"Crisp resumed\"");
     expect(L"clip list", "\"total_events\":3");
-    click(settings, 740, 179);
+    click(settings, 750, 175);
     expect(L"prefs", "\"pause_on_start\":true");
     expect(L"clip status", "\"paused\":false");
     std::puts("PASS clipboard monitoring paused, resumed and changed next startup only");
@@ -544,14 +613,31 @@ static void capture(HWND pattern, const std::wstring &root) {
     chord('Z', true, false, true);
     retained();
     std::puts("PASS opaque black and custom masks, undo and redo");
-    const auto bad = root + L"\\invalid.txt", png = root + L"\\selected region.png";
+    const auto taken = root + L"\\existing.png", png = root + L"\\selected region.png";
     save(editor, L"");
     retained();
     std::puts("PASS Ctrl+S and Esc returned to the editor");
-    save(editor, bad);
+    // A native picker can turn "invalid.txt" into a valid "invalid.txt.png".
+    // Use a collision inside this run's fresh directory to force a real refusal.
+    const char marker[] = "keep this file";
+    HANDLE existing = CreateFileW(taken.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                                  FILE_ATTRIBUTE_NORMAL, nullptr);
+    DWORD bytes = 0;
+    check(existing != INVALID_HANDLE_VALUE &&
+              WriteFile(existing, marker, sizeof(marker), &bytes, nullptr) &&
+              bytes == sizeof(marker), "seed existing destination");
+    CloseHandle(existing);
+    save(editor, taken, true);
     retained();
-    check(GetFileAttributesW(bad.c_str()) == INVALID_FILE_ATTRIBUTES, "invalid extension rejected");
-    std::puts("PASS invalid extension kept editor open");
+    existing = CreateFileW(taken.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    char actual[sizeof(marker) + 1]{};
+    check(existing != INVALID_HANDLE_VALUE &&
+              ReadFile(existing, actual, sizeof(actual), &bytes, nullptr) &&
+              bytes == sizeof(marker) && !std::memcmp(actual, marker, bytes),
+          "existing file untouched");
+    CloseHandle(existing);
+    std::puts("PASS existing destination kept file, editor and masks intact");
     save(editor, png);
     waitWindow(L"Crisp Capture", false);
     expect(L"status", "leases=0 ");

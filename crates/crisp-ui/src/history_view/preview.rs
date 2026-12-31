@@ -43,7 +43,7 @@ pub(super) enum Drawer {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
-enum Kind {
+pub(super) enum Kind {
     #[default]
     Text,
     Image,
@@ -74,7 +74,7 @@ fn fitted(area: Rect, image: &Bitmap) -> Rect {
 #[derive(Default)]
 pub(super) struct Preview {
     event: Option<EventId>,
-    kind: Kind,
+    pub(super) kind: Kind,
     pub drawer: Option<Drawer>,
     pub inspected: Option<EventId>,
     pub transform: Option<Transform>,
@@ -92,15 +92,10 @@ impl Preview {
     }
 }
 
-fn copy_label(keys: crate::commands::Keys<'_>, label: &str, secondary: bool) -> String {
+fn copy_label(keys: crate::commands::Keys<'_>, label: &str) -> String {
     let enter = Shortcut::new(Key::Enter);
-    let (id, default, glyph) = if secondary {
-        ("secondary", enter.shift(), "⇧↵")
-    } else {
-        ("paste", enter, "↵")
-    };
-    match keys.hint(id, default) {
-        Some(crate::commands::Chord(key, None)) if key == default => format!("{label} {glyph}"),
+    match keys.hint("paste", enter) {
+        Some(crate::commands::Chord(key, None)) if key == enter => format!("{label} ↵"),
         Some(key) => format!("{label} {key}"),
         None => label.to_owned(),
     }
@@ -119,13 +114,25 @@ impl HistoryView {
         self.preview.event = event;
         if let Some(hit) = self.hits.get(index) {
             self.preview.kind = if hit.has_image {
-                self.preview.image = hit.thumbnail_path.as_deref().and_then(load_thumbnail);
                 Kind::Image
             } else if let Some((r, g, b, _)) = parse_color_swatch(&hit.preview_text) {
                 Kind::Color([r, g, b])
             } else {
                 Kind::Text
             };
+        }
+        if self.preview_visible {
+            self.load_preview_image();
+        }
+    }
+
+    pub(super) fn load_preview_image(&mut self) {
+        if self.preview.kind == Kind::Image {
+            self.preview.image = self
+                .selected()
+                .and_then(|hit| hit.thumbnail_path.as_deref())
+                .and_then(load_thumbnail);
+            self.preview.revision = self.preview.revision.wrapping_add(1);
         }
     }
 
@@ -214,11 +221,13 @@ impl HistoryView {
         .text_sm()
         .muted()
         .w_fill();
-        ui.flow().w_fill().gap(5).children(|ui| {
-            for name in &hit.format_names {
-                ui.badge(name);
-            }
-        });
+        if self.org.formats.is_empty() {
+            ui.flow().w_fill().gap(5).children(|ui| {
+                for name in &hit.format_names {
+                    ui.badge(name);
+                }
+            });
+        }
         for f in &self.org.formats {
             ui.text(format_args!(
                 "{} · {} B · {} #{} · {}",
@@ -333,13 +342,73 @@ impl HistoryView {
         tag: u32,
         l: Locale,
         keys: crate::commands::Keys<'_>,
+        split: bool,
     ) -> io::Result<()> {
+        let background = crate::palette(ui).elev_bg;
         ui.column()
             .fill()
-            .px(20)
+            .bg(background)
+            .px(16)
             .gap(0)
             .overflow_hidden()
-            .children(|ui| self.inspector_content(ui, tag, l, keys))
+            .children(|ui| -> io::Result<()> {
+                // Scope every record action to the pane that displays it.
+                // A full-page preview navigates back to its list. Only a split pane collapses to the right.
+                ui.row()
+                    .w_fill()
+                    .h(52)
+                    .gap(5)
+                    .items_center()
+                    .children(|ui| -> io::Result<()> {
+                        if !split
+                            && ui
+                                .button(t(l, "列表", "List"))
+                                .aria_label(t(l, "返回列表", "Back to list"))
+                                .icon(IconName::ChevronLeft)
+                                .icon_size(14)
+                                .small()
+                                .ghost()
+                                .tooltip(t(l, "返回列表 (Esc)", "Back to list (Esc)"))
+                                .clicked()
+                        {
+                            self.toggle_preview(ui);
+                        }
+                        if self.org.snippets_open() {
+                            ui.text(t(l, "快捷片段", "Snippets"))
+                                .font_medium()
+                                .w_fill()
+                                .truncate();
+                            if let Some(event_id) = self.org.selected_snippet
+                                && self.org.snippets.iter().any(|s| s.event_id == event_id)
+                                && self.copy_close_button(ui, l, keys, false)
+                            {
+                                self.act(Action::Paste {
+                                    event_id,
+                                    plain_text: false,
+                                })?;
+                            }
+                        } else if let Some(event_id) = self.preview.event {
+                            ui.key(event_id.0, |ui| self.drawer_buttons(ui, l, event_id, keys))?;
+                        } else {
+                            ui.spacer();
+                        }
+                        if split
+                            && ui
+                                .button(t(l, "收起预览", "Hide preview"))
+                                .icon(IconName::ChevronRight)
+                                .icon_size(17)
+                                .icon_only()
+                                .small()
+                                .ghost()
+                                .tooltip(t(l, "收起预览 (Esc)", "Hide preview (Esc)"))
+                                .clicked()
+                        {
+                            self.toggle_preview(ui);
+                        }
+                        Ok(())
+                    })?;
+                self.inspector_content(ui, tag, l, keys)
+            })
     }
 
     fn inspector_content(
@@ -372,14 +441,9 @@ impl HistoryView {
             self.preview.drawer = Some(Drawer::Transform);
             self.apply_transform(ui, event_id, *transform)?;
         }
-        self.metadata(ui, l);
-        ui.row()
-            .w_fill()
-            .h(48)
-            .gap(6)
-            .items_center()
-            .children(|ui| self.drawer_buttons(ui, l, event_id, keys))?;
-        hairline(ui);
+        if self.preview.drawer != Some(Drawer::Info) {
+            self.metadata(ui, l);
+        }
         let mut jump = None;
         let (result, scroll) = ui.key((event_id.0, self.preview.drawer), |ui| {
             ui.scroll()
@@ -459,7 +523,7 @@ impl HistoryView {
         let text = transformed.unwrap_or(&hit.preview_text);
         let summary = match self.preview.kind {
             Kind::Color(_) => {
-                t(l, "色值 · HEX / RGB / OKLCH", "Color · HEX / RGB / OKLCH").to_owned()
+                format!("{} {}", t(l, "原值", "Original"), hit.preview_text.trim())
             }
             // A bounded preview can end up to three bytes short of its UTF-8 cap.
             // At the boundary show the limit, not an apparent full record size.
@@ -500,22 +564,47 @@ impl HistoryView {
                 t(l, "种格式", "formats")
             ),
         };
-        let title = entry_title(hit, l);
-        ui.column().w_fill().pt(18).gap(6).children(|ui| {
-            ui.text(title.chars().take(120).collect::<String>())
-                .w_fill()
-                .text_size(17)
-                .font_medium()
-                .truncate();
-            ui.text(format!(
-                "{} · {summary}",
-                app.chars().take(18).collect::<String>()
-            ))
-            .text_size(12)
-            .muted()
-            .truncate()
-            .w_fill();
-        });
+        ui.row()
+            .w_fill()
+            .pt(4)
+            .gap(6)
+            .items_center()
+            .children(|ui| {
+                ui.text(format_args!(
+                    "{} · {summary}",
+                    app.chars().take(22).collect::<String>()
+                ))
+                .text_size(12)
+                .muted()
+                .truncate()
+                .w_fill();
+            });
+    }
+
+    fn copy_close_button(
+        &self,
+        ui: &mut Ui<'_>,
+        l: Locale,
+        keys: crate::commands::Keys<'_>,
+        transformed: bool,
+    ) -> bool {
+        let label = if transformed {
+            t(l, "复制处理结果并关闭", "Copy result & close")
+        } else {
+            t(l, "复制并关闭", "Copy & close")
+        };
+        let hint = copy_label(keys, label);
+        ui.button(t(l, "复制并关闭", "Copy & close"))
+            .aria_label(&hint)
+            .tooltip(&hint)
+            .small()
+            .primary()
+            .disabled(
+                self.action.is_some()
+                    || self.org.popping()
+                    || (transformed && self.transformed().is_none()),
+            )
+            .clicked()
     }
 
     fn drawer_buttons(
@@ -532,15 +621,13 @@ impl HistoryView {
             _ => None,
         };
         let mut info = self.preview.drawer == Some(Drawer::Info);
-        let tabs = crate::theme::segment_style(ui, crate::palette(ui).card_bg);
+        let tabs = crate::theme::segment_style(ui, crate::palette(ui).elev_bg);
         ui.row()
-            .w(if l == Locale::ZhCn { 102 } else { 124 })
+            .w(if l == Locale::ZhCn { 96 } else { 114 })
             .children(|ui| {
                 ui.with_theme(tabs, |ui| {
-                    ui.segmented(&mut info)
-                        .outlined_track(2., crate::theme::slide())
+                    crate::theme::segmented(ui, &mut info)
                         .w_fill()
-                        .small()
                         .aria_label(t(l, "记录详情", "Entry details"))
                         .children(|g| {
                             g.item(false, t(l, "内容", "Content"));
@@ -552,49 +639,49 @@ impl HistoryView {
             clicked = Some(Drawer::Info);
         }
         ui.spacer();
-        let active = self.preview.transform.is_some();
-        let label = match self.preview.kind {
-            Kind::Text if active => t(l, "复制处理结果并关闭", "Copy result & close"),
-            _ => t(l, "复制并关闭", "Copy & close"),
-        };
-        let primary = copy_label(keys, label, false);
-        if ui
-            .button(t(l, "复制并关闭", "Copy & close"))
-            .aria_label(&primary)
-            .w(92)
+        let more = t(l, "更多操作", "More actions");
+        let trigger = ui
+            .button(more)
+            .icon(IconName::More)
+            .icon_size(18)
+            .icon_only()
+            .tooltip(more)
             .small()
-            .primary()
-            .disabled(
-                self.action.is_some()
-                    || self.org.popping()
-                    || (active && self.transformed().is_none()),
-            )
-            .clicked()
-        {
+            .ghost()
+            .disabled(self.action.is_some() || self.org.popping())
+            .response();
+        ui.dropdown_menu(&trigger)
+            .align(cpui::Align::End)
+            .children(|ui| self.item_actions(ui, l, keys, false))
+            .transpose()?;
+        if self.copy_close_button(ui, l, keys, self.preview.transform.is_some()) {
             self.activate(ui, false, l)?;
         }
-        if icon_button(
-            ui,
-            IconName::Tag,
-            t(l, "归档与标签", "Tag & Folder"),
-            self.preview.drawer == Some(Drawer::Organize),
-            false,
-        ) {
-            clicked = Some(Drawer::Organize);
-        }
         if let Some(drawer) = clicked {
-            ui.clear_focus();
-            self.preview.drawer = (self.preview.drawer != Some(drawer)).then_some(drawer);
-            if self.preview.drawer == Some(Drawer::Info) && self.preview.inspected != Some(event) {
-                self.organize(Request::GetFormats(event))?;
-                self.organize(Request::GetTimeline(event))?;
-                self.preview.inspected = Some(event);
-            }
+            self.toggle_drawer(ui, event, drawer)?;
         }
         Ok(())
     }
 
-    fn transformed(&self) -> Option<&str> {
+    pub(super) fn toggle_drawer(
+        &mut self,
+        ui: &mut Ui<'_>,
+        event: EventId,
+        drawer: Drawer,
+    ) -> io::Result<()> {
+        ui.clear_focus();
+        self.set_preview_visible(true);
+        self.preview.drawer = (self.preview.drawer != Some(drawer)).then_some(drawer);
+        if self.preview.drawer == Some(Drawer::Info) && self.preview.inspected != Some(event) {
+            self.organize(Request::GetFormats(event))?;
+            self.organize(Request::GetTimeline(event))?;
+            self.preview.inspected = Some(event);
+        }
+        ui.request_repaint();
+        Ok(())
+    }
+
+    pub(super) fn transformed(&self) -> Option<&str> {
         let (event, value) = self.org.transformed.as_ref()?;
         (self.preview.transform.is_some() && self.preview.event == Some(*event)).then_some(value)
     }
@@ -650,9 +737,9 @@ impl HistoryView {
                 if let Some(image) = &self.preview.image {
                     // Leave room for the OCR copy row and the first two matches below the image.
                     let reserved = if hit.ocr_highlights.is_empty() {
-                        282.
+                        202.
                     } else {
-                        418.
+                        338.
                     };
                     let height = (ui.window_size().1 - reserved).clamp(94., 360.);
                     let canvas = ui
@@ -763,179 +850,51 @@ impl HistoryView {
     fn colors(&mut self, ui: &mut Ui<'_>, rgb: [u8; 3], l: Locale) {
         let [r, g, b] = rgb;
         let color = Color::hex(u32::from_be_bytes([0, r, g, b]));
-        let light = u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114 > 145000;
         let hex = self.swatch_hex();
-        let height = (ui.window_size().1 - 426.).clamp(54., 112.);
+        let height = (ui.window_size().1 - 350.).clamp(88., 172.);
+        let p = crate::palette(ui);
         ui.column()
             .w_fill()
             .h(height)
             .rounded(9)
             .bg(color)
-            .p(12)
-            .justify_end()
+            .border(1, color.mix(p.dim, 0.2))
+            .children(|_| {});
+        // A single column fits even the longest OKLCH value at the minimum width.
+        ui.column()
+            .w_fill()
+            .gap(0)
+            .rounded(9)
+            .border(1, p.hairline)
             .children(|ui| {
-                ui.text(&hex)
-                    .mono()
-                    .font_semibold()
-                    .text_color(Color::hex(if light { 0x16181c } else { 0xffffff }));
-            });
-        let p = crate::palette(ui);
-        ui.grid_cols(2).w_fill().gap(6).children(|ui| {
-            for (_, name, fmt) in COLOR_FORMATS {
-                let value = if fmt == ColorFormat::Hex {
-                    hex.clone()
-                } else {
-                    fmt.format(rgb)
-                };
-                let (_, tile) = ui
-                    .column()
-                    .w_fill()
-                    .gap(3)
-                    .p(8)
-                    .bg(p.elev_bg)
-                    .rounded(9)
-                    .hover(|s| s.border(1, p.accent))
-                    .children_with_response(|ui| {
-                        ui.text(name).text_size(11).muted();
-                        ui.text(&value).mono().text_size(12).w_fill();
-                    });
-                if tile.clicked() {
-                    ui.copy_text(value);
-                    self.notify(crate::i18n::color_copied(l).into());
+                for (i, (_, name, fmt)) in COLOR_FORMATS.into_iter().enumerate() {
+                    let value = if fmt == ColorFormat::Hex {
+                        hex.clone()
+                    } else {
+                        fmt.format(rgb)
+                    };
+                    if i > 0 {
+                        ui.row().w_fill().px(12).children(hairline);
+                    }
+                    let (_, row) = ui
+                        .row()
+                        .w_fill()
+                        .h(39)
+                        .px(12)
+                        .gap(6)
+                        .items_center()
+                        .rounded(7)
+                        .hover(|s| s.bg(p.hover_on(p.elev_bg)))
+                        .children_with_response(|ui| {
+                            ui.text(name).w(50).text_size(11.5).muted();
+                            ui.text(&value).mono().text_size(12).w_fill();
+                        });
+                    if row.clicked() {
+                        ui.copy_text(value);
+                        self.notify(crate::i18n::color_copied(l).into());
+                    }
                 }
-            }
-        });
-    }
-
-    pub(super) fn preview_actions(
-        &mut self,
-        ui: &mut Ui<'_>,
-        l: Locale,
-        keys: crate::commands::Keys<'_>,
-    ) -> io::Result<()> {
-        if self.org.snippets_open() {
-            let primary = copy_label(keys, t(l, "复制并关闭", "Copy & close"), false);
-            if let Some(event_id) = self.org.selected_snippet
-                && self.org.snippets.iter().any(|s| s.event_id == event_id)
-                && ui
-                    .button(&primary)
-                    .icon(IconName::ClipboardCheck)
-                    .icon_only()
-                    .tooltip(&primary)
-                    .primary()
-                    .small()
-                    .clicked()
-            {
-                self.act(Action::Paste {
-                    event_id,
-                    plain_text: false,
-                })?;
-            }
-            return Ok(());
-        }
-        let Some(hit) = self.selected() else {
-            return Ok(());
-        };
-        let event_id = hit.event_id;
-        let (favorite, pinned, ocr) = (hit.favorite, hit.pinned, !hit.ocr_highlights.is_empty());
-        let kind = self.preview.kind;
-        let mut action = None;
-        if kind == Kind::Image {
-            if icon_button(
-                ui,
-                IconName::Terminal,
-                t(l, "复制路径", "Copy path"),
-                false,
-                false,
-            ) {
-                action = Some(Action::CopyPath { event_id });
-            }
-            if icon_button(
-                ui,
-                IconName::Pin,
-                if pinned {
-                    t(l, "取消置顶", "Unpin")
-                } else {
-                    t(l, "置顶贴图", "Pin")
-                },
-                pinned,
-                false,
-            ) {
-                action = Some(Action::TogglePin { event_id });
-            }
-        }
-        if !matches!(kind, Kind::Color(_))
-            && icon_button(ui, IconName::Layers, t(l, "暂存", "Stage"), false, false)
-        {
-            self.open_view = Some((Self::next_id(), crate::shelf::Shelf::add(event_id)));
-        }
-        let fav = if favorite {
-            t(l, "取消收藏", "Unfavorite")
-        } else {
-            t(l, "收藏", "Favorite")
-        };
-        if icon_button(ui, IconName::Star, fav, favorite, false) {
-            action = Some(Action::ToggleFavorite { event_id });
-        }
-        let delete = t(l, "删除", "Delete");
-        let mut danger = ui.theme();
-        danger.foreground = danger.danger;
-        if ui.with_theme(danger, |ui| {
-            icon_button(ui, IconName::Trash, delete, false, false)
-        }) {
-            action = Some(Action::Delete { event_id });
-        }
-        let line = crate::palette(ui).hairline;
-        ui.column().w(1).h(15).bg(line).children(|_| {});
-        let secondary = match kind {
-            Kind::Image if ocr => Some(t(l, "复制文字", "Copy text")),
-            Kind::Image => None,
-            Kind::Color(_) => Some(t(l, "复制 RGB", "Copy RGB")),
-            Kind::Text => Some(t(l, "纯文本", "Plain text")),
-        };
-        if kind == Kind::Text
-            && icon_button(
-                ui,
-                IconName::Format,
-                t(l, "文本处理", "Transform"),
-                self.preview.drawer == Some(Drawer::Transform) || self.preview.transform.is_some(),
-                false,
-            )
-        {
-            ui.clear_focus();
-            self.preview.drawer =
-                (self.preview.drawer != Some(Drawer::Transform)).then_some(Drawer::Transform);
-        }
-        if let Some(label) = secondary
-            && icon_button(
-                ui,
-                IconName::Type,
-                &copy_label(keys, label, true),
-                false,
-                false,
-            )
-        {
-            self.activate(ui, true, l)?;
-        }
-        let active = self.preview.transform.is_some();
-        let label = if active {
-            t(l, "复制处理结果", "Copy result")
-        } else {
-            t(l, "复制", "Copy")
-        };
-        if icon_button(
-            ui,
-            IconName::Copy,
-            label,
-            false,
-            active && self.transformed().is_none(),
-        ) {
-            self.copy_selected(event_id, false)?;
-        }
-        if let Some(action) = action {
-            self.act(action)?;
-        }
-        Ok(())
+            });
     }
 
     pub(super) fn copy_selected(&mut self, event_id: EventId, close: bool) -> io::Result<()> {
@@ -983,5 +942,5 @@ impl HistoryView {
 }
 
 fn text_card(ui: &mut Ui<'_>, text: &str) {
-    ui.text(text).text_size(13).w_fill().selectable();
+    ui.text(text).text_size(14).w_fill().selectable();
 }

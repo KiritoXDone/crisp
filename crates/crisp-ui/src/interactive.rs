@@ -1315,15 +1315,7 @@ impl App for Host {
                 || self.views.collages.iter().any(|p| p.window() == id)
             {
                 crate::theme::caption::watch(ui);
-                // An inset stroke separates overlapping windows without moving
-                // their controls or intercepting native resize handles.
-                ui.stack().fill().children(|ui| {
-                    self.window_content(ui);
-                    if !ui.window_maximized() && !ui.window_fullscreen() {
-                        let edge = crate::palette(ui).hairline;
-                        ui.row().fill().border(2, edge).children(|_| {});
-                    }
-                });
+                crate::theme::caption::frame(ui, |ui| self.window_content(ui));
                 return;
             }
         }

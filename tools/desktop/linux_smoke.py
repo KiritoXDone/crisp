@@ -143,15 +143,16 @@ def closed(title):
     wait(f"{title} to close", lambda: not window(title))
 
 
-def click(title, x, y):
+def click(title, x, y, *, button=1, count=1):
     # Coordinates are client-relative, independent of WM borders or window placement.
     wid = window(title)
     assert wid, f"No {title} to click"
     if WAYLAND:
         rect = wid["rect"]
-        xd("mousemove", (rect["x"] + x) * SCALE, (rect["y"] + y) * SCALE, "sleep", ".07", "click", 1)
+        target = ((rect["x"] + x) * SCALE, (rect["y"] + y) * SCALE)
     else:
-        xd("mousemove", "--window", wid, x, y, "sleep", ".07", "click", 1)
+        target = ("--window", wid, x, y)
+    xd("mousemove", *target, "sleep", ".07", "click", "--repeat", count, "--delay", 100, button)
 
 
 def drag(x0, y0, x1, y1):
@@ -179,7 +180,7 @@ def geometry(title):
 def content(image, title, box):
     x, y, _, _ = geometry(title)
     a, b, c, d = box
-    return image.crop((x + a, y + b, x + c, y + d))
+    return image.crop(((x + a) * SCALE, (y + b) * SCALE, (x + c) * SCALE, (y + d) * SCALE))
 
 
 def copy_text(text):
@@ -214,45 +215,184 @@ def first_run():
     print("PASS First launch paused monitoring until setup finished, then opened history")
 
 
+def check_frame(image, title, *, framed=True):
+    # Winc draws opaque square Linux windows. Each stroke covers one
+    # logical point, including in the 2x composited desktop.
+    x, y, w, h = (v * SCALE for v in geometry(title))
+    corners = [image.getpixel((x + dx, y + dy))[:3]
+               for dx in (0, w - 1) for dy in (0, h - 1)]
+    assert all(c != BACKGROUND and min(c) > 100 for c in corners), (title, "missing corner", corners)
+    edge = [image.getpixel((x + w // 2, y + i))[:3] for i in range(3 * SCALE)]
+    if framed:
+        assert len(set(edge)) == 3 and edge == [c for c in edge[::SCALE] for _ in range(SCALE)], (title, "frame strokes", edge)
+        assert all(c == edge[0] for c in corners), (title, "uneven frame", corners, edge)
+    else:
+        assert len(set(edge)) == 1, (title, "inset on a filled screen", edge)
+
+
+def check_cards(image, *, expanded=False):
+    # Inspect the real client content. The clipboard has no status bar,
+    # so the 6-point frame surrounds all four sides of the main card.
+    x, y, w, h = geometry(HISTORY)
+    assert (w, h) == (448, 480)
+
+    def color(dx, dy):
+        return image.getpixel(((x + dx) * SCALE, (y + dy) * SCALE))[:3]
+
+    frame, card = (233, 235, 239), (251, 251, 252)  # Winc daylight
+    for dx, dy in ((5, 350), (442, 350), (300, 5), (300, 474),
+                   (6, 6), (441, 6), (6, 473), (441, 473)):
+        assert color(dx, dy) == frame, ("frame", dx, dy, color(dx, dy))
+    for dx, dy in ((6, 350), (441, 350), (300, 6), (300, 473)):
+        assert color(dx, dy) == card, ("card", dx, dy, color(dx, dy))
+    assert [color(px, 350) for px in range(169, 177)] == [
+        card, *([frame if expanded else card] * 6), card
+    ], "unexpected space between the sidebar and the list"
+
+
 def history():
     for text in (FIRST, SECOND):
         copy_text(text)
         wait(text, lambda: any(hit["preview_text"] == text for hit in board()["hits"]))
     assert [hit["preview_text"] for hit in board()["hits"]] == [SECOND, FIRST]
+    assert geometry(HISTORY)[2:] == (448, 480)
+
+    def inspector(name):
+        return content(shot(name), HISTORY, (16, 108, 339, 290))
+
+    default = shot("04-list")
+    check_frame(default, HISTORY)
+    check_cards(default)
+    click(HISTORY, 28, 26)
+    check_cards(shot("04-expanded"), expanded=True)
+    click(HISTORY, 28, 26)
+    check_cards(shot("04-collapsed"))
+    click(HISTORY, 28, 26)
+    click(HISTORY, 76, 101)  # Images, using the expanded label
+    filtered = shot("04-images")
+    check_cards(filtered)  # Selecting a category folds the narrow sidebar.
+    rows = (60, 50, 398, 118)
+    assert content(filtered, HISTORY, rows).getcolors(1), "Text rows remain in Images"
+    click(HISTORY, 28, 68)  # All, using only the icon
+    # Changing collections can reset selection to the first hit. Compare the
+    # rows only within this new result set, including the selection highlight.
+    original = content(shot("04-all"), HISTORY, rows)
+    assert original.getcolors(2) is None, "All did not restore the text rows"
     key("ctrl+f")
     key("Delete")
     key("BackSpace")
+    # An unintended confirmation dialog would still leave the agent count intact.
+    restored = shot("04-search")
+    assert not ImageChops.difference(original, content(restored, HISTORY, rows)).getbbox()
     assert board()["total_events"] == 2
-
-    def inspector(name):
-        # This region is empty in list mode and contains content or formats in split mode.
-        return content(shot(name), HISTORY, (517, 201, 900, 399))
-
-    before = inspector("04-list")
-    click(HISTORY, 352, 156)
+    click(HISTORY, 178, 109)
+    selected = inspector("04-selected")
+    assert window(HISTORY) and paste_text() == SECOND, "Single click copied or closed"
+    key("space")
     preview = inspector("05-preview")
-    assert ImageChops.difference(before, preview).getbbox(), "No preview after row click"
-    click(HISTORY, 611, 171)
+    assert ImageChops.difference(selected, preview).getbbox(), "Space did not open preview"
+    click(HISTORY, 195, 79)
     info = inspector("06-info")
     assert ImageChops.difference(preview, info).getbbox(), "Info tab did not change"
     key("Escape")
     assert not ImageChops.difference(preview, inspector("07-back-content")).getbbox()
     key("Escape")
     collapsed = inspector("07-back-list")
-    assert ImageChops.difference(before, collapsed).getbbox() is None, "Esc did not collapse"
-    click(HISTORY, 352, 156)
-    time.sleep(0.15)
-    click(HISTORY, 887, 68)
-    wait("Copy", lambda: paste_text() == FIRST)
+    assert not ImageChops.difference(selected, collapsed).getbbox(), "Esc did not collapse"
+    click(HISTORY, 178, 109, button=3)
+    shot("07-context")
+    key("Escape")
+    assert window(HISTORY) and paste_text() == SECOND
+    click(HISTORY, 178, 109, count=2)
+    wait("double-click copy", lambda: paste_text() == FIRST)
     wait("history reorder", lambda: board()["hits"][0]["preview_text"] == FIRST)
     assert window(HISTORY) and board()["total_events"] == 2
+    shot("08-double-click")
     # A use-count refresh moves the copied row. Both the preview and the next
     # action must still refer to the original event, without reselecting it.
+    key("space")
     assert not ImageChops.difference(preview, inspector("08-copy")).getbbox()
-    click(HISTORY, 823, 172)
+    click(HISTORY, 328, 79)  # More actions
+    shot("08-actions")
+    click(HISTORY, 220, 113)  # Copy without closing
+    assert window(HISTORY) and paste_text() == FIRST
+    click(HISTORY, 388, 79)
     closed(HISTORY)
     assert paste_text() == FIRST
-    print("PASS Native clipboard, preview, Info, Esc, Copy and Copy & close")
+    print("PASS Native clipboard, single/double-click, Space, context menu, Info, Esc and copy modes")
+
+
+def live_snippets():
+    event = str(next(hit["event_id"] for hit in board()["hits"] if hit["preview_text"] == SECOND))
+    cli("history")
+    opened(HISTORY)
+    click(HISTORY, 22, 216)  # Snippets without expanding the rail
+    time.sleep(0.2)
+
+    def row(name):
+        return content(shot(name), HISTORY, (60, 90, 312, 121))
+
+    empty = row("08-snippets-empty")
+    cli("clip", "snippets", "set", event, "example")
+    wait("external snippet", lambda: ImageChops.difference(empty, row("08-snippets-added")).getbbox())
+    click(HISTORY, 192, 105, count=2)
+    wait("double-click snippet", lambda: paste_text() == SECOND)
+    assert window(HISTORY)
+    cli("clip", "snippets", "remove", event)
+    wait("removed snippet", lambda: not ImageChops.difference(empty, row("08-snippets-removed")).getbbox())
+    key("Escape")
+    closed(HISTORY)
+    print("PASS Snippets reflect external additions and removals without reopening")
+
+
+def paste_queue():
+    ids = {hit["preview_text"]: hit["event_id"] for hit in board()["hits"]}
+    order = [ids[SECOND], ids[FIRST], ids[SECOND]]
+
+    def pending():
+        return json.loads(cli("clip", "queue", "status"))["Queue"]
+
+    def show_queue():
+        cli("history")
+        opened(HISTORY)
+        click(HISTORY, 22, 26)  # Expand sidebar
+        shot("08-sidebar")
+        click(HISTORY, 92, 250)
+        time.sleep(0.2)
+
+    for event in order[:2]:
+        cli("clip", "queue", "enqueue", str(event))
+    assert pending() == order[:2]
+    show_queue()
+    # Enqueue externally while the list stays open. The duplicate row has
+    # to arrive through HistoryChanged before Ctrl+3 can address it.
+    last = (59, 190, 304, 216)
+    before = content(shot("08-queue-before"), HISTORY, last)
+    cli("clip", "queue", "enqueue", str(order[-1]))
+    assert pending() == order
+    wait("live queue update", lambda: ImageChops.difference(
+        before, content(shot("08-queue"), HISTORY, last)).getbbox())
+    # The third occurrence must exist even when it repeats the first.
+    key("ctrl+3")
+    closed(HISTORY)
+    assert paste_text() == SECOND and pending() == order
+
+    cli("clip", "paste", str(ids[FIRST]))
+    assert paste_text() == FIRST and pending() == order
+    show_queue()
+    # A queue filter narrows the list. It must not redirect Copy next.
+    key("ctrl+f")
+    xd("type", "--delay", 30, "first")
+    time.sleep(0.2)
+    shot("08-filtered-queue")
+    click(HISTORY, 89, 104)  # Copy next
+    closed(HISTORY)
+    assert paste_text() == SECOND and pending() == order[1:]
+    for text in (FIRST, SECOND):
+        assert json.loads(cli("clip", "queue", "next"))["QueueNext"] == ids[text]
+        assert paste_text() == text
+    assert not pending() and board()["total_events"] == 2
+    print("PASS Live queue updates, repeated entries, numbered copy and FIFO consumption on the native clipboard")
 
 
 def window_controls():
@@ -267,7 +407,9 @@ def window_controls():
         run("swaymsg", '[title="^Crisp settings$"] fullscreen enable')
         wait("fullscreen", lambda: geometry(SETTINGS)[2:] == (1440, 900))
         xd("mousemove", 1414, 26)
-        header = content(shot("09-fullscreen"), SETTINGS, (1338, 12, 1428, 40))
+        full = shot("09-fullscreen")
+        check_frame(full, SETTINGS, framed=False)
+        header = content(full, SETTINGS, (1338, 12, 1428, 40))
         assert len(header.getcolors()) == 1, "Caption buttons remained in fullscreen"
         run("swaymsg", '[title="^Crisp settings$"] fullscreen disable')
         wait("restored floating window", lambda: geometry(SETTINGS) == (x, y, w, h))
@@ -280,7 +422,7 @@ def window_controls():
         opened(SETTINGS)
         click(SETTINGS, w - 56, 26)
         wait("maximize", lambda: geometry(SETTINGS) == (0, 0, 1440, 900))
-        shot("09-maximized")
+        check_frame(shot("09-maximized"), SETTINGS, framed=False)
         click(SETTINGS, 1440 - 56, 26)
         wait("restore", lambda: geometry(SETTINGS) == (x, y, w, h))
         for size in [(1440, 900), (w, h)]:
@@ -308,9 +450,22 @@ def startup():
     else:
         key("ctrl+alt+v")
     opened(HISTORY)
-    click(HISTORY, 802, 26)
+    shot("09-library")
+    key("ctrl+comma")  # Settings
     opened(SETTINGS)
     shot("09-settings")
+    click(SETTINGS, 80, 185)  # Clipboard
+    time.sleep(0.2)
+    shot("09-monitor")
+    click(SETTINGS, 750, 79)  # Record clipboard history
+    wait("monitor paused", lambda: board()["paused"])
+    copy_text("Private while paused in Settings")
+    time.sleep(0.35)
+    click(SETTINGS, 750, 79)
+    wait("monitor resumed", lambda: not board()["paused"])
+    time.sleep(0.3)
+    assert board()["total_events"] == 2 and window(HISTORY)
+    print("PASS Settings toggled monitoring without recording the paused clipboard")
     click(SETTINGS, 85, 61)
     time.sleep(0.15)
     # The disposable XDG profile owns the login item. Changing it must leave
@@ -319,16 +474,16 @@ def startup():
     before = prefs()
     assert cli("autostart", "status") == "disabled"
     for expected in ("enabled", "disabled"):
-        click(SETTINGS, 750, 189)  # Launch at login
+        click(SETTINGS, 750, 187)  # Launch at login
         wait(f"login item {expected}", lambda: cli("autostart", "status") == expected)
     assert prefs() == before
-    click(SETTINGS, 750, 299)  # Pause history on startup
+    click(SETTINGS, 750, 295)  # Pause history on startup
     wait("pause-on-start preference", lambda: prefs()["pause_on_start"])
     assert prefs() == {**before, "pause_on_start": True}
     assert not board()["paused"]
     shot("10-startup")
     window_controls()
-    click(HISTORY, 894, 26)
+    click(HISTORY, geometry(HISTORY)[2] - 26, 26)
     closed(HISTORY)
     print("PASS Reopened history and persisted startup settings without pausing")
 
@@ -455,7 +610,7 @@ def capture():
 def recent_capture():
     cli("history")
     opened(HISTORY)
-    click(HISTORY, 740, 26)
+    key("ctrl+l")  # Launcher · Recent captures
     time.sleep(0.25)
     shot("17-launcher")
     # The launcher keeps the six tools in a centered row below its 2x2 grid.
@@ -470,11 +625,11 @@ def recent_capture():
     assert window(HISTORY)
     click(HISTORY, width // 2 - 63, tools_y)
     def has_thumbnail():
-        thumbnail = content(shot("17-recent"), HISTORY, (140, 110, 310, 198))
+        thumbnail = content(shot("17-recent"), HISTORY, (44, 111, 146, 163))
         return any(color == BACKGROUND and n > 2000 for n, color in thumbnail.getcolors(100000))
     wait("recent capture thumbnail", has_thumbnail)
     # The exported file was moved. Click the image itself, not its source caption.
-    click(HISTORY, 222, 160)
+    click(HISTORY, 91, 139)
     opened(CAPTURE)
     shot("18-reopened")
     # Also exercise a regular XDG toplevel on Wayland, including xdg-foreign.
@@ -568,12 +723,24 @@ def desktop_layout():
             return sum(r > g + 50 and r > b + 50 for r, g, b in region.getdata()) > 500
 
         wait("left close button", lambda: check_close(26, "20-left"))
-        update(":minimize,maximize,close")
-        wait("live change to right", lambda: check_close(w - 26, "21-right"))
-        assert status()["ui_pid"] == pid
         update("close:minimize,maximize")
-        wait("split controls", lambda: check_close(26, "22-split"))
-        click(HISTORY, 26, 26)
+        wait("grouped controls", lambda: check_close(w - 26, "21-grouped"))
+        assert not check_close(26, "21-clear-left")
+        update("close,minimize,maximize:")
+        wait("live change to left", lambda: check_close(26, "21-left"))
+        update(":minimize,maximize,close")
+        wait("live change to right", lambda: check_close(w - 26, "22-right"))
+        assert status()["ui_pid"] == pid
+        if WAYLAND:
+            # This is the only window. Tiling fills the output without
+            # requesting fullscreen, and must keep the caption controls.
+            run("swaymsg", '[title="^Clipboard history$"] floating disable')
+            wait("tiled history", lambda: geometry(HISTORY)[2:] == (1440, 900))
+            check_frame(shot("22-tiled"), HISTORY)
+            run("swaymsg", '[title="^Clipboard history$"] floating enable')
+            wait("floating history", lambda: geometry(HISTORY)[2:] == (448, 480))
+            check_frame(shot("22-restored"), HISTORY)
+        click(HISTORY, w - 26, 26)
         closed(HISTORY)
     print("PASS Desktop button order at launch and live D-Bus changes without restarting the UI")
 
@@ -788,6 +955,8 @@ def desktop():
     with agent():
         first_run()
         history()
+        live_snippets()
+        paste_queue()
         startup()
         capture()
         if WAYLAND:
@@ -822,7 +991,7 @@ output * bg #2468ac solid_color
 xwayland disable
 default_border none
 bindsym Mod1+F4 kill
-for_window [title="^Clipboard history$"] floating enable, resize set 920 600, move position center
+for_window [title="^Clipboard history$"] floating enable, move position center
 for_window [title="^Crisp settings$"] floating enable, resize set 800 560, move position center
 for_window [title="^Settings$"] floating enable, resize set 800 560, move position center
 for_window [title="^(Crisp recording|Collage and split)$"] floating enable, move position center
@@ -843,7 +1012,18 @@ for_window [title="^(Crisp recording|Collage and split)$"] floating enable, move
         if SCALE == 2:
             assert json.loads(run("swaymsg", "-r", "-t", "get_outputs"))[0]["scale"] == 2
         if SCALE == 2 and not SNAP:
-            with agent("agent"):
+            with agent():
+                first_run()
+                default = shot("04-list-2x")
+                check_frame(default, HISTORY)
+                check_cards(default)
+                click(HISTORY, 28, 26)
+                check_cards(shot("04-expanded-2x"), expanded=True)
+                click(HISTORY, 448 - 26, 26)
+                closed(HISTORY)
+                cli("history")
+                opened(HISTORY)
+                history()
                 recording()
         else:
             desktop()
