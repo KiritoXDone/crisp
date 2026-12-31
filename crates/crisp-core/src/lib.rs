@@ -69,6 +69,16 @@ impl SizeU32 {
     }
 }
 
+/// Canvas proportions shared by the screenshot editor and export validator.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AspectPreset {
+    #[default]
+    Auto,
+    Ratio16x9,
+    Ratio4x3,
+    Ratio1x1,
+}
+
 /// Half-open rectangle. Empty or overflowing rectangles never overlap.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RectI32 {

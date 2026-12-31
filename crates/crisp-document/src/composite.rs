@@ -37,7 +37,7 @@ fn mix(a: Pixel, b: Pixel, t: f32) -> Pixel {
     })
 }
 
-pub(crate) fn canvas(size: SizeU32, backdrop: &BackdropSpec) -> Result<Image, Error> {
+pub(crate) fn validate_canvas(size: SizeU32) -> Result<(), Error> {
     let SizeU32 { width, height } = size;
     if size.is_empty()
         || width.max(height) > MAX_EDGE
@@ -45,6 +45,12 @@ pub(crate) fn canvas(size: SizeU32, backdrop: &BackdropSpec) -> Result<Image, Er
     {
         return Err(Error::Geometry);
     }
+    Ok(())
+}
+
+pub(crate) fn canvas(size: SizeU32, backdrop: &BackdropSpec) -> Result<Image, Error> {
+    validate_canvas(size)?;
+    let SizeU32 { width, height } = size;
     let bounds = rect(0, 0, width, height);
     let mut dst = Image::new(bounds, false)?;
     // Sample the endpoints at the first and last pixel centers.

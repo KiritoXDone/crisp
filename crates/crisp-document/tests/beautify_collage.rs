@@ -65,6 +65,10 @@ fn presets_and_custom_backdrops_preserve_the_original() {
     ] {
         let spec = preset.spec();
         let out = beautify(&src, &spec).unwrap();
+        assert_eq!(
+            BeautifyPreset::canvas_size(src.bounds().size, true, spec.aspect).unwrap(),
+            out.bounds().size
+        );
         let center = spec.padding + 2;
         assert_eq!(out.row(center)[center as usize], GREEN);
         assert_eq!(out.row(0)[0][3], 255);
@@ -100,6 +104,35 @@ fn presets_and_custom_backdrops_preserve_the_original() {
     assert_eq!(beautify(&src, &spec).unwrap().bytes(), src.bytes());
     assert_eq!(src.bounds(), rect(-37, 5, 5, 5));
     assert!(src.bytes().as_chunks::<4>().0.iter().all(|p| *p == GREEN));
+}
+
+#[test]
+fn preset_geometry_matches_the_compositor_and_rejects_unrenderable_canvases() {
+    let src = solid(37, 21, RED);
+    for padded in [false, true] {
+        for aspect in [
+            AspectPreset::Auto,
+            AspectPreset::Ratio16x9,
+            AspectPreset::Ratio4x3,
+            AspectPreset::Ratio1x1,
+        ] {
+            let mut spec = BeautifyPreset::Ocean.spec();
+            spec.aspect = aspect;
+            if !padded {
+                spec.padding = 0;
+            }
+            assert_eq!(
+                BeautifyPreset::canvas_size(src.bounds().size, padded, aspect).unwrap(),
+                beautify(&src, &spec).unwrap().bounds().size
+            );
+        }
+    }
+    for (width, height) in [(0, 1), (65_536, 2), (16_384, 16_384), (u32::MAX, 1)] {
+        assert!(matches!(
+            BeautifyPreset::canvas_size(SizeU32 { width, height }, true, AspectPreset::Auto),
+            Err(Error::Geometry)
+        ));
+    }
 }
 
 #[test]

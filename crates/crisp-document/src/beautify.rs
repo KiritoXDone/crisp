@@ -1,11 +1,12 @@
 //! Reversible presentation settings. Colors in the settings are straight BGRA8.
 //! All composition takes place in premultiplied BGRA8.
 
+pub use crisp_core::AspectPreset;
 use crisp_core::{RectI32, SizeU32};
 
 use crate::{
     AnnotationDocument, Error, ExportInput, Image, SecureExport,
-    composite::{canvas, draw_rounded, draw_shadow},
+    composite::{canvas, draw_rounded, draw_shadow, validate_canvas},
     damage::rect,
     export::flatten,
     watermark,
@@ -50,15 +51,6 @@ impl Default for ShadowSpec {
             color: [27, 13, 10, 90],
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum AspectPreset {
-    #[default]
-    Auto,
-    Ratio16x9,
-    Ratio4x3,
-    Ratio1x1,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,6 +106,25 @@ pub enum BeautifyPreset {
 }
 
 impl BeautifyPreset {
+    const PADDING: u32 = 48;
+
+    /// Recompute a preset canvas from the original crop without allocating an
+    /// image or exposing the watermark or presentation colors to the agent.
+    pub fn canvas_size(
+        size: SizeU32,
+        padded: bool,
+        aspect: AspectPreset,
+    ) -> Result<SizeU32, Error> {
+        let (canvas, _) = BeautifySpec {
+            padding: if padded { Self::PADDING } else { 0 },
+            aspect,
+            ..Default::default()
+        }
+        .layout(size)?;
+        validate_canvas(canvas)?;
+        Ok(canvas)
+    }
+
     pub fn backdrop(self) -> BackdropSpec {
         match self {
             Self::Sunset => BackdropSpec::LinearGradient {
@@ -148,7 +159,7 @@ impl BeautifyPreset {
     pub fn spec(self) -> BeautifySpec {
         BeautifySpec {
             enabled: true,
-            padding: 48,
+            padding: Self::PADDING,
             corner_radius: 16,
             shadow: Some(ShadowSpec::default()),
             backdrop: self.backdrop(),
@@ -161,6 +172,9 @@ impl BeautifySpec {
     // Use the smallest integral multiple of the requested ratio. If a margin
     // is odd the extra pixel belongs to the right/bottom.
     fn layout(&self, size: SizeU32) -> Result<(SizeU32, RectI32), Error> {
+        if size.is_empty() {
+            return Err(Error::Geometry);
+        }
         let padding = 2 * u64::from(self.padding);
         let mut w = u64::from(size.width) + padding;
         let mut h = u64::from(size.height) + padding;
