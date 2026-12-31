@@ -595,6 +595,7 @@ messages! {
     126 => TranslationKey(TranslationKeyDto),
     127 => TranslationModelsRequest(TranslationModelsRequestDto),
     128 => TranslationModels(TranslationModelsDto),
+    129 => QrFile(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]

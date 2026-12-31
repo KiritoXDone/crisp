@@ -81,6 +81,7 @@ impl OcrSpan {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VisionCapabilities {
     pub ocr: Availability,
+    /// Standard QR. Additional symbologies depend on the platform or pack.
     pub barcode: Availability,
     pub pii_redaction: Availability,
     pub table_extract: Availability,
@@ -88,32 +89,17 @@ pub struct VisionCapabilities {
 
 pub fn capabilities() -> VisionCapabilities {
     use Availability::Available;
-    #[cfg(not(target_os = "macos"))]
-    use Availability::Unsupported;
     #[cfg(target_os = "macos")]
-    let (ocr, barcode) = (Available, Available);
+    let ocr = Available;
     #[cfg(not(target_os = "macos"))]
-    let (ocr, barcode) = {
-        let pack = crate::OcrPackProvider::discover()
-            .and_then(|p| p.manifest())
-            .ok();
-        let ocr = if crate::windows_ocr_availability() == Available
-            || pack.as_ref().is_some_and(|p| !p.languages.is_empty())
-        {
-            Available
-        } else {
-            Unsupported
-        };
-        let barcode = if pack.is_some_and(|p| p.barcodes) {
-            Available
-        } else {
-            Unsupported
-        };
-        (ocr, barcode)
+    let ocr = if crate::windows_ocr_availability() == Available {
+        Available
+    } else {
+        crate::ocr_pack_availability()
     };
     VisionCapabilities {
         ocr,
-        barcode,
+        barcode: Available,
         pii_redaction: Available,
         table_extract: Available,
     }

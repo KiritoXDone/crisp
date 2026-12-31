@@ -197,7 +197,14 @@ fn more_uses_the_active_language_and_dismisses_without_touching_the_crop() {
         ctx.frame(&mut screen, &mut view);
         assert_eq!(screen.snapshot().pixels[280 * 900 + 610], 0xffffffff);
     }
+    // Exercise the adjacent QR and translation actions in the real popup.
     click(&mut ctx, 640., 293.);
+    ctx.frame(&mut screen, &mut view);
+    assert_eq!(view.take_outcome(), Some(EditorOutcome::ScanQr));
+    assert_eq!(view.selection(), crop);
+    click(&mut ctx, 776., 488.);
+    ctx.frame(&mut screen, &mut view);
+    click(&mut ctx, 640., 263.);
     ctx.frame(&mut screen, &mut view);
     assert_eq!(view.take_outcome(), Some(EditorOutcome::QuickTranslate));
 }

@@ -18,7 +18,7 @@ const USAGE: &str = "Usage: crisp [COMMAND]
   ui                              Open clipboard history (setup on first launch)
   capture                         Synthetic 5K transport probe
   capture --live [--mode region|monitor|all|delay-ms N]
-  capture --file INPUT.png --action copy|path|pin|ocr|save
+  capture --file INPUT.png --action copy|path|pin|ocr|qr|save
   recall [OFFSET]                 Reopen a capture (0 = latest)
   history
   clip status|pause|resume|prune
@@ -49,6 +49,7 @@ const USAGE: &str = "Usage: crisp [COMMAND]
     [--model NAME] [--api-key-file PATH | --api-key-env VAR] [--pack-dir PATH]
     Providers: auto, apple, bergamot, ollama, openai, responses, messages, deepl, glossary
   math TEXT [--svg]
+  qr INPUT.png                    Scan QR codes locally without OCR
   ocr INPUT.png
   media gif|apng|webp|h264|hevc OUTPUT FRAME_MS INPUT.png ... [--trim START_MS END_MS]
   record select | record start FORMAT OUTPUT|- FPS X Y W H [--countdown N] [--preview] [--audio]
@@ -241,6 +242,9 @@ fn dispatch(args: &[&str]) -> io::Result<()> {
             spans: cli::lines(text)?,
         }),
         ["math", text, "--svg"] => cli::run(Message::MathSvgRequest(cli::lines(text)?)),
+        ["qr", path] | ["capture", "--file", path, "--action", "qr"] => cli::run(Message::QrFile(
+            std::path::absolute(path)?.to_string_lossy().into_owned(),
+        )),
         ["ocr", path] => cli::run(Message::OcrFile(
             std::path::absolute(path)?.to_string_lossy().into_owned(),
         )),

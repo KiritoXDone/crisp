@@ -512,9 +512,15 @@ impl Agent {
                 );
                 return true;
             }
-            Message::OcrFile(path) => {
-                self.ocr_file(
+            Message::OcrFile(path) | Message::QrFile(path) => {
+                let kind = if matches!(message, Message::QrFile(_)) {
+                    ipc::VisionJobKind::Qr
+                } else {
+                    ipc::VisionJobKind::Full
+                };
+                self.analyze_file(
                     ipc::local_file::open_input(path.as_ref()),
+                    kind,
                     Box::new(move |_, reply| client.reply(reply)),
                 );
                 return true;

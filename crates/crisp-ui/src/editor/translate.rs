@@ -1,4 +1,4 @@
-//! The OCR worker sees only the secure export of the selected region.
+//! The vision worker sees only the secure export of the selected region.
 //! A reply belongs to the editor that owns its receiver, even across reopens.
 use super::*;
 use cpui::{Ui, Waker};
@@ -8,11 +8,13 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 struct Pending {
     reply: Receiver<io::Result<Message>>,
     crop: Option<PreparedCommit>,
+    qr_only: bool,
 }
 
 #[derive(Default)]
 pub(super) struct Translation {
     pending: Option<Pending>,
+    codes: Vec<crisp_ipc::QrDto>,
     pub(super) blocks: Vec<TranslatedBlockDto>,
 }
 
@@ -46,13 +48,15 @@ impl EditorOverlay {
         self.translation = Translation::default();
     }
 
-    pub(crate) fn start_translation(
+    pub(crate) fn start_analysis(
         &mut self,
         crop: PreparedCommit,
         waker: Waker,
+        qr_only: bool,
     ) -> io::Result<()> {
-        if self.intent != CaptureIntent::QuickTranslate
+        if (!qr_only && self.intent != CaptureIntent::QuickTranslate)
             || self.selection() != Some(crop.dto.crop)
+            || (qr_only && self.recognition_region().is_none())
             || self.descriptor().id != crop.dto.display_id
         {
             return Err(io::Error::other(i18n::t(
@@ -64,12 +68,23 @@ impl EditorOverlay {
         let path = crop.dto.sanitized_png_path.clone().ok_or_else(|| {
             io::Error::other(i18n::t(self.locale, "缺少文字识别区域", "Missing OCR crop"))
         })?;
-        let reply = crate::client::request_async(Message::OcrFile(path), waker)?;
+        let message = if qr_only {
+            Message::QrFile(path)
+        } else {
+            Message::OcrFile(path)
+        };
+        let reply = crate::client::request_async(message, waker)?;
         self.translation.pending = Some(Pending {
             reply,
             crop: Some(crop),
+            qr_only,
         });
-        self.notice = i18n::t(self.locale, "正在识别选中文字…", "Reading selected text…").into();
+        self.notice = if qr_only {
+            i18n::t(self.locale, "正在识别二维码…", "Scanning QR codes…")
+        } else {
+            i18n::t(self.locale, "正在识别选中文字…", "Reading selected text…")
+        }
+        .into();
         Ok(())
     }
 
@@ -82,12 +97,31 @@ impl EditorOverlay {
             Err(TryRecvError::Disconnected) => Err(io::ErrorKind::BrokenPipe.into()),
             Ok(reply) => reply,
         };
+        let qr_only = pending.qr_only;
         let reading = self
             .translation
             .pending
             .take()
             .is_some_and(|job| job.crop.is_some());
         match reply {
+            Ok(Message::VisionResponse(result)) if qr_only => {
+                self.translation.codes = result.qrs;
+                if self.translation.codes.is_empty() {
+                    self.notice =
+                        i18n::t(self.locale, "未识别到二维码", "No QR codes found").into();
+                } else {
+                    self.notice.clear();
+                    ui.open_dialog("capture-qr");
+                }
+            }
+            _ if qr_only => {
+                self.notice = i18n::t(
+                    self.locale,
+                    "二维码识别失败，请重试",
+                    "QR scan failed. Try again.",
+                )
+                .into();
+            }
             Ok(Message::VisionResponse(result)) if reading => {
                 if result.spans.is_empty() {
                     self.notice = i18n::t(
@@ -100,7 +134,11 @@ impl EditorOverlay {
                 }
                 match crate::client::request_async(translation_request(result.spans), ui.waker()) {
                     Ok(reply) => {
-                        self.translation.pending = Some(Pending { reply, crop: None });
+                        self.translation.pending = Some(Pending {
+                            reply,
+                            crop: None,
+                            qr_only: false,
+                        });
                         self.notice = i18n::t(self.locale, "正在翻译…", "Translating…").into();
                     }
                     Err(e) => self.notice = e.to_string(),
@@ -128,6 +166,39 @@ impl EditorOverlay {
                 )
                 .into()
             }
+        }
+    }
+
+    pub(super) fn qr_dialog(&mut self, ui: &mut Ui<'_>) {
+        if self.translation.codes.is_empty() {
+            return;
+        }
+        let lang = self.locale;
+        ui.dialog("capture-qr")
+            .title(i18n::t(
+                lang,
+                "二维码 · 点击复制",
+                "QR codes · click to copy",
+            ))
+            .children(|ui| {
+                ui.scroll().w_fill().max_h(260).gap(6).children(|ui| {
+                    for code in &self.translation.codes {
+                        if ui
+                            .button(&code.summary)
+                            .icon(cpui::IconName::Copy)
+                            .w_fill()
+                            .clicked()
+                        {
+                            ui.copy_text(&code.raw);
+                            ui.close_dialog("capture-qr");
+                            self.notice =
+                                i18n::t(lang, "已复制二维码内容", "QR content copied").into();
+                        }
+                    }
+                });
+            });
+        if !ui.is_dialog_open("capture-qr") {
+            self.translation.codes.clear();
         }
     }
 
@@ -162,7 +233,7 @@ impl EditorOverlay {
 
 #[cfg(all(test, unix))]
 #[test]
-fn quick_translation_exchanges_only_crop_path_then_ocr_text() {
+fn translation_and_qr_send_only_the_crop_and_only_translation_sends_text() {
     use crisp_ipc::{ControlListener, Frame, VisionResponseDto};
     use std::{env, path::Path, process::Command, sync::mpsc, thread};
 
@@ -230,6 +301,30 @@ fn quick_translation_exchanges_only_crop_path_then_ocr_text() {
             })
             .write(&channel)
             .unwrap();
+        let channel = listener.accept().unwrap();
+        let qr = Frame::read(&channel).unwrap();
+        let Message::QrFile(ref path) = qr.message else {
+            panic!()
+        };
+        assert!(Path::new(path).is_file());
+        qr.reply(Message::VisionResponse(VisionResponseDto {
+            job_id: 10,
+            spans: vec![],
+            qrs: vec![crisp_ipc::QrDto {
+                kind: "Text".into(),
+                raw: "Crisp QR".into(),
+                summary: "Crisp QR".into(),
+                x: 0.,
+                y: 0.,
+                w: 1.,
+                h: 1.,
+            }],
+            pii_boxes: vec![],
+            markdown_table: None,
+        }))
+        .write(&channel)
+        .unwrap();
+        path.clone()
     });
 
     let mut desc = crisp_ipc::probe::descriptor(crisp_core::Generation(1));
@@ -254,12 +349,21 @@ fn quick_translation_exchanges_only_crop_path_then_ocr_text() {
     let mut ctx = cpui::Context::new(cpui::Theme::light());
     ctx.set_waker(waker.clone());
     let mut screen = cpui::Offscreen::new(150., 80., 1.).unwrap();
-    view.start_translation(crop, waker).unwrap();
+    view.start_analysis(crop, waker.clone(), false).unwrap();
     while view.translation.pending() {
         wake.recv_timeout(Duration::from_secs(5)).unwrap();
         ctx.frame(&mut screen, &mut view);
     }
     assert_eq!(view.translation.blocks[0].translated, "hello");
     assert!(view.notice.starts_with("译文"));
-    agent.join().unwrap();
+    view.set_capture_intent(CaptureIntent::Standard);
+    let crop = view.export(CaptureCommitAction::RunOcr).unwrap();
+    view.start_analysis(crop, waker, true).unwrap();
+    while view.translation.pending() {
+        wake.recv_timeout(Duration::from_secs(5)).unwrap();
+        ctx.frame(&mut screen, &mut view);
+    }
+    assert_eq!(view.translation.codes[0].raw, "Crisp QR");
+    assert!(view.translation.blocks.is_empty());
+    assert!(!Path::new(&agent.join().unwrap()).exists());
 }

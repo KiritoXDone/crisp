@@ -77,6 +77,7 @@ pub(crate) enum Button {
     Save,
     Path,
     Ocr,
+    Qr,
     Translate,
     Scroll,
     Record,
@@ -90,11 +91,12 @@ pub(crate) enum Button {
 use Button::*;
 
 use crisp_ipc::ToolbarPosition::{self, Bar, Hidden, Menu};
-const MENU: [(Button, &str); 8] = [
+const MENU: [(Button, &str); 9] = [
     (Save, "action:save"),
     (Path, "action:path"),
     (Ocr, "action:ocr"),
     (Translate, "action:translate"),
+    (Qr, "action:qr"),
     (Style, "action:style"),
     (Pii, "action:pii"),
     (Scroll, "action:scroll"),
@@ -300,6 +302,7 @@ impl Button {
             Save => IconName::Save,
             Path => IconName::Link,
             Ocr => IconName::FileSearch,
+            Qr => IconName::Modules,
             Translate => IconName::Globe,
             Scroll => IconName::ListOrdered,
             Record => IconName::Video,
@@ -329,6 +332,7 @@ impl Button {
             Save => t(locale, "保存 PNG", "Save PNG"),
             Path => action_label(locale, Action::CopyPath),
             Ocr => t(locale, "识别文字 (OCR)", "Recognize text (OCR)"),
+            Qr => t(locale, "识别二维码", "Scan QR codes"),
             Translate => action_label(locale, Action::Translate),
             Scroll => t(locale, "滚动长截图", "Scroll Capture"),
             Record => t(locale, "区域录屏", "Record Region"),
@@ -666,7 +670,7 @@ impl EditorOverlay {
             Customize => self.outcome = Some(Outcome::Customize),
             MaskColor => self.mask_input = Some(String::new()),
             Pii => {
-                if self.require_redaction_region().is_some() {
+                if self.require_recognition_region().is_some() {
                     self.outcome = Some(Outcome::AutoRedactPii);
                 }
             }
@@ -676,6 +680,11 @@ impl EditorOverlay {
             Save => self.save_png = crate::png_save::PngSave::Requested,
             Path => self.outcome = Some(Outcome::Commit(Commit::CopyPath)),
             Ocr => self.outcome = Some(Outcome::Commit(Commit::RunOcr)),
+            Qr => {
+                if self.require_recognition_region().is_some() {
+                    self.outcome = Some(Outcome::ScanQr);
+                }
+            }
             Translate => self.toggle_translate(),
             Scroll => self.start_live(CaptureIntent::ScrollSelect),
             Record => self.start_live(CaptureIntent::RecordSelect),
@@ -925,7 +934,12 @@ mod tests {
             caps,
             center(Capsules::menu_row(
                 caps.menu.unwrap(),
-                4,
+                editor
+                    .toolbar
+                    .menu
+                    .iter()
+                    .position(|b| *b == Style)
+                    .unwrap(),
                 editor.toolbar.menu.len(),
             )),
         );
@@ -941,11 +955,11 @@ mod tests {
         };
         prefs.validate().unwrap();
         editor.apply_preferences(&prefs);
-        assert_eq!(editor.capsules(screen, crop).primary.count, 22);
+        assert_eq!(editor.capsules(screen, crop).primary.count, 14 + MENU.len());
         for (i, (button, _)) in MENU.into_iter().enumerate() {
             assert!(editor.button(true, i + 10) == button);
         }
-        assert!(editor.button(true, 18) == More);
+        assert!(editor.button(true, 10 + MENU.len()) == More);
         editor.set_tool(Tool::RedactBox);
         let row = editor.capsules(screen, crop).secondary.unwrap();
         assert!(editor.button(false, 0) == Swatch(0));
@@ -1034,6 +1048,19 @@ mod tests {
         assert!(editor.document().layers().is_empty());
         click(&mut editor, &mut ctx, &mut target, Pii);
         assert_eq!(editor.take_outcome(), Some(EditorOutcome::AutoRedactPii));
+    }
+
+    #[test]
+    fn qr_scan_requires_an_explicit_selection_or_open_image() {
+        let mut editor = EditorOverlay::from_overlay(Overlay::fixture().unwrap(), vec![]).unwrap();
+        editor.activate_button(Qr);
+        assert_eq!(editor.take_outcome(), None);
+        editor.set_tool(Tool::Arrow);
+        editor.activate_button(Qr);
+        assert_eq!(editor.take_outcome(), None);
+        editor.edit_image();
+        editor.activate_button(Qr);
+        assert_eq!(editor.take_outcome(), Some(EditorOutcome::ScanQr));
     }
 
     #[test]

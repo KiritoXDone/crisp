@@ -192,8 +192,9 @@ impl Agent {
                 let Ok(file) = ocr_input(&path, &self.data, exports) else {
                     return client.reply(Message::Error(ErrorCode::PermissionDenied));
                 };
-                self.ocr_file(
+                self.analyze_file(
                     Ok(file),
+                    crisp_ipc::VisionJobKind::Full,
                     Box::new(move |agent, message| {
                         let reply = if agent.grants.ocr {
                             wrap(message)

@@ -90,6 +90,7 @@ crisp history                             # open Clipboard History
 crisp clip search 截图 --limit 10          # hybrid CJK + OCR history search
 crisp clip paste 42                       # restore native formats to clipboard (--plain for plain text)
 crisp pin input.png                       # open floating pin (--text "..." or --file report.pdf)
+crisp qr input.png                        # scan QR codes without OCR
 crisp autostart status                    # check the per-user login item
 crisp ocr input.png                       # offline OCR, barcodes, PII, and table extraction (JSON)
 crisp translate --live                    # drag over screen text for live code-preserving translation

@@ -77,8 +77,11 @@ bool crisp_vision_run(const uint8_t *pixels, uint32_t width, uint32_t height, ui
                                                                                   options:@{}];
             NSError *error = nil;
             if (barcodes) {
-                // The request defaults to all symbologies supported by this OS.
                 VNDetectBarcodesRequest *request = [VNDetectBarcodesRequest new];
+                // Rust handles standard QR on every platform. Keep Micro QR and other codes.
+                NSMutableArray *extra = [request.symbologies mutableCopy];
+                [extra removeObject:VNBarcodeSymbologyQR];
+                request.symbologies = extra;
                 if (![handler performRequests:@[request] error:&error])
                     return fail(message, capacity, error.localizedDescription);
                 for (VNBarcodeObservation *code in request.results) {

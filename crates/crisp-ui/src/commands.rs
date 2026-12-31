@@ -489,6 +489,7 @@ pub(crate) fn list(scope: &str, l: Locale) -> Vec<Item> {
             ),
             ("edit", I::Edit, "完整编辑器", "Full editor", ""),
             ("ocr", I::FileSearch, "识别文字", "Recognize text", ""),
+            ("qr", I::Modules, "识别二维码", "Scan QR codes", ""),
             (
                 "live-text",
                 I::Type,

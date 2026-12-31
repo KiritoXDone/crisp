@@ -1038,6 +1038,7 @@ const icons = {
  blur:'M12 3Q5 11 5 14a7 7 0 1 0 14 0q0-3-7-11ZM9 14a3 3 0 0 0 3 3',
  spot:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 1v6M1 12h6m10 0h6m-11-5v6',
  undo:'M3 5v6h6M3 11l4-4a8 8 0 0 1 12 11',redo:'M21 5v6h-6m6 0-4-4a8 8 0 0 0-12 11',
+ qr:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h2v3h5m-7 4h3m4-7v1m0 5v1',
  ocr:'M3 7V3h4m10 0h4v4m0 10v4h-4M7 21H3v-4M8 9h8m-4 0v7M9 16h6',
  tray:'M3 13h5l2 3h4l2-3h5M3 13l3-9h12l3 9v7H3Z',panel:'M3 4h18v16H3ZM9 4v16',
 };
@@ -1103,7 +1104,7 @@ const sections={
 };
 const toolNames={pointer:'选择',rect:'矩形',ellipse:'椭圆',line:'直线',arrow:'箭头',curve:'弧形箭头',pen:'画笔',mark:'荧光笔',text:'文字',num:'步骤编号',mosaic:'马赛克',blur:'高斯模糊',spot:'聚光灯',shield:'安全遮盖'};
 const toolKeys='vrelaqphtnmbsx';
-const moreNames={save:'保存 PNG',path:'复制路径',ocr:'识别文字 (OCR)',globe:'翻译',palette:'美化与水印',pii:'识别并遮盖选区内的敏感信息',scroll:'滚动长截图',record:'区域录屏'};
+const moreNames={save:'保存 PNG',path:'复制路径',ocr:'识别文字 (OCR)',globe:'翻译',qr:'识别二维码',palette:'美化与水印',pii:'识别并遮盖选区内的敏感信息',scroll:'滚动长截图',record:'区域录屏'};
 const actionIcon=id=>({globe:'translate',pii:'shield',shield:'mask'})[id]||id;
 const toolbarNames={...toolNames,undo:'撤销',redo:'重做',...moreNames,pin:'贴到屏幕',close:'取消',check:'复制图片'};
 const defaults=['pointer','rect','ellipse','arrow','pen','text','mosaic','shield','undo','redo','pin','close','check'];
@@ -1171,7 +1172,7 @@ const windowCommands={
  pin:[
    ['in','放大','zoom:1','='],['out','缩小','zoom:-1','-'],['reset','原始大小','zoom:0','0'],['lighter','降低不透明度','opacityDown','['],['darker','提高不透明度','opacityUp',']'],
    ['annotate','快速标注'],['arrow','箭头','pinTool:arrow'],['pen','画笔','pinTool:pen'],['highlight','荧光笔','pinTool:mark'],['mosaic','马赛克','pinTool:mosaic'],
-   ['clear-annotations','清空标注'],['edit','完整编辑器','editPin'],['ocr','识别文字','pinOCR'],['live-text','允许拖选图中文字'],
+   ['clear-annotations','清空标注'],['edit','完整编辑器','editPin'],['ocr','识别文字','pinOCR'],['qr','识别二维码','pinQR'],['live-text','允许拖选图中文字'],
    ['translate-selection','翻译选中文字'],['clear-selection','清除文字选择'],['translate','翻译识别结果','translatePin'],
    ['original','显示原图','pinPreview:original'],['in-place','显示译文','pinPreview:in-place'],['compare','原文译文对照','pinPreview:compare'],
    ['selection','复制选中文字','copySelection','⌘C'],['file-path','复制文件路径','copy:路径'],['reveal','显示文件'],['save','保存贴图','savePNG','⌘S'],
@@ -2230,6 +2231,8 @@ function capInspector(){
       <div class="field" style="user-select:text">${text}</div><div class="row g6">
         <span class="grow"></span>${inspector==='ocr'?ib('action:globe','translate','翻译'):ib('action:ocr','ocr','查看原文')}
         ${ib('copy:文字','copy','复制文字','primary')}</div>`;
+  }else if(inspector==='qr'){
+    body='<span class="sub">点击复制二维码内容</span>'+btn('copy:二维码内容',i('copy',14)+'https://example.com/crisp','btn','复制二维码内容');
   }else if(inspector==='palette'){
     body=`<div class="mat" style="max-height:145px;overflow:hidden;border-radius:6px">${frameArt()}</div>${tabset('beauty',{none:'原图','#c1dafb':'雾蓝','#202735':'石墨','#e9d3aa':'麦色'},beauty)}`;
   }else{
@@ -2755,6 +2758,7 @@ function popup(id,anchor){
         (recognized?item('translatePin','translate','翻译识别结果'):'');
     }else{
       html=(pinKind==='image'?item('copy:图片','copy','复制图片')+item('savePNG','save','保存 PNG')+item('editPin','rect','在完整编辑器中打开')+
+        item('pinQR','qr','识别二维码')+(pinEdit.qr?item('copy:二维码内容','copy','https://example.com/crisp'):'')+
         item('add:'+pinKey,'shelf','加入暂存架')+item('pinSticky','panel',pinSticky?'自动隐藏工具栏':'保持工具栏可见')+
         (pinEdit.translated.length?tabset('pinPreview',{original:'原图','in-place':'译文',compare:'对照'},pinEdit.preview):'')+rule:'')+
         '<div class="caption">不透明度</div>'+tabset('opacity',{'.25':'25%','.5':'50%','.75':'75%','1.0':'100%'},opacity===1?'1.0':String(opacity).slice(1))+rule+
@@ -3194,6 +3198,8 @@ function command(actionId,el){
     while(layers.pin.marks.length)pinEdit.history.push({add:false,mark:layers.pin.marks.pop()});
     break;
   case 'editPin':return openArtwork(pinKey,true);
+  case 'pinQR':
+    pinEdit.qr=true;render();popup('pin',$('[data-act="popup:pin"]'));return;
   case 'pinOCR':
     if(opt.ocrStatus!=='可用')return toast('文字识别不可用',true);
     if(!regions(pinKey).length)return toast('未识别到文字');
@@ -3941,7 +3947,7 @@ function openReview(){
   if(id==='history'&&state==='split')command('detailToggle');
   if(id==='pin'&&state==='workspace')command('workspace-list');
   if(id==='welcome'&&['features','ready'].includes(state)){beginSetup(state==='features'?1:2);render(false)}
-  if(id==='cap'&&['error','save','ocr','globe','palette'].includes(state))action(state);
+  if(id==='cap'&&['error','save','ocr','globe','qr','palette'].includes(state))action(state);
   if(id==='history'&&state==='json')command('example');
   if(id==='history'&&state==='snippets')command('group:快捷片段');
   if(id==='history'&&state==='search')updateSearch('query','amanaka');

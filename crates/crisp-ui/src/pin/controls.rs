@@ -168,8 +168,8 @@ impl PinWindowState {
             match keys.command {
                 Some("annotate") => self.toggle_annotation(),
                 Some("edit") => self.request_reannotation(),
-                Some("ocr") if self.scan.is_none() => {
-                    if let Err(e) = self.scan(ui) {
+                Some("ocr" | "qr") if self.scan.is_none() => {
+                    if let Err(e) = self.scan(ui, keys.command == Some("qr")) {
                         self.notice = e.to_string();
                     }
                 }
@@ -258,15 +258,32 @@ impl PinWindowState {
         self.scan = None;
         if let Ok(Ok(Message::VisionResponse(result))) = reply {
             let count = result.spans.len();
-            self.notice = match lang {
-                Locale::En => format!("{count} text regions"),
-                Locale::ZhCn => format!("识别到 {count} 个文本区域"),
+            let codes = result.qrs.len();
+            self.notice = if self.qr_only && codes == 0 {
+                t(lang, "未识别到二维码", "No QR codes found").into()
+            } else if codes > 0 {
+                match lang {
+                    Locale::En => format!("{codes} codes · click to copy"),
+                    Locale::ZhCn => format!("识别到 {codes} 个码 · 点击复制"),
+                }
+            } else {
+                match lang {
+                    Locale::En => format!("{count} text regions"),
+                    Locale::ZhCn => format!("识别到 {count} 个文本区域"),
+                }
             };
-            self.set_highlights(result.spans);
+            if !self.qr_only {
+                self.set_highlights(result.spans);
+            }
             self.set_qrs(result.qrs);
-            count > 0
+            count > 0 || codes > 0
         } else {
-            self.notice = t(lang, "文字识别不可用", "Text recognition unavailable").into();
+            self.notice = if self.qr_only {
+                t(lang, "二维码识别不可用", "QR scanning unavailable")
+            } else {
+                t(lang, "文字识别不可用", "Text recognition unavailable")
+            }
+            .into();
             false
         }
     }
@@ -377,7 +394,7 @@ impl PinWindowState {
                 .small()
                 .disabled(self.scan.is_some())
                 .clicked()
-                && let Err(e) = self.scan(ui)
+                && let Err(e) = self.scan(ui, false)
             {
                 self.notice = e.to_string();
             }
@@ -608,6 +625,20 @@ impl PinWindowState {
             .muted();
         }
         self.workspace_controls(ui, lang, false);
+        if image
+            && ui
+                .button(t(lang, "识别二维码", "Scan QR codes"))
+                .icon(IconName::Modules)
+                .w_fill()
+                .small()
+                .disabled(self.scan.is_some())
+                .clicked()
+        {
+            if let Err(e) = self.scan(ui, true) {
+                self.notice = e.to_string();
+            }
+            ui.close_popover();
+        }
         if !self.qrs.is_empty() {
             ui.text(t(lang, "二维码 · 点击复制", "QR codes · click to copy"))
                 .text_sm()
@@ -810,7 +841,7 @@ impl PinWindowState {
                                 && !self.panel_open
                                 && self.scan.is_none()
                                 && self.highlights.is_empty()
-                                && let Err(e) = self.scan(ui)
+                                && let Err(e) = self.scan(ui, false)
                             {
                                 self.notice = e.to_string();
                             }

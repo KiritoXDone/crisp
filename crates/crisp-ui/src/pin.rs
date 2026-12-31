@@ -87,6 +87,7 @@ pub struct PinWindowState {
     workspace_save: bool,
     target: String,
     scan: Option<std::sync::mpsc::Receiver<io::Result<Message>>>,
+    qr_only: bool,
     pub(crate) notice: String,
     id: u64,
     title: String,
@@ -183,6 +184,7 @@ impl PinWindowState {
             target: "en".into(),
             notice: String::new(),
             scan: None,
+            qr_only: false,
             revision: 1,
         }
     }
@@ -391,7 +393,7 @@ impl PinWindowState {
         })
     }
 
-    fn scan(&mut self, ui: &mut Ui<'_>) -> io::Result<()> {
+    fn scan(&mut self, ui: &mut Ui<'_>, qr_only: bool) -> io::Result<()> {
         let editor = self.editor()?;
         let (prepared, write) = editor.prepare_export(crisp_ipc::CaptureCommitAction::RunOcr)?;
         let (tx, rx) = std::sync::mpsc::channel();
@@ -401,14 +403,28 @@ impl PinWindowState {
             .spawn(move || {
                 let _ = tx.send(write().and_then(|()| {
                     let path = prepared.dto.sanitized_png_path.as_ref().unwrap().clone();
-                    let result = crate::client::request(Message::OcrFile(path));
+                    let result = crate::client::request(if qr_only {
+                        Message::QrFile(path)
+                    } else {
+                        Message::OcrFile(path)
+                    });
                     drop(prepared);
                     result
                 }));
                 waker.wake();
             })?;
         self.scan = Some(rx);
-        self.notice = crate::i18n::t(controls::locale(ui), "正在识别文字…", "Reading text…").into();
+        self.qr_only = qr_only;
+        self.notice = if qr_only {
+            crate::i18n::t(
+                controls::locale(ui),
+                "正在识别二维码…",
+                "Scanning QR codes…",
+            )
+        } else {
+            crate::i18n::t(controls::locale(ui), "正在识别文字…", "Reading text…")
+        }
+        .into();
         Ok(())
     }
 

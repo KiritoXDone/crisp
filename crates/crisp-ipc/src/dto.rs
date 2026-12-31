@@ -190,6 +190,8 @@ pub enum VisionJobKind {
     Full,
     /// Redaction assistant. No recognized text or labels leave the worker.
     PiiOnly,
+    /// Local QR only. Never invokes an OCR or external barcode provider.
+    Qr,
 }
 
 /// All vision boxes use normalized top-left coordinates and positive extents.

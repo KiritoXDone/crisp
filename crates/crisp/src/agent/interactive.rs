@@ -734,7 +734,7 @@ impl Agent {
             let persist = !self.paused;
             self.recognize(
                 snapshot,
-                ipc::VisionJobKind::Full,
+                ipc::VisionJobKind::Ocr,
                 vec![],
                 Box::new(move |agent, reply| {
                     let message = match reply {

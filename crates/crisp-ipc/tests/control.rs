@@ -554,6 +554,7 @@ fn frame_limit_includes_header_and_rejects_oversize_before_body_io() {
 #[test]
 fn file_export_and_grant_tags_precede_organization() {
     golden(45, Message::OcrFile("a".into()), &[1, b'a']);
+    golden(129, Message::QrFile("b".into()), &[1, b'b']);
     golden(46, Message::PinFile("a".into()), &[1, b'a']);
     golden(47, Message::PinOpened(1), &[1]);
     golden(

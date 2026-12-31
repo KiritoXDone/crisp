@@ -23,9 +23,46 @@ fn analyze(
         pii_boxes: vec![],
         markdown_table: None,
     };
-    if kind != Job::Barcodes {
+    if matches!(kind, Job::Full | Job::Barcodes | Job::Qr) {
+        let qrs = if kind == Job::Qr {
+            vision::detect_qr(image)?
+        } else {
+            match vision::detect_barcodes(image) {
+                Ok(codes) => codes,
+                Err(e) if kind == Job::Full => {
+                    eprintln!("optional barcode decoder unavailable ({:?})", e.kind());
+                    vec![]
+                }
+                Err(e) => return Err(e),
+            }
+        };
+        result.qrs = qrs
+            .into_iter()
+            .map(|q| ipc::QrDto {
+                summary: match q.parsed {
+                    vision::QrContent::Wifi { ssid, .. } => format!("Wi-Fi {ssid}"),
+                    _ => q.raw.chars().take(160).collect(),
+                },
+                raw: q.raw,
+                kind: format!("{:?}", q.kind),
+                x: q.x,
+                y: q.y,
+                w: q.w,
+                h: q.h,
+            })
+            .collect();
+    }
+    if !matches!(kind, Job::Barcodes | Job::Qr) {
         let hints: Vec<_> = languages.iter().map(String::as_str).collect();
-        let spans = vision::recognize_text(image, &hints)?;
+        let spans = match vision::recognize_text(image, &hints) {
+            Ok(spans) => spans,
+            // An absent or failed OCR service must not hide a successful scan.
+            Err(e) if !result.qrs.is_empty() => {
+                eprintln!("returning codes without text ({:?})", e.kind());
+                return Ok(result);
+            }
+            Err(e) => return Err(e),
+        };
         if matches!(kind, Job::Full | Job::TableToMarkdown) {
             result.markdown_table = vision::extract_table(&spans).map(|table| table.to_markdown());
         }
@@ -58,30 +95,6 @@ fn analyze(
                 w: s.w,
                 h: s.h,
                 confidence: s.confidence,
-            })
-            .collect();
-    }
-    if matches!(kind, Job::Full | Job::Barcodes) {
-        let qrs = match vision::detect_barcodes(image) {
-            Ok(qrs) => qrs,
-            // Native Windows OCR and OCR-only packs may not decode barcodes.
-            // Keep OCR, PII and tables intact on Job::Full; fail honestly on Barcodes.
-            Err(e) if kind == Job::Full && e.kind() == io::ErrorKind::Unsupported => Vec::new(),
-            Err(e) => return Err(e),
-        };
-        result.qrs = qrs
-            .into_iter()
-            .map(|q| ipc::QrDto {
-                summary: match q.parsed {
-                    vision::QrContent::Wifi { ssid, .. } => format!("Wi-Fi {ssid}"),
-                    _ => q.raw.chars().take(160).collect(),
-                },
-                raw: q.raw,
-                kind: format!("{:?}", q.kind),
-                x: q.x,
-                y: q.y,
-                w: q.w,
-                h: q.h,
             })
             .collect();
     }

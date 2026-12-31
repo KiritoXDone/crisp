@@ -132,6 +132,7 @@ enum Destination {
     Agent,
     Import,
     Translate,
+    Qr,
 }
 
 struct Encoding {
@@ -523,7 +524,7 @@ impl Host {
                         p.request == request && p.view.descriptor().generation.0 == scan.job_id
                     }) {
                         let view = &mut editor.view;
-                        view.notice = if view.redaction_region() != Some(scan.region) {
+                        view.notice = if view.recognition_region() != Some(scan.region) {
                             t(
                                 l,
                                 "选区已改变，请重新识别",
@@ -671,7 +672,7 @@ impl Host {
 
     fn scan_selection(&mut self, index: usize, l: Locale) -> io::Result<()> {
         let editor = &mut self.editors[index];
-        let Some(region) = editor.view.require_redaction_region() else {
+        let Some(region) = editor.view.require_recognition_region() else {
             return Ok(());
         };
         let request = editor.request;
@@ -1038,7 +1039,9 @@ impl Host {
                 }
                 EditorOutcome::AutoRedactPii => self.scan_selection(i, l)?,
                 _ if self.encoding.is_some() => {}
-                EditorOutcome::Commit(_) | EditorOutcome::QuickTranslate => {
+                EditorOutcome::Commit(_)
+                | EditorOutcome::QuickTranslate
+                | EditorOutcome::ScanQr => {
                     let (action, destination) = if let EditorOutcome::Commit(action) = outcome {
                         let import = self.detached
                             || self.consumed
@@ -1051,6 +1054,8 @@ impl Host {
                                 Destination::Agent
                             },
                         )
+                    } else if outcome == EditorOutcome::ScanQr {
+                        (ipc::CaptureCommitAction::RunOcr, Destination::Qr)
                     } else {
                         (ipc::CaptureCommitAction::RunOcr, Destination::Translate)
                     };
@@ -1165,17 +1170,20 @@ impl Host {
             self.export_failed();
             return Ok(());
         }
-        if matches!(job.destination, Destination::Translate) {
-            // Never commit or import a quick translation. The private crop
-            // lives only until the OCR response or cancellation of this view.
+        if matches!(job.destination, Destination::Translate | Destination::Qr) {
+            // Scanning and translation only need a temporary sanitized crop.
+            // Neither action commits a capture or writes to the clipboard.
             for editor in &mut self.editors {
                 editor.view.exporting = false;
                 editor.view.notice.clear();
             }
             if let Some(editor) = self.editors.iter_mut().find(|e| {
                 e.request == job.request && e.view.descriptor().id == job.prepared.dto.display_id
-            }) && let Err(e) = editor.view.start_translation(job.prepared, app.waker())
-            {
+            }) && let Err(e) = editor.view.start_analysis(
+                job.prepared,
+                app.waker(),
+                matches!(job.destination, Destination::Qr),
+            ) {
                 editor.view.notice = e.to_string();
             }
             return Ok(());

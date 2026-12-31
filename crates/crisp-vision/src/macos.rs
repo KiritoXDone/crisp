@@ -437,10 +437,10 @@ mod tests {
     }
 
     #[test]
-    fn live_vision_decodes_two_qr_codes_and_wifi_credentials() {
+    fn combined_scan_decodes_two_qr_codes_and_wifi_credentials() {
         let pixels = fixture(true);
         let image = BgraImageRef::new(WIDTH, HEIGHT, STRIDE, &pixels).unwrap();
-        let codes = detect_barcodes(image).unwrap();
+        let codes = crate::detect_barcodes(image).unwrap();
         assert_eq!(codes.len(), 2, "{codes:?}");
         assert!(
             codes.iter().all(|code| code.kind == BarcodeKind::Qr),

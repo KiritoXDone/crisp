@@ -90,6 +90,7 @@ crisp history                             # 打开剪贴板历史
 crisp clip search 截图 --limit 10          # 混合中英 + OCR 历史搜索
 crisp clip paste 42                       # 恢复原生格式到剪贴板（--plain 仅纯文本）
 crisp pin input.png                       # 打开置顶贴图（--text "..." 或 --file report.pdf）
+crisp qr input.png                        # 独立识别二维码，无需 OCR
 crisp autostart status                    # 查看当前用户的登录自启状态
 crisp ocr input.png                       # 离线 OCR、条码、PII 与表格提取（JSON）
 crisp translate --live                    # 框选屏幕文本实时翻译（保留代码与路径）

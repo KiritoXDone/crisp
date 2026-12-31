@@ -69,6 +69,7 @@ pub enum EditorOutcome {
     Customize,
     Commit(CaptureCommitAction),
     AutoRedactPii,
+    ScanQr,
     StartScroll { region: RectI32 },
     StartRecord(crisp_ipc::RecordStartOptionsDto),
     QuickTranslate,
@@ -365,7 +366,7 @@ impl EditorOverlay {
     }
     /// A suggested window or the fallback canvas for a drawing shortcut
     /// is not consent to run recognition on the whole display.
-    pub(crate) fn redaction_region(&self) -> Option<RectI32> {
+    pub(crate) fn recognition_region(&self) -> Option<RectI32> {
         let region = self.selection()?;
         (!self.implicit_selection
             && self.candidate().is_none()
@@ -376,8 +377,8 @@ impl EditorOverlay {
         .then_some(region)
     }
 
-    pub(crate) fn require_redaction_region(&mut self) -> Option<RectI32> {
-        self.redaction_region().or_else(|| {
+    pub(crate) fn require_recognition_region(&mut self) -> Option<RectI32> {
+        self.recognition_region().or_else(|| {
             self.notice = i18n::t(self.locale, "请先框选区域", "Select an area first").into();
             None
         })
@@ -1049,7 +1050,10 @@ impl EditorOverlay {
         mut style: Style,
         boxes: &[PiiBoxDto],
     ) -> Result<usize, doc::Error> {
-        let Some(clip) = self.redaction_region().and_then(|r| source.intersection(r)) else {
+        let Some(clip) = self
+            .recognition_region()
+            .and_then(|r| source.intersection(r))
+        else {
             return Ok(0);
         };
         style.color[3] = 255;

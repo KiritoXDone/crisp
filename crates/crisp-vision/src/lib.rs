@@ -22,6 +22,7 @@ mod ocr_pack;
 mod pack;
 mod pii;
 mod qr;
+mod scan;
 mod table;
 pub mod translate;
 #[cfg(windows)]
@@ -47,6 +48,7 @@ pub use model::{BgraImageRef, OcrSpan, VisionCapabilities, capabilities};
 pub use ocr_pack::{OcrPackManifest, OcrPackProvider, ocr_pack_availability};
 pub use pii::{PiiDetection, PiiKind, detect_pii};
 pub use qr::{BarcodeKind, QrContent, QrPayload};
+pub use scan::detect_qr;
 pub use table::{ExtractedTable, extract_table};
 pub use translate::{
     BlockKind, FnProvider, OfflineGlossaryProvider, SideBySideTranslation, TextBlock,
@@ -92,10 +94,26 @@ pub fn recognize_text(
     OcrPackProvider::discover()?.recognize_text(image, languages)
 }
 
-#[cfg(target_os = "macos")]
-pub use macos::detect_barcodes;
-
-#[cfg(not(target_os = "macos"))]
+/// Standard QR is always decoded locally. Other symbologies are optional.
 pub fn detect_barcodes(image: BgraImageRef<'_>) -> std::io::Result<Vec<QrPayload>> {
-    OcrPackProvider::discover()?.detect_barcodes(image)
+    let mut codes = detect_qr(image)?;
+    #[cfg(target_os = "macos")]
+    let extra = macos::detect_barcodes(image);
+    #[cfg(not(target_os = "macos"))]
+    let extra = OcrPackProvider::discover().and_then(|pack| pack.detect_barcodes(image));
+    match extra {
+        Ok(other) => {
+            for q in other {
+                // A custom barcode adapter may also recognize a difficult QR.
+                if q.kind != BarcodeKind::Qr || !scan::duplicate(&codes, &q.raw, q.x, q.y, q.w, q.h)
+                {
+                    codes.push(q);
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {}
+        Err(e) if codes.is_empty() => return Err(e),
+        Err(e) => eprintln!("optional barcode decoder unavailable ({:?})", e.kind()),
+    }
+    Ok(codes)
 }

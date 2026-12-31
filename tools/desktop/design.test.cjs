@@ -655,6 +655,16 @@ function exercise(html) {
   press('F12');
   check(!find('.dialog'), 'cleared save key');
   checkRedaction();
+  open('cap');
+  click('popup:actions');
+  click('action:qr');
+  check(action('copy:二维码内容') && find('.sheet-view').textContent.includes('https://example.com/crisp'), 'scan a crop without opening the link');
+  click('closePanel');
+  open('pin');
+  click('popup:pin');
+  click('pinQR');
+  check(action('copy:二维码内容'), 'scan a pin independently of OCR');
+  press('Escape');
   open('prefs/hotkeys');
   click('popup:keymap');
   click('resetKeys:local');

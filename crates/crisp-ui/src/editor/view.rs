@@ -610,6 +610,7 @@ impl EditorOverlay {
             self.toolbar.pressed = None;
         }
         if !self.save_png.pending()
+            && !ui.is_dialog_open("capture-qr")
             && let Err(error) = self.interact(ui)
         {
             self.notice = error.to_string();
@@ -661,6 +662,7 @@ impl EditorOverlay {
         if self.mask_input.is_some() {
             self.mask_entry(ui, s);
         }
+        self.qr_dialog(ui);
         self.launch_bar(ui);
         if self.style_options {
             self.beautify.show(ui, self.viewport.w, self.locale);

@@ -453,3 +453,30 @@ fn hotkeys_round_trip_change_validate_and_reset_on_a_running_agent() {
     );
     assert_eq!(request(&agent, &["reset"]), initial);
 }
+
+#[cfg(feature = "vision")]
+#[test]
+fn qr_scan_skips_ocr_and_never_records_or_opens_the_payload() {
+    let agent = Agent::configured(500, |cmd, root| {
+        let broken = root.join("broken-pack");
+        std::fs::create_dir(&broken).unwrap();
+        std::fs::write(broken.join("manifest.json"), b"invalid").unwrap();
+        cmd.arg("--no-clipboard").env("CRISP_OCR_PACK_DIR", broken);
+    });
+    let image = agent.dir.path().join("code.png");
+    std::fs::write(&image, include_bytes!("qr.png")).unwrap();
+    for command in ["qr", "ocr"] {
+        let output = agent.command(command).arg(&image).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let dto: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(dto["qrs"].as_array().unwrap().len(), 1);
+        assert_eq!(dto["qrs"][0]["raw"], "WIFI:S:Guest;T:WPA;P:test123;;");
+        assert_eq!(dto["qrs"][0]["summary"], "Wi-Fi Guest");
+        assert_eq!(dto["spans"], serde_json::json!([]));
+        assert!(dto["pii_boxes"].as_array().unwrap().is_empty());
+    }
+    let stats = agent.run("status");
+    assert_eq!(stats["leases"], 0);
+    assert_eq!(stats["released"], 2);
+    assert!(!agent.dir.path().join("data/history.sqlite3").exists());
+}

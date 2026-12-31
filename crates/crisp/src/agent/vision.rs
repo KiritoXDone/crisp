@@ -68,7 +68,12 @@ impl Agent {
         }
     }
 
-    pub fn ocr_file(&mut self, file: io::Result<std::fs::File>, complete: Completion) {
+    pub fn analyze_file(
+        &mut self,
+        file: io::Result<std::fs::File>,
+        kind: VisionJobKind,
+        complete: Completion,
+    ) {
         if !cfg!(feature = "vision") {
             return complete(self, Message::Error(ErrorCode::Unsupported));
         }
@@ -79,7 +84,7 @@ impl Agent {
             .and_then(|file| crate::image::Image::decode(io::BufReader::new(file)))
             .and_then(|image| image.snapshot(self.next()?));
         match result {
-            Ok(snapshot) => self.recognize(snapshot, VisionJobKind::Full, vec![], complete),
+            Ok(snapshot) => self.recognize(snapshot, kind, vec![], complete),
             Err(e) => complete(self, failure(e)),
         }
     }

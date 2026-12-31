@@ -22,10 +22,11 @@ crisp capture --live
 crisp capture --live --mode monitor
 crisp capture --live --mode all
 crisp capture --live --mode delay-ms 1500
-crisp capture --file input.png --action save   # copy | path | save | pin | ocr
+crisp capture --file input.png --action save   # copy | path | save | pin | ocr | qr
 crisp recall                                   # offset 0..255
 crisp recall 1
 crisp ocr input.png
+crisp qr input.png
 crisp pin input.png
 crisp pin --file report.pdf
 crisp pin --text "Remember this"
@@ -42,7 +43,7 @@ crisp prefs --theme system
 crisp prefs --snap smart         # smart (default), window or off
 ```
 
-- `capture --file` runs an existing PNG through the export protocol (`copy`, `path`, `save`, `pin`, `ocr`) without reading the screen. Plain `crisp capture` runs the synthetic `5120 × 2880` BGRA8 transport probe against headless `ui --managed`.
+- `capture --file` runs an existing PNG through the export protocol (`copy`, `path`, `save`, `pin`, `ocr`, `qr`) without reading the screen. Plain `crisp capture` runs the synthetic `5120 × 2880` BGRA8 transport probe against headless `ui --managed`.
 - `recall [OFFSET]` reopens stored PNG captures (`0..255`), skipping expired events, clipboard images, and standalone pins without modifying history.
 - `prefs --snap smart` enables visible-edge detection and optional desktop control bounds. Use `window` for the frontmost window alone or `off` for manual selection. The default Smart mode omits `controls.snap_mode` in JSON so existing profiles keep working. In a region capture, `U` switches snapping for that capture only. `Tab` and `Shift+Tab` cycle through available layers. Dragging always selects a custom region.
 - Open pins keep the UI process alive; file cards (`pin --file`) stay out of history and saved workspaces and never modify the source file on close.
