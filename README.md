@@ -52,6 +52,7 @@ Measured on macOS (Apple M5 Pro); see [docs/BENCHMARKS.md](docs/BENCHMARKS.md) f
 | Smart Paste | Ownership-aware terminal path projection with zero global keylogging: terminals receive a private 24 h temp PNG path alongside images, while chat apps and browsers strictly receive images only |
 | Privacy | Honors local history exclusions, cloud/sync exclusions, concealed/transient pasteboard markers, and optional `--vault` encryption (`ChaCha20-Poly1305`) |
 | Vision & Translate | Offline native OCR with bounding boxes, QR/barcodes, table-to-Markdown, LaTeX/SVG math, and code-preserving screen/text translation (offline Apple Translation / Bergamot / glossary, plus opt-in HTTP providers) |
+| Launch at login | Enable background startup in General settings on macOS, Windows or Linux. Disabled by default. |
 | Studio & Media | Disk-backed bidirectional scrolling stitch (`≤ 128 MiB` RAM), live-ink recording with lossless LZ4 timeline trim (GIF / APNG / WebP / optional MP4 with system audio), Top Staging Shelf thumbnails, Collage, split, PDF, and batch PNG export |
 | Interface | Winc-inspired Clipboard History and Settings, a customizable capture toolbar, grouped shortcuts, four built-in themes (**Night Flight**, **Daylight**, **Rice Paper**, **Distant Hills**), and English / Simplified Chinese UI |
 | MCP & Sync | Permission-scoped stdio MCP server (`capture`, `history`, and `ocr` granted per session) and opt-in encrypted LAN-first clipboard sync with automatic Tailscale failover |
@@ -89,6 +90,7 @@ crisp history                             # open Clipboard History
 crisp clip search 截图 --limit 10          # hybrid CJK + OCR history search
 crisp clip paste 42                       # restore native formats to clipboard (--plain for plain text)
 crisp pin input.png                       # open floating pin (--text "..." or --file report.pdf)
+crisp autostart status                    # check the per-user login item
 crisp ocr input.png                       # offline OCR, barcodes, PII, and table extraction (JSON)
 crisp translate --live                    # drag over screen text for live code-preserving translation
 crisp status                              # inspect live agent/UI PIDs, leases, and last handoff timing

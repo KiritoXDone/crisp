@@ -2,7 +2,7 @@
 //! Re-enter this test in each child so we can exercise the real worker and
 //! private handshake without a display, global environment changes or test
 //! commands in the shipping binary.
-use super::super::{Agent, Event, Peer};
+use super::super::{Agent, Event, Peer, Startup};
 use crisp_core::SessionId;
 use crisp_ipc::{
     self as ipc, Frame, Message, TranslationSettingsDto, UiLanguageDto, UiPreferencesDto,
@@ -133,8 +133,11 @@ fn desktop_startup() -> io::Result<()> {
     let dir = super::super::history::private_tempdir()?;
     let (events, _receiver) = mpsc::sync_channel(16);
     let mut agent = Agent::new(Default::default(), events, dir.path().into());
-    agent.start_desktop(false, false)?;
+    agent.start_desktop(Startup::Agent, false)?;
     assert!(agent.desktop.host.is_none());
+    agent.start_desktop(Startup::Login, false)?;
+    assert!(agent.desktop.host.is_none());
+    assert!(agent.setup_pending && agent.paused);
 
     let mut host = Peer::spawn_with(
         ["--exact", "agent::vision::settings::desktop_startup"],
@@ -142,7 +145,7 @@ fn desktop_startup() -> io::Result<()> {
     )?;
     host.negotiate(agent.config, agent.events.clone())?;
     agent.desktop.host = Some(host);
-    agent.start_desktop(true, false)?;
+    agent.start_desktop(Startup::Desktop, false)?;
     assert!(agent.paused);
     agent.open_history()?;
     let mut prefs = UiPreferencesDto::default();
@@ -150,9 +153,12 @@ fn desktop_startup() -> io::Result<()> {
     agent.save_preferences(&prefs)?;
     assert!(!agent.paused);
     agent.open_history()?;
+    // Login honors the saved decision and never emits a window request.
+    agent.start_desktop(Startup::Login, false)?;
+    assert!(!agent.setup_pending && !agent.paused);
     // Cold start reads the saved decision. Explicit daemon mode stays quiet.
-    agent.start_desktop(false, false)?;
-    agent.start_desktop(true, false)?;
+    agent.start_desktop(Startup::Agent, false)?;
+    agent.start_desktop(Startup::Desktop, false)?;
     agent.stop_all(Message::Shutdown);
     assert_eq!(agent.stats.clean_exits, 1);
     Ok(())

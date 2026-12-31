@@ -71,7 +71,7 @@ Name: "{autoprograms}\Crisp"; Filename: "{app}\crisp.exe"
 Name: "{autodesktop}\Crisp"; Filename: "{app}\crisp.exe"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Crisp"; ValueData: """{app}\crisp.exe"""; Flags: uninsdeletevalue; Tasks: autostart
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Crisp"; ValueData: """{app}\crisp.exe"" --autostart"; Tasks: autostart
 
 [Run]
 Filename: "{app}\crisp.exe"; Description: "Launch Crisp"; Flags: nowait postinstall skipifsilent
@@ -171,7 +171,19 @@ begin
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+const
+  RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+var
+  Entry, QuotedExe: string;
 begin
   if CurUninstallStep = usPostUninstall then
+  begin
     RemoveFromUserPath(ExpandConstant('{app}'));
+    { Settings may have enabled sign-in after setup. Preserve other installs. }
+    QuotedExe := '"' + ExpandConstant('{app}\crisp.exe') + '"';
+    if RegQueryStringValue(HKCU, RunKey, 'Crisp', Entry) and
+       ((CompareText(Entry, QuotedExe) = 0) or
+        (CompareText(Entry, QuotedExe + ' --autostart') = 0)) then
+      RegDeleteValue(HKCU, RunKey, 'Crisp');
+  end;
 end;

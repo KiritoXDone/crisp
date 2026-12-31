@@ -1094,7 +1094,7 @@ const pages={history:'剪贴板',prefs:'设置',welcome:'启动引导',home:'启
 const pageIcons={prefs:'gear',welcome:'check',home:'home',history:'clip',cap:'cap',pin:'pin',shelf:'shelf',grid:'grid',record:'record',scroll:'scroll',board:'board'};
 const skins={day:'日光',rice:'宣纸',night:'夜航',hill:'远山'};
 const sections={
- general:['sliders','通用','启动 菜单栏 状态 声音'],appearance:['contrast','外观','主题 颜色 屏幕 浅色 深色 状态栏 缩略图'],
+ general:['sliders','通用','启动 开机自启 自动启动 登录 autostart login 菜单栏 状态 声音'],appearance:['contrast','外观','主题 颜色 屏幕 浅色 深色 状态栏 缩略图'],
  hotkeys:['keys','快捷键','全局 按键 截图 粘贴 录屏'],capture:['cap','截图与标注','工具栏 保存 文件 标记 马赛克 导出'],
  history:['clip','剪贴板','历史 记录 暂停 监听 搜索 终端 粘贴 隐私'],language:['globe','识别与翻译','OCR 离线 语言 翻译 服务 模型 密钥 地址 协议 接口 Apple Bergamot Ollama OpenAI DeepL API key Base URL baseUrl messages responses chat completions'],
  rules:['rules','动作规则','格式 处理 文本 复制'],sync:['sync','设备同步','局域网 配对 设备 加密'],
@@ -1218,7 +1218,7 @@ function shortcutBound(scope,act){
 const shortcut=(scope,act)=>opt.hints?shortcutBound(scope,act):'';
 let page='history', section='appearance', stQuery='', keyQuery='', editing=-1;
 const opt={skin:'day',mode:'auto',locale:'zh',syncChecked:false,showPeers:false,light:'day',dark:'night',hints:true,autoStart:false,sound:false,
-  listen:true,startListen:true,capture:true,snapMode:'smart',global:true,local:true,sync:false,paired:false,access:false,screen:true,
+  listen:true,startListen:true,autostart:false,capture:true,snapMode:'smart',global:true,local:true,sync:false,paired:false,access:false,screen:true,
   saveTo:'桌面',recordFormat:'GIF',monitor:'正常',ocrStatus:'可用',fps:'30 FPS',delay:'3s',retention:'30 天',translate:'简体中文',ocr:'自动检测',density:'regular',
   keys:[...keymap]};
 const matches = (a,b)=>a.toLowerCase().includes(b.toLowerCase().trim());
@@ -1531,7 +1531,8 @@ function prefContent(tab=section){
         (shortcut('history','copyClose')?key(shortcut('history','copyClose')):''),'preview-entry','在剪贴板中查看'));
   case 'general':
     return group('语言',row('界面语言',platform!=='macos'?btn('popup:language',languages[opt.locale]+i('pick',13),'scheme sub','界面语言'):choices('locale',languages)))+
-      group('启动与引导',pref('启用全局快捷键','global','在其他应用中也能用快捷键截图或打开剪贴板。')+
+      group('启动与引导',pref('开机自启','autostart','登录后在后台启动 Crisp，不打开窗口。')+
+      pref('启用全局快捷键','global','在其他应用中也能用快捷键截图或打开剪贴板。')+
       row('启动时暂停剪贴板记录',toggle('startListen','启动时暂停剪贴板记录',!opt.startListen),'下次启动时保留已有记录，手动恢复后再记录新内容。')+
       row('权限和功能引导',btn('setupAgain',i('open',14)+'重新打开引导','btn')));
   case 'hotkeys':return keyPrefs();
@@ -1590,7 +1591,7 @@ function searchPreferences(){
       template.innerHTML=prefContent(id);
       for(const row of template.content.querySelectorAll('.group-row')){
         const act=row.querySelector('[data-act]')?.dataset.act||'';
-        if(!/^(mode:|snapMode:|locale:|density:|popup:(language|density)$|toggle:(capture|global|startListen|hints)$)/.test(act))continue;
+        if(!/^(mode:|snapMode:|locale:|density:|popup:(language|density)$|toggle:(capture|autostart|global|startListen|hints)$)/.test(act))continue;
         const groupName=row.closest('.section')?.querySelector('h3')?.textContent||'';
         const meta=act.startsWith('snapMode:')?'auto snap smart windows only off':act.startsWith('mode:')?'日光 宣纸 夜航 远山 theme dark light rice paper distant hills night flight daylight':'';
         if(whole||matches([groupName,row.textContent,meta].join(' '),q)){

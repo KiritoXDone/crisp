@@ -1,4 +1,5 @@
 //! Native platform adapters. Pressure notification is process-scoped.
+pub mod autostart;
 mod drag;
 #[cfg(any(target_os = "macos", windows))]
 pub use drag::{DragOutHandler, set_drag_out_handler};

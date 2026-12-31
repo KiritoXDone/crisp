@@ -10,6 +10,7 @@ use cpui::{IconName, Ui};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Item {
     Language,
+    Login,
     Global,
     Pause,
     Mode,
@@ -26,7 +27,7 @@ use Item::*;
 
 fn entries(page: SettingsSection) -> &'static [Item] {
     match page {
-        SettingsSection::General => &[Language, Global, Pause],
+        SettingsSection::General => &[Language, Login, Global, Pause],
         SettingsSection::Appearance => &[Mode, Density, Hints],
         SettingsSection::Shortcuts => &[Panel, Commands],
         SettingsSection::Capture => &[Capture, Snap, Panel],
@@ -39,6 +40,14 @@ impl Item {
     fn text(self, page: SettingsSection, l: Locale) -> (&'static str, &'static str) {
         match self {
             Language => (t(l, "界面语言", "Interface language"), ""),
+            Login => (
+                t(l, "开机自启", "Launch at login"),
+                t(
+                    l,
+                    "登录后在后台启动 Crisp，不打开窗口。",
+                    "Start Crisp in the background when you sign in.",
+                ),
+            ),
             Global => (
                 t(l, "启用全局快捷键", "Enable global shortcuts"),
                 t(
@@ -116,6 +125,9 @@ impl Item {
     fn keywords(self, page: SettingsSection) -> &'static str {
         match self {
             Language => "简体中文 English language",
+            Login => {
+                "开机启动 自动启动 登录启动 后台 自启动 autostart start automatically startup sign in login"
+            }
             Global | Pause | Startup => "启动与引导 startup",
             Mode => {
                 "主题 深色 浅色 跟随系统 远山 夜航 宣纸 日光 theme light dark system color rice paper daylight distant hills night flight"
@@ -184,6 +196,33 @@ impl SettingsView {
         message: &mut Option<Message>,
     ) {
         let (label, detail) = entry.text(self.section, l);
+        if entry == Login {
+            use crisp_platform::autostart;
+            let state = self.login_item.get_or_insert_with(autostart::enabled);
+            option_row(ui, label, detail, |ui| match state {
+                Ok(original) => {
+                    let mut on = *original;
+                    ui.switch(&mut on, "").aria_label(label);
+                    if on != *original {
+                        match autostart::set_enabled(on) {
+                            Ok(value) => *original = value,
+                            Err(e) => {
+                                self.notice = format!(
+                                    "{} · {e}",
+                                    t(l, "无法更新登录项", "Could not update login item")
+                                )
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    ui.text(t(l, "登录项不可用", "Login item unavailable"))
+                        .muted()
+                        .tooltip(e.to_string());
+                }
+            });
+            return;
+        }
         let c = &mut self.preferences.controls;
         let (value, inverse) = match entry {
             Global => (&mut c.disable_global_shortcuts, true),

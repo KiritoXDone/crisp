@@ -376,10 +376,25 @@ jobs:
           if (!(Test-Path -LiteralPath $installedExe)) { throw "Missing installed binary: $installedExe" }
           & $installedExe --help
           if ($LASTEXITCODE -ne 0) { throw "Installed crisp.exe --help failed" }
+          # Only the disposable hosted runner may exercise a real HKCU item.
+          $checkLogin = $env:RUNNER_ENVIRONMENT -eq 'github-hosted'
+          if ($checkLogin) {
+            $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+            if ((& $installedExe autostart status) -ne 'disabled') { throw "Unexpected login item" }
+            foreach ($action in 'enable', 'disable', 'enable') {
+              $expected = if ($action -eq 'enable') { 'enabled' } else { 'disabled' }
+              if ((& $installedExe autostart $action) -ne $expected) { throw "Login $action failed" }
+            }
+            $entry = Get-ItemPropertyValue -LiteralPath $runKey -Name Crisp
+            if ($entry -ne ('"' + $installedExe + '" --autostart')) { throw "Incorrect login command" }
+          }
           $uninst = Join-Path $installDir 'unins000.exe'
           $u = Start-Process -FilePath $uninst -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -Wait -PassThru
           if ($u.ExitCode -ne 0) { throw "Silent uninstall failed ($($u.ExitCode))" }
           if (Test-Path -LiteralPath $installedExe) { throw "Uninstaller left binary behind: $installedExe" }
+          if ($checkLogin -and (Get-ItemProperty -LiteralPath $runKey -Name Crisp -ErrorAction SilentlyContinue)) {
+            throw "Uninstaller left the Crisp login item behind"
+          }
 
           $dist = [IO.Directory]::CreateDirectory("$PWD/target/release/dist").FullName
           Copy-Item -LiteralPath @($zip, $installer) -Destination $dist -Force

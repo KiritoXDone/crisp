@@ -191,7 +191,7 @@ impl Agent {
         }
     }
 
-    fn start_desktop(&mut self, desktop_launch: bool, hotkeys: bool) -> io::Result<()> {
+    fn start_desktop(&mut self, mode: Startup, hotkeys: bool) -> io::Result<()> {
         let prefs = match self.preferences() {
             Ok(Message::UiPreferencesState(prefs)) => prefs,
             Err(e) => {
@@ -201,7 +201,7 @@ impl Agent {
             _ => unreachable!(),
         };
         self.capture_disabled = prefs.controls.disable_capture;
-        self.setup_pending = desktop_launch && !prefs.controls.setup_complete;
+        self.setup_pending = mode != Startup::Agent && !prefs.controls.setup_complete;
         if self.setup_pending || prefs.controls.pause_on_start {
             self.history_request(&Message::HistoryAction(ipc::HistoryActionDto::SetPaused(
                 true,
@@ -213,7 +213,7 @@ impl Agent {
         if hotkeys {
             self.enable_hotkeys(self.setup_pending || prefs.controls.disable_global_shortcuts);
         }
-        if desktop_launch {
+        if mode == Startup::Desktop {
             self.open_history()?;
         }
         Ok(())
@@ -803,7 +803,14 @@ fn data_dir() -> io::Result<PathBuf> {
     path.ok_or_else(|| io::Error::other("set CRISP_DATA_DIR"))
 }
 
-pub fn run(listener: ControlListener, mut args: &[&str], desktop_launch: bool) -> io::Result<()> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Startup {
+    Agent,
+    Desktop,
+    Login,
+}
+
+pub fn run(listener: ControlListener, mut args: &[&str], mode: Startup) -> io::Result<()> {
     let mut vault = false;
     let mut with_tray = false;
     let mut with_hotkeys = false;
@@ -902,7 +909,7 @@ pub fn run(listener: ControlListener, mut args: &[&str], desktop_launch: bool) -
             monitor_disabled: !monitor,
             ..Agent::new(config, events, data)
         };
-        agent.start_desktop(desktop_launch, with_tray || with_hotkeys)?;
+        agent.start_desktop(mode, with_tray || with_hotkeys)?;
         let result = agent.serve(receiver, pending);
         agent.stop_all(Message::Shutdown);
         agent.finish_maintenance()?;

@@ -7,12 +7,14 @@ mod image;
 mod sync_data;
 mod workers;
 
+use agent::Startup;
 use crisp_core::LifecycleConfig;
 use crisp_ipc::{CaptureCommitAction as Action, CaptureMode as Mode, ControlListener, Message};
 use std::{env, io, process::ExitCode, time::Duration};
 
 const USAGE: &str = "Usage: crisp [COMMAND]
   agent [--vault] [--tray] [--hotkeys] [--warm-idle-ms N] [--data-dir PATH] [--no-clipboard]
+  autostart [status|enable|disable]  Manage background launch at login
   ui                              Open clipboard history (setup on first launch)
   capture                         Synthetic 5K transport probe
   capture --live [--mode region|monitor|all|delay-ms N]
@@ -108,6 +110,32 @@ fn windows_tray(runtime_dir: Option<&std::ffi::OsStr>) -> bool {
     runtime_dir.is_none()
 }
 
+fn start_at_login() -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        crisp_platform::autostart::detach_login_console();
+        // Some Windows compatibility hosts accept a second first-instance
+        // pipe. Check the authenticated agent before binding. The exclusive
+        // bind below still arbitrates concurrent launches on Windows.
+        if matches!(cli::call(Message::Ping), Ok(Message::Pong)) {
+            return Ok(());
+        }
+    }
+    let listener = match ControlListener::bind() {
+        Ok(listener) => listener,
+        Err(e) if e.kind() == io::ErrorKind::AddrInUse => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let options: &[&str] = if env::var_os("CRISP_RUNTIME_DIR").is_some() {
+        &[]
+    } else if cfg!(target_os = "linux") {
+        &["--hotkeys"]
+    } else {
+        &["--tray"]
+    };
+    agent::run(listener, options, Startup::Login)
+}
+
 fn launch(open_ui: bool) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     let tray = env::current_exe()
@@ -131,7 +159,11 @@ fn launch(open_ui: bool) -> io::Result<()> {
             } else {
                 &[]
             },
-            desktop,
+            if desktop {
+                Startup::Desktop
+            } else {
+                Startup::Agent
+            },
         ),
         Err(e) if e.kind() == io::ErrorKind::AddrInUse => cli::run(if desktop {
             Message::HistoryOpen
@@ -169,7 +201,19 @@ fn dispatch(args: &[&str]) -> io::Result<()> {
     }
     match args {
         [] => launch(false),
-        ["agent", options @ ..] => agent::run(ControlListener::bind()?, options, false),
+        ["agent", options @ ..] => agent::run(ControlListener::bind()?, options, Startup::Agent),
+        ["--autostart"] => start_at_login(),
+        ["autostart", args @ ..] => {
+            use crisp_platform::autostart;
+            let on = match args {
+                [] | ["status"] => autostart::enabled()?,
+                ["enable"] => autostart::set_enabled(true)?,
+                ["disable"] => autostart::set_enabled(false)?,
+                _ => return Err(io::Error::other(USAGE)),
+            };
+            println!("{}", if on { "enabled" } else { "disabled" });
+            Ok(())
+        }
         ["ui"] => match env::var("CRISP_OVERLAY") {
             Ok(mode) => crisp_ui::run_overlay(&mode).map_err(io::Error::other),
             Err(_) => launch(true),

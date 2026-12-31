@@ -283,6 +283,7 @@ pub struct SettingsView {
     pub(crate) session_only: bool,
     pub capabilities: PlatformCapabilities,
     permission: Permissions,
+    login_item: Option<std::io::Result<bool>>,
     pub warm_idle: Duration,
     pub rules: Vec<ActionRuleDto>,
     rules_loaded: bool,
@@ -312,6 +313,7 @@ impl SettingsView {
             session_only: false,
             capabilities,
             permission: Permissions::default(),
+            login_item: None,
             warm_idle,
             rules: vec![],
             rules_loaded: false,
@@ -545,6 +547,7 @@ impl SettingsView {
             };
         }
         if before != self.section || refocused {
+            self.login_item = None;
             match self.section {
                 SettingsSection::Translation if self.translation_request.is_none() => {
                     self.probe_ocr();
@@ -807,6 +810,8 @@ impl SettingsView {
     fn startup(&mut self, ui: &mut Ui<'_>, l: Locale, message: &mut Option<Message>) {
         group_title(ui, t(l, "启动与引导", "Startup"));
         rows(ui, |ui| {
+            self.toggle_row(ui, l, search::Item::Login, message);
+            ui.separator();
             self.toggle_row(ui, l, search::Item::Global, message);
             ui.separator();
             self.toggle_row(ui, l, search::Item::Pause, message);

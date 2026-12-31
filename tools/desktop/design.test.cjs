@@ -196,6 +196,11 @@ function exercise(html) {
   function checkSettingsSearch() {
     const nav = () => all('.rail nav [data-act]').map(b => b.dataset.act).join();
     const before = nav();
+    input('#stQuery', '开机自启');
+    check(action('toggle:autostart').getAttribute('aria-checked') === 'false', 'login defaults off');
+    click('toggle:autostart');
+    check(action('toggle:autostart').getAttribute('aria-checked') === 'true', 'login can be enabled');
+    click('toggle:autostart');
     input('#stQuery', '启动时');
     check(nav() === before && !find('.rail [aria-current]'), 'search changed the settings rail');
     const states = () => all('.results [data-act="toggle:startListen"]').map(b => b.getAttribute('aria-checked'));

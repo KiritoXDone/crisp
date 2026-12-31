@@ -810,6 +810,7 @@ fn settings_search_keeps_the_rail_and_edits_the_real_startup_preference() {
         ["General", "Clipboard", "About"].map(|name| s.point(name))
     );
     assert!(s.has("Record clipboard on startup") && !s.has("Light"));
+    assert!(s.has("Launch at login"));
     s.snapshot("search-startup");
     assert!(s.app.messages.is_empty());
     s.click("Pause history on startup");

@@ -51,6 +51,10 @@ impl Agent {
     }
 
     fn configured(ttl: u32, setup: impl FnOnce(&mut Command, &std::path::Path)) -> Self {
+        Self::with_args(&["agent", "--warm-idle-ms", &ttl.to_string()], setup)
+    }
+
+    fn with_args(args: &[&str], setup: impl FnOnce(&mut Command, &std::path::Path)) -> Self {
         // Darwin's sockaddr_un is short. Its default TMPDIR can exceed it.
         #[cfg(unix)]
         let dir = {
@@ -64,7 +68,7 @@ impl Agent {
         let dir = tempfile::tempdir().unwrap();
         let mut command = Command::new(BIN);
         command
-            .args(["agent", "--warm-idle-ms", &ttl.to_string()])
+            .args(args)
             .env_remove("CRISP_DATA_DIR")
             .env("CRISP_RUNTIME_DIR", dir.path());
         setup(&mut command, dir.path());
@@ -119,6 +123,55 @@ fn preferences_from_before_language_selection_follow_the_system() {
     assert_eq!(prefs.language, UiLanguageDto::System);
     assert!(prefs.history_card_layout);
     assert_eq!(prefs.hidden_tools, ["pen"]);
+}
+
+#[test]
+fn signing_in_is_silent_and_a_second_login_never_opens_history() {
+    let agent = Agent::with_args(&["--autostart"], |cmd, _| {
+        cmd.env("CRISP_NO_CLIPBOARD", "1");
+    });
+    let status = agent.run("status");
+    assert_eq!(status["agent_pid"], u64::from(agent.child.id()));
+    assert_eq!(status["ui_pid"], 0);
+    let second = agent.command("--autostart").output().unwrap();
+    assert!(second.status.success(), "{second:?}");
+    assert_eq!(status, agent.run("status"));
+}
+
+#[cfg(unix)]
+#[test]
+fn login_item_round_trips_in_an_isolated_user_directory() {
+    let home = tempfile::tempdir().unwrap();
+    let toggle = |arg: &str| {
+        let output = Command::new(BIN)
+            .args(["autostart", arg])
+            .env("HOME", home.path())
+            .env("XDG_CONFIG_HOME", home.path())
+            .env_remove("APPDIR")
+            .env_remove("APPIMAGE")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    #[cfg(target_os = "macos")]
+    let entry = home
+        .path()
+        .join("Library/LaunchAgents/com.kiritoxdone.crisp.login.plist");
+    #[cfg(target_os = "linux")]
+    let entry = home.path().join("autostart/crisp.desktop");
+    assert_eq!(toggle("status"), "disabled");
+    assert_eq!(toggle("enable"), "enabled");
+    assert_eq!(toggle("enable"), "enabled");
+    assert_eq!(toggle("status"), "enabled");
+    assert!(
+        std::fs::read_to_string(&entry)
+            .unwrap()
+            .contains("--autostart")
+    );
+    assert_eq!(toggle("disable"), "disabled");
+    assert!(!entry.exists());
+    assert_eq!(toggle("disable"), "disabled");
 }
 
 #[test]

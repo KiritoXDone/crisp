@@ -145,6 +145,16 @@ RPC
 crisp mcp revoke history
 ```
 
+## Background launch at login
+
+```sh
+crisp autostart status
+crisp autostart enable
+crisp autostart disable
+```
+
+The switch in General settings controls the same per-user entry. Login starts Crisp in the background, leaves an existing instance alone and keeps History closed. Registration uses a macOS LaunchAgent, Windows HKCU Run or a Linux XDG desktop file. Desktop policies can separately block a registered entry. The setting is independent of clipboard recording. For a portable install, enable it from the intended permanent location.
+
 ## Translation, Math & Optional Bergamot Offline Packs
 
 ```sh

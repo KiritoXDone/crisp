@@ -52,6 +52,7 @@ Crisp 是以 Rust 和纯 CPU 即时渲染界面库 [CPUI](https://github.com/DEE
 | 智能粘贴 | 基于剪贴板所有权令牌的终端路径投影，零全局键盘监听：终端自动附带 24 小时私有临时 PNG 路径，微信/飞书/浏览器等窗口严格仅贴图片 |
 | 隐私与加密 | 独立遵守本地历史排除、云端/同步排除与密码管理器隐私标记，可选 `--vault` 落盘加密（`ChaCha20-Poly1305`） |
 | 识图与翻译 | 离线原生 OCR 词框、二维码/条码、表格转 Markdown、LaTeX/SVG 公式，以及保留代码与路径的划屏/文本翻译（默认离线：Apple Translation / Bergamot / 词表，按需配置 HTTP 源） |
+| 开机自启 | 在常规设置中开启，登录后在后台启动。默认关闭，支持 macOS、Windows、Linux。 |
 | 录屏与工坊 | 磁盘分条双向滚动长图（`≤ 128 MiB` 内存）、带实时画笔与 LZ4 无损裁剪的区域录屏（GIF / APNG / WebP / 可选 MP4 和系统音频）、顶部暂存架缩略图、拼图、切图、多页 PDF 与批量 PNG 导出 |
 | 界面 | Winc 风格剪贴板与设置、可自定义的截图工具栏和分组快捷键，内置四套主题（**夜航**、**日光**、**宣纸**、**远山**）与中英文界面 |
 | MCP 与同步 | 基于 stdio 的权限隔离 MCP 服务（`capture`、`history`、`ocr` 按会话显式授权）与按需启用的局域网优先加密同步（自动切换 Tailscale） |
@@ -89,6 +90,7 @@ crisp history                             # 打开剪贴板历史
 crisp clip search 截图 --limit 10          # 混合中英 + OCR 历史搜索
 crisp clip paste 42                       # 恢复原生格式到剪贴板（--plain 仅纯文本）
 crisp pin input.png                       # 打开置顶贴图（--text "..." 或 --file report.pdf）
+crisp autostart status                    # 查看当前用户的登录自启状态
 crisp ocr input.png                       # 离线 OCR、条码、PII 与表格提取（JSON）
 crisp translate --live                    # 框选屏幕文本实时翻译（保留代码与路径）
 crisp status                              # 查看常驻代理/UI 状态、租约与最近交接耗时
