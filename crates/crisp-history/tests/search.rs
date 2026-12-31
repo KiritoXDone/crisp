@@ -218,3 +218,116 @@ fn browse_resumes_after_a_deleted_cursor_and_retention_spans_transactions() -> R
     assert!(ids(&mut h, "old")?.is_empty());
     Ok(())
 }
+
+#[test]
+fn scopes_filter_before_pagination_and_queue_preserves_repetitions() -> Result<()> {
+    let dir = common::private_tempdir()?;
+    let mut h = History::open(dir.path())?;
+    let mut picture = text("older 截图");
+    picture.native.push(NativeRepresentation {
+        platform: "Windows".into(),
+        format_name: "CF_DIBV5".into(),
+        item_order: 1,
+        transfer_semantics: "Immediate".into(),
+        payload: b"pixels",
+    });
+    let old = h.insert(&picture)?;
+    let recent = *h.insert_batch(&vec![text("截图"); 128])?.last().unwrap();
+    let unrelated = h.insert(&text("notes"))?;
+    let mut request = Search {
+        scope: SearchScope::Images,
+        limit: 1,
+        ..Search::new("截图")
+    };
+    assert_eq!(h.search(request.clone())?[0].event_id, old);
+    request.scope = SearchScope::Text;
+    assert_eq!(h.search(request.clone())?[0].event_id, recent);
+    for id in [old, unrelated, recent, old] {
+        h.enqueue(id)?;
+    }
+    h.record_use(recent, 300)?;
+    for (query, expected) in [
+        ("", vec![old, unrelated, recent, old]),
+        ("截图", vec![old, recent, old]),
+    ] {
+        request.scope = SearchScope::Queue;
+        request.text = query;
+        request.after = None;
+        for id in expected {
+            let hits = h.search(request.clone())?;
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].event_id, id);
+            request.after = Some(hits[0].cursor);
+        }
+        assert!(h.search(request.clone())?.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn image_timeline_keeps_one_row_per_event_across_the_sparse_cutoff() -> Result<()> {
+    let dir = common::private_tempdir()?;
+    let mut h = History::open(dir.path())?;
+    let mut picture = text("mixed");
+    picture.native = (0..128)
+        .map(|item_order| NativeRepresentation {
+            platform: "Linux".into(),
+            format_name: "image/png".into(),
+            item_order,
+            transfer_semantics: "Immediate".into(),
+            payload: b"pixels".as_slice(),
+        })
+        .collect();
+    let mut photos = h.insert_batch(&vec![picture.clone(); 16])?;
+    h.record_use(photos[0], 150)?;
+    for count in [16, 17] {
+        if count == 17 {
+            photos.push(h.insert(&picture)?);
+        }
+        h.insert(&text("newer text"))?;
+        let mut search = Search {
+            scope: SearchScope::Images,
+            limit: 5,
+            ..Search::new("")
+        };
+        let mut got = Vec::new();
+        loop {
+            let hits = h.search(search.clone())?;
+            let Some(last) = hits.last() else { break };
+            search.after = Some(last.cursor);
+            got.extend(hits.into_iter().map(|hit| hit.event_id));
+            assert!(got.len() <= photos.len());
+        }
+        let mut expected = photos.clone();
+        expected[1..].reverse();
+        assert_eq!(got, expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn cancelling_between_rows_drops_the_visitor_and_leaves_the_db_usable() -> Result<()> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let dir = common::private_tempdir()?;
+    let mut h = History::open(dir.path())?;
+    h.insert_batch(&[text("one"), text("two")])?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let request = Search {
+        cancel: Some(cancel.clone()),
+        ..Search::new("")
+    };
+    let mut seen = Vec::new();
+    let result = h.visit_search(request, |_, hit| {
+        seen.push(hit.event_id);
+        cancel.store(true, Ordering::Relaxed);
+        Ok(std::ops::ControlFlow::Continue(()))
+    });
+    assert!(matches!(result, Err(Error::Cancelled)));
+    assert_eq!(seen, [EventId(2)]);
+    assert_eq!(h.count()?, 2);
+    assert_eq!(ids(&mut h, "")?, [EventId(2), EventId(1)]);
+    Ok(())
+}

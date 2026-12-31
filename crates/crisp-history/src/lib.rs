@@ -20,6 +20,7 @@ mod collections;
 mod common;
 mod model;
 mod organization;
+mod preview;
 mod search;
 mod semantic;
 mod storage;
@@ -32,10 +33,11 @@ use std::path::Path;
 
 pub use blake3::Hash;
 use blobs::Store;
-pub use crisp_core::{EventId, PrivacyPolicy};
+pub use crisp_core::{EventId, HistoryCollection, PrivacyPolicy};
 pub use model::*;
+pub use preview::EventPreview;
 use rusqlite::Connection;
-pub use search::{Cursor, Search, SearchHit, SearchMode};
+pub use search::{Cursor, Search, SearchHit, SearchMode, SearchScope};
 pub use vault::{BlobBytes, EncryptedBlobStore, VaultKey};
 
 #[derive(Debug, thiserror::Error)]
@@ -99,19 +101,24 @@ fn open_database(root: &Path, name: &str) -> Result<Connection> {
 }
 
 fn initialize_schema(db: &mut Connection) -> Result<()> {
-    match db.query_row("PRAGMA user_version", [], |r| r.get(0))? {
-        version @ (0 | 1) => {
-            let tx = db.transaction()?;
-            if version == 0 {
-                tx.execute_batch(include_str!("schema.sql"))?;
-            }
-            tx.execute_batch(include_str!("v2.sql"))?;
-            semantic::backfill(&tx)?;
-            tx.commit()?;
-        }
-        2 => (),
-        other => return Err(Error::Schema(other)),
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if !(0..=2).contains(&version) {
+        return Err(Error::Schema(version));
     }
+    let tx = db.transaction()?;
+    if version == 0 {
+        tx.execute_batch(include_str!("schema.sql"))?;
+    }
+    if version < 2 {
+        tx.execute_batch(include_str!("v2.sql"))?;
+        semantic::backfill(&tx)?;
+    }
+    // Additive v2 caches. Older writers can still insert uncached events.
+    tx.execute_batch(&format!(
+        include_str!("preview.sql"),
+        image_format = preview::IMAGE_FORMAT
+    ))?;
+    tx.commit()?;
     Ok(())
 }
 

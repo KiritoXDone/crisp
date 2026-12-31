@@ -198,7 +198,8 @@ def report(data):
         "stitcher's baseline, providing a conservative bound on incremental memory. Peak RSS "
         "and footprint can occur at different times. A dash in the limit column indicates no locked limit.",
         "", "## Search over 100,000 events", "",
-        "Each P95 covers 31 samples returning up to 50 hits. Cold means a reopened SQLite connection. "
+        "Each P95 covers 31 samples of the first 50 hits, including list previews, OCR matches and "
+        "the live event count. Timings exclude IPC. Cold means a reopened SQLite connection. "
         "The OS page cache is uncontrolled.", "",
         "| Query | Warm P95 (ms) | Cold P95 (ms) |", "| --- | ---: | ---: |"
     ]

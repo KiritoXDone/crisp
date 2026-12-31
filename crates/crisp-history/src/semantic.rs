@@ -7,7 +7,7 @@ use std::{collections::HashMap, fmt::Write};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::{Error, EventId, History, Result, search::runs};
+use crate::{Error, EventId, History, HistoryCollection, Result, search::runs};
 
 const SLOTS: usize = 64;
 const PROBES: usize = 32;
@@ -128,41 +128,44 @@ impl History {
     /// Approximate, local matching over derived text, plain text and OCR.
     /// Rerank at most 512 candidates, favoring newer IDs on equal scores.
     pub fn semantic_search(&self, text: &str, limit: usize) -> Result<Vec<(EventId, f32)>> {
+        self.semantic_search_in(HistoryCollection::All, text, limit)
+    }
+
+    /// Restrict each posting list before capping it. Otherwise a popular
+    /// word can exhaust the candidate budget with unrelated categories.
+    pub fn semantic_search_in(
+        &self,
+        collection: HistoryCollection,
+        text: &str,
+        limit: usize,
+    ) -> Result<Vec<(EventId, f32)>> {
         if !(1..=256).contains(&limit) || text.len() > 1024 || text.contains('\0') {
             return Err(Error::Invalid(
                 "expected 1..=256 hits and at most 1024 query bytes without NUL",
             ));
         }
         let query = sketch(text);
-        let mut postings = self.db.prepare_cached(
-            "SELECT semantic_terms.rowid FROM semantic_terms
-             JOIN events ON events.event_id = semantic_terms.rowid
-             WHERE semantic_terms MATCH ?1
-               AND (expiry_ms IS NULL OR expiry_ms > unixepoch('subsec') * 1000)
-             ORDER BY semantic_terms.rowid DESC LIMIT ?2",
-        )?;
-        let mut overlap = HashMap::new();
-        for (feature, weight) in features(&query).take(PROBES) {
-            let ids = postings.query_map(params![format!("f{feature:x}"), POSTINGS], |r| {
-                r.get::<_, u64>(0)
-            })?;
-            for id in ids {
-                *overlap.entry(EventId(id?)).or_insert(0u32) += weight as u32;
-            }
+        let probes: Vec<_> = features(&query).take(PROBES).collect();
+        if probes.is_empty() {
+            return Ok(Vec::new());
         }
-        let mut candidates: Vec<_> = overlap.into_iter().map(|(id, w)| (w, id)).collect();
-        candidates.sort_unstable_by(|a, b| b.cmp(a));
+        let candidates = self.semantic_candidates(collection, &probes)?;
         let mut vectors = Vec::new();
         let mut df = HashMap::new();
         let mut read = self.db.prepare_cached(
             "SELECT sketch FROM semantic_vectors JOIN events USING(event_id)
              WHERE event_id=?1 AND (expiry_ms IS NULL OR expiry_ms>unixepoch('subsec')*1000)",
         )?;
-        for (_, id) in candidates.into_iter().take(CANDIDATES) {
+        for id in candidates {
             if let Some(vector) = read
                 .query_row([id.0], |r| r.get::<_, Sketch>(0))
                 .optional()?
             {
+                // A small collection can include events that would never
+                // occur in the posting lists. Keep them out of IDF as well.
+                if !features(&vector).any(|(f, _)| probes.iter().any(|&(p, _)| f == p)) {
+                    continue;
+                }
                 for (feature, _) in features(&vector) {
                     *df.entry(feature).or_insert(0u32) += 1;
                 }
@@ -192,5 +195,66 @@ impl History {
         hits.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(b.0.cmp(&a.0)));
         hits.truncate(limit);
         Ok(hits)
+    }
+
+    fn semantic_candidates(
+        &self,
+        collection: HistoryCollection,
+        probes: &[(u32, f32)],
+    ) -> Result<Vec<EventId>> {
+        // When the whole collection fits in a single posting list, reading
+        // its IDs from the covering index avoids scanning one global list
+        // per feature. The vector lookup still excludes expired events.
+        let small = match collection {
+            HistoryCollection::Images => Some(format!(
+                "SELECT DISTINCT event_id FROM ({}) LIMIT ?1",
+                *crate::preview::IMAGE_IDS
+            )),
+            HistoryCollection::Favorites => Some(
+                "SELECT event_id FROM events INDEXED BY favorite_events WHERE favorite LIMIT ?1"
+                    .into(),
+            ),
+            HistoryCollection::All | HistoryCollection::Text => None,
+        };
+        if let Some(sql) = small {
+            let ids = self
+                .db
+                .prepare_cached(&sql)?
+                .query_map([POSTINGS + 1], |r| Ok(EventId(r.get(0)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            if ids.len() <= POSTINGS {
+                return Ok(ids);
+            }
+        }
+        let filter = match collection {
+            HistoryCollection::All => String::new(),
+            HistoryCollection::Favorites => " AND events.favorite".to_owned(),
+            HistoryCollection::Images | HistoryCollection::Text => {
+                crate::preview::image_filter(collection == HistoryCollection::Images)
+            }
+        };
+        let mut postings = self.db.prepare_cached(&format!(
+            "SELECT semantic_terms.rowid FROM semantic_terms
+             JOIN events ON events.event_id = semantic_terms.rowid
+             WHERE semantic_terms MATCH ?1{filter}
+               AND (expiry_ms IS NULL OR expiry_ms > unixepoch('subsec') * 1000)
+             ORDER BY semantic_terms.rowid DESC LIMIT ?2"
+        ))?;
+        let mut overlap = HashMap::new();
+        for &(feature, weight) in probes {
+            let ids = postings.query_map(params![format!("f{feature:x}"), POSTINGS], |r| {
+                r.get::<_, u64>(0)
+            })?;
+            for id in ids {
+                *overlap.entry(EventId(id?)).or_insert(0u32) += weight as u32;
+            }
+        }
+        let mut candidates: Vec<_> = overlap.into_iter().map(|(id, w)| (w, id)).collect();
+        candidates.sort_unstable_by(|a, b| b.cmp(a));
+        Ok(candidates
+            .into_iter()
+            .take(CANDIDATES)
+            .map(|(_, id)| id)
+            .collect())
     }
 }

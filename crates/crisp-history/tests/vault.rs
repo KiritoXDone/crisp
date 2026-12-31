@@ -178,6 +178,10 @@ fn vault_covers_history_search_wal_originals_thumbnails_and_settings() -> Result
         panic!()
     };
     let thumb_hash = loaded.derived[0].thumbnail.unwrap();
+    let preview = h.preview(id, History::PREVIEW_CHARS, 1)?.unwrap();
+    assert_eq!(preview.text, private);
+    assert_eq!(preview.thumbnail, Some(thumb_hash));
+    assert!(preview.has_image);
     assert_eq!(&*h.read_blob(hash)?, image);
     assert_eq!(&*h.read_thumbnail(thumb_hash)?.unwrap(), thumb);
     assert!(h.open_blob(hash).is_err());

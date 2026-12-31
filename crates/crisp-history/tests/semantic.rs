@@ -89,6 +89,58 @@ fn typos_reordering_concepts_and_ocr_rank_above_unrelated_text() -> Result<()> {
 }
 
 #[test]
+fn semantic_candidates_are_selected_within_the_visible_collection() -> Result<()> {
+    let dir = common::private_tempdir()?;
+    let mut h = History::open(dir.path())?;
+    let text = event("Quick screenshot");
+    let mut picture = text.clone();
+    picture.native.push(NativeRepresentation {
+        platform: "Linux".into(),
+        format_name: "image/png".into(),
+        item_order: 0,
+        transfer_semantics: "Immediate".into(),
+        payload: b"pixels",
+    });
+    let image = h.insert(&picture)?;
+    let favorite = h.insert(&text)?;
+    h.set_favorite(favorite, true)?;
+    let mut expired = picture.clone();
+    expired.expiry_ms = Some(1);
+    h.insert(&expired)?;
+    // More than the per-feature posting limit. Filtering after either
+    // candidate selection or ranking would lose both old entries.
+    for chunk in vec![text; 350].chunks(128) {
+        h.insert_batch(chunk)?;
+    }
+    let latest_text = h.semantic_search("fast snapshot", 1)?[0].0;
+    let images = h.semantic_search_in(HistoryCollection::Images, "fast snapshot", 2)?;
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0].0, image);
+    // The same lookup must work through the dense path, including when
+    // most of the image collection has no searchable text.
+    let mut blank = picture.clone();
+    blank.derived.clear();
+    for chunk in vec![blank; 350].chunks(128) {
+        h.insert_batch(chunk)?;
+    }
+    assert_eq!(
+        images,
+        h.semantic_search_in(HistoryCollection::Images, "fast snapshot", 2)?
+    );
+    for chunk in vec![picture; 350].chunks(128) {
+        h.insert_batch(chunk)?;
+    }
+    for (collection, expected) in [
+        (HistoryCollection::Favorites, favorite),
+        (HistoryCollection::Text, latest_text),
+    ] {
+        let hits = h.semantic_search_in(collection, "fast snapshot", 1)?;
+        assert_eq!(hits[0].0, expected);
+    }
+    Ok(())
+}
+
+#[test]
 fn expired_postings_do_not_crowd_out_live_matches() -> Result<()> {
     let dir = common::private_tempdir()?;
     let mut h = History::open(dir.path())?;

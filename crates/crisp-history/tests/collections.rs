@@ -19,7 +19,10 @@ fn queue_repeats_shelf_deduplicates_and_both_preserve_order() -> Result<()> {
     drop(h);
     let mut h = History::open(dir.path())?;
     assert_eq!(h.peek_all()?, [b, a, b, a]);
-    assert_eq!(h.pop_next()?, Some(b));
+    assert!(!h.consume_next(a)?);
+    assert!(h.consume_next(b)?);
+    assert!(!h.consume_next(b)?);
+    assert_eq!(h.peek_all()?, [a, b, a]);
     assert_eq!(h.shelf_list()?, [b, a]);
     assert!(h.shelf_remove(b)?);
     h.shelf_add(b)?;
@@ -95,6 +98,7 @@ fn expired_references_are_hidden_before_pruning() -> Result<()> {
     assert!(h.enqueue(ids[0]).is_err());
     assert!(h.shelf_add(ids[0]).is_err());
     assert_eq!(h.peek_all()?, [ids[1]]);
+    assert!(!h.consume_next(ids[0])?);
     assert_eq!(h.shelf_list()?, [ids[1]]);
     assert_eq!(h.pop_next()?, Some(ids[1]));
     assert_eq!(h.pop_next()?, None);

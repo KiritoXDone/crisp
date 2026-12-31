@@ -1,11 +1,13 @@
 //! cargo run --release -p crisp-history --example history_bench
 //! Cold = fresh SQLite connection and statement cache, OS cache uncontrolled.
-//! Times include ranking and highlight hydration, excluding connection setup.
+//! Times include ranking, highlights, list previews and the live event count,
+//! excluding connection setup and IPC.
 #![forbid(unsafe_code)]
 
 #[path = "../tests/common/mod.rs"]
 mod common;
 
+use std::ops::ControlFlow;
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -20,6 +22,7 @@ const ROWS: usize = 100_000;
 const SAMPLES: usize = 31;
 const BUDGET: Duration = Duration::from_millis(25);
 const CASES: &[(&str, &str)] = &[
+    ("browse", ""),
     ("CJK-1", "图"),
     ("CJK-2", "截图"),
     ("CJK-2", "微信"),
@@ -157,11 +160,24 @@ fn measure(h: &mut History, (class, text): (&str, &str)) -> BenchResult<Duration
         request.mode = SearchMode::Substring;
     }
     let start = Instant::now();
-    let hits = h.search(request)?;
+    let mut hits = Vec::new();
+    h.visit_search(request, |history, hit| {
+        let preview = history
+            .preview(hit.event_id, History::PREVIEW_CHARS, 256)?
+            .unwrap();
+        hits.push((hit, preview));
+        Ok(ControlFlow::Continue(()))
+    })?;
+    let total = h.count()?;
     let elapsed = start.elapsed();
+    assert_eq!(total, ROWS as u64);
     assert_eq!(hits.len(), 50, "{text}");
+    assert!(
+        hits.iter()
+            .all(|(hit, preview)| { hit.event_id == preview.event_id && !preview.text.is_empty() })
+    );
     if class == "OCR" {
-        assert!(hits.iter().all(|hit| hit.origin == Origin::Capture
+        assert!(hits.iter().all(|(hit, _)| hit.origin == Origin::Capture
             && hit.highlights.len() == 1
             && hit.highlights[0].1.text.starts_with("Invoice #")
             && hit.highlights[0].1.y == 0.1));
@@ -172,6 +188,7 @@ fn measure(h: &mut History, (class, text): (&str, &str)) -> BenchResult<Duration
 fn report(label: &str, times: &mut [Vec<Duration>]) -> bool {
     let mut passed = true;
     for (&(class, text), samples) in CASES.iter().zip(times) {
+        let text = if text.is_empty() { "(all)" } else { text };
         samples.sort_unstable();
         let median = samples[SAMPLES / 2];
         let p95 = samples[(SAMPLES * 95).div_ceil(100) - 1];
@@ -269,7 +286,7 @@ fn main() -> BenchResult {
         print!("{}", std::str::from_utf8(&hardware.stdout)?);
     }
     println!(
-        "SQLite {}, n={SAMPLES}/query, first 50 hits, P95 budget 25 ms. Cold SQLite cache, OS cache uncontrolled",
+        "SQLite {}, n={SAMPLES}/query, first 50 hits with previews and count, P95 budget 25 ms. Cold SQLite cache, OS cache uncontrolled",
         rusqlite::version()
     );
     memory("before open")?;

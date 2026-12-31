@@ -114,6 +114,31 @@ impl History {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Recheck a derived capture's source at commit time, even if the editor
+    /// has been open for a while. No window title, image or OCR is needed.
+    pub fn source_policy(&self, id: EventId) -> Result<Option<(SourceApp, PrivacyPolicy)>> {
+        Ok(self
+            .db
+            .prepare_cached(
+                "SELECT bundle_id,exe,allow_history,allow_sync FROM events
+                 WHERE event_id=?1 AND (expiry_ms IS NULL OR expiry_ms > unixepoch('subsec') * 1000)",
+            )?
+            .query_row([id.0], |row| {
+                Ok((
+                    SourceApp {
+                        bundle_id: row.get(0)?,
+                        exe: row.get(1)?,
+                        title: None,
+                    },
+                    PrivacyPolicy {
+                        allow_history: row.get(2)?,
+                        allow_sync: row.get(3)?,
+                    },
+                ))
+            })
+            .optional()?)
+    }
+
     pub fn get(&self, id: EventId) -> Result<Option<HistoryEvent>> {
         let Some(mut event) = self
             .db
@@ -198,7 +223,7 @@ impl History {
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
-        for (ordinal, span) in read_spans(&self.db, id)? {
+        for (ordinal, span) in read_spans(&self.db, id, |_| true)? {
             let derived = event
                 .derived
                 .get_mut(ordinal)
@@ -280,6 +305,7 @@ fn insert_event(db: &Connection, event: &NewEvent<'_>, staged: Staged) -> Result
             n.payload.len(),
         ])?;
     }
+    crate::preview::insert(db, id, event, staged.thumbnails.iter().flatten().next())?;
     for (ordinal, (d, hash)) in event.derived.iter().zip(staged.thumbnails).enumerate() {
         db.prepare_cached(
             "INSERT INTO derived(event_id,ordinal,searchable_text,plain_text,
@@ -315,23 +341,33 @@ fn insert_event(db: &Connection, event: &NewEvent<'_>, staged: Staged) -> Result
     Ok(EventId(id as u64))
 }
 
-pub(crate) fn read_spans(db: &Connection, id: EventId) -> rusqlite::Result<Vec<(usize, OcrSpan)>> {
-    db.prepare_cached(
+pub(crate) fn read_spans(
+    db: &Connection,
+    id: EventId,
+    keep: impl Fn(&str) -> bool,
+) -> rusqlite::Result<Vec<(usize, OcrSpan)>> {
+    let mut statement = db.prepare_cached(
         "SELECT derived_ordinal,text,x,y,w,h,confidence FROM ocr
          WHERE event_id=?1 ORDER BY derived_ordinal,ordinal",
-    )?
-    .query_map([id.0], |r| {
-        Ok((
+    )?;
+    let mut rows = statement.query([id.0])?;
+    let mut spans = Vec::new();
+    while let Some(r) = rows.next()? {
+        let text = r.get_ref(1)?.as_str()?;
+        if !keep(text) {
+            continue;
+        }
+        spans.push((
             r.get(0)?,
             OcrSpan {
-                text: r.get(1)?,
+                text: text.to_owned(),
                 x: r.get(2)?,
                 y: r.get(3)?,
                 w: r.get(4)?,
                 h: r.get(5)?,
                 confidence: r.get(6)?,
             },
-        ))
-    })?
-    .collect()
+        ));
+    }
+    Ok(spans)
 }

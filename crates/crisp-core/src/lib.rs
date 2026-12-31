@@ -21,6 +21,15 @@ id!(SessionId);
 id!(SnapshotId);
 id!(Generation);
 
+/// A history category. Queue order, folders and tags are separate views.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HistoryCollection {
+    All,
+    Images,
+    Text,
+    Favorites,
+}
+
 impl Generation {
     pub fn next(self) -> Option<Self> {
         self.0.checked_add(1).map(Self)
