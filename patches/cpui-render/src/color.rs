@@ -1,32 +1,5 @@
 //! Colors.
 
-/// Encoding of already color-managed source pixels and the presentation surface.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum SurfaceColorSpace {
-    /// Standard sRGB, the default for normal UI.
-    #[default]
-    Srgb,
-    /// D65 Display P3 with the sRGB transfer function.
-    DisplayP3,
-}
-
-impl SurfaceColorSpace {
-    /// Convert sRGB UI colors into the encoding of the snapshot. Samples from
-    /// the snapshot itself are already encoded and must not pass through here.
-    pub fn ui_color(self, color: Color) -> Color {
-        if self == Self::Srgb { return color; }
-        let linear = |x: f32| if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) };
-        let encode = |x: f32| if x <= 0.0031308 { x * 12.92 } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 };
-        let [r, g, b] = [color.r, color.g, color.b].map(linear);
-        Color {
-            r: encode(0.822462 * r + 0.177538 * g),
-            g: encode(0.033194 * r + 0.966806 * g),
-            b: encode(0.017083 * r + 0.072397 * g + 0.910520 * b),
-            a: color.a,
-        }
-    }
-}
-
 /// A color as non-premultiplied sRGB components in the range 0–1.
 ///
 /// # Examples

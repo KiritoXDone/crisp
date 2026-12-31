@@ -84,7 +84,7 @@ def probe(cycles, measure, monitor):
         warm = []
         for n in range(1, cycles + 1):
             timed = time.monotonic_ns()
-            request("p3" if n % 2 else "open", "opening")
+            request("open", "opening")
             deadline = time.monotonic() + 3
             while True:
                 status = request("status", "status")
@@ -95,8 +95,7 @@ def probe(cycles, measure, monitor):
                 time.sleep(0.005)
             warm.append((time.monotonic_ns() - timed) / 1e6)
             fields = validate(status, True)
-            expected = "Some(DisplayP3)" if n % 2 else "Some(Srgb)"
-            if (fields["width"], fields["height"], fields["encoding"]) != ("5120", "2880", expected):
+            if (fields["width"], fields["height"], fields["encoding"]) != ("5120", "2880", "Some(Srgb)"):
                 raise RuntimeError(status)
             sample = measure and n in (1, 5, cycles)
             if sample:

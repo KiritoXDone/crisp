@@ -6,7 +6,7 @@ use crate::{
     i18n::{Action, action_label, t},
     theme::{WincPalette, draw_icon, palette_for},
 };
-use cpui::{Font, Frame, IconName, SurfaceColorSpace, Theme};
+use cpui::{Font, Frame, IconName, Theme};
 
 const SWATCHES: [u32; 6] = [0xf24955, 0xffc849, 0x23ca87, 0x3686ff, 0xffffff, 0x101318];
 const MASK_SWATCHES: [u32; 6] = [0, 0xffffff, 0xf24955, 0xffc849, 0x23ca87, 0x3686ff];
@@ -41,27 +41,16 @@ pub(super) struct Chrome {
     palette: WincPalette,
     pub ink: Color,
     pub muted: Color,
-    hover: Color,
-    selected: Color,
     on_accent: Color,
 }
 
 impl Chrome {
-    pub fn new(theme: UiThemeDto, colors: Theme, space: SurfaceColorSpace) -> Self {
-        let mut palette = palette_for(theme, colors.is_dark());
-        palette.capsule_bg = space.ui_color(palette.capsule_bg);
-        palette.capsule_border = space.ui_color(palette.capsule_border);
-        palette.hairline = space.ui_color(palette.hairline);
-        palette.accent = space.ui_color(palette.accent);
-        palette.accent_fill = space.ui_color(palette.accent_fill);
-        palette.elev_bg = space.ui_color(palette.elev_bg);
+    pub fn new(theme: UiThemeDto, colors: Theme) -> Self {
         Self {
-            palette,
-            ink: space.ui_color(colors.foreground),
-            muted: space.ui_color(colors.muted_foreground),
-            hover: space.ui_color(palette.hover),
-            selected: space.ui_color(palette.selected),
-            on_accent: space.ui_color(colors.accent_foreground),
+            palette: palette_for(theme, colors.is_dark()),
+            ink: colors.foreground,
+            muted: colors.muted_foreground,
+            on_accent: colors.accent_foreground,
         }
     }
 
@@ -742,7 +731,7 @@ impl EditorOverlay {
             Preset(preset) => self.beautify.preset == preset,
             Width(width) => self.style.stroke_width == width,
             Swatch(rgb) if self.tool == Tool::RedactBox => self.mask_rgb == rgb,
-            Swatch(rgb) => self.style.color == self.paint_color(rgb),
+            Swatch(rgb) => self.style.color == opaque_bgra(rgb),
             MaskColor => !MASK_SWATCHES.contains(&self.mask_rgb),
             _ => false,
         };
@@ -759,13 +748,13 @@ impl EditorOverlay {
             );
             c.on_accent
         } else if active {
-            f.rounded(pill, 6., c.selected);
+            f.rounded(pill, 6., p.selected);
             p.accent
         } else {
             c.ink
         };
         if hot && button != Copy {
-            f.rounded(pill, 6., c.hover);
+            f.rounded(pill, 6., p.hover);
         }
         let dot = match button {
             MaskColor if !MASK_SWATCHES.contains(&self.mask_rgb) => Some(self.mask_rgb),
@@ -774,7 +763,7 @@ impl EditorOverlay {
             _ => None,
         };
         if let Some(rgb) = dot {
-            let color = self.source.space().ui_color(Color::hex(rgb));
+            let color = Color::hex(rgb);
             if active {
                 f.rounded(square(cell, 24.), 12., p.accent);
                 f.rounded(square(cell, 21.), 11., p.capsule_bg);

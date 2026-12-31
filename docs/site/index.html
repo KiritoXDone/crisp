@@ -2592,7 +2592,7 @@ h2 {
         <div class="app-stage crisp-ui" id="heroStage" data-frame>
           <div class="win-chrome">
             <div class="traffic" aria-hidden="true"><i></i><i></i><i></i></div>
-            <div class="win-title" id="stageTitle">Crisp — Display Overlay (Display P3 · 120 Hz)</div>
+            <div class="win-title" id="stageTitle">Crisp — Display Overlay (sRGB · 120 Hz)</div>
             <div class="win-meta">
               <span class="win-pill">CPUI · 0 GPU</span>
               <span>phys_footprint 4.58 MiB</span>
@@ -2648,7 +2648,7 @@ h2 {
                     </div>
                     <div class="cap-annot-row">
                       <strong data-i18n="stage.capLayer4">导出策略</strong>
-                      <span>Display P3 · PNG</span>
+                      <span>sRGB · PNG</span>
                     </div>
                   </div>
                 </div>
@@ -2819,7 +2819,7 @@ h2 {
                     <div class="wb-pv-origin">
                       <i class="wb-app-dot" id="wbPvDot" style="background:#3ba6ff"></i>
                       <strong id="wbPvApp">Ghostty</strong>
-                      <span id="wbPvMeta">1280×720 · P3 · 1.4 MiB</span>
+                      <span id="wbPvMeta">1280×720 · sRGB · 1.4 MiB</span>
                     </div>
                     <div class="wb-pv-tools">
                       <button type="button" class="wb-pill-btn" id="wbProcessBtn" hidden data-i18n="wb.textOps">文本处理</button>
@@ -2896,7 +2896,7 @@ h2 {
                     </span>
                     <span class="shelf-thumb-meta">
                       <span class="shelf-thumb-name">shot-041.png</span>
-                      <span class="shelf-thumb-sub">1280×720 · P3</span>
+                      <span class="shelf-thumb-sub">1280×720 · sRGB</span>
                     </span>
                   </button>
 
@@ -3160,7 +3160,7 @@ h2 {
             <div class="ill-card">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
                 <div style="display:flex;gap:6px;flex-wrap:wrap">
-                  <span class="mini-tag accent">HiDPI · Display P3</span>
+                  <span class="mini-tag accent">HiDPI · sRGB</span>
                   <span class="mini-tag">Shift 15° Snap</span>
                   <span class="mini-tag">HEX · RGB · HSL · OKLCH</span>
                 </div>
@@ -3181,7 +3181,7 @@ h2 {
           </div>
           <div class="work-copy">
             <h3 data-i18n="f1.h">零抢焦截屏与无损标注</h3>
-            <p class="work-text" data-i18n="f1.p">每台显示器独立不透明 CPUI 窗口，不偷焦点、不闪 Dock、Display P3 零色偏；支持 Shift 等比/15° 吸附、选区双击直出、四格式像素取色，随时通过 recall 重开最近 256 次截屏继续编辑。</p>
+            <p class="work-text" data-i18n="f1.p">每台显示器使用独立的不透明 CPUI 窗口，不抢焦点、不闪 Dock。截图、取色和 PNG 导出统一使用 sRGB。支持 Shift 等比或 15° 吸附、双击选区直出、四格式取色，也可通过 recall 重开最近 256 次截屏继续编辑。</p>
           </div>
         </article>
 
@@ -3258,7 +3258,7 @@ h2 {
                 <span style="font:500 10.5px/1 var(--mono);color:var(--u-ok)">5.48 ms P95</span>
               </div>
               <div class="search-hit"><span>微信<mark>截图</mark> · OCR 发票明细</span><span class="wb-keycap">⌘1</span></div>
-              <div class="search-hit"><span><mark>图</mark>片 · Display P3 高清 PNG</span><span class="wb-keycap">⌘2</span></div>
+              <div class="search-hit"><span><mark>图</mark>片 · sRGB 高清 PNG</span><span class="wb-keycap">⌘2</span></div>
               <div class="search-hit"><span>JSON Transform · 11 项内置转换</span><span class="wb-keycap">⌘3</span></div>
             </div>
           </div>
@@ -3560,7 +3560,7 @@ open target/release/Crisp.app</pre>
       "feat.kicker": "能力", "feat.h2": "好用，藏在细节里。",
       "feat.aside": "从零抢焦选区到不可逆隐私脱敏，从十万级混合中英检索到终端智能路径粘贴，每天高频用到的每一处细节都围绕「快、准、稳、省」打磨。",
       "f1.h": "零抢焦截屏与无损标注",
-      "f1.p": "每台显示器独立不透明 CPUI 窗口，不偷焦点、不闪 Dock、Display P3 零色偏；支持 Shift 等比/15° 吸附、选区双击直出、四格式像素取色，随时通过 recall 重开最近 256 次截屏继续编辑。",
+      "f1.p": "每台显示器使用独立的不透明 CPUI 窗口，不抢焦点、不闪 Dock。截图、取色和 PNG 导出统一使用 sRGB。支持 Shift 等比或 15° 吸附、双击选区直出、四格式取色，也可通过 recall 重开最近 256 次截屏继续编辑。",
       "f2.h": "真实全进程树内存回收",
       "f2.p": "大尺寸整屏快照全部采用系统页映射（mmap / memfd / VirtualAlloc），绝不滞留堆空闲链表；无 GPU 上下文与 WebView，真正做到用完即归还内存。",
       "f2.n1": "常驻托盘、热键、抓屏、SQLite 与 IPC，零 CPUI 字体缓存",
@@ -3629,7 +3629,7 @@ open target/release/Crisp.app</pre>
       "feat.kicker": "Features", "feat.h2": "It’s all in the details.",
       "feat.aside": "From non-activating overlays and irreversible PII redaction to 100k hybrid CJK search and smart terminal path projection — built to feel instantaneous on every desktop.",
       "f1.h": "Non-Activating Capture & Vector Markup",
-      "f1.p": "One opaque CPUI window per monitor with zero focus steal, zero Dock flash, and Display P3 color fidelity; Shift 1:1/15° snapping, double-click commit, HEX/RGB/HSL/OKLCH picker, and instant recall of the last 256 captures.",
+      "f1.p": "Each monitor gets an opaque CPUI window without stealing focus or flashing a Dock icon. Capture, color picking and PNG export use sRGB. Hold Shift for square selections or 15° snapping, double-click to finish, sample HEX/RGB/HSL/OKLCH values or reopen any of the last 256 captures.",
       "f2.h": "True Process-Tree Reclamation",
       "f2.p": "Large display snapshots live in OS page mappings (mmap / memfd / VirtualAlloc) instead of heap free lists. No GPU context, no WebView — memory returns cleanly to the OS.",
       "f2.n1": "Tray, hotkeys, capture, SQLite & IPC — zero CPUI font caches",
@@ -3722,7 +3722,7 @@ open target/release/Crisp.app</pre>
 
   // Hero stage tabs
   const stageTitles = {
-    capture: "Crisp — Display Overlay (Display P3 · 120 Hz)",
+    capture: "Crisp — Display Overlay (sRGB · 120 Hz)",
     history: "Crisp — Clipboard History (SQLite WAL · FTS5)",
     pins: "Crisp — Floating Pins & Top Staging Shelf"
   };
@@ -3930,13 +3930,13 @@ open target/release/Crisp.app</pre>
     {
       id: 0, dayZh: "今天", dayEn: "Today", cat: "image", fav: true, queue: true,
       app: "Ghostty", dot: "#3ba6ff", timeZh: "刚刚", timeEn: "just now",
-      titleZh: "选区截屏 · 1280×720 Display P3", titleEn: "Region Capture · 1280×720 Display P3",
-      metaZh: "1280×720 · P3 · 1.4 MiB", metaEn: "1280×720 · P3 · 1.4 MiB",
+      titleZh: "选区截屏 · 1280×720 sRGB", titleEn: "Region Capture · 1280×720 sRGB",
+      metaZh: "1280×720 · sRGB · 1.4 MiB", metaEn: "1280×720 · sRGB · 1.4 MiB",
       folder: "design", tags: ["#ocr"], kind: "image",
       thumb: `<svg viewBox="0 0 116 80"><rect width="116" height="80" fill="#121620"/><rect width="116" height="14" fill="#1e2433"/><circle cx="9" cy="7" r="2.3" fill="#ff5f57"/><circle cx="17" cy="7" r="2.3" fill="#febc2e"/><circle cx="25" cy="7" r="2.3" fill="#28c840"/><rect x="8" y="21" width="54" height="4" rx="2" fill="#3ba6ff"/><rect x="8" y="30" width="80" height="3.5" rx="1.7" fill="#94a3b8" opacity=".7"/><rect x="8" y="38" width="62" height="3.5" rx="1.7" fill="#4ade80"/><rect x="6" y="18" width="98" height="38" rx="3" fill="none" stroke="#3ba6ff" stroke-width="1.6" stroke-dasharray="3 2"/><rect x="66" y="61" width="38" height="10" rx="3" fill="#2563eb"/></svg>`,
       ocrZh: "OCR 命中 3 段：agent_pid=4182 · handoff=3.16ms",
       ocrEn: "3 OCR spans: agent_pid=4182 · handoff=3.16ms",
-      formats: [["public.png", "1.42 MiB · Display P3"], ["crisp.ocr.spans", "3 bounding boxes"], ["tmp-pngs TTL", "23h 58m remaining"]]
+      formats: [["public.png", "1.42 MiB · sRGB"], ["crisp.ocr.spans", "3 bounding boxes"], ["tmp-pngs TTL", "23h 58m remaining"]]
     },
     {
       id: 1, dayZh: "今天", dayEn: "Today", cat: "code", fav: true, queue: true,
@@ -3980,12 +3980,12 @@ open target/release/Crisp.app</pre>
       id: 5, dayZh: "昨天", dayEn: "Yesterday", cat: "image", fav: false, queue: false,
       app: "Safari", dot: "#0ea5e9", timeZh: "昨天 15:08", timeEn: "Yesterday 15:08",
       titleZh: "内存曲线对比 · Crisp 2.36 MiB 冷却回落", titleEn: "Memory Curve · Crisp 2.36 MiB Cooldown",
-      metaZh: "1440×820 · P3 · 612 KiB", metaEn: "1440×820 · P3 · 612 KiB",
+      metaZh: "1440×820 · sRGB · 612 KiB", metaEn: "1440×820 · sRGB · 612 KiB",
       folder: "design", tags: ["#ocr"], kind: "image",
       thumb: `<svg viewBox="0 0 116 80"><rect width="116" height="80" fill="#f8fafc"/><path d="M10 64H106" stroke="#cbd5e1" stroke-width="1"/><path d="M10 24C34 26 52 28 74 28C90 28 98 29 106 30" fill="none" stroke="#ef4444" stroke-width="2" stroke-dasharray="3 2"/><path d="M10 60C26 42 40 34 52 34C64 34 72 58 84 60L106 60" fill="none" stroke="#2563eb" stroke-width="2.4"/><rect x="10" y="10" width="38" height="5" rx="2" fill="#1e293b"/><rect x="78" y="10" width="28" height="5" rx="2" fill="#dbeafe"/></svg>`,
       ocrZh: "100 轮截屏冷却后常驻：2.36 MiB",
       ocrEn: "Resident after 100 captures + cooldown: 2.36 MiB",
-      formats: [["public.png", "612 KiB · Display P3"], ["crisp.ocr.spans", "1 text block"]]
+      formats: [["public.png", "612 KiB · sRGB"], ["crisp.ocr.spans", "1 text block"]]
     }
   ];
   let wbFilter = "all";

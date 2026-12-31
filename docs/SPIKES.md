@@ -126,8 +126,9 @@ of individual compositor frames for a flash.
 The first 99 launches each opened and closed one panel. The last launch
 ran 100 consecutive cycles in one process with no children. The probe read
 the color-space tag back from the live CALayer's IOSurface for every cycle,
-alternating Display P3 and sRGB. The synthetic 5K source used a 56.25 MiB
-mapping. The native surface was another 56.25 MiB while visible.
+alternating Display P3 and sRGB in this historical run. The current probe
+checks the standard sRGB tag on every cycle. The synthetic 5K source used a
+56.25 MiB mapping. The native surface was another 56.25 MiB while visible.
 
 | Signed UI sample | phys_footprint MiB | RSS MiB | Peak footprint MiB | vmmap IOSurface |
 | --- | ---: | ---: | ---: | --- |
@@ -155,9 +156,11 @@ fixture construction and probe I/O, took 20.081876 ms median, 23.805584 ms P95.
   establishes real hotkey-to-visible P95 (warm ≤65 ms, cold ≤180 ms) or
   genuine cold-cache latency (≤600 ms).
 * Mixed-scale and negative-origin descriptors, FP16 scRGB reference patches,
-  monotonic grayscale, sRGB/P3 UI conversion and surface tagging have checks.
+  monotonic grayscale, sRGB/P3 UI conversion and surface tagging were checked
+  in the original build. Current captures request sRGB at acquisition.
   Physical mixed-display positioning (≤1 px), Spaces transitions, CJK IME and
-  optical color accuracy (ΔE00 ≤2) still need interactive hardware validation.
+  optical color accuracy (ΔE00 ≤2 for in-gamut sRGB samples) still need
+  interactive hardware validation.
 * The Windows and Linux adapters expose display topology and host policies.
   Real capture and foreground app lookup are implemented on macOS. Wayland
   reports the portal gesture requirement. Other unimplemented capabilities

@@ -18,7 +18,6 @@ struct Display {
     y: i32,
     hz: f64,
     primary: bool,
-    p3: bool,
 }
 
 unsafe extern "C" {
@@ -30,7 +29,6 @@ unsafe extern "C" {
         id: u32,
         width: u32,
         height: u32,
-        p3: bool,
         crop: Crop,
         dst: *mut u8,
         length: usize,
@@ -274,11 +272,8 @@ impl Platform for Native {
                         },
                     },
                     scale,
-                    color_space: if d.p3 {
-                        ColorSpaceRef::DisplayP3
-                    } else {
-                        ColorSpaceRef::Srgb
-                    },
+                    // ScreenCaptureKit delivers sRGB even on wide-gamut displays.
+                    color_space: ColorSpaceRef::Srgb,
                     refresh_hz: (d.hz > 0.).then_some(d.hz),
                     is_primary: d.primary,
                 };
@@ -347,7 +342,6 @@ impl Source<'_> {
                 display.id as u32,
                 bounds.size.width,
                 bounds.size.height,
-                display.color_space == ColorSpaceRef::DisplayP3,
                 crop,
                 dest.as_mut_ptr(),
                 dest.len(),
@@ -367,7 +361,10 @@ fn probe_reports_current_quartz_authorization() {
     assert_eq!(Native.capabilities().screen_capture, preflight());
     if let Ok(displays) = Native.displays() {
         assert!(displays.iter().any(|d| d.is_primary));
-        assert!(displays.iter().all(|d| d.descriptor(Generation(1)).is_ok()));
+        for display in displays {
+            let desc = display.descriptor(Generation(1)).unwrap();
+            assert_eq!(desc.color_space, ColorSpaceRef::Srgb);
+        }
     }
 }
 

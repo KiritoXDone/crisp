@@ -1,6 +1,6 @@
 //! One canvas per display. Interaction and damage use physical, half-open pixels.
 //! CPUI receives logical rectangles only at the layout/painting boundary.
-use cpui::{App, Color, Font, Frame, Key, Options, Rect, Sizing, Stroke, SurfaceColorSpace, Ui};
+use cpui::{App, Color, Font, Frame, Key, Options, Rect, Sizing, Stroke, Ui};
 use crisp_core::{ColorSpaceRef, Generation, PixelFormat};
 use crisp_ipc::{ReadOnlySnapshot, SnapshotDesc};
 use memmap2::{Mmap, MmapMut};
@@ -95,7 +95,6 @@ impl Drag {
 pub struct Overlay {
     source: Arc<Pixels>,
     desc: SnapshotDesc,
-    space: SurfaceColorSpace,
     state: State,
     painted: Option<State>,
     drag: Option<Drag>,
@@ -153,15 +152,16 @@ impl Overlay {
         if desc.validate()? != source.bytes().len() || desc.format != PixelFormat::Bgra8 {
             return Err(io::Error::other("expected a matching BGRA8 mapping"));
         }
-        let space = match desc.color_space {
-            ColorSpaceRef::DisplayP3 => SurfaceColorSpace::DisplayP3,
-            ColorSpaceRef::Srgb => SurfaceColorSpace::Srgb,
-            _ => return Err(io::Error::other("unsupported snapshot encoding")),
-        };
+        // CPUI presents sRGB. Never reinterpret a differently encoded lease.
+        if desc.color_space != ColorSpaceRef::Srgb {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "expected an sRGB snapshot",
+            ));
+        }
         Ok(Self {
             source: Arc::new(source),
             desc,
-            space,
             state: State {
                 pointer: (desc.width as f32 / 2., desc.height as f32 / 2.),
                 selection: Rect::new(0., 0., 0., 0.),
@@ -215,7 +215,6 @@ impl Overlay {
             .transparent(false)
             .always_on_top(true)
             .nonactivating();
-        opts.color_space = self.space;
         if image {
             return opts
                 .size(w.max(744.), h.max(320.))
@@ -262,10 +261,6 @@ impl Overlay {
 
     pub(crate) fn bytes(&self) -> &[u8] {
         self.source.bytes()
-    }
-
-    pub(crate) fn space(&self) -> SurfaceColorSpace {
-        self.space
     }
 
     pub(crate) fn bounds(&self) -> Rect {
@@ -453,7 +448,7 @@ impl Overlay {
     fn draw_loupe(&self, frame: &mut Frame<'_>, r: Rect, s: f32) {
         let (x, y) = self.state.pointer;
         let clip = scaled(r, s);
-        frame.rounded(clip, 12. / s, self.space.ui_color(Color::hex(0x17191f)));
+        frame.rounded(clip, 12. / s, Color::hex(0x17191f));
         let [red, green, blue] = self.sample((x, y));
         let text = format!("#{red:02X}{green:02X}{blue:02X}");
         let coords = format!(
@@ -492,7 +487,7 @@ impl Overlay {
 
     fn draw_bar(&self, frame: &mut Frame<'_>, r: Rect, s: f32, accent: Color) {
         let clip = scaled(r, s);
-        frame.rounded(clip, 12. / s, self.space.ui_color(Color::hex(0x17191f)));
+        frame.rounded(clip, 12. / s, Color::hex(0x17191f));
         for (i, label) in ["Select", "Pen", "Close"].iter().enumerate() {
             let x = r.x + i as f32 * 88.;
             if i == usize::from(self.state.pen) {
@@ -530,7 +525,7 @@ impl Overlay {
 
     pub(crate) fn draw_selection(&self, frame: &mut Frame<'_>, r: Rect) {
         let s = frame.scale();
-        let accent = self.space.ui_color(Color::hex(0x0978df));
+        let accent = Color::hex(0x0978df);
         if r.w > 0. {
             subtract(self.bounds(), r, |strip| {
                 frame.rect(scaled(strip, s), Color::hex(0).alpha(0.35))
@@ -555,8 +550,8 @@ impl Overlay {
         self.background(frame, rect);
         self.draw_selection(frame, self.state.selection);
         let s = frame.scale();
-        let accent = self.space.ui_color(Color::hex(0x0978df));
-        let pen = self.space.ui_color(Color::hex(0xf24955));
+        let accent = Color::hex(0x0978df);
+        let pen = Color::hex(0xf24955);
         for &(a, b) in &self.ink {
             if frame.damaged(scaled(between(a, b).inset(-4., -4.), s)) {
                 frame.stroke(

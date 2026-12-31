@@ -654,8 +654,6 @@ pub struct Options {
     pub decorations: bool,
     /// Show what is behind the window where nothing is drawn. See [`Options::transparent`].
     pub transparent: bool,
-    /// Source encoding for opaque color-managed canvases on Apple.
-    pub color_space: crate::SurfaceColorSpace,
     /// Let the pointer through to what is behind. See [`Options::click_through`].
     pub click_through: bool,
     /// Take the keyboard focus when opening. See [`Options::focused`].
@@ -717,7 +715,6 @@ impl Default for Options {
             always_on_top: false,
             decorations: true,
             transparent: false,
-            color_space: crate::SurfaceColorSpace::Srgb,
             click_through: false,
             focused: true,
             nonactivating: false,

@@ -1,4 +1,4 @@
-//! Picker values are expressed in sRGB even on a Display P3 surface.
+//! The screenshot, picker and annotation swatches share sRGB values.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ColorFormat {
     #[default]
@@ -90,29 +90,9 @@ pub fn oklch(rgb: [u8; 3]) -> [f64; 3] {
     }
 }
 
-// The transfer curve is common to both spaces. A lookup avoids powf in
-// the inner loop when converting the full-resolution export.
-pub(crate) fn srgb(rgb: [u8; 3]) -> [u8; 3] {
-    static LINEAR: std::sync::LazyLock<[f64; 256]> =
-        std::sync::LazyLock::new(|| std::array::from_fn(|i| linear(i as u8)));
-    static ENCODE: std::sync::LazyLock<[u8; 4097]> = std::sync::LazyLock::new(|| {
-        std::array::from_fn(|i| {
-            let v = i as f64 / 4096.;
-            let c = if v <= 0.0031308 {
-                12.92 * v
-            } else {
-                1.055 * v.powf(1. / 2.4) - 0.055
-            };
-            (255. * c).round() as u8
-        })
-    });
-    let [r, g, b] = rgb.map(|v| LINEAR[v as usize]);
-    [
-        1.22494 * r - 0.22494 * g,
-        -0.042057 * r + 1.042057 * g,
-        -0.019638 * r - 0.078636 * g + 1.098274 * b,
-    ]
-    .map(|v| ENCODE[(4096. * v.clamp(0., 1.)).round() as usize])
+/// Pack a 0xRRGGBB swatch into an opaque document pixel.
+pub(crate) fn opaque_bgra(rgb: u32) -> [u8; 4] {
+    (rgb | 0xff00_0000).to_le_bytes()
 }
 
 impl super::EditorOverlay {

@@ -9,7 +9,7 @@ typedef struct {
     uint32_t id, width, height, points, height_points;
     int32_t x, y;
     double hz;
-    bool primary, p3;
+    bool primary;
 } Display;
 
 int crisp_preflight(void) {
@@ -49,12 +49,9 @@ int crisp_displays(Display *out, uint32_t capacity) {
         if ((w > h) != (bounds.size.width > bounds.size.height)) {
             size_t temp = w; w = h; h = temp;
         }
-        CGColorSpaceRef color = CGDisplayCopyColorSpace(id);
         out[used++] = (Display){id, w, h, bounds.size.width, bounds.size.height,
                            bounds.origin.x, bounds.origin.y,
-                           CGDisplayModeGetRefreshRate(mode), CGDisplayIsMain(id),
-                           color && CGColorSpaceIsWideGamutRGB(color)};
-        if (color) CGColorSpaceRelease(color);
+                           CGDisplayModeGetRefreshRate(mode), CGDisplayIsMain(id)};
         CGDisplayModeRelease(mode);
     }
     free(ids);
@@ -132,7 +129,7 @@ bool crisp_copy_bgra(const uint8_t *src, size_t srcLength, size_t stride,
 
 // Only the synchronous copy below can see the Rust destination. On timeout
 // ARC keeps the result slot alive until the last callback drops its block.
-int crisp_capture(uint32_t displayID, uint32_t width, uint32_t height, bool p3,
+int crisp_capture(uint32_t displayID, uint32_t width, uint32_t height,
                   Crop crop, uint8_t *dst, size_t length) {
     @autoreleasepool {
         if (@available(macOS 14.0, *)) {
@@ -155,7 +152,8 @@ int crisp_capture(uint32_t displayID, uint32_t width, uint32_t height, bool p3,
                 config.height = height;
                 config.showsCursor = NO;
                 config.pixelFormat = kCVPixelFormatType_32BGRA;
-                config.colorSpaceName = p3 ? kCGColorSpaceDisplayP3 : kCGColorSpaceSRGB;
+                // Convert at acquisition so preview, sampling and export share the same bytes.
+                config.colorSpaceName = kCGColorSpaceSRGB;
                 [SCScreenshotManager captureSampleBufferWithFilter:filter configuration:config
                     completionHandler:^(CMSampleBufferRef sample, NSError *failure) {
                     denied = [failure.domain isEqualToString:SCStreamErrorDomain] &&

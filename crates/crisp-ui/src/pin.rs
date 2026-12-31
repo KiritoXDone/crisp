@@ -533,20 +533,10 @@ impl PinWindowState {
         let (col, row) = source_pixel(rect, (x, y), size, scale, self.zoom, false)?;
         let i = row * stride + col * 4;
         let [b, g, r, a] = *bytes[i..].first_chunk::<4>()?;
-        // Recover straight RGB before color-space conversion. Window opacity,
+        // Recover straight sRGB from the premultiplied pixel. Window opacity,
         // OCR highlights and translations are presentation only.
         let alpha = u16::from(a).max(1);
-        let rgb = [r, g, b].map(|v| ((u16::from(v) * 255 + alpha / 2) / alpha).min(255) as u8);
-        Some(
-            if self
-                .descriptor()
-                .is_some_and(|d| d.color_space == crisp_core::ColorSpaceRef::DisplayP3)
-            {
-                crate::editor::p3_to_srgb(rgb)
-            } else {
-                rgb
-            },
-        )
+        Some([r, g, b].map(|v| ((u16::from(v) * 255 + alpha / 2) / alpha).min(255) as u8))
     }
 
     pub(crate) fn take_layout(&mut self) -> Option<PinLayoutDto> {
@@ -583,7 +573,6 @@ impl PinWindowState {
         {
             let mut scale = 1.;
             if let PinContent::Snapshot(source) = content {
-                opts.color_space = source.space();
                 let ratio = source.desc().scale;
                 scale = ratio.numerator.get() as f32 / ratio.denominator.get() as f32;
             }

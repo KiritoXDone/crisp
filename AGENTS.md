@@ -117,7 +117,7 @@ crisp/
   - **P1 — Disjoint Custom Damage:** Caller-provided dirty rects on `CustomArea`; disjoint span decomposition; bounded region expanded to 16 disjoint rects with buffer-age repair (`0/120` full redraws on 5K selection drag).
   - **P2 — Deterministic Surface Teardown:** Occlusion transition, `CALayer` detach with disabled animations, and `IOSurface` pool release across every close/destroy path.
   - **P3 — Non-Activating Host Policy:** Startup activation suppression + genuine macOS `NSPanel` (`NSNonactivatingPanelMask`, `CanJoinAllSpaces | FullScreenAuxiliary`); Win32 `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`; Wayland `wlr-layer-shell` surface path; Linux omits `wayland-csd-adwaita` and gates `accesskit_unix` behind `linux-a11y`.
-  - **P4 — Fast BGRA Blit & Display Color:** Stride-aware `Frame::bgra_opaque` / `bgra_premultiplied`; source-matching `CGColorSpace` (Display P3 / sRGB) on macOS `IOSurface`; Windows FP16 scRGB → SDR tone-mapping in `crisp-platform`.
+  - **P4 — Fast BGRA Blit:** Stride-aware `Frame::bgra_opaque` / `bgra_premultiplied`. Use sRGB for capture, preview, picking, pins and export. Request sRGB from ScreenCaptureKit and use CPUI's standard sRGB `IOSurface`. Keep Windows FP16 scRGB → SDR tone-mapping in `crisp-platform`.
   - **Size & Ergonomics Refinements:** `Container::place_dyn` trampoline, type-erased `Runner<Box<dyn App>>` event loop, `cpui_icons` re-export, and `Alt/Option` modifier propagation for pin controls.
 - **Winc UI Surface Invariants (`crisp-ui`):**
   - Four Winc themes (`Daylight`, `RicePaper`, `NightSail`, `DistantHills`) with bilingual (`en` / `zh-CN`) UI.
@@ -180,7 +180,7 @@ crisp/
 All Phase 0 spikes (1–7) and Phases 1–4 core features (through Wave 13) are implemented and verified across a five-target GitHub Actions CI matrix (`macos-15`, `ubuntu-24.04`, `ubuntu-24.04-arm`, `windows-latest`, `windows-11-arm`, all ≤ 8 MiB with `--features sync`).
 
 Remaining gates before promoting from `v0.1.0-rc.1` preview to `v0.1.0` GA:
-1. **Live Interactive Desktop Smoke Tests:** Verify TCC-authorized live ScreenCaptureKit 5K capture, P3 color fidelity (ΔE00 ≤ 2), multi-monitor/Spaces overlays, CJK IME editing, and smart terminal paste on real macOS, Windows, and Linux (X11 + Sway/Hyprland/KDE Wayland) graphical sessions.
+1. **Live Interactive Desktop Smoke Tests:** Verify TCC-authorized live ScreenCaptureKit 5K capture, sRGB color fidelity (ΔE00 ≤ 2 for in-gamut samples), multi-monitor/Spaces overlays, CJK IME editing, and smart terminal paste on real macOS, Windows, and Linux (X11 + Sway/Hyprland/KDE Wayland) graphical sessions.
 2. **Cross-Machine Sync Verification:** Validate LAN UDP discovery, LAN → Tailscale failover, and automatic LAN recovery between two distinct physical hosts.
 3. **Signed Distribution & Package Manager Backfill:** Optional Apple Developer ID signing + Notarization / Windows Authenticode signing, plus filling published release SHA-256 digests into `release/macos/homebrew/crisp.rb`, `release/windows/scoop/crisp.json`, and `release/windows/winget/KiritoXDone.Crisp.yaml`.
 4. **Upstream Patch Retirement:** Submit P1–P4 patches in `patches/` upstream to `DEEIX-AI/cpui` and `winit` so `patches/` can be retired once merged.

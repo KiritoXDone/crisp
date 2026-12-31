@@ -92,17 +92,17 @@ runtime) opt-in via the `linux-a11y` feature so the stripped Linux core binary
 stays within the ≤ 8 MiB release budget while preserving macOS and Windows
 native accessibility adapters.
 
-## P4 · Source encoding and row copies
+## P4 · BGRA row copies
 
 `Frame::bgra_opaque` takes physical dimensions, byte stride and already opaque
 BGRA8. Clipping, pending glyphs and partial repaint apply before copying rows.
 For translucent pins, `Frame::bgra_premultiplied` uses source-over with
 inherited opacity applied once to color and alpha.
-Set `Options::color_space` before first paint and use `SurfaceColorSpace::ui_color`
-for sRGB controls. Samples from the source keep their encoding. Apple tags
-every new IOSurface with the corresponding named color space and retires the
-old pool on a change. Other presenters remain SDR sRGB. The FP16 scRGB
-conversion is independent of the renderer and lives in crisp-platform.
+
+ScreenCaptureKit supplies sRGB pixels on all displays. CPUI's stock Apple
+presenter already tags each IOSurface as sRGB. Capture overlays, pins, the
+picker and PNG export share those values without a full-frame conversion.
+The Windows FP16 scRGB conversion lives in `crisp-platform`.
 
 ## Reproducing damage measurements
 

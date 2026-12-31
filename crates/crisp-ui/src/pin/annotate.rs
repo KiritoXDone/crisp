@@ -1,8 +1,8 @@
 //! Inline edits have the same physical canvas as the full editor. Only a
 //! committed scene gets a page-backed composite. Pointer moves paint a draft.
 use super::*;
-use crate::editor::Tool;
-use cpui::{Stroke, SurfaceColorSpace};
+use crate::editor::{Tool, opaque_bgra};
+use cpui::Stroke;
 use crisp_core::{ColorSpaceRef, PixelFormat, PointI32, RectI32};
 use crisp_document::{self as doc, AnnotationDocument, Command, PointerSample, Primitive, Style};
 
@@ -49,15 +49,9 @@ pub(super) struct QuickEdit {
     pub color: u32,
     pub width: u16,
     pub doc: AnnotationDocument,
-    space: SurfaceColorSpace,
     draft: Option<Draft>,
     cache: Option<Composite>,
     pub damage: Option<Rect>,
-}
-
-fn paint(space: SurfaceColorSpace, rgb: u32) -> [u8; 4] {
-    let c = space.ui_color(Color::hex(rgb));
-    [c.b, c.g, c.r, 1.].map(|v| (v * 255.).round() as u8)
 }
 
 impl QuickEdit {
@@ -68,11 +62,6 @@ impl QuickEdit {
             color: SWATCHES[0],
             width: 3,
             doc: AnnotationDocument::new(source.bounds())?,
-            space: if source.color_space() == ColorSpaceRef::DisplayP3 {
-                SurfaceColorSpace::DisplayP3
-            } else {
-                SurfaceColorSpace::Srgb
-            },
             draft: None,
             cache: None,
             damage: None,
@@ -97,7 +86,7 @@ impl QuickEdit {
     }
 
     // Transfer only live vectors, leaving this pin's undo cursor, pixels and
-    // cache alone. The editor owns color conversion and secure PNG flattening.
+    // cache alone. The editor owns secure PNG flattening.
     pub fn transfer(&self, editor: &mut EditorOverlay) -> Result<(), doc::Error> {
         for layer in self.doc.layers() {
             let width = layer.style.stroke_width;
@@ -130,12 +119,7 @@ impl QuickEdit {
                 }
                 _ => return Err(doc::Error::Annotation),
             };
-            // Recover the original sRGB swatch without rounding P3 twice.
-            let rgb = SWATCHES
-                .into_iter()
-                .find(|&rgb| paint(self.space, rgb) == layer.style.color)
-                .ok_or(doc::Error::Annotation)?;
-            let [_, r, g, b] = rgb.to_be_bytes();
+            let [b, g, r, _] = layer.style.color;
             editor.set_color([r, g, b]);
             editor.set_stroke_width(if tool == Tool::Highlighter {
                 width / 3
@@ -163,7 +147,7 @@ impl QuickEdit {
             extend(&mut lo, &mut hi, sample.position);
         }
         let mut style = Style {
-            color: paint(self.space, self.color),
+            color: opaque_bgra(self.color),
             stroke_width: self.width,
         };
         let primitive = match self.tool {
@@ -202,7 +186,7 @@ impl QuickEdit {
                 rect.y + ((p.y - canvas.origin.y) as f32 + 0.5) * factor,
             )
         };
-        let color = self.space.ui_color(Color::hex(self.color));
+        let color = Color::hex(self.color);
         let width = factor * f32::from(self.width);
         let (x, y) = local(draft.from);
         let (u, v) = local(draft.to);

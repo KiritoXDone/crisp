@@ -114,7 +114,7 @@ In a disposable clipboard history, select a test entry and request deletion. Cop
 
 For MP4, export a silent recording and confirm it has no audio stream. In the guest, play a known stereo test signal with a distinct frequency on each channel. Enable system output, record several seconds with a pause and a background change, then trim both ends. Repeat for H.264 and HEVC when available. Decode the files and check every frame, increasing presentation timestamps, the 48 kHz stereo AAC signal on both sides of the pause and matching track durations. The automated four-second encoder regression also trims a silent lead-in and checks which channel is active at each end when FFmpeg is available. Short clips can finish before AVFoundation's input queues fill.
 
-The window probe sends real host messages, including a memory-pressure hint during editing. Live ScreenCaptureKit capture, system audio permissions, multiple displays, P3 color and input methods require an authorized desktop. Record those results independently. To check sample conversion and native MP4 encoders without reading the user's desktop, enable the optional output decoders and run the full tests.
+The window probe sends real host messages, including a memory-pressure hint during editing. Live ScreenCaptureKit capture, system audio permissions, multiple displays, sRGB accuracy on wide-gamut displays and input methods require an authorized desktop. Record those results independently. To check sample conversion and native MP4 encoders without reading the user's desktop, enable the optional output decoders and run the full tests.
 
 ```sh
 CRISP_TEST_FFPROBE="$(command -v ffprobe)" CRISP_TEST_FFMPEG="$(command -v ffmpeg)" \

@@ -558,7 +558,7 @@ impl EditorOverlay {
         let (w, h) = ui.window_size();
         self.viewport = Rect::new(0., 0., w, h);
         crate::theme::apply_theme(ui, self.theme);
-        self.chrome = Chrome::new(self.theme, ui.theme(), self.source.space());
+        self.chrome = Chrome::new(self.theme, ui.theme());
         self.locale = match self.language {
             Some(pref) => i18n::apply_language(ui, pref),
             None if ui.locale() == cpui::Locale::zh_cn() => Locale::ZhCn,
@@ -883,7 +883,7 @@ impl EditorOverlay {
             frame.rect(rect, Color::hex(0).alpha(0.35));
             if hud.hovering {
                 let candidate = self.rect(hud.selection);
-                let accent = self.source.space().ui_color(Color::hex(0x278cff));
+                let accent = Color::hex(0x278cff);
                 subtract(candidate, candidate.inset(2., 2.), |edge| {
                     frame.rect(scaled(edge, s), accent)
                 });

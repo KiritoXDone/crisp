@@ -60,7 +60,7 @@ impl App for Probe {
             && let Ok(command) = rx.try_recv()
         {
             match command.as_str() {
-                "open" | "p3" if self.scene.is_none() => {
+                "open" if self.scene.is_none() => {
                     let Some(d) = Native
                         .displays()
                         .ok()
@@ -72,9 +72,6 @@ impl App for Probe {
                     };
                     let mut desc = crisp_ipc::probe::descriptor(crisp_core::Generation(1));
                     desc.scale = d.scale;
-                    if command == "p3" {
-                        desc.color_space = crisp_core::ColorSpaceRef::DisplayP3;
-                    }
                     let Ok(mut scene) = Overlay::fixture_for(desc) else {
                         eprintln!("5K mapping failed");
                         app.quit();

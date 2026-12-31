@@ -44,7 +44,7 @@ Measured on macOS (Apple M5 Pro); see [docs/BENCHMARKS.md](docs/BENCHMARKS.md) f
 
 | Area | Capabilities |
 | --- | --- |
-| Capture | Region, window, monitor, all-display, and delayed capture over read-only shared memory (`ScreenCaptureKit`, X11 MIT-SHM / wlroots layer-shell, Win32/DXGI); reopen any of the last 256 captures via `recall` |
+| Capture | Region, window bounds, primary monitor, separate per-display and delayed captures. Read-only shared memory carries sRGB frames from ScreenCaptureKit, Windows GDI, X11 MIT-SHM or supported Wayland capture protocols. Reopen the last 256 captures with `recall`. |
 | Annotation | Non-destructive vector markup (arrows, shapes, freehand ink, highlighter, CJK IME text, step counters, blur/mosaic, crop, backdrops, watermarks), `Shift` 1:1 / 15° snapping, and `HEX` / `RGB` / `HSL` / `OKLCH` color picker |
 | Redaction | Local PII detection and irreversible **Secure Redaction** that flattens covered pixels, scrubs original OCR text, and regenerates thumbnails on export |
 | Floating Pins | Frameless hover-reveal image, text, and temporary file pins with zoom, opacity, click-through, `Alt` pixel eyedropper, drag-out, and named workspaces |

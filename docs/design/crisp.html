@@ -2159,7 +2159,7 @@ function captureSize(){
   return `${Math.round(box.w/scale)} × ${Math.round(box.h/scale)}`;
 }
 function dimensions(){
-  return `${captureSize()}${bar}<span>Display P3</span>`;
+  return `${captureSize()}${bar}<span>sRGB</span>`;
 }
 function handles(){
   return ['nw','n','ne','w','e','sw','s','se'].map(pos=>`<i class="handle" data-grip="${pos}" style="top:${pos.includes('n')?0:pos.includes('s')?100:50}%;left:${pos.includes('w')?0:pos.includes('e')?100:50}%;cursor:${pos}-resize"></i>`).join('');

@@ -31,16 +31,10 @@ impl EditorOverlay {
         let mut doc = AnnotationDocument::new(self.document.canvas()).map_err(io::Error::other)?;
         let d = self.descriptor();
         for layer in self.document.layers() {
-            let mut style = layer.style;
-            if d.color_space == ColorSpaceRef::DisplayP3 {
-                let [b, g, r, a] = style.color;
-                let [r, g, b] = color::srgb([r, g, b]);
-                style.color = [b, g, r, a];
-            }
             doc.apply(Command::Add {
                 bounds: layer.bounds,
                 primitive: layer.primitive.clone(),
-                style,
+                style: layer.style,
             })
             .map_err(io::Error::other)?;
         }
@@ -105,27 +99,11 @@ fn write_png(
     bytes: &[u8],
     spec: &doc::BeautifySpec,
 ) -> io::Result<()> {
-    let mut converted;
-    let bytes = if d.color_space == ColorSpaceRef::DisplayP3 {
-        converted = memmap2::MmapMut::map_anon(bytes.len())?;
-        for (out, &[b, g, r, a]) in converted
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .zip(bytes.as_chunks::<4>().0)
-        {
-            let [r, g, b] = color::srgb([r, g, b]);
-            *out = [b, g, r, a];
-        }
-        &converted[..]
-    } else {
-        bytes
-    };
     let source = Snapshot::new(
         doc.canvas(),
         d.stride as usize,
         d.format,
-        ColorSpaceRef::Srgb,
+        d.color_space,
         d.generation.0,
         bytes,
     )

@@ -110,16 +110,45 @@ fn opaque_bgra_respects_padding_clip_origin_and_invalid_layouts() {
 }
 
 #[test]
-fn display_p3_encodes_ui_red_and_preserves_alpha() {
-    use cpui::SurfaceColorSpace::{DisplayP3, Srgb};
-    let red = Color::hex(0xff0000).alpha(0.5);
-    assert_eq!(Srgb.ui_color(red), red);
-    let c = DisplayP3.ui_color(red);
-    assert_eq!(
-        [c.r, c.g, c.b].map(|v| (255. * v).round() as u8),
-        [234, 51, 35]
-    );
-    assert_eq!(c.a, 0.5);
+fn overlay_preserves_srgb_samples_and_rejects_other_encodings() {
+    use crisp_core::{ColorSpaceRef, Generation};
+    use crisp_ipc::CaptureCommitAction;
+    use crisp_ui::{editor::EditorOverlay, overlay::Overlay};
+    use std::io::{BufReader, ErrorKind};
+
+    let mut desc = crisp_ipc::probe::descriptor(Generation(1));
+    (desc.width, desc.height, desc.stride, desc.byte_len) = (2, 2, 12, 24);
+    let overlay = |color_space| {
+        let mut bytes = memmap2::MmapMut::map_anon(desc.validate()?)?;
+        for row in bytes.as_chunks_mut::<12>().0 {
+            row[..8].copy_from_slice(&[35, 51, 234, 255, 5, 99, 12, 255]);
+        }
+        Overlay::from_mapping(
+            crisp_ipc::SnapshotDesc {
+                color_space,
+                ..desc
+            },
+            bytes.make_read_only()?,
+        )
+    };
+    for space in [
+        ColorSpaceRef::DisplayP3,
+        ColorSpaceRef::ExtendedLinearSrgb,
+        ColorSpaceRef::Icc([0; 32]),
+    ] {
+        assert!(matches!(overlay(space), Err(e) if e.kind() == ErrorKind::Unsupported));
+    }
+    let source = overlay(ColorSpaceRef::Srgb).unwrap();
+    let editor = EditorOverlay::from_overlay(source, vec![]).unwrap();
+    assert_eq!(editor.picked_color(), "#EA3323");
+    let copy = editor.export(CaptureCommitAction::CopyImage).unwrap();
+    let png = std::fs::File::open(copy.dto.sanitized_png_path.as_ref().unwrap()).unwrap();
+    let mut reader = png::Decoder::new(BufReader::new(png)).read_info().unwrap();
+    let mut pixels = [0; 16];
+    reader.next_frame(&mut pixels).unwrap();
+    for &row in pixels.as_chunks::<8>().0 {
+        assert_eq!(row, [234, 51, 35, 255, 12, 99, 5, 255]);
+    }
 }
 
 #[test]

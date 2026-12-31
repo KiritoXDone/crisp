@@ -19,7 +19,7 @@ pub(crate) use record::record_formats;
 pub use record::{install_audio_probe, install_mp4_probe};
 mod translate;
 mod view;
-pub(crate) use color::srgb as p3_to_srgb;
+pub(crate) use color::opaque_bgra;
 pub use color::{ColorFormat, hsl, oklch};
 pub use view::TOOLS;
 
@@ -31,7 +31,7 @@ use cpui::{Color, Options, Rect};
 use crisp_capture::{
     BgraFrame, Candidate, CaptureSession, Detection, Direction, Monitor, detect_edge_boxes,
 };
-use crisp_core::{ColorSpaceRef, PointI32, RectI32, SizeU32};
+use crisp_core::{PointI32, RectI32, SizeU32};
 use crisp_document::{
     self as doc, AnnotationDocument, Command, ExportInput, PointerSample, Primitive, Snapshot,
     Style, VisibleTileCache, export_secure_beautified,
@@ -210,11 +210,7 @@ impl EditorOverlay {
         };
         let session = CaptureSession::new(vec![monitor], probe::TIMEOUT)
             .ok_or_else(|| io::Error::other("invalid display"))?;
-        let chrome = capsule::Chrome::new(
-            UiThemeDto::System,
-            crate::theme::night_flight(),
-            source.space(),
-        );
+        let chrome = capsule::Chrome::new(UiThemeDto::System, crate::theme::night_flight());
         let mut editor = Self {
             intent: CaptureIntent::Standard,
             live: None,
@@ -565,27 +561,16 @@ impl EditorOverlay {
     }
 
     pub fn set_color(&mut self, [r, g, b]: [u8; 3]) {
-        let rgb = u32::from_be_bytes([0, r, g, b]);
         if self.tool == Tool::RedactBox {
-            self.mask_rgb = rgb;
+            self.mask_rgb = u32::from_be_bytes([0, r, g, b]);
         } else {
-            self.style.color = self.paint_color(rgb);
+            self.style.color = [b, g, r, 255];
         }
-    }
-
-    fn paint_color(&self, rgb: u32) -> [u8; 4] {
-        let c = self.source.space().ui_color(Color::hex(rgb));
-        [
-            (c.b * 255.).round() as u8,
-            (c.g * 255.).round() as u8,
-            (c.r * 255.).round() as u8,
-            255,
-        ]
     }
 
     pub(crate) fn mask_style(&self) -> Style {
         Style {
-            color: self.paint_color(self.mask_rgb),
+            color: opaque_bgra(self.mask_rgb),
             ..self.style
         }
     }
@@ -604,13 +589,7 @@ impl EditorOverlay {
 
     pub fn picked_color(&self) -> String {
         let rgb = self.source.sample(self.local(self.pointer));
-        self.format.format(
-            if self.descriptor().color_space == ColorSpaceRef::DisplayP3 {
-                color::srgb(rgb)
-            } else {
-                rgb
-            },
-        )
+        self.format.format(rgb)
     }
 
     pub fn cycle_color(&mut self) {
