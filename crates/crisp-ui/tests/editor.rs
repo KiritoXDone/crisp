@@ -693,16 +693,24 @@ fn filter_drags_respect_masks_across_preview_settle_and_undo() {
 
 #[test]
 fn hover_cycles_both_ways_and_click_locks_the_chosen_parent_after_an_async_offer() {
-    use std::{sync::mpsc, time::Duration};
+    use std::{
+        sync::{Arc, Mutex, mpsc},
+        time::Duration,
+    };
     let mut e = editor();
     let mut ctx = Context::new(Theme::dark());
     let mut screen = cpui::Offscreen::new(320., 240., 1.).unwrap();
     let (tx, rx) = mpsc::channel();
     let control = rect(-5, -5, 30, 30);
+    // The probe must arrive after Tab, even if the first frame outlasts the debounce.
+    let gate = Arc::new(Mutex::new(()));
+    let selecting = gate.lock().unwrap();
+    let probe_gate = gate.clone();
     e.set_element_probe(
         Box::new(move |point, budget| {
             assert_eq!(point, p(10, 10));
             assert!(budget <= Duration::from_millis(60));
+            let _after_tab = probe_gate.lock().unwrap();
             vec![control]
         }),
         cpui::Waker::new(move || {
@@ -717,6 +725,7 @@ fn hover_cycles_both_ways_and_click_locks_the_chosen_parent_after_an_async_offer
     ctx.frame(&mut screen, &mut e);
     let parent = e.candidate().unwrap();
     assert_eq!(parent.source, Detection::Window);
+    drop(selecting);
     rx.recv_timeout(Duration::from_secs(1)).unwrap();
     assert!(!e.poll_elements());
     assert_eq!(e.candidate(), Some(parent));
