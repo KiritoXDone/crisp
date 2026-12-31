@@ -35,17 +35,117 @@ function exercise(html) {
     throw new Error('unexpected shortcut list on unsupported platform');
   }
   const originalURL = location.href;
-  for (const page of ['prefs/hotkeys', 'history', 'welcome', 'home', 'grid']) {
+  for (const page of ['prefs/hotkeys', 'history', 'history/expanded', 'welcome', 'home', 'grid']) {
     history.replaceState(null, '', '?platform=linux&button-layout=close,minimize,maximize:#' + page);
     window.dispatchEvent(new Event('hashchange'));
     const bounds = document.querySelector('#stage').getBoundingClientRect();
     const left = document.querySelector('.window-controls .caption-close')?.getBoundingClientRect();
     const search = document.querySelector('.prefs:not(.setup) .rail .search')?.getBoundingClientRect();
+    if (page.startsWith('history') && (document.querySelector('.clip-top .clip-title') ||
+        document.querySelectorAll('#stage [data-act=sidebar]').length !== 1 ||
+        document.querySelectorAll('.history .search').length !== 1)) {
+      throw new Error('left-side Linux controls changed the clipboard toolbar');
+    }
+    if (page.startsWith('history')) {
+      const toggle = document.querySelector('.clip-top .sidebar-btn').getBoundingClientRect();
+      const body = document.querySelector('.history-body').getBoundingClientRect();
+      const query = document.querySelector('.clip-top .right-search').getBoundingClientRect();
+      const start = page === 'history/expanded' ? body.left : toggle.right;
+      if (toggle.left !== bounds.left + 110 || query.left !== start + 8 || query.width > 420) {
+        throw new Error('left-side controls must preserve the sidebar toggle and search insets');
+      }
+    }
     if (!left || Math.abs(left.left - bounds.left - 12) > 1 ||
         Math.abs(left.top - bounds.top - 12) > 1 || (search && search.top < left.bottom)) {
       throw new Error('misplaced left controls on ' + page + ' ' + JSON.stringify([bounds, left, search]));
     }
   }
+  for (const [layout, expected] of [
+    ['close:minimize,maximize', 'minimize,maximize,close'],
+    ['close,spacer,minimize:close,maximize', 'minimize,maximize,close'],
+    ['close:minimize', 'minimize,close'],
+    [':close,maximize,minimize', 'close,maximize,minimize'],
+  ]) {
+    history.replaceState(null, '', '?platform=linux&button-layout=' + layout + '#history');
+    window.dispatchEvent(new Event('hashchange'));
+    const groups = document.querySelectorAll('.history .window-controls');
+    const order = Array.from(groups[0]?.children || [], node => node.className.replace('caption-', '')).join(',');
+    const search = document.querySelector('.clip-top .search').getBoundingClientRect();
+    if (groups.length !== 1 || order !== expected || groups[0].getBoundingClientRect().left < search.right ||
+        !document.querySelector('.clip-top .sidebar-btn')) {
+      throw new Error('incorrect right-side Linux window controls for ' + layout + ' (' + order + ')');
+    }
+  }
+  // Exercise the desktop frame separately from the controls inside its cards.
+  // Host effects are simulated by the offline review links.
+  function checkWindowFrames() {
+    const panel = document.querySelector('#stage');
+    const style = pseudo => getComputedStyle(panel, pseudo);
+    const requireFrame = (condition, message) => {
+      if (!condition) throw new Error(message + ' on ' + location.search + location.hash);
+    };
+    const review = (route, query = '') => {
+      history.replaceState(null, '', '?platform=' + document.querySelector('#demo').dataset.platform + query + '#' + route);
+      window.dispatchEvent(new Event('hashchange'));
+    };
+    const noStroke = () => style('::before').content === 'none' && style('::after').content === 'none';
+    const flat = () => style().borderRadius === '0px' && style().boxShadow === 'none';
+    for (const route of ['history', 'history/expanded', 'prefs/general', 'welcome', 'home', 'grid', 'record/trim']) {
+      for (const skin of ['day', 'rice', 'night', 'hill']) {
+        review(route, '&skin=' + skin);
+        window.dispatchEvent(new Event('focus'));
+        const outer = style('::before'), inner = style('::after');
+        const dark = skin === 'night' || skin === 'hill';
+        requireFrame(flat() && outer.inset === '0px' && inner.inset === '1px' &&
+          outer.borderWidth === '1px' && inner.borderWidth === '1px' &&
+          outer.pointerEvents === 'none' && inner.pointerEvents === 'none' &&
+          inner.borderColor === (dark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.05)'),
+          'Linux must draw two distinct square, non-interactive outlines');
+        const box = panel.getBoundingClientRect().toJSON();
+        requireFrame(outer.opacity === '1' && inner.opacity === '1', 'focused window outlines');
+        window.dispatchEvent(new Event('blur'));
+        requireFrame(outer.opacity === '0.65' && inner.opacity === '1' &&
+          JSON.stringify(box) === JSON.stringify(panel.getBoundingClientRect()), 'focus may only fade the outer stroke');
+      }
+      review(route, '&window=maximized');
+      requireFrame(flat() && noStroke() && panel.querySelector('.caption-maximize [data-icon=restore]'),
+        'maximized Linux windows must have no outline and show restore');
+      review(route, '&window=fullscreen');
+      requireFrame(flat() && noStroke() && !panel.querySelector('.window-controls'),
+        'fullscreen Linux windows must hide the outlines and controls');
+    }
+    review('record'); // Leave the trim fixture before switching platforms.
+    review('history', '&focus=off');
+    window.dispatchEvent(new Event('focus'));
+    requireFrame(style('::before').opacity === '0.65', 'unfocused review link');
+    for (const platform of ['windows', 'macos']) {
+      document.querySelector('[data-act="platform:' + platform + '"]').click();
+      review('history');
+      requireFrame(noStroke() && style().boxShadow !== 'none' &&
+        style().borderRadius === (platform === 'windows' ? '8px' : '16px'),
+        platform + ' native outline sample');
+      for (const state of platform === 'windows' ? ['snapped', 'maximized', 'fullscreen'] : ['fullscreen']) {
+        review('history', '&window=' + state);
+        requireFrame(flat() && noStroke() && getComputedStyle(panel.querySelector('.history')).borderRadius === '10px',
+          platform + ' square window must retain the interior card corners');
+        if (state === 'fullscreen') requireFrame(!panel.querySelector('.window-controls,.lights') &&
+          panel.querySelector('.sidebar-btn').getBoundingClientRect().left - panel.getBoundingClientRect().left === 14,
+          'fullscreen must reclaim the space reserved for window controls');
+      }
+      review('prefs/general', '&window=fullscreen');
+      const search = panel.querySelector('.settings .rail .search').getBoundingClientRect();
+      const nav = panel.querySelector('.settings .rail nav').getBoundingClientRect();
+      const frame = panel.getBoundingClientRect();
+      requireFrame(search.top === frame.top + 12 && search.left === frame.left + 10 &&
+        nav.top === search.bottom + 8 && nav.left === frame.left + 8,
+        platform + ' fullscreen settings must release the title bar inset');
+    }
+    document.querySelector('[data-act="platform:linux"]').click();
+    review('record/live', '&skin=day');
+    requireFrame(!panel.hasAttribute('data-window') && noStroke(), 'recording overlay acquired desktop chrome');
+    review('record');
+  }
+  checkWindowFrames();
   // Exercise Linux with an empty model directory. Dismissing OCR must never
   // install a model, recognize the image or choose an online service.
   function visitLinux(hash) {
@@ -352,6 +452,13 @@ function exercise(html) {
     press('Home');
     check(action('mode:auto') === doc.activeElement, 'Home should select system mode');
     open('prefs/general');
+    const groups = all('.pref-body .group');
+    check(action('popup:language') && !action('locale:en') &&
+      groups.every(group => w.getComputedStyle(group).borderRadius === '12px'),
+      'General uses a language menu and 12 px groups');
+    check(find('.pref-body .caption').offsetHeight === 26 &&
+      groups[1].getBoundingClientRect().top - groups[0].getBoundingClientRect().bottom === 42,
+      'group headings must be 26 px high after a 16 px gap');
     const pause = () => action('toggle:startListen');
     const before = pause().getAttribute('aria-checked');
     check(pause().offsetWidth === 32 && pause().offsetHeight === 18 && !showsHint(pause()), 'switch geometry or hint');
@@ -366,6 +473,9 @@ function exercise(html) {
   function checkShortcutRow() {
     const row = find('.binding'), group = row.closest('.group').getBoundingClientRect();
     const { left, right, top, height } = row.getBoundingClientRect();
+    check(w.getComputedStyle(row.closest('.group')).borderRadius === '10px' &&
+      w.getComputedStyle(action('popup:keymap').closest('.group')).borderRadius === '10px',
+      'Keymap and shortcut groups use the 10 px bar radius');
     check(left === group.left && right === group.right && height === 34, 'shortcut fill must span the group');
     const divider = w.getComputedStyle(row.nextElementSibling, '::before');
     check(divider.left === '14px' && divider.right === '14px' && divider.height === '1px',
@@ -443,15 +553,568 @@ function exercise(html) {
         r.top >= bounds.top - 1 && r.bottom <= bounds.bottom + 1, 'clipped ' + (el.dataset.act || selector));
     }
   }
+  function recordAction(act) {
+    click('popup:record');
+    check(action(act)?.closest('.menu[data-menu=record]') && action(act).textContent.trim(), 'missing labeled entry action ' + act);
+    click(act);
+  }
+  const filters = ['scope:all', 'scope:image', 'scope:text', 'scope:star', 'group:快捷片段', 'group:粘贴队列'];
+  function checkSidebar(expanded) {
+    const en = find('.history').lang === 'en';
+    const label = expanded ? (en ? 'Collapse sidebar' : '收起侧栏') : (en ? 'Expand sidebar' : '展开侧栏');
+    const toggle = action('sidebar');
+    const rail = find('.finder');
+    const panel = find('#stage').getBoundingClientRect();
+    const width = panel.width;
+    check(all('.history [data-act=sidebar]').length === 1 && toggle.closest('.clip-top') &&
+      toggle.getAttribute('aria-controls') === rail.id && toggle.getAttribute('aria-expanded') === String(expanded) &&
+      toggle.getAttribute('aria-label') === label && showsHint(toggle, 500) && find('#tip').textContent.startsWith(label),
+      'one accessible sidebar toggle must stay in the top row');
+    const platform = find('#demo').dataset.platform;
+    const head = find('.clip-top').getBoundingClientRect();
+    const side = rail.getBoundingClientRect();
+    const content = find('.history-body').getBoundingClientRect();
+    const control = toggle.getBoundingClientRect();
+    const search = find('.clip-top .search').getBoundingClientRect();
+    const radius = platform === 'windows' ? '4px' : '10px';
+    const card = pseudo => w.getComputedStyle(find('.history'), pseudo);
+    check(head.top === panel.top + 6 && head.height === 40 && side.left === panel.left + 6 &&
+      side.top === head.bottom && side.bottom === panel.bottom - 6 && content.bottom === side.bottom &&
+      content.top === head.bottom && content.right === panel.right - 6 &&
+      content.left - side.right === (expanded ? 6 : 0) &&
+      rail.offsetWidth === (expanded ? width < 680 ? 164 : Math.min(210, Math.max(172, Math.round(width / 4))) : 44),
+      'Winc card margins, gap and rail width');
+    const status = find('.clip-top .clip-state')?.getBoundingClientRect();
+    const start = expanded ? content.left : control.right;
+    check(control.left === panel.left + (platform === 'macos' ? 90 : 14) && control.top === panel.top + 12 &&
+      control.width === 28 && control.height === 28 && search.height === 28 &&
+      search.top === control.top && search.width <= 420 && (status?.left ?? search.left) === start + 8 &&
+      (!status || search.left === status.right + 8) &&
+      find('#query').clientWidth >= (width < 388 && expanded ? 10 : 40),
+      'sidebar or search moved outside the Winc header ' + [platform, width, expanded, bounds(find('#query'))]);
+    check(card().borderRadius === radius && w.getComputedStyle(rail).borderRightWidth === (expanded ? '0px' : '1px'),
+      'card corner or inner divider does not follow the window');
+    if (expanded) {
+      const left = card('::before'), right = card('::after');
+      check(left.backgroundColor === right.backgroundColor && left.backgroundColor !== 'rgba(0, 0, 0, 0)' &&
+        left.borderTopLeftRadius === radius && right.borderTopRightRadius === radius &&
+        left.borderTopRightRadius === '10px' && right.borderTopLeftRadius === '10px',
+        'only the corners near a rounded window should be concentric');
+    } else {
+      check(card().backgroundColor !== 'rgba(0, 0, 0, 0)' && card('::before').content === 'none' &&
+        card('::after').content === 'none', 'one card when collapsed');
+    }
+    const fixed = all('.finder nav:first-of-type .nav-row');
+    check(fixed.map(b => b.dataset.act).join() === filters.join() && !action('addTag'), 'six fixed clipboard filters');
+    const names = en ? ['All', 'Images', 'Text', 'Favorites', 'Snippets', 'Paste queue'] :
+      ['全部', '图片', '文本', '收藏', '快捷片段', '粘贴队列'];
+    if (expanded) {
+      check(fixed.every((b, i) => b.querySelector('span')?.textContent === names[i]) &&
+        action('scope:all').querySelector('small') && action('group:粘贴队列').querySelector('small') &&
+        action('popup:groups') && find('.finder nav.scroll'), 'expanded sidebar must show names, counts, folders and tags');
+    } else {
+      check(all('.finder button').length === 6 && !rail.textContent.trim() && !rail.querySelector('small,.caption,input') &&
+        new Set(fixed.map(b => b.querySelector('svg').dataset.icon)).size === 6 &&
+        fixed.every((b, i) => b.getAttribute('aria-label') === names[i] &&
+          showsHint(b, 500) && find('#tip').textContent.startsWith(names[i])), 'collapsed rail must contain just six distinct, labeled icons');
+    }
+    inside('.finder nav:first-of-type button');
+  }
+  function showSidebar() {
+    checkSidebar(false);
+    const fixed = '#stage,.clip-top .sidebar-btn,.clip-top .lights,.clip-top .window-controls';
+    const before = all(fixed).map(bounds).join();
+    click('sidebar');
+    checkSidebar(true);
+    check(all(fixed).map(bounds).join() === before && !find('.menu'),
+      'expanding the sidebar must keep the window, toggle and system buttons fixed');
+    if (find('#stage').clientWidth < 680) check(!find('.inspect'), 'compact sidebar must replace a preview');
+  }
+  function rowGesture(index, type) {
+    const row = action('entry:' + index);
+    const rect = row.getBoundingClientRect();
+    const dispatch = (type, detail) => row.dispatchEvent(new w.MouseEvent(type, {
+      bubbles: true, cancelable: true, detail, button: type === 'contextmenu' ? 2 : 0,
+      clientX: rect.left + 12, clientY: rect.top + rect.height / 2,
+    }));
+    if (type === 'dblclick') {
+      dispatch('click', 1);
+      check(row.isConnected, 'first click replaced the row before double-click');
+      dispatch('click', 2);
+      check(row.isConnected, 'second click replaced the row before double-click');
+    }
+    check(!dispatch(type, type === 'dblclick' ? 2 : 0), 'unhandled row gesture ' + type);
+  }
+  function checkCompactList() {
+    open('history');
+    check(doc.activeElement === find('#query') && press(' ') && !find('.inspect'), 'Space must edit the query');
+    for (const filter of [...filters.slice(1), filters[0]]) {
+      click(filter);
+      check(find('.history.collapsed') && all('.finder [aria-pressed=true]').length === 1 &&
+        action(filter).getAttribute('aria-pressed') === 'true' && !find('.menu,.inspect'),
+        'direct icon filter must update the highlighted group ' + filter);
+    }
+    const entries = all('.feed .entry');
+    const note = entries.findIndex(row => row.textContent.includes('周五'));
+    const image = entries.findIndex(row => row.textContent.includes('湖畔'));
+    check(note >= 0 && image >= 0, 'text and image samples');
+    const second = entries[note];
+    check(!second.querySelector('.thumb') && entries[image].querySelector('.thumb'), 'only images and colors get thumbnails');
+    second.click();
+    check(second.classList.contains('selected') && !find('.inspect') && !notice(), 'one click only selects the row');
+    check(showsHint(second, 500) && find('#tip').textContent.includes('备忘录 · 3 分钟前') &&
+      find('#tip').textContent.includes('Space'), 'hover shows source, time and preview shortcut: ' + find('#tip').textContent);
+    check(press(' ', { isComposing: true }) && !find('.inspect'), 'IME must retain Space');
+    press(' ');
+    check(find('.inspect pre').textContent.includes('周五') && !find('.feed').offsetWidth,
+      'Space replaces the compact list with the selected preview');
+    press(' ');
+    check(!find('.inspect') && action('entry:' + note).classList.contains('selected'), 'Space collapses and keeps selection');
+    rowGesture(note, 'dblclick');
+    check(stage() === 'history' && notice().includes('已模拟复制原文') && !find('.inspect') &&
+      action('entry:' + note).classList.contains('selected'), 'double-click copies the original and stays open');
+    rowGesture(image, 'contextmenu');
+    click('pinEntry');
+    check(action('entry:' + image).querySelector('.meta [data-icon=pin]'), 'show the pin on the right of a compact row');
+    rowGesture(image, 'contextmenu');
+    click('pinEntry');
+    check(!action('entry:' + image).querySelector('[data-icon=pin]'), 'remove the compact pin indicator');
+    rowGesture(image, 'contextmenu');
+    const first = find('[data-menu=record] .menu-item');
+    check(first.dataset.act === 'detailToggle' && first.textContent.includes('预览') &&
+      action('entry:' + image).classList.contains('selected') && action('copy:路径'), 'right-click targets its own row');
+    inside('[data-menu=record] button');
+    first.click();
+    check(find('.inspect .mat'), 'preview from the context menu');
+    showSidebar();
+    click('scope:star');
+    check(find('.history.collapsed') && !find('.inspect') && action('scope:star').getAttribute('aria-pressed') === 'true' &&
+      find('.history').getAttribute('aria-label') === '剪贴板', 'choosing a filter folds the sidebar and keeps the accessible name');
+    showSidebar();
+    click('group:' + encodeURIComponent('配色'));
+    check(find('.history.collapsed') && action('group:').textContent === '配色', 'choosing a tag closes a short rail');
+    showSidebar();
+    click('popup:groups');
+    click('group:' + encodeURIComponent('工作'));
+    check(find('.history.collapsed') && action('group:').textContent === '工作', 'choosing a folder closes a short rail');
+    open('history/split');
+    check(find('.feed').offsetWidth && find('.inspect'), 'explicit split view');
+    click('entry:' + note);
+    check(find('.inspect pre') && !find('.inspect .mat') && action('detailTab:content').querySelector('.mark') &&
+      action('detailTab:info').tabIndex === -1, 'one click updates an open preview and its tab controls');
+    rowGesture(note, 'contextmenu');
+    const hide = find('[data-menu=record] .menu-item');
+    check(hide.textContent.includes('收起预览') && !action('copy:路径') && action('popup:transform'),
+      'context menu follows selection and preview state');
+    hide.click();
+    check(!find('.inspect') && action('entry:' + note).classList.contains('selected'), 'hide preview from context menu');
+    press('Enter');
+    check(stage() === '' && notice().includes('并关闭'), 'Enter copies and closes');
+    for (const density of ['compact', 'regular']) {
+      click('page:prefs');
+      click('section:appearance');
+      click('density:' + density);
+      click('page:history');
+      checkHistoryChrome(false);
+    }
+    open('history/split');
+    check(find('.inspect') && action('entry:0').classList.contains('selected'), 'deep link must show the first preview');
+    click('sidebar');
+    for (const width of [549, 550, 605, 606, 679, 680, 756, 757, 920]) {
+      frame.width = width;
+      frame.getBoundingClientRect();
+      check(find('.history-body').clientWidth === width - 56 && !!find('.feed').clientWidth === (width - 56 >= 550),
+        'replace the feed only when less than 550px is available');
+      checkHistoryChrome(true);
+      if ([679, 680, 756, 757].includes(width)) {
+        showSidebar();
+        if (width >= 756) checkHistoryChrome(true);
+        if (width === 679) {
+          click('sidebar');
+          press(' ');
+        } else click('sidebar');
+      }
+    }
+  }
+  function checkHistoryChrome(split) {
+    const head = find('.clip-top');
+    const search = head.querySelector('.right-search');
+    const wide = !!find('.history.wide');
+    const panel = find('#stage');
+    check(panel.offsetWidth === Math.min(w.innerWidth, wide ? 920 : 448) && panel.offsetHeight === (wide ? 600 : 480),
+      'incorrect history window size');
+    checkSidebar(!!find('.history.expanded'));
+    const platform = find('#demo').dataset.platform;
+    const name = find('.history').lang === 'en' ? 'Clipboard' : '剪贴板';
+    check(find('.history').getAttribute('aria-label') === name && doc.title.endsWith(name) &&
+      !head.textContent.includes(name) && !find('.history [data-act="popup:history"]') &&
+      !head.querySelector('.clip-title,.crumb,[aria-haspopup],button:not(.sidebar-btn,.search button,.clip-filter)'),
+      'the clipboard keeps a window name without a visible title or dropdown');
+    check(all('.history .search').length === 1 && !find('#navQuery'), 'sidebar search must be opt-in');
+    check(!action('refresh') && !action('queueRefresh') && !action('toggle:listen'),
+      'automatic history updates must not expose refresh or pause controls');
+    const captions = platform === 'macos' ? '.history .lights' : '.history .window-controls';
+    check(all(captions).length === 1 && find(captions).offsetWidth, 'missing or duplicated window controls');
+    inside(captions);
+    const box = search.getBoundingClientRect();
+    const caption = find(captions).getBoundingClientRect();
+    if (platform === 'macos' && w.innerWidth > 620) {
+      check(box.width <= 420, 'bounded search width for left controls');
+      if (panel.offsetWidth >= 920) check(box.width === 420 && box.right < head.getBoundingClientRect().right - 25,
+        'leave unused header space for dragging');
+    }
+    check(platform === 'macos' ? caption.right <= box.left : caption.left >= box.right &&
+      Math.abs(caption.top + caption.bottom - box.top - box.bottom) <= 1, 'window controls overlap or wrap');
+    check(!head.querySelector('.right-search ~ button,.right-search ~ :not(.window-controls)') &&
+      !find('.history .foot,.split-tools,.record-actions,.scopes'), 'extra history toolbar');
+    check(search.offsetWidth >= (panel.offsetWidth >= 900 ? 310 : 75) && find('#query').offsetWidth >= 40, 'search was squeezed');
+    inside('.history .clip-top button,.history .sidebar-btn,.clip-top .right-search');
+    if (!split) {
+      check(!action('detailToggle') && !find('.inspect'), 'preview control leaked into the list');
+      const compact = find('#demo').dataset.density === 'compact';
+      check(all('.feed .entry').every(row => row.offsetHeight === (compact ? 28 : 34)) &&
+        !find('.feed .caption,.feed .day-group,.feed .thumb.letters') &&
+        all('.feed .thumb').every(icon => icon.offsetWidth === (compact ? 18 : 20) && icon.offsetHeight === icon.offsetWidth) &&
+        all('.feed .entry .meta').every(meta => !meta.textContent && meta.querySelector('[data-icon=star],[data-icon=pin]')),
+        'single-line rows must only show thumbnail, title, favorite state and key hint');
+      return;
+    }
+    inside('.inspect-actions button');
+    const buttons = all('.inspect-actions button');
+    const preview = find('.inspect').getBoundingClientRect();
+    const first = buttons[0].getBoundingClientRect();
+    check(buttons.map(b => b.dataset.act).join() === 'detailTab:content,detailTab:info,popup:record,copyClose,detailToggle' &&
+      action('copyClose').classList.contains('primary') && action('detailToggle').querySelector('[data-icon=next]'),
+      'preview header actions or order');
+    const collapse = action('detailToggle');
+    const hint = find('.history').lang === 'en' ? 'Hide preview' : '收起预览';
+    check(collapse.getAttribute('aria-label') === hint && collapse.getAttribute('aria-keyshortcuts') === 'Escape' &&
+      showsHint(collapse, 500) && find('#tip').textContent === hint + ' (Esc)', 'accessible collapse control');
+    for (const b of buttons) {
+      const r = b.getBoundingClientRect();
+      check(r.left >= preview.left && r.right <= preview.right && Math.abs(r.top + r.bottom - first.top - first.bottom) <= 1,
+        'preview actions must share one row in the preview: ' + b.dataset.act);
+    }
+    check(!find('.inspector-head h2,.inspector-head .source'), 'duplicate title or source above preview');
+    const room = find('.history-body').offsetWidth;
+    check(!!find('.feed').offsetWidth === (room >= 550), 'preview must replace the list below 550px of content');
+    const back = collapse.querySelector('span');
+    check(back.textContent === (find('.history').lang === 'en' ? 'List' : '列表') &&
+      !!back.offsetWidth === (room < 550) && !!collapse.querySelector('[data-icon=prev]').getBoundingClientRect().width ===
+      (room < 550) && !!collapse.querySelector('[data-icon=next]').getBoundingClientRect().width === (room >= 550) &&
+      (room < 550 ? collapse.getBoundingClientRect().right <= first.left :
+        collapse.getBoundingClientRect().left >= action('copyClose').getBoundingClientRect().right),
+      'compact preview returns to the list, wide preview collapses to the right');
+    if (room >= 550) {
+      check(find('.feed .thumb .pic') && find('.feed .thumb[style]') &&
+        all('.feed .thumb').every(icon => (icon.querySelector('.pic') || icon.style.background) &&
+          icon.offsetWidth === 24 && icon.offsetHeight === 22), 'only image and color rows have split thumbnails');
+      check(all('.feed .entry [data-icon=star]').every(star =>
+        star.matches('.meta > :last-child') && star.parentElement.textContent.includes(' · ')), 'favorite follows metadata');
+    }
+  }
+  function checkColorAndTitle() {
+    open('history/color');
+    const formats = {
+      HEX: '#3067CA', RGB: 'rgb(48, 103, 202)', HSL: 'hsl(219, 61.6%, 49%)', OKLCH: 'oklch(53.21% 0.1648 261.0)',
+    };
+    for (const platform of ['windows', 'linux', 'macos']) {
+      click('platform:' + platform);
+      for (const skin of ['night', 'hill', 'rice', 'day']) {
+        click('skin:' + skin);
+        checkHistoryChrome(true);
+        check(!action('page:home') && !action('popup:keys') && !action('section:history'),
+          'clipboard chrome must not expose additional page actions in ' + skin);
+      }
+    }
+    for (const width of [320, 621, 760, 920]) {
+      frame.width = width;
+      frame.getBoundingClientRect();
+      // Rerender synchronously before sampling the media-dependent sidebar.
+      click('platform:macos');
+      check(find('.history.collapsed') && !find('.feed').offsetWidth, 'compact color preview keeps the icon rail');
+      inside('.tiles .tile');
+      const tiles = all('.tiles .tile');
+      const area = find('.tiles').getBoundingClientRect();
+      check(tiles.length === 4 && !find('.swatch').textContent, 'one row per format without duplicate HEX');
+      tiles.forEach((row, index) => {
+        const key = Object.keys(formats)[index];
+        const value = row.querySelector('code');
+        const box = row.getBoundingClientRect();
+        check(row.dataset.act === 'copy:' + key && row.querySelector('span').textContent === key &&
+          value.textContent === formats[key] && value.offsetHeight < 20 && row.scrollWidth <= row.clientWidth &&
+          box.left === area.left + 1 && box.right === area.right - 1 &&
+          (!index || box.top >= tiles[index - 1].getBoundingClientRect().bottom),
+          'truncated or wrapped ' + key + ' (' + row.scrollWidth + '/' + row.clientWidth + ')');
+        row.click();
+        check(stage() === 'history' && notice().includes(key) && find('.inspect'), 'copy color row and stay ' + key);
+      });
+    }
+  }
+  function checkHistoryActions() {
+    click('page:history');
+    checkHistoryChrome(false);
+    for (const platform of ['windows', 'linux', 'macos']) {
+      click('platform:' + platform);
+      const mod = platform === 'macos' ? { metaKey: true } : { ctrlKey: true };
+      press('l', mod);
+      check(stage() === 'home', 'launcher keyboard shortcut on ' + platform);
+      click('page:history');
+      press(',', mod);
+      check(stage() === 'prefs' && action('toggle:listen'), 'clipboard settings shortcut on ' + platform);
+      click('page:history');
+    }
+    for (const paused of [true, false]) {
+      open('prefs/history');
+      click('toggle:listen');
+      click('page:history');
+      check(!!find('.clip-state .notice') === paused && !find('.clip-state button.notice') && !action('toggle:listen'),
+        'history status is read-only and follows settings');
+    }
+    click('page:home');
+    check(stage() === 'home', 'launcher in review toolbar');
+    open('history/expanded');
+    click('popup:groups');
+    check(!action('filterGroup') && Math.abs(find('[data-menu=groups]').getBoundingClientRect().left -
+      action('popup:groups').getBoundingClientRect().left) <= 1, 'groups must align left with one filtering command');
+    click('navFilter');
+    check(doc.activeElement === find('#navQuery'), 'sidebar filter focus');
+    input('#navQuery', '未列出的标签');
+    const lookup = action('group:' + encodeURIComponent('未列出的标签'));
+    check(lookup && lookup.textContent.includes('查找标签') && all('.finder .nav-row').length === 1,
+      'exact tag lookup only when the sidebar has no matches');
+    const count = all('.feed .entry').length;
+    input('#navQuery', '配色');
+    check(all('.finder .nav-row').length === 1 && all('.feed .entry').length === count && !find('#query').value,
+      'sidebar filter changed the clipboard query');
+    press('Escape');
+    check(!find('#navQuery') && action('scope:all'), 'Escape must restore navigation');
+    click('popup:groups');
+    input('#newFolder', 'Drafts');
+    click('newFolder');
+    check(action('group:Drafts'), 'folder creation from sidebar');
+    click('group:Drafts');
+    check(!find('.entry') && action('group:').textContent === 'Drafts', 'active folder filter');
+    click('group:');
+    click('group:' + encodeURIComponent('配色'));
+    check(all('.entry').length === 2 && action('group:').textContent === '配色', 'filter by visible tag');
+    click('sidebar');
+    checkHistoryChrome(false);
+    check(action('group:').textContent === '配色', 'collapsing rail lost the selected tag');
+    showSidebar();
+    click('group:');
+    click('scope:all');
+    for (const skin of ['night', 'hill', 'rice', 'day']) {
+      click('skin:' + skin);
+      const active = w.getComputedStyle(find('.entry.selected'));
+      const other = action('entry:1');
+      check(parseFloat(active.borderRadius) > 0 && active.backgroundColor !== w.getComputedStyle(other).backgroundColor &&
+        w.getComputedStyle(other, '::before').content === 'none' && !find('.feed .group') &&
+        w.getComputedStyle(find('.entry kbd')).backgroundColor === 'rgba(0, 0, 0, 0)', 'flat list in ' + skin);
+    }
+    press('F9');
+    checkHistoryChrome(true);
+    click('popup:record');
+    check(action('copy:路径') && action('pinEntry') && !action('popup:transform'), 'image-only commands');
+    press('Escape');
+    check(find('.inspect') && !find('.menu'), 'Escape closes the action menu first');
+    press('F9');
+    checkHistoryChrome(false);
+    const json = all('.feed .entry').find(b => b.textContent.includes('"name":"crisp"'));
+    json.click();
+    press(' ');
+    check(!find('.inspect') && showsHint(json, 500) && find('#tip').textContent.includes('F9'),
+      'rebinding preview must release Space and update its hint');
+    press('F9');
+    check(!find('.feed .selected .thumb') && find('.feed .selected .title').textContent.includes('"name":"crisp"') &&
+      !find('.content pre').textContent.includes('\n'), 'JSON opens as text without an extra icon');
+    click('detailTab:info');
+    check(find('.properties').textContent.includes('Cursor'), 'source available on Info');
+    click('detailTab:content');
+    click('popup:record');
+    check(!action('copy:路径') && !action('pinEntry') && action('secondary') && action('popup:transform'),
+      'text commands must replace image commands');
+    click('popup:transform');
+    click('transform:json');
+    check(find('.content pre').textContent.includes('\n') && action('transform:original'), 'format JSON from More');
+    rowGesture(+json.dataset.act.split(':')[1], 'contextmenu');
+    click('copy:原文');
+    check(notice().includes('复制原文') && action('transform:original'), 'context menu copies the original');
+    rowGesture(+json.dataset.act.split(':')[1], 'dblclick');
+    check(notice().includes('复制原文') && action('transform:original'), 'double-click bypasses the transform');
+    recordAction('copy:内容');
+    check(stage() === 'history' && notice().includes('完整处理结果'), 'copy transformed text without closing');
+    click('transform:original');
+    press('Escape');
+    check(!find('.inspect') && find('.entry.selected').dataset.act === json.dataset.act, 'Escape lost the selected row');
+    click('popup:groups');
+    click('deleteFolder:2');
+    check(find('.dialog').textContent.includes('Drafts'), 'folder deletion target');
+    click('removeFolder:2');
+    click('popup:groups');
+    check(!action('group:Drafts'), 'deleted folder still present');
+    press('Escape');
+    rowGesture(+json.dataset.act.split(':')[1], 'contextmenu');
+    click('drawer:tag');
+    check(find('#newTag') && !action('addTag'), 'tagging belongs to the selected entry');
+    press('Escape');
+    press('Escape');
+    click('sidebar');
+    open('prefs/history');
+    check(stage() === 'prefs' && action('toggle:listen') && !action('refresh'), 'clipboard settings use live status and a single monitor switch');
+    click('section:general');
+    click('popup:language');
+    click('locale:en');
+    open('history/expanded');
+    check(find('.history').getAttribute('aria-label') === 'Clipboard' && find('#query').placeholder === 'Search clipboard',
+      'English clipboard name and search');
+    click('entry:1');
+    press('F9');
+    checkHistoryChrome(true);
+    check(action('copyClose').textContent === 'Copy & close' && action('detailTab:info').textContent === 'Info',
+      'English preview actions');
+    click('popup:record');
+    check(action('drawer:tag').textContent.includes('Organize') && action('delete').textContent.includes('Delete'),
+      'English record menu');
+    press('Escape');
+    for (const width of [320, 621, 760, 920]) {
+      frame.width = width;
+      frame.getBoundingClientRect();
+      for (const platform of ['windows', 'linux', 'macos']) {
+        click('platform:' + platform);
+        checkHistoryChrome(true);
+        click('detailToggle');
+        checkHistoryChrome(false);
+        click('entry:1');
+        press('F9');
+      }
+    }
+    click('detailToggle');
+    checkColorAndTitle();
+    click('detailToggle');
+    click('page:prefs');
+    click('section:general');
+    click('popup:language');
+    click('locale:zh');
+  }
+  function checkQueue() {
+    const rows = () => all('.feed .entry .title').map(el => el.textContent);
+    const order = (...expected) => rows().join('|') === expected.join('|') &&
+      action('group:粘贴队列').querySelector('small').textContent === String(expected.length);
+    const reopen = () => { open('history/expanded'); click('group:粘贴队列'); };
+    open('history/queue');
+    check(all('.queue-tools button').map(button => button.dataset.act).join() === 'queueNext,queueClear',
+      'the queue only needs Copy next and Clear');
+    const [first, path] = rows();
+    open('history/expanded');
+    click('entry:' + rows().findIndex(text => text.startsWith('rgb(')));
+    press('F9');
+    const color = find('.feed .selected .title').textContent;
+    recordAction('queue');
+    click('scope:all');
+    input('#query', path);
+    click('entry:0');
+    recordAction('queue');
+    recordAction('queue');
+    input('#query', '');
+    click('detailToggle');
+    click('group:粘贴队列');
+    check(order(first, path, color, path, path) && !find('.day-group'), 'FIFO order across dates and repeated entries');
+    click('entry:3');
+    press('ArrowDown');
+    check(all('.entry.selected').length === 1 && action('entry:4').classList.contains('selected'), 'select one occurrence');
+    rowGesture(4, 'dblclick');
+    check(order(first, path, color, path, path) && notice().includes('复制原文'), 'double-click must not consume the queue');
+    press('F9');
+    recordAction('copy:内容');
+    check(stage() === 'history' && order(first, path, color, path, path), 'ordinary copy changed queue');
+    click('copyClose');
+    check(stage() === '', 'ordinary copy and close');
+    open('prefs/permissions');
+    choose('monitor', '不可用');
+    reopen();
+    check(find('.clip-state .notice') && !action('toggle:listen'), 'unavailable service must not offer Pause');
+    click('queueNext');
+    check(stage() === 'history' && notice().includes('复制失败') && order(first, path, color, path, path),
+      'failed queue write must preserve every occurrence');
+    rowGesture(1, 'dblclick');
+    check(stage() === 'history' && notice().includes('复制失败') && order(first, path, color, path, path),
+      'failed double-click keeps both the list and queue intact');
+    open('prefs/permissions');
+    choose('monitor', '正常');
+    reopen();
+    input('#query', path);
+    check(rows().length === 3, 'queue search must preserve repetitions');
+    click('queueNext');
+    check(stage() === '' && notice().includes(first.slice(0, 12)), 'copy the real head even when filtered out');
+    reopen();
+    check(order(path, color, path, path), 'retry must consume exactly one entry');
+    input('#query', '不存在');
+    check(!rows().length, 'no visible queue entries');
+    click('queueNext');
+    check(stage() === '' && notice().includes(path), 'an empty search result must not hide the real head');
+    reopen();
+    check(order(color, path, path), 'keep later occurrences of the copied item');
+    click('entry:2');
+    press('F9');
+    recordAction('delete');
+    press('Escape');
+    check(order(color, path, path), 'cancelled deletion changed queue');
+    recordAction('delete');
+    click('deleteConfirmed');
+    check(order(color), 'deleting an event must remove all its occurrences');
+    click('queueClear');
+    click('queueNext');
+    check(stage() === 'history' && order() && notice().includes('队列为空'), 'empty queue should stay open');
+    click('scope:all');
+    click('sidebar');
+    for (let n = 0; n < 22; n++) {
+      rowGesture(0, 'contextmenu');
+      click('queue');
+    }
+    open('history/queue');
+    const feed = find('.feed');
+    feed.scrollTop = 200;
+    feed.dispatchEvent(new w.Event('scroll'));
+    click('entry:9');
+    const selectedKey = action('entry:9').querySelector('kbd').textContent;
+    check(feed.scrollTop === 200 && selectedKey, 'nonzero scroll and numbered row');
+    press('F9');
+    check(!find('.feed').clientHeight && action('entry:9').querySelector('kbd').textContent === selectedKey,
+      'a hidden list must retain its numbered copy offsets');
+    press('Escape');
+    check(find('.feed').scrollTop === 200 && action('entry:9').classList.contains('selected') &&
+      action('entry:9').querySelector('kbd').textContent === selectedKey, 'restore selection, scroll and number on collapse');
+    click('queueClear');
+  }
   function checkCaptions(platform) {
     const buttons = all('#stage .window-controls>*');
+    const panel = find('#stage').getBoundingClientRect();
+    const settings = find('.settings');
+    if (settings) {
+      const nav = settings.querySelector('.rail').getBoundingClientRect();
+      const head = settings.querySelector('.pref-head').getBoundingClientRect();
+      check(bounds(settings) === bounds(find('#stage')) && nav.left === panel.left && nav.width === 200 &&
+        nav.height === panel.height && head.left === nav.right && head.top === panel.top &&
+        head.height === (platform === 'macos' ? 46 : 52) &&
+        w.getComputedStyle(settings.querySelector('.rail')).borderRightWidth === '1px',
+        'standalone settings must meet all four window edges');
+    }
+    if (find('.launcher')) {
+      const card = find('.launcher').getBoundingClientRect();
+      check(card.left === panel.left + 6 && card.top === panel.top + 6 && card.bottom === panel.bottom - 6 &&
+        card.right === panel.right - 6 && find('.launcher .top').clientHeight === 40,
+        'launcher must share the single-card window');
+    }
     if (platform === 'macos') {
-      check(!buttons.length, 'macOS has duplicate controls');
+      const lights = find('#stage .lights').getBoundingClientRect();
+      check(!buttons.length && lights.left === panel.left + 20 && lights.width === 60 &&
+        lights.top + lights.height / 2 === panel.top + 26,
+        'macOS traffic lights must remain at the native inset');
       return;
     }
     check(buttons.length === 3, platform + ' caption count');
     inside('.window-controls>*');
-    const panel = find('#stage').getBoundingClientRect();
     for (const [i, button] of buttons.entries()) {
       const r = button.getBoundingClientRect();
       check(r.width === 28 && r.height === 28 && Math.abs(panel.right - r.right - (72 - 30*i)) < 1 &&
@@ -652,6 +1315,9 @@ function exercise(html) {
   click('keyCancel');
   bind('history.sidebar', '1', { metaKey: true });
   check(shortcutProblem().includes('复制第 1 条'), 'numbered copy conflict');
+  check(binding('history.preview') && binding('history.paste') && !binding('history.pause') &&
+    !binding('history.refresh') && !binding('history.refresh-queue'),
+    'settings must omit manual history refresh and pause commands');
   press('Escape');
   bind('history.sidebar', 'a', { metaKey: true, altKey: true });
   check(shortcutProblem().includes('区域截屏'), 'global conflict');
@@ -662,9 +1328,12 @@ function exercise(html) {
   click('keySave');
   check(!binding('history.copy-1').querySelector('kbd'), 'remove conflicting chord on confirmed save');
   open('history');
-  check(!find('.feed .entry kbd') || find('.feed .entry kbd').textContent === '⌘2', 'cleared row hint');
+  check(!action('entry:0').querySelector('kbd') && action('entry:1').querySelector('kbd')?.textContent === '⌘2',
+    'clearing a numbered shortcut must preserve other row hints');
   press('1', { metaKey: true });
-  check(find('.history.collapsed'), 'reassign cleared chord');
+  check(find('.history.expanded'), 'reassigned chord opens the sidebar');
+  press('1', { metaKey: true });
+  check(find('.history.collapsed'), 'reassigned chord closes the sidebar');
   open('prefs/hotkeys');
   const save = 'capture.action:save';
   frame.width = 640;
@@ -764,7 +1433,7 @@ function exercise(html) {
   checkFirstTranslation();
   for (const platform of ['linux', 'windows', 'macos']) {
     click('platform:' + platform);
-    for (const page of ['prefs/general', 'prefs/hotkeys', 'prefs/language', 'history', 'history/collapsed', 'home', 'welcome', 'grid']) {
+    for (const page of ['prefs/general', 'prefs/hotkeys', 'prefs/language', 'history', 'history/expanded', 'home', 'welcome', 'grid']) {
       open(page);
       checkCaptions(platform);
       if (page === 'prefs/language') checkTranslation(platform);
@@ -784,13 +1453,15 @@ function exercise(html) {
         check(!find('.recent') && all('.launch-tools button').length === 6, 'compact launcher');
         click('gallery:open');
         checkCaptions(platform);
-        check(find('.recent-image') && !find('.launch-tiles'), 'open captures on demand');
+        check(find('.recent-image') && !find('.launch-tiles') && !action('refresh'), 'captures update without a refresh button');
         press('Escape');
         check(stage() === 'home' && action('gallery:open'), 'return to launcher');
         click('page:history');
         check(stage() === 'history', 'back to clipboard');
       }
-      if (page === 'history') check(doc.activeElement === find('#query'), 'type to search on open');
+      if (page === 'history') check(doc.activeElement === find('#query') && find('.history.collapsed') && !find('.inspect,.history.wide'),
+        'start with a single compact list and type to search');
+      if (page.startsWith('history')) checkHistoryChrome(false);
     }
     open('cap');
     press('s', platform === 'macos' ? { metaKey: true } : { ctrlKey: true });
@@ -909,6 +1580,8 @@ function exercise(html) {
   click('discard');
   click('discardNow');
 
+  checkCompactList();
+  checkColorAndTitle();
   assign('history', 'tag-add tag-remove snippet-set snippet-remove root paste copy substring semantic');
   open('history');
   press('Backspace');
@@ -927,9 +1600,11 @@ function exercise(html) {
   check(!action(tag), 'tag removed');
   input('#newTag', '设计评审');
   press('F3');
-  check(action('snippet-remove'), 'snippet set');
+  check(find('.drawer').textContent.includes('设计评审') && !action('snippet-remove') && !action('queue'),
+    'organizer shows the shortcut without duplicate removal or queue actions');
   press('F5');
   check(action('root').classList.contains('on'), 'moved to root');
+  showSidebar();
   click('group:快捷片段');
   input('#query', '设计评审');
   press('Enter');
@@ -942,9 +1617,21 @@ function exercise(html) {
   press('Enter', { shiftKey: true });
   check(stage() === '' && notice().includes('纯文本'), 'copy snippet as plain text');
   open('history/snippets');
+  const activeSnippet = find('.clip-filter .trunc');
+  check(activeSnippet.scrollWidth <= activeSnippet.clientWidth, 'fit the full active snippet category in the header');
   input('#query', '设计评审');
-  press('F4');
+  check(find('button.entry.snippet') && !find('.snippet button,.snippet [data-icon=del]') &&
+    !action('snippet-remove'), 'snippet row is a single target');
+  rowGesture(0, 'dblclick');
+  check(stage() === 'history' && notice().includes('复制快捷片段'), 'double-click snippet and stay');
+  rowGesture(0, 'contextmenu');
+  check(action('snippet-remove').closest('[data-menu=record]'), 'remove snippet from its context menu');
+  click('snippet-remove');
   check(!find('.snippet') && notice().includes('原记录已保留'), 'remove only shortcut');
+  input('#query', '主题配置');
+  check(find('.snippet'), 'remaining shortcut');
+  press('F4');
+  check(!find('.snippet') && notice().includes('原记录已保留'), 'keyboard removes only the shortcut');
   open('history/search');
   check(action('substring') && action('semantic'), 'empty result alternatives');
   press('F8');
@@ -952,14 +1639,23 @@ function exercise(html) {
   input('#query', '性能统计');
   press('F9');
   check(find('.entry .title').textContent.includes('渲染耗时'), 'semantic example');
+  showSidebar();
+  click('scope:star');
+  check(action('semantic'), 'favorites offer semantic fallback');
+  press('F9');
+  check(!find('.entry'), 'semantic fallback must not show an unstarred chart in favorites');
+  input('#query', '风景照');
+  press('F9');
+  check(all('.entry').length === 1, 'semantic fallback can find a favorite');
   input('#query', '不存在');
+  showSidebar();
   click('group:' + encodeURIComponent('配色'));
   press('F9');
   check(action('substring') && !action('semantic'), 'grouped semantic search unavailable');
   open('prefs/hotkeys');
   click('popup:keymap');
   click('resetKeys:local');
-  assign('history', 'ocr-next ocr-prev ocr-fit copy-ocr hex rgb hsl oklch');
+  assign('history', 'ocr-next ocr-prev ocr-fit copy-ocr hex rgb hsl oklch preview');
   open('history/ocr');
   press('F2');
   check(action('ocrMatch:1').getAttribute('aria-pressed') === 'true', 'previous from fit selects last OCR span');
@@ -978,6 +1674,8 @@ function exercise(html) {
   });
   press('Enter');
   check(notice().includes('原始色值'), 'color conversion is one-shot');
+  checkHistoryActions();
+  checkQueue();
 
   assign('shelf', 'prev next move-left move-right copy collage select-all deselect');
   open('shelf');
@@ -1092,6 +1790,20 @@ function exercise(html) {
   check(!find('.dialog,.pin-annotation'), 'file pin has no workspace or image tools');
 
   checkSnap();
+  // Check the native minimum and launch width without replaying unrelated
+  // hash routes in the same burst (Chromium limits same-document navigations).
+  click('page:history');
+  for (const width of [388, 448]) {
+    frame.width = width;
+    frame.getBoundingClientRect();
+    for (const platform of ['macos', 'windows', 'linux']) {
+      click('platform:' + platform);
+      checkHistoryChrome(false);
+      showSidebar();
+      checkHistoryChrome(false);
+      click('sidebar');
+    }
+  }
   for (const width of [320, 390, 621, 760, 920]) {
     frame.width = width;
     frame.getBoundingClientRect();
@@ -1101,13 +1813,21 @@ function exercise(html) {
     check(tabs.bottom <= platforms.top || tabs.right <= platforms.left, 'review controls overlap');
     for (const platform of ['macos', 'windows', 'linux']) {
       click('platform:' + platform);
-      open('prefs/capture');
+      click('page:prefs');
+      click('section:capture');
       inside('[data-act^="snapMode:"]');
       open('history/ocr');
-      check(!find('.history .foot,.split-tools .segment,.clip-top .notice'), 'history chrome');
-      inside('.split-tools button,.ocr button,.inspect-actions button');
-      click('drawer:tag');
+      checkHistoryChrome(true);
+      check(!find('.clip-state .notice'), 'unexpected clipboard status');
+      inside('.ocr button');
+      recordAction('drawer:tag');
       inside('.name-actions button');
+      click('detailToggle');
+      checkHistoryChrome(false);
+      showSidebar();
+      inside('.group-picker');
+      click('group:粘贴队列');
+      inside('.queue-tools button');
       open('pin/annotate');
       inside('.pin-tools button,.pin-annotation button');
       open('pin/workspace');
