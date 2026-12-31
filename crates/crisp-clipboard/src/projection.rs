@@ -329,6 +329,23 @@ impl<B: ClipboardBackend> SmartPasteCoordinator<B> {
         &mut self,
         token: ClipboardOwnershipToken,
     ) -> io::Result<Option<String>> {
+        self.materialize_owned_path(token, self.style)
+    }
+
+    /// Return a local filesystem path even when the terminal sees a WSL path.
+    /// The CLI and extension need the native spelling to verify the file.
+    pub fn owned_native_image_path(
+        &mut self,
+        token: ClipboardOwnershipToken,
+    ) -> io::Result<Option<String>> {
+        self.materialize_owned_path(token, PathStyle::Native)
+    }
+
+    fn materialize_owned_path(
+        &mut self,
+        token: ClipboardOwnershipToken,
+        style: PathStyle,
+    ) -> io::Result<Option<String>> {
         if self.ownership()? != Some(token) {
             return Ok(None);
         }
@@ -336,7 +353,7 @@ impl<B: ClipboardBackend> SmartPasteCoordinator<B> {
         let path = self
             .store
             .materialize(&owned.screenshot.png, owned.path.as_deref())?;
-        let text = self.style.render(path_text(&path)?)?;
+        let text = style.render(path_text(&path)?)?;
         owned.path = Some(path);
         Ok((self.ownership()? == Some(token)).then_some(text))
     }

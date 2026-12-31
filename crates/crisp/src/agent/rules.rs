@@ -192,7 +192,8 @@ impl Agent {
             executable: source.exe.clone().unwrap_or_default(),
             ..Default::default()
         };
-        let target = self.clipboard()?.foreground();
+        let board = self.clipboard()?;
+        let target = board.foreground();
         if let Some(ctx) = RuleContext::new(snapshot, policy, &source, &target)
             && let Some(step) = ctx
                 .evaluate_paste(clip::ContentKind::Text, &rules.paste)
@@ -200,8 +201,7 @@ impl Agent {
             && let Some(text) = snapshot.plain_text(&[])?
         {
             let value = clip::apply_transform(&text, step)?;
-            let platform = snapshot.native[0].platform;
-            super::clipboard::replace_text(snapshot, platform, &value);
+            *snapshot = snapshot.with_plain_text(board.platform(), &value)?;
         }
         Ok(())
     }

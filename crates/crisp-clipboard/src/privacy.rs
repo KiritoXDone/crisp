@@ -30,6 +30,14 @@ fn marker(platform: Platform, format: &str) -> Option<&'static str> {
     }
 }
 
+impl Platform {
+    /// Test the format name before loading a potentially large history blob.
+    /// Its bytes still determine the restriction for value-based markers.
+    pub fn is_privacy_marker(self, format: &str) -> bool {
+        marker(self, format).is_some()
+    }
+}
+
 impl ClipboardSnapshot {
     /// Restrictions accumulate across all items. An opt-in marker is a Windows
     /// little-endian DWORD; malformed values fail closed for that channel alone.
@@ -62,7 +70,7 @@ impl ClipboardSnapshot {
             // History may carry portable platform tags. Match native names
             // against the destination, refusing to discard foreign restrictions.
             let Some(name) = marker(platform, &rep.format) else {
-                if marker(rep.platform, &rep.format).is_some() {
+                if rep.platform.is_privacy_marker(&rep.format) {
                     return Err(io::ErrorKind::Unsupported.into());
                 }
                 continue;

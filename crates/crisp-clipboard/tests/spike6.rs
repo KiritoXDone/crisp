@@ -584,6 +584,7 @@ fn direct_bridge_requires_exact_token_and_fresh_ide_focus_without_publishing_tex
         },
     ] {
         assert_eq!(coordinator.bridge_path(stale, &cursor).unwrap(), None);
+        assert_eq!(coordinator.owned_native_image_path(stale).unwrap(), None);
     }
     assert!(!root.exists());
     let path = coordinator.bridge_path(token, &cursor).unwrap().unwrap();
@@ -593,6 +594,7 @@ fn direct_bridge_requires_exact_token_and_fresh_ide_focus_without_publishing_tex
     let other = foreign(board.platform());
     board.write(&other, None).unwrap();
     assert_eq!(coordinator.bridge_path(token, &cursor).unwrap(), None);
+    assert_eq!(coordinator.owned_native_image_path(token).unwrap(), None);
     assert_eq!(coordinator.ownership().unwrap(), None);
     assert_eq!(board.read().unwrap(), other);
 }

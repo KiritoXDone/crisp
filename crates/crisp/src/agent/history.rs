@@ -110,7 +110,10 @@ fn native_snapshot(
     let mut snapshot = ClipboardSnapshot::default();
     for item in items {
         let (platform, transfer) = native_tags(&item.platform, &item.transfer_semantics)?;
-        if transformed.is_some() && !super::clipboard::privacy_marker(platform, &item.format_name) {
+        if let Some((target, _)) = transformed
+            && !platform.is_privacy_marker(&item.format_name)
+            && !target.is_privacy_marker(&item.format_name)
+        {
             continue;
         }
         let bytes = match item.payload {
@@ -128,7 +131,7 @@ fn native_snapshot(
         });
     }
     if let Some((platform, text)) = transformed {
-        super::clipboard::replace_text(&mut snapshot, platform, text);
+        return snapshot.with_plain_text(platform, text);
     }
     Ok(snapshot)
 }
