@@ -42,6 +42,8 @@ Measured on macOS (Apple M5 Pro); see [docs/BENCHMARKS.md](docs/BENCHMARKS.md) f
 
 ## Features
 
+The [platform feature matrix in Chinese](docs/FEATURES.zh-CN.md) lists entry points, permissions, optional components and limitations for macOS, Windows, Linux X11 and Wayland.
+
 | Area | Capabilities |
 | --- | --- |
 | Capture | Region, window bounds, primary monitor, separate per-display and delayed captures. Read-only shared memory carries sRGB frames from ScreenCaptureKit, Windows GDI, X11 MIT-SHM or supported Wayland capture protocols. Reopen the last 256 captures with `recall`. |

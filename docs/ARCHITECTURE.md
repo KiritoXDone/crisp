@@ -304,21 +304,27 @@ Subsequent clicks link directly to that pane even after denial. Store only
 whether a request was made. Recheck the OS on return or on an
 explicit refresh. Opening the pane or dismissing a dialog cannot establish access.
 
-Every platform service reports `Available | NeedsPermission | NeedsUserGesture | NeedsCompositorIntegration | Unsupported` and provides a working fallback:
+Platform services report `Available`, `NeedsPermission`, `NeedsUserGesture`, `NeedsCompositorIntegration` or `Unsupported`. A probe may detect a portal even if the interactive command cannot use it. See the [feature matrix in Chinese](FEATURES.zh-CN.md) for entry points and package defaults. The Wayland columns group desktops by advertised protocols.
 
-| Capability | macOS | Windows | Linux X11 | Linux Wayland (wlroots/Hyprland/Sway) | Linux Wayland (GNOME / KDE) |
+| Capability | macOS | Windows | Linux X11 | Wayland with capture protocols | Wayland with only a screenshot portal |
 |---|---|---|---|---|---|
-| Screen Capture | ScreenCaptureKit | DXGI / WGC | `xcb-shm` / XComposite | `wlr-screencopy` / `ext-image-copy-capture` | `xdg-desktop-portal` (user gesture) |
-| Fullscreen Overlay | Borderless `NSPanel` per monitor | Borderless opaque Win32 | Override-redirect / borderless | `wlr-layer-shell-v1` | Portal capture → CPUI crop editor fallback |
-| Global Clipboard Monitor | `NSPasteboard.changeCount` | `AddClipboardFormatListener` | `XFixes` | `ext-data-control` / `wlr-data-control` | Compositor/session dependent + explicit import |
-| Global Hotkeys | Native Carbon/CG | `RegisterHotKey` | X11 grab | Compositor keybind → `crisp capture` CLI | `xdg-desktop-portal` GlobalShortcuts / CLI |
-| Smart Terminal Paste | Foreground + AX + VS Code ext | WinEventHook + UIA + VS Code ext | `_NET_ACTIVE_WINDOW` + VS Code ext | Explicit Copy Path + VS Code ext + compositor IPC | Explicit Copy Path + VS Code ext |
-| Optional MP4 and system output | H.264/HEVC, ScreenCaptureKit | H.264/HEVC, WASAPI loopback | FFmpeg H.264, PulseAudio output monitor | Same audio path as X11 | Same audio path as X11, subject to desktop capture availability |
-| Offline OCR (built-in) | Apple Vision | `Windows.Media.Ocr` | Optional local ONNX pack | Optional local ONNX pack | Optional local ONNX pack |
+| Screen capture | ScreenCaptureKit, sRGB | GDI BitBlt | XRandR and MIT-SHM | `wlr-screencopy` or `ext-image-copy-capture` with an output source | Live capture unavailable. Use an existing PNG. |
+| Fullscreen overlay | Borderless `NSPanel` per monitor | Borderless opaque Win32 | Borderless | Precise placement requires layer shell | No live capture overlay |
+| Optional control snapping | Authorized AX | Child HWNDs and UI Automation | AT-SPI with frozen window bounds | AT-SPI with trusted screen coordinates | No live selection |
+| Clipboard monitor | `NSPasteboard.changeCount` | `GetClipboardSequenceNumber` | XFixes | Data control or XWayland bridge | Data control or XWayland bridge |
+| Global hotkeys | Carbon | `RegisterHotKey` | X11 grab | Desktop shortcut to `crisp capture --live` | Desktop shortcut to supported CLI actions |
+| Terminal image paths | Foreground app or editor extension | Foreground app or editor extension | Active window or editor extension | Explicit Copy Path or editor extension | Explicit Copy Path or editor extension |
+| MP4 and system output | Packaged H.264/HEVC, ScreenCaptureKit | Optional build, H.264/HEVC and WASAPI loopback | Optional FFmpeg H.264 build and PulseAudio output monitor | Same as X11 | Optional H.264 file encoding only |
+| Offline OCR | Apple Vision or local pack | Probe WinRT OCR, local pack fallback | Local pack | Local pack | Local pack |
+| Standard QR | Built in | Built in | Built in | Built in | Built in |
+| Other barcodes | Apple Vision | Compatible adapter | Compatible adapter | Compatible adapter | Compatible adapter |
+| Offline English ↔ Chinese sentences | Apple Translation or local pack | Local pack | Local pack | Local pack | Local pack |
+| Bilibili online translation | Opt-in | Opt-in | Opt-in, curl | Opt-in, curl | Opt-in, curl |
+| Background launch at login | User LaunchAgent | HKCU Run | XDG autostart | XDG autostart | XDG autostart |
 
-The matrix describes platform support. Permissions & Diagnostics refreshes the installed OCR provider and OS permissions on entry and when focus returns. On macOS, setup and diagnostics read screen recording and Accessibility independently. The first explicit request per permission in each UI process uses the native prompt. A retry opens System Settings. Never persist a prompt flag across builds or treat a successful settings launch as a grant. Recheck on return and at short intervals for up to 90 seconds after a request. Stop on resolution or when the user leaves. Manual checks only read the OS state. Update permission controls in place. Never append an instruction, notice row or footer to the sidebar, setup or diagnostics. Keep the settings viewport fixed. Use a reserved header icon for details on request, the existing single-line keymap hint for shortcut conflicts and the fixed provider panel for translation errors.
+The matrix describes platform support. Permissions & Diagnostics refreshes the installed OCR provider and OS permissions on entry and when focus returns. Setup checks only screen capture. Only macOS diagnostics offer the optional Accessibility grant for snapping to controls in other apps. Windows and Linux never show macOS permission buttons. The first explicit request per permission in each UI process uses the native prompt. A retry opens System Settings. Never persist a prompt flag across builds or treat a successful settings launch as a grant. Recheck on return and at short intervals for up to 90 seconds after a request. Stop on resolution or when the user leaves. Manual checks only read the OS state. Update permission controls in place. Never append an instruction, notice row or footer to the sidebar, setup or diagnostics. Keep the settings viewport fixed. Use a reserved header icon for details on request, the existing single-line keymap hint for shortcut conflicts and the fixed provider panel for translation errors.
 
-A build without `vision` reports the missing component. The agent reports the actual clipboard service state to Settings and History. Distinguish unknown, active, paused, disabled and unavailable. Show the total only next to All in the sidebar. Show paused, disabled or unavailable states in the title bar. Use transient overlays for action feedback so the content area keeps its full height. Keep the recording switch in Clipboard settings. Only a running service accepts pause or resume. A disabled feature must not be presented as a missing OS permission. The private UI channel carries scroll mode changes (`ScrollMode`, tag 117) and distinguishes a disabled monitor from an unavailable backend (`ClipboardMonitorOffline`, tag 118).
+A build without `vision` reports the missing component. The agent reports the actual clipboard service state to Settings and History. Distinguish unknown, active, paused, disabled and unavailable. Show the total only next to All in the sidebar. Show paused, disabled or unavailable states in the title bar. Use transient overlays for action feedback so the content area keeps its full height. Keep the recording switch in Clipboard settings. Only a running service accepts pause or resume. A disabled feature must not be presented as a missing OS permission. The private UI channel distinguishes a disabled monitor from an unavailable backend (`ClipboardMonitorOffline`, tag 118). Keep tag 117 retired. The v1 scroll start message (tag 66) preserves its trailing zero byte and rejects requests for injected input.
 
 ---
 

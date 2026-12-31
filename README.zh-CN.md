@@ -42,6 +42,8 @@ Crisp 是以 Rust 和纯 CPU 即时渲染界面库 [CPUI](https://github.com/DEE
 
 ## 功能
 
+查看[三平台逐项可用性](docs/FEATURES.zh-CN.md)，了解 macOS、Windows、Linux X11 和 Wayland 的实际入口、权限、可选组件及限制。
+
 | 方面 | 能力 |
 | --- | --- |
 | 截屏 | 选区、窗口范围、主屏、各屏独立截取和延时截图。通过只读共享内存移交 sRGB 画面。使用 ScreenCaptureKit、Windows GDI、X11 MIT-SHM 或兼容的 Wayland 抓屏协议。可用 `recall` 重开最近 256 次截图 |
