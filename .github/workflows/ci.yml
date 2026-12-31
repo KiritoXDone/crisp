@@ -46,6 +46,7 @@ jobs:
         name: Install stable Rust
         run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy --no-self-update
       - run: cargo fmt --all -- --check
+      - run: cargo fmt --manifest-path tools/vision-pack/Cargo.toml -- --check
       - run: node --test tools/vscode/extension.test.js
       - name: Exercise prototype actions and responsive layouts
         if: runner.os == 'Linux'
@@ -141,6 +142,10 @@ jobs:
           cargo clippy --workspace --all-targets --no-default-features --locked -- -D warnings
           cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       # The macOS workflows use private pasteboards. Xvfb also exercises XRandR.
+      - name: Test the optional offline engine
+        run: |
+          cargo clippy --manifest-path tools/vision-pack/Cargo.toml --all-targets --locked -- -D warnings
+          cargo test --manifest-path tools/vision-pack/Cargo.toml --locked
       - name: Run workspace tests
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
