@@ -12,6 +12,7 @@ use std::{
 pub const OLLAMA: &str = "http://127.0.0.1:11434/api/chat";
 pub const OPENAI: &str = "https://api.openai.com/v1/chat/completions";
 pub const DEEPL: &str = "https://api-free.deepl.com/v2/translate";
+const BILIBILI: &str = "https://index-translate.bilibili.com/v1/chat/completions";
 pub(crate) const LIMIT: usize = 1 << 20;
 
 // Header names and versions come only from the selected wire protocol.
@@ -543,6 +544,75 @@ impl TranslationProvider for OpenAiCompatProvider {
         translated(&reply["choices"][0]["message"]["content"], key)
     }
 }
+
+// Deliberately separate from configurable OpenAI-compatible servers. Selecting
+// this provider can only send text to Bilibili's public translation endpoint.
+pub(crate) struct Bilibili;
+
+impl Bilibili {
+    fn request(text: &str, source: Option<&str>, target: &str) -> Value {
+        let target = match target {
+            "zh" | "zh-Hans" | "zh-CN" => "Simplified Chinese",
+            "zh-Hant" | "zh-TW" => "Traditional Chinese",
+            "en" => "English",
+            _ => target,
+        };
+        let prompt = format!("{}\n\n{text}", instructions(source, target));
+        json!({
+            "model":"Index-Translate-9B",
+            "messages":[{"role":"user", "content":prompt}],
+            "temperature":0, "max_tokens":4096, "stream":false,
+            "chat_template_kwargs":{"enable_thinking":false},
+        })
+    }
+
+    fn response(reply: &Value) -> io::Result<String> {
+        let choice = &reply["choices"][0];
+        if !reply["error"].is_null() || choice["finish_reason"] != "stop" {
+            return Err(bad_response());
+        }
+        translated(&choice["message"]["content"], None)
+    }
+}
+
+impl TranslationProvider for Bilibili {
+    fn name(&self) -> &str {
+        "bilibili"
+    }
+
+    fn ascii_placeholders(&self) -> bool {
+        true
+    }
+
+    fn translate(&self, text: &str, source: Option<&str>, target: &str) -> io::Result<String> {
+        let reply =
+            HttpTransport::new(BILIBILI).post(Self::request(text, source, target), Auth::None)?;
+        Self::response(&reply)
+    }
+}
+
+#[test]
+fn public_translation_is_text_only_and_requires_a_complete_result() {
+    let request = Bilibili::request("Read [[CRISP_0]]", None, "zh");
+    assert_eq!(request["model"], "Index-Translate-9B");
+    assert_eq!(request["chat_template_kwargs"]["enable_thinking"], false);
+    assert_eq!(request["stream"], false);
+    let messages = request["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["role"], "user");
+    let prompt = messages[0]["content"].as_str().unwrap();
+    assert!(prompt.contains("Simplified Chinese") && prompt.ends_with("Read [[CRISP_0]]"));
+    assert!(Auth::None.headers(false).unwrap().is_empty());
+    assert!(Auth::Bearer(None).headers(false).is_err());
+
+    let mut reply =
+        json!({"choices":[{"finish_reason":"stop","message":{"content":"请阅读 [[CRISP_0]]"}}]});
+    assert_eq!(Bilibili::response(&reply).unwrap(), "请阅读 [[CRISP_0]]");
+    reply["choices"][0]["finish_reason"] = json!("length");
+    assert!(Bilibili::response(&reply).is_err());
+    assert!(Bilibili::response(&json!({"error":"busy"})).is_err());
+}
+
 impl TranslationProvider for DeepLProvider {
     fn name(&self) -> &str {
         "deepl"

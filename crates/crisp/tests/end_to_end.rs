@@ -680,7 +680,14 @@ fn translation_config_reloads_in_the_worker_and_keeps_credentials_private() {
     let status = agent.json(&["translate", "status"]);
     assert_eq!(status["config"]["provider"], "auto");
     // Unconfigured protocols never probe a provider on the user's behalf.
-    for protocol in ["ollama", "openai", "responses", "messages", "deepl"] {
+    for protocol in [
+        "bilibili",
+        "ollama",
+        "openai",
+        "responses",
+        "messages",
+        "deepl",
+    ] {
         assert_eq!(
             status["providers"][protocol], "NeedsUserGesture",
             "{protocol}"

@@ -29,6 +29,7 @@ pub enum ProviderKind {
     Bergamot,
     #[serde(alias = "marian")]
     Firefox,
+    Bilibili,
     Ollama,
     OpenAi,
     Responses,
@@ -45,6 +46,7 @@ impl FromStr for ProviderKind {
             "apple" => Ok(Self::Apple),
             "bergamot" => Ok(Self::Bergamot),
             "firefox" | "marian" => Ok(Self::Firefox),
+            "bilibili" => Ok(Self::Bilibili),
             "ollama" => Ok(Self::Ollama),
             "openai" => Ok(Self::OpenAi),
             "responses" => Ok(Self::Responses),
@@ -85,6 +87,38 @@ fn key_error() -> io::Error {
 }
 
 impl TranslationConfig {
+    /// An explicitly saved `auto` is an offline preference, including on upgrade.
+    /// An environment-selected service or pack also takes precedence.
+    pub fn needs_choice(dir: &Path) -> io::Result<bool> {
+        Ok(env::var_os("CRISP_TRANSLATE_PROVIDER").is_none()
+            && env::var_os("CRISP_TRANSLATE_PACK_DIR").is_none()
+            && !dir.join("translate.json").try_exists()?)
+    }
+
+    /// A second window may still have the prompt open. Never replace a
+    /// newer choice or send the pending text to a different destination.
+    pub fn choose_first(dir: &Path, provider: ProviderKind) -> io::Result<Self> {
+        if !matches!(provider, ProviderKind::Auto | ProviderKind::Bilibili) {
+            return Err(invalid());
+        }
+        let changed = || io::Error::other("Translation settings changed. Please translate again.");
+        if !Self::needs_choice(dir)? {
+            return Err(changed());
+        }
+        let config = Self {
+            provider,
+            ..Self::default()
+        };
+        config
+            .stage(dir)?
+            .persist_noclobber(dir.join("translate.json"))
+            .map_err(|e| match e.error.kind() {
+                io::ErrorKind::AlreadyExists => changed(),
+                _ => e.error,
+            })?;
+        Ok(config)
+    }
+
     /// Only read persisted settings when editing them. Never save the environment.
     pub fn read(dir: &Path) -> io::Result<Self> {
         let path = dir.join("translate.json");
@@ -105,14 +139,20 @@ impl TranslationConfig {
         if let Some(kind) = setting("CRISP_TRANSLATE_PROVIDER")? {
             config.select(kind.parse()?);
         }
+        if let Some(value) = env::var_os("CRISP_TRANSLATE_PACK_DIR") {
+            config.pack_dir = Some(value.into());
+        }
+        // Credentials and destinations in the environment belong to custom
+        // connections. The public service has a fixed URL and needs no key.
+        if config.provider == ProviderKind::Bilibili {
+            config.validate()?;
+            return Ok(config);
+        }
         if let Some(value) = setting("CRISP_TRANSLATE_ENDPOINT")? {
             config.set_endpoint(value);
         }
         if let Some(value) = setting("CRISP_TRANSLATE_MODEL")? {
             config.model = Some(value);
-        }
-        if let Some(value) = env::var_os("CRISP_TRANSLATE_PACK_DIR") {
-            config.pack_dir = Some(value.into());
         }
         if env::var_os("CRISP_TRANSLATE_API_KEY").is_some() {
             config.api_key_env = Some("CRISP_TRANSLATE_API_KEY".into());
@@ -131,6 +171,7 @@ impl TranslationConfig {
         let saved = Self::read(dir)?;
         let effective = saved.clone().with_environment()?;
         let mut report = effective.status(dir);
+        report["needs_choice"] = json!(Self::needs_choice(dir)?);
         if saved != effective {
             report["saved_config"] = json!(saved);
         }
@@ -156,14 +197,15 @@ impl TranslationConfig {
     pub fn select(&mut self, provider: ProviderKind) {
         // A different service must not inherit the last service's endpoint or credentials.
         if self.provider != provider
-            && matches!(
-                self.provider,
-                ProviderKind::OpenAi
-                    | ProviderKind::Responses
-                    | ProviderKind::Messages
-                    | ProviderKind::DeepL
-                    | ProviderKind::Ollama
-            )
+            && (provider == ProviderKind::Bilibili
+                || matches!(
+                    self.provider,
+                    ProviderKind::OpenAi
+                        | ProviderKind::Responses
+                        | ProviderKind::Messages
+                        | ProviderKind::DeepL
+                        | ProviderKind::Ollama
+                ))
         {
             self.endpoint = None;
             self.model = None;
@@ -175,6 +217,17 @@ impl TranslationConfig {
     }
 
     fn validate(&self) -> io::Result<()> {
+        if self.provider == ProviderKind::Bilibili
+            && (self.endpoint.is_some()
+                || self.model.is_some()
+                || self.api_key_env.is_some()
+                || self.api_key_file.is_some()
+                || self.allow_insecure_http)
+        {
+            return Err(io::Error::other(
+                "bilibili uses a fixed public service without connection settings",
+            ));
+        }
         if self.api_key_env.is_some() && self.api_key_file.is_some()
             || self.api_key_env.as_deref().is_some_and(|s| {
                 s.is_empty()
@@ -198,13 +251,12 @@ impl TranslationConfig {
         Ok(())
     }
 
-    pub fn save(&self, dir: &Path) -> io::Result<()> {
+    fn stage(&self, dir: &Path) -> io::Result<tempfile::NamedTempFile> {
         self.validate()?;
         if self.api_key_file.is_some() {
             self.key()?;
         }
         Self::ensure_dir(dir)?;
-        let previous = Self::read(dir).ok().and_then(|cfg| cfg.api_key_file);
         let mut temp = tempfile::NamedTempFile::new_in(dir)?;
         #[cfg(unix)]
         {
@@ -214,6 +266,12 @@ impl TranslationConfig {
         }
         temp.write_all(&serde_json::to_vec_pretty(self)?)?;
         temp.as_file().sync_all()?;
+        Ok(temp)
+    }
+
+    pub fn save(&self, dir: &Path) -> io::Result<()> {
+        let temp = self.stage(dir)?;
+        let previous = Self::read(dir).ok().and_then(|cfg| cfg.api_key_file);
         temp.persist(dir.join("translate.json"))
             .map_err(|e| e.error)?;
         if let Some(path) = previous
@@ -324,6 +382,7 @@ impl TranslationConfig {
                 managed: BergamotPackProvider::managed(dir),
                 legacy: BergamotPackProvider::legacy(dir),
             }),
+            ProviderKind::Bilibili => Box::new(crate::http_translate::Bilibili),
             ProviderKind::Apple => Box::new(AppleTranslationProvider),
             ProviderKind::Bergamot => Box::new(
                 self.custom_pack(dir)
@@ -402,6 +461,7 @@ impl TranslationConfig {
                 "bergamot":custom_ready.unwrap_or(forward),
                 "firefox":forward,
                 "ppocr":crate::OcrPackProvider::from_dir(dir.join("packs/ppocr")).availability(),
+                "bilibili":ready(ProviderKind::Bilibili),
                 "ollama":ready(ProviderKind::Ollama),
                 "openai":ready(ProviderKind::OpenAi),
                 "responses":ready(ProviderKind::Responses),

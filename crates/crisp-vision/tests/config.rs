@@ -4,6 +4,82 @@ use crisp_vision::{ProviderKind, TranslationConfig};
 use std::fs;
 
 #[test]
+fn first_translation_requires_a_choice_once_and_stale_windows_cannot_replace_it() {
+    for provider in [ProviderKind::Bilibili, ProviderKind::Auto] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        assert!(TranslationConfig::needs_choice(dir).unwrap());
+        assert!(TranslationConfig::choose_first(dir, ProviderKind::DeepL).is_err());
+        assert!(!dir.join("translate.json").exists());
+        let selected = TranslationConfig::choose_first(dir, provider).unwrap();
+        assert_eq!(selected.provider, provider);
+        assert!(!TranslationConfig::needs_choice(dir).unwrap());
+        for other in [ProviderKind::Bilibili, ProviderKind::Auto] {
+            assert!(TranslationConfig::choose_first(dir, other).is_err());
+            assert_eq!(TranslationConfig::read(dir).unwrap().provider, provider);
+        }
+        assert!(!dir.join("packs").exists());
+    }
+}
+
+#[test]
+fn bilibili_is_opt_in_with_no_custom_endpoint_credentials_or_model_downloads() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut config = TranslationConfig::default();
+    assert_eq!(config.resolve(dir).unwrap().name(), "auto");
+    config.select(ProviderKind::OpenAi);
+    config.set_endpoint("https://example.invalid/v1/chat/completions".into());
+    config.model = Some("private".into());
+    config.api_key_file = Some(dir.join("unreadable"));
+    config.select("bilibili".parse().unwrap());
+    assert!(config.endpoint.is_none() && config.api_key_file.is_none() && config.model.is_none());
+    config.save(dir).unwrap();
+    let stored = TranslationConfig::read(dir).unwrap();
+    assert_eq!(stored.resolve(dir).unwrap().name(), "bilibili");
+    assert!(!dir.join("packs").exists());
+    for field in ["endpoint", "model", "api_key_file", "api_key_env"] {
+        let mut invalid = serde_json::to_value(&stored).unwrap();
+        invalid[field] = "custom".into();
+        let invalid: TranslationConfig = serde_json::from_value(invalid).unwrap();
+        assert!(invalid.resolve(dir).is_err());
+        assert!(invalid.save(dir).is_err());
+    }
+    config.select(ProviderKind::OpenAi);
+    assert!(config.resolve(dir).is_err());
+}
+
+#[test]
+fn public_service_ignores_private_connection_environment() {
+    if std::env::var_os("CRISP_TEST_PUBLIC_SERVICE").is_some() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let config = TranslationConfig::load(dir).unwrap();
+        assert!(!TranslationConfig::needs_choice(dir).unwrap());
+        assert!(TranslationConfig::choose_first(dir, ProviderKind::Auto).is_err());
+        assert_eq!(config.resolve(dir).unwrap().name(), "bilibili");
+        assert!(config.endpoint.is_none() && config.model.is_none());
+        assert!(config.api_key_file.is_none() && config.api_key_env.is_none());
+        assert!(!dir.join("translate.json").exists());
+        return;
+    }
+    // Keep process-wide environment changes out of concurrently running tests.
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "public_service_ignores_private_connection_environment",
+        ])
+        .env("CRISP_TEST_PUBLIC_SERVICE", "1")
+        .env("CRISP_TRANSLATE_PROVIDER", "bilibili")
+        .env("CRISP_TRANSLATE_API_KEY", "private-key")
+        .env("CRISP_TRANSLATE_ENDPOINT", "https://example.invalid")
+        .env("CRISP_TRANSLATE_MODEL", "private-model")
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
 fn preferences_are_atomic_private_and_never_contain_key_material() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();

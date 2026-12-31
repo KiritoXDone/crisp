@@ -47,7 +47,7 @@ const USAGE: &str = "Usage: crisp [COMMAND]
   translate --live | translate [--provider NAME] TARGET TEXT [--side-by-side]
   translate status | translate config [--reset] [--provider NAME] [--endpoint URL]
     [--model NAME] [--api-key-file PATH | --api-key-env VAR] [--pack-dir PATH]
-    Providers: auto, apple, bergamot, firefox, ollama, openai, responses, messages, deepl, glossary
+    Providers: auto, apple, bergamot, firefox, bilibili, ollama, openai, responses, messages, deepl, glossary
   models [status|install ocr|en-zh|zh-en|translate|all [--from CACHE_DIR]]
   math TEXT [--svg]
   qr INPUT.png                    Scan QR codes locally without OCR
