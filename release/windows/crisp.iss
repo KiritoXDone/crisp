@@ -79,6 +79,7 @@ Filename: "{app}\crisp.exe"; Description: "Launch Crisp"; Flags: nowait postinst
 [Code]
 const
   EnvKey = 'Environment';
+  RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
 
 function NormalizeDir(const S: string): string;
 begin
@@ -171,8 +172,6 @@ begin
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
-const
-  RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
 var
   Entry, QuotedExe: string;
 begin
