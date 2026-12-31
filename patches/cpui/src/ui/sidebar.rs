@@ -2,10 +2,11 @@ use std::fmt::Display;
 use std::ops::Range;
 
 use super::{Element, IconSource, Kind, Response, Ui, Widget};
-use crate::Color;
 use crate::element::Content;
 use crate::input::KeySet;
 use crate::style::Style;
+
+type RowStyle = fn(&crate::Theme, f32, f32) -> (Style, f32);
 
 /// A sidebar item, declared with [`Ui::sidebar_item`].
 ///
@@ -24,9 +25,9 @@ pub struct SidebarItem<'v, V> {
     value: V,
     text: Range<u32>,
     icon: Option<IconSource>,
-    dot: Option<Color>,
     badge: Range<u32>,
-    hover_background: Option<Color>,
+    row_style: RowStyle,
+    marker: Option<&'v Style>,
 }
 
 impl<'a> Ui<'a> {
@@ -75,9 +76,14 @@ impl<'a> Ui<'a> {
             value,
             text,
             icon: None,
-            dot: None,
             badge: 0..0,
-            hover_background: None,
+            row_style: |t, on, hover| {
+                (
+                    Style::item(t, on.max(hover * 0.5)),
+                    super::icon::default_size(t.font_size),
+                )
+            },
+            marker: None,
         };
         Element::new(self, item)
     }
@@ -103,17 +109,16 @@ impl<'a> Ui<'a> {
     }
 }
 
-impl<V: PartialEq> Element<'_, '_, SidebarItem<'_, V>> {
-    /// Use a separate hover fill on inactive links. The current page keeps its
-    /// selection fill, including when the pointer is over the icon or label.
-    pub fn hover_background(mut self, color: Color) -> Self {
-        self.spec().hover_background = Some(color);
-        self
+impl<'v, V: PartialEq> Element<'_, '_, SidebarItem<'v, V>> {
+    /// Sets the row style and icon slot size from the theme and the selection
+    /// and hover amounts. The row keeps its focus ring and disabled treatment.
+    pub fn row_style(self, style: RowStyle) -> Self {
+        self.with(|i| i.row_style = style)
     }
 
-    /// A color marker in the leading icon slot when there is no icon.
-    pub fn dot(self, color: Color) -> Self {
-        self.with(|i| i.dot = Some(color))
+    /// A decorative box in place of an icon, part of the same link.
+    pub fn marker(self, style: &'v Style) -> Self {
+        self.with(|i| i.marker = Some(style))
     }
 
     /// An icon before the text.
@@ -155,9 +160,9 @@ impl<V: PartialEq> Widget for SidebarItem<'_, V> {
             value,
             text,
             icon,
-            dot,
             badge,
-            hover_background,
+            row_style,
+            marker,
         } = self;
         let id = ui.next_id(Kind::Button);
         let disabled = ui.disabled;
@@ -171,31 +176,16 @@ impl<V: PartialEq> Widget for SidebarItem<'_, V> {
         let t = ui.ctx.theme;
         let on = ui.ctx.animate(id, 0, if selected { 1.0 } else { 0.0 });
         let hover = ui.ctx.animate(id, 1, if response.hovered { 1.0 } else { 0.0 });
-        let item = match hover_background {
-            Some(color) => Style::item(&t, on).bg(color.alpha(color.a * hover).mix(t.muted, on)),
-            None => Style::item(&t, on.max(hover * 0.5)),
-        };
-        // A centered 18 pt drawing slot includes the stroke caps. Keep the
-        // center 16 pt from the leading edge and the label 32 pt from it.
-        let fixed = matches!(icon, Some(IconSource::Stroked { .. }));
-        let item = if fixed { item.px(7).gap(7) } else { item };
-        let style = item.focus_ring(&t, ring).dimmed(&t, disabled);
+        let (style, size) = row_style(&t, on, hover);
+        let style = style.focus_ring(&t, ring).dimmed(&t, disabled);
         let node = ui.open(style, Content::Box);
         ui.interactive(id, node);
         ui.nested(id, |ui| {
             if let Some(icon) = icon {
                 let color = t.muted_foreground.mix(t.foreground, on);
-                let size = if fixed { 18.0 } else { t.font_size + 2.0 };
                 ui.icon_slot(&icon, size, color);
-            } else if let Some(color) = dot {
-                let size = t.font_size + 2.0;
-                ui.open(Style::row().w(size).h(size).center(), Content::Box);
-                ui.leaf(
-                    Style::default().w(10).h(10).rounded(5).bg(color),
-                    (0.0, 0.0),
-                    Content::Box,
-                );
-                ui.ctx.tree.close();
+            } else if let Some(marker) = marker {
+                ui.leaf(*marker, (0.0, 0.0), Content::Box);
             }
             let label = ui.text_from(text.clone()).text_color(t.foreground);
             label.truncate();

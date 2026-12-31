@@ -7,8 +7,7 @@ use crate::context::scroll_px;
 use crate::element::Content;
 use crate::id::Id;
 use crate::input::{Key, KeySet, Shortcut};
-use crate::motion::{Motion, MotionEffect};
-use crate::style::Style;
+use crate::style::{Length, Style};
 use crate::theme::Theme;
 
 /// A tab bar, declared with [`Ui::tabs`].
@@ -28,6 +27,8 @@ pub struct Tabs<'v, V, T> {
     line: bool,
     off: (u32, u32),
     closed: Option<&'v mut Option<V>>,
+    icons: &'v [IconName],
+    min_width: f32,
 }
 
 impl<'a> Ui<'a> {
@@ -65,6 +66,8 @@ impl<'a> Ui<'a> {
             line: false,
             off: (0, 0),
             closed: None,
+            icons: &[],
+            min_width: 0.0,
         };
         Element::new(self, tabs)
     }
@@ -116,6 +119,41 @@ impl<'v, V: PartialEq + Clone, T: Display> Element<'_, '_, Tabs<'v, V, T>> {
         self.with(|t| t.off = off)
     }
 
+    /// Icons before the names, in the order of the tabs. Tabs past the last icon show their
+    /// names alone.
+    ///
+    /// An icon takes the color of its text. Screen readers hear the name only.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # cpui::doctest::show(move |ui| {
+    /// # use cpui::IconName;
+    /// # let mut view = 0;
+    /// let tabs = [(0, "Files"), (1, "Search")];
+    /// ui.tabs(&mut view, &tabs)
+    ///     .icons(&[IconName::Folder, IconName::Search]);
+    /// # });
+    /// ```
+    pub fn icons(self, icons: &'v [IconName]) -> Self {
+        self.with(|t| t.icons = icons)
+    }
+
+    /// Makes every tab at least this wide, with its name in the middle.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # cpui::doctest::show(move |ui| {
+    /// # let mut tab = 0;
+    /// ui.tabs(&mut tab, &[(0, "Code"), (1, "Issues")]).tab_min_w(120);
+    /// # });
+    /// ```
+    pub fn tab_min_w(self, width: impl Length) -> Self {
+        let width = width.px().max(0.0);
+        self.with(|t| t.min_width = width)
+    }
+
     /// The line variant, suited to page headers: no background, a line under the selected tab.
     ///
     /// The default is a raised card.
@@ -142,6 +180,8 @@ impl<V: PartialEq + Clone, T: Display> Widget for Tabs<'_, V, T> {
             line,
             off,
             closed,
+            icons,
+            min_width,
         } = self;
         let id = ui.next_id(Kind::Tabs);
         let disabled = ui.disabled;
@@ -187,9 +227,12 @@ impl<V: PartialEq + Clone, T: Display> Widget for Tabs<'_, V, T> {
         let strip = id.with("strip");
         let selected =
             current.map(|i| ui.nested(id.with(("key", i)), |ui| ui.peek_id(Kind::Button)));
-        ui.show_tab(strip, id, selected, pad);
+        // The bar's place under an id of its own, which a disabled bar has too.
+        let bar = id.with("bar");
+        ui.show_tab(strip, bar, selected, pad);
         let state = ui.scroll_state(strip, false);
         let node = ui.open(style, Content::Box);
+        ui.widget(bar, node, true);
         ui.interactive(id, node);
         // The tabs scroll across inside the bar where they do not fit, and are clipped only
         // then, so that the selected one's shadow is otherwise whole. A column, so that clipping
@@ -212,7 +255,8 @@ impl<V: PartialEq + Clone, T: Display> Widget for Tabs<'_, V, T> {
             ui.widget(strip, row, true);
             // A disabled tab draws its own mark, dimmed with it.
             let on = !disabled && current.is_some_and(|i| !ui.is_off(off, i));
-            let at = (selected.filter(|_| on)).and_then(|item| slide(ui, strip, item, 0.0, inset, None));
+            let at =
+                (selected.filter(|_| on)).and_then(|item| slide(ui, strip, item, 0.0, inset, None));
             let slides = at.is_some();
             if let Some((x, w, h)) = at {
                 let mark = Style::default().w(w);
@@ -229,12 +273,20 @@ impl<V: PartialEq + Clone, T: Display> Widget for Tabs<'_, V, T> {
             for (i, (_, label)) in tabs.iter().enumerate() {
                 let text = ui.push_text(label);
                 let look = (Some(i) == current, line, slides);
+                let icon = icons.get(i).copied();
                 let (outer, locked) = (ui.disabled, ui.is_off(off, i));
                 ui.disabled |= locked;
                 // Dimmed on its own only where the whole list is not.
                 let closable = closes && !locked;
-                let (tab, close) =
-                    ui.key(i, |ui| tab(ui, text, look, (locked && !outer, closable)));
+                let (tab, close) = ui.key(i, |ui| {
+                    tab(
+                        ui,
+                        (icon, text),
+                        look,
+                        (locked && !outer, closable),
+                        min_width,
+                    )
+                });
                 if tab.clicked {
                     chosen = Some(i);
                 }
@@ -274,6 +326,7 @@ const LINE: f32 = 2.0;
 /// The button closing a tab, and the space between the tab's name and it.
 const CLOSE: f32 = 18.0;
 const CLOSE_GAP: f32 = 3.0;
+const ICON_GAP: f32 = 6.0;
 /// The keys closing the selected tab: the key that deletes is Backspace on Apple keyboards.
 const CLOSE_KEYS: &[Key] = if cfg!(any(target_os = "macos", target_os = "ios")) {
     &[Key::Delete, Key::Backspace]
@@ -323,6 +376,8 @@ impl Ui<'_> {
     }
 }
 
+pub(super) type Slide = fn(&mut Ui<'_>, Id, u8, f32) -> f32;
+
 /// Where the mark under `item`, the selected item of `list`, goes: its offset from the inside of
 /// the list's `pad`, narrowed by `inset` on each side, its width and its height, as laid out last
 /// pass, sliding there. `None` before both were laid out.
@@ -332,64 +387,19 @@ pub(super) fn slide(
     item: Id,
     pad: f32,
     inset: f32,
-    motion: Option<Motion>,
+    animate: Option<Slide>,
 ) -> Option<(f32, f32, f32)> {
     let (outer, rect) = (ui.ctx.local_rect_of(list)?, ui.ctx.local_rect_of(item)?);
     if rect.w <= 0.0 {
         return None;
     }
-    let mut ease = |slot, to| match motion {
-        Some(motion) => timed_feedback(ui, list, slot, to, motion),
+    let mut ease = |slot, to| match animate {
+        Some(animate) => animate(ui, list, slot, to),
         None => ui.ctx.animate_length(list, slot, to, REVEAL),
     };
     let x = ease(2, rect.x - outer.x - pad + inset);
     let w = ease(3, rect.w - 2.0 * inset);
     Some((x, w, rect.h))
-}
-
-/// Fixed-duration feedback starts with the input frame, excluding time the
-/// control spent idle. A reversal starts at the last displayed position.
-pub(super) fn timed_feedback(
-    ui: &mut Ui<'_>,
-    id: Id,
-    slot: u8,
-    target: f32,
-    motion: Motion,
-) -> f32 {
-    struct Slide {
-        start: std::time::Instant,
-        from: f32,
-        to: f32,
-        shown: f32,
-    }
-    let now = ui.ctx.now();
-    let enabled = ui.ctx.theme.motion_enabled(MotionEffect::Feedback) && motion.seconds > 0.0;
-    let shown = ui.local_mut(
-        (id, "timed feedback", slot),
-        || Slide { start: now, from: target, to: target, shown: target },
-        |s| {
-            if s.to != target {
-                (s.from, s.to, s.start) = (s.shown, target, now);
-            }
-            if !enabled || s.from == target {
-                s.from = target;
-                s.shown = target;
-            } else {
-                let t = now.saturating_duration_since(s.start).as_secs_f32() / motion.seconds;
-                if t >= 1.0 {
-                    s.from = target;
-                    s.shown = target;
-                } else {
-                    s.shown = s.from + (target - s.from) * motion.easing.at(t);
-                }
-            }
-            s.shown
-        },
-    );
-    if shown != target {
-        ui.request_repaint();
-    }
-    shown
 }
 
 /// The raised card that marks the selected item on a muted track.
@@ -403,9 +413,10 @@ pub(super) fn card(t: &Theme) -> Style {
 /// response and whether the button was clicked.
 fn tab(
     ui: &mut Ui<'_>,
-    text: Range<u32>,
+    (icon, text): (Option<IconName>, Range<u32>),
     (active, line, slides): (bool, bool, bool),
     (dim, closable): (bool, bool),
+    min_width: f32,
 ) -> (Response, bool) {
     let id = ui.next_id(Kind::Button);
     let disabled = ui.disabled;
@@ -424,13 +435,20 @@ fn tab(
         }
     }
     let style = if closable { style.pr(5) } else { style };
-    let node = ui.open(style.dimmed(&t, dim), Content::Box);
+    let node = ui.open(style.min_w(min_width).dimmed(&t, dim), Content::Box);
     // A disabled tab keeps its place for the bar to show it, and takes no pointer.
     ui.widget(id, node, disabled);
     let mut pressed = false;
     let color = t.muted_foreground.mix(t.foreground, hover).mix(t.foreground, on);
     let mut label = |ui: &mut Ui<'_>| {
+        if let Some(icon) = icon {
+            ui.open(Style::row().gap(ICON_GAP), Content::Box);
+            ui.icon_leaf(icon, super::icon::default_size(t.font_size), color);
+        }
         ui.text_leaf_range(text.clone(), t.font_size, color, false);
+        if icon.is_some() {
+            ui.ctx.tree.close();
+        }
         if closable {
             pressed = close_button(ui, id.with("close"));
         }

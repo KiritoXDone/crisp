@@ -246,7 +246,6 @@ pub struct DrawCanvas {
     redo: Vec<Mark>,
     live: Option<Mark>,
     dirty: Vec<Rect>,
-    submitted: usize,
     revision: u64,
     pass_until: Option<Instant>,
     snapshot_at: Option<Instant>,
@@ -481,9 +480,8 @@ impl DrawCanvas {
             .revision(self.revision)
             .damage(&self.dirty)
             .response();
-        // A settling layout pass replaces the previous damage list. Retain
-        // submitted bounds until paint, preserving samples appended below.
-        self.submitted = self.dirty.len();
+        // CPUI retains these bounds across passes. Queue only new samples below.
+        self.dirty.clear();
         let input = ui.input();
         if !input.cancel
             && input.pressed
@@ -647,9 +645,8 @@ impl DrawCanvas {
         }
     }
 
-    pub(crate) fn draw(&mut self, frame: &mut Frame<'_>, rect: Rect) {
+    pub(crate) fn draw(&self, frame: &mut Frame<'_>, rect: Rect) {
         let now = Instant::now();
-        self.dirty.drain(..std::mem::take(&mut self.submitted));
         self.backdrop.draw(frame, rect);
         for mark in self.marks.iter().chain(self.live.iter()) {
             mark.draw(frame, rect, now);

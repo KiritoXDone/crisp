@@ -96,6 +96,11 @@ pub trait WindowExtMacOS {
     /// Enable or release keyboard editing on a nonactivating panel.
     fn set_panel_keyboard(&self, editing: bool);
 
+    /// Align the native buttons with an integrated toolbar. Coordinates are
+    /// left inset and vertical center from the top of the window, in points.
+    /// Returns the trailing edge, or None if AppKit owns the placement.
+    fn position_titlebar_buttons(&self, left: f64, center: f64) -> Option<f64>;
+
     /// Returns whether or not the window is in simple fullscreen mode.
     fn simple_fullscreen(&self) -> bool;
 
@@ -176,6 +181,10 @@ pub trait WindowExtMacOS {
 }
 
 impl WindowExtMacOS for Window {
+    fn position_titlebar_buttons(&self, left: f64, center: f64) -> Option<f64> {
+        self.window.maybe_wait_on_main(move |w| w.position_titlebar_buttons(left, center))
+    }
+
     fn set_panel_keyboard(&self, editing: bool) {
         self.window.maybe_queue_on_main(move |w| w.set_panel_keyboard(editing))
     }

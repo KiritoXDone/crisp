@@ -56,6 +56,50 @@ extern "C-unwind" fn cannot_move_window(_: *mut AnyObject, _: Sel) -> Bool {
     Bool::NO
 }
 
+/// Read native radii on the owning thread. The frame can be asymmetric,
+/// so keep all four corners in the same order used by the renderer.
+pub(crate) fn window_corner_radii(window: &Window) -> [f32; 4] {
+    let Some(view) = ns_view(window) else {
+        return [0.; 4];
+    };
+    // SAFETY: The NSView and its owner are live for this main-thread call.
+    // Object results are checked before use. Both selectors are optional,
+    // and their radius values are CGFloat (f64 on supported macOS hosts).
+    let radii: [f64; 4] = unsafe {
+        let owner: *mut AnyObject = msg_send![view, window];
+        let Some(owner) = owner.as_ref() else {
+            return [0.; 4];
+        };
+        let frame: *mut AnyObject = msg_send![view, superview];
+        if let Some(frame) = frame.as_ref()
+            && msg_send![frame, respondsToSelector: sel!(effectiveCornerRadii)]
+            && let Some(radii) = {
+                let value: *mut AnyObject = msg_send![frame, effectiveCornerRadii];
+                value.as_ref()
+            }
+        {
+            [
+                msg_send![radii, topLeft],
+                msg_send![radii, topRight],
+                msg_send![radii, bottomRight],
+                msg_send![radii, bottomLeft],
+            ]
+        } else if msg_send![owner, respondsToSelector: sel!(_cornerRadius)] {
+            // Older AppKit has only this optional, private read-only getter.
+            [msg_send![owner, _cornerRadius]; 4]
+        } else {
+            [0.; 4]
+        }
+    };
+    radii.map(|radius| {
+        if radius.is_finite() && radius > 0. {
+            radius as f32
+        } else {
+            0.
+        }
+    })
+}
+
 /// The insets of `window`'s title bar; zero unless the content extends under it, or in full
 /// screen.
 pub(crate) fn title_bar_insets(window: &Window) -> TitleBarInsets {
@@ -103,6 +147,22 @@ pub(crate) fn title_bar_insets(window: &Window) -> TitleBarInsets {
             0.0
         };
         TitleBarInsets::new(left, 0.0, height)
+    }
+}
+
+/// Let winit finish this callback before `AppKit` enters its zoom loop, so resize events can
+/// reach the app while the window animates.
+pub(crate) fn schedule_zoom(window: &Window) {
+    let Some(view) = ns_view(window) else {
+        return;
+    };
+    // SAFETY: on the main thread, the run loop retains the view's window until `zoom:` runs.
+    unsafe {
+        let window: *mut AnyObject = msg_send![view, window];
+        if let Some(window) = window.as_ref() {
+            let _: () = msg_send![window, performSelector: sel!(zoom:),
+                withObject: std::ptr::null::<AnyObject>(), afterDelay: 0.0f64];
+        }
     }
 }
 

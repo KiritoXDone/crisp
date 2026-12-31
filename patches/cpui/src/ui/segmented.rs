@@ -5,21 +5,27 @@ use std::fmt::Display;
 use std::ops::Range;
 
 use super::collapsible::REVEAL;
-use super::tabs::{card, slide};
+use super::tabs::{Slide, card, slide};
 use super::toggle::INSET;
 use super::{Element, IconSource, Kind, Response, Size, Ui, Widget};
 use crate::element::Content;
 use crate::id::Id;
 use crate::input::KeySet;
-use crate::motion::Motion;
 use crate::style::Style;
+use crate::theme::Theme;
+
+#[derive(Debug, Clone, Copy)]
+struct Indicator {
+    inset: f32,
+    style: fn(Style, &Theme, bool) -> Style,
+    animate: Slide,
+}
 
 /// What a control knows of its segments, kept from pass to pass: their order for the arrow keys,
 /// and the selected one for its Tab stop and its card.
 #[derive(Debug, Default)]
 struct Segments {
-    /// The outlined track shares its inset with the gaps between segments.
-    outlined_inset: Option<f32>,
+    indicator: Option<Indicator>,
     /// Enabled segments in order, of this pass so far and the previous one.
     items: Vec<Id>,
     last: Vec<Id>,
@@ -49,7 +55,7 @@ pub struct Segmented<'u, 'a, V> {
     value: &'u mut V,
     size: Size,
     fill: bool,
-    outlined: Option<(f32, Motion)>,
+    indicator: Option<Indicator>,
     label: Option<Range<u32>>,
     aria_description: Option<Range<u32>>,
 }
@@ -144,7 +150,7 @@ impl<'a> Ui<'a> {
             value,
             size: Size::Medium,
             fill: false,
-            outlined: None,
+            indicator: None,
             label: None,
             aria_description: None,
         }
@@ -152,11 +158,20 @@ impl<'a> Ui<'a> {
 }
 
 impl<'a, V: PartialEq> Segmented<'_, 'a, V> {
-    /// Use a thin border instead of a shadow on the sliding card and tint
-    /// hovered inactive segments with the track fill. The inset also sets
-    /// the gap between segments. The slide respects reduced motion.
-    pub fn outlined_track(mut self, inset: f32, slide: Motion) -> Self {
-        self.outlined = Some((inset.max(0.0), slide));
+    /// Customizes the inset, card and hover fill while retaining the group's
+    /// native focus order. `style` receives true for the card, false for hover.
+    /// `animate` receives separate slots for the card's position and width.
+    pub fn indicator_with(
+        mut self,
+        inset: f32,
+        style: fn(Style, &Theme, bool) -> Style,
+        animate: Slide,
+    ) -> Self {
+        self.indicator = Some(Indicator {
+            inset: inset.max(0.0),
+            style,
+            animate,
+        });
         self
     }
 
@@ -279,9 +294,9 @@ impl<'a, V: PartialEq> Segmented<'_, 'a, V> {
         segments.items.clear();
         segments.was_selected = segments.selected.take();
         segments.target = ui.roving_focus(&segments.last, true);
-        segments.outlined_inset = self.outlined.map(|(pad, _)| pad);
-        let inset = segments.outlined_inset.unwrap_or(INSET);
-        let motion = self.outlined.map(|(_, slide)| slide);
+        segments.indicator = self.indicator;
+        let inset = self.indicator.map_or(INSET, |i| i.inset);
+        let motion = self.indicator.map(|i| i.animate);
         let style = Style::stack().h(self.size.height(&t)).p(inset);
         let style = style.bg(t.muted).rounded(t.radius).dimmed(&t, ui.disabled);
         let node = ui.open(if self.fill { style.w_fill() } else { style }, Content::Box);
@@ -289,10 +304,9 @@ impl<'a, V: PartialEq> Segmented<'_, 'a, V> {
         ui.ctx.widgets.push((id, node));
         let at = segments.was_selected.and_then(|item| slide(ui, id, item, inset, 0.0, motion));
         if let Some((x, w, h)) = at {
-            let mark = if self.outlined.is_some() {
-                Style::default().bg(t.surface).rounded(t.radius_sm).border(0.5, t.border)
-            } else {
-                card(&t)
+            let mark = match self.indicator {
+                Some(i) => (i.style)(Style::default(), &t, true),
+                None => card(&t),
             };
             ui.leaf(mark.w(w).h(h).offset(x, 0), (0.0, 0.0), Content::Box);
         }
@@ -498,7 +512,7 @@ impl<V: PartialEq> Widget for SegmentedItem<'_, '_, V> {
             *changed = true;
         }
         let t = ui.ctx.theme;
-        let (on, hover) = if segments.outlined_inset.is_some() {
+        let (on, hover) = if segments.indicator.is_some() {
             (f32::from(selected), f32::from(response.hovered))
         } else {
             let on = ui.ctx.animate(id, 0, f32::from(selected));
@@ -524,7 +538,7 @@ impl<V: PartialEq> Widget for SegmentedItem<'_, '_, V> {
             .rounded(t.radius_sm)
             .focus_ring(&t, ring)
             .opacity(faded * shown);
-        let inset = segments.outlined_inset.unwrap_or(INSET);
+        let inset = segments.indicator.map_or(INSET, |i| i.inset);
         let space = inset * shown.min(*before);
         if space > 0.0 {
             ui.leaf(Style::default().w(space), (0.0, 0.0), Content::Box);
@@ -547,7 +561,7 @@ impl<V: PartialEq> Widget for SegmentedItem<'_, '_, V> {
                 let full = if square {
                     side
                 } else {
-                    let icon = icon.as_ref().map_or(0.0, |_| font + 2.0);
+                    let icon = icon.as_ref().map_or(0.0, |_| super::icon::default_size(font));
                     let label = if icon_only {
                         0.0
                     } else {
@@ -566,11 +580,9 @@ impl<V: PartialEq> Widget for SegmentedItem<'_, '_, V> {
             style = style.overflow_hidden();
         }
         // Until the card slides, before the first layout, the chosen segment draws it itself.
-        if segments.outlined_inset.is_some() {
-            if !slides && selected {
-                style = style.bg(t.surface).border(0.5, t.border);
-            } else if !selected && response.hovered && !disabled {
-                style = style.bg(t.muted);
+        if let Some(indicator) = segments.indicator {
+            if (!slides && selected) || (!selected && response.hovered && !disabled) {
+                style = (indicator.style)(style, &t, selected);
             }
         } else if !slides && on > 0.0 {
             style = style.bg(t.surface.alpha(on)).shadow(4, 1, t.shadow.alpha(t.shadow.a * on));
@@ -592,7 +604,7 @@ impl<V: PartialEq> Widget for SegmentedItem<'_, '_, V> {
         }
         let color = t.muted_foreground.mix(t.foreground, hover.max(on));
         if let Some(icon) = icon {
-            ui.icon_slot(&icon, font + 2.0, color);
+            ui.icon_slot(&icon, super::icon::default_size(font), color);
         }
         if !icon_only {
             ui.text_leaf_range(text.clone(), font, color, false);

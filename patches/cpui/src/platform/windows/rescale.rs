@@ -53,16 +53,19 @@ unsafe extern "system" fn subclass(
         WM_DPICHANGED => {
             // SAFETY: `lparam` is the rectangle the system suggests.
             let suggested = unsafe { *(lparam as *const RECT) };
-            // winit sizes the window once as it handles this, and nothing else does meanwhile.
-            SUGGESTED.set(Some((hwnd as usize, suggested)));
+            // A synchronous DPI change can nest another one before winit
+            // places the first window. Each must keep its own suggestion.
+            let previous = SUGGESTED.replace(Some((hwnd as usize, suggested)));
             let result = next();
-            SUGGESTED.set(None);
+            SUGGESTED.set(previous);
             result
         }
         WM_WINDOWPOSCHANGING => {
             // SAFETY: `lparam` is the position and size this message proposes.
             let pos = unsafe { &mut *(lparam as *mut WINDOWPOS) };
-            let suggested = SUGGESTED.get().filter(|&(window, _)| window == hwnd as usize);
+            let suggested = SUGGESTED
+                .get()
+                .filter(|&(window, _)| window == hwnd as usize);
             if let Some((_, r)) = suggested.filter(|_| pos.flags & SWP_NOSIZE == 0) {
                 SUGGESTED.set(None);
                 (pos.x, pos.y) = (r.left, r.top);
@@ -111,6 +114,7 @@ mod tests {
     ) -> LRESULT {
         match message {
             WM_SIZE => SIZED.set(SIZED.get() + 1),
+            WM_DPICHANGED if wparam == 1 => return 0,
             WM_DPICHANGED => {
                 let content = RECT {
                     left: 70,
@@ -118,6 +122,10 @@ mod tests {
                     right: 370,
                     bottom: 280,
                 };
+                // A nested notification without a resize must not clear the
+                // destination rectangle of the enclosing DPI change.
+                // SAFETY: this synchronous test message borrows a valid rectangle.
+                unsafe { SendMessageW(hwnd, WM_DPICHANGED, 1, (&raw const content) as LPARAM) };
                 frame::set_pos(hwnd, content, 0);
                 return 0;
             }

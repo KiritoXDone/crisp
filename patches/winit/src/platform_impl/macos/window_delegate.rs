@@ -124,6 +124,10 @@ pub(crate) struct State {
     // Used to prevent redundant events.
     previous_scale_factor: Cell<f64>,
 
+    // Keep only geometry. AppKit may rebuild its views when entering a Space.
+    titlebar_buttons: Cell<Option<(f64, f64)>>,
+    native_titlebar: Cell<Option<(f64, [NSPoint; 3])>>,
+
     /// The current resize increments for the window content.
     resize_increments: Cell<NSSize>,
     /// Whether the window is showing decorations.
@@ -194,6 +198,7 @@ declare_class!(
         #[method(windowDidResize:)]
         fn window_did_resize(&self, _: Option<&AnyObject>) {
             trace_scope!("windowDidResize:");
+            self.layout_titlebar();
             // NOTE: WindowEvent::Resized is reported in frameDidChange.
             self.emit_move_event();
         }
@@ -262,6 +267,8 @@ declare_class!(
         #[method(windowWillEnterFullScreen:)]
         fn window_will_enter_fullscreen(&self, _: Option<&AnyObject>) {
             trace_scope!("windowWillEnterFullScreen:");
+            self.ivars().in_fullscreen_transition.set(true);
+            self.layout_titlebar();
 
             self.ivars().maximized.set(self.is_zoomed());
             let mut fullscreen = self.ivars().fullscreen.borrow_mut();
@@ -281,7 +288,6 @@ declare_class!(
                     *fullscreen = Some(Fullscreen::Borderless(current_monitor));
                 },
             }
-            self.ivars().in_fullscreen_transition.set(true);
         }
 
         /// Invoked when before exit fullscreen
@@ -336,6 +342,7 @@ declare_class!(
 
             self.restore_state_from_fullscreen();
             self.ivars().in_fullscreen_transition.set(false);
+            self.layout_titlebar();
             if let Some(target_fullscreen) = self.ivars().target_fullscreen.take() {
                 self.set_fullscreen(target_fullscreen);
             }
@@ -372,6 +379,7 @@ declare_class!(
                 };
             } else {
                 self.restore_state_from_fullscreen();
+                self.layout_titlebar();
             }
         }
 
@@ -787,6 +795,8 @@ impl WindowDelegate {
             window: window.retain(),
             previous_position: Cell::new(flip_window_screen_coordinates(window.frame())),
             previous_scale_factor: Cell::new(scale_factor),
+            titlebar_buttons: Cell::new(None),
+            native_titlebar: Cell::new(None),
             resize_increments: Cell::new(resize_increments),
             decorations: Cell::new(attrs.decorations),
             resizable: Cell::new(attrs.resizable),
@@ -1790,7 +1800,82 @@ fn restore_and_release_display(monitor: &MonitorHandle) {
     }
 }
 
+impl WindowDelegate {
+    fn layout_titlebar(&self) -> Option<f64> {
+        let state = self.ivars();
+        let (left, center) = state.titlebar_buttons.get()?;
+        let window = self.window();
+        let native = state.in_fullscreen_transition.get()
+            || window.styleMask().contains(NSWindowStyleMask::FullScreen);
+        if native && state.native_titlebar.get().is_none() {
+            return None;
+        }
+        let buttons = [
+            window.standardWindowButton(NSWindowButton::NSWindowCloseButton)?,
+            window.standardWindowButton(NSWindowButton::NSWindowMiniaturizeButton)?,
+            window.standardWindowButton(NSWindowButton::NSWindowZoomButton)?,
+        ];
+        // SAFETY: This delegate owns a live window on the AppKit main thread.
+        // Each parent is retained during traversal. A different view hierarchy
+        // leaves the default titlebar intact.
+        let container = unsafe {
+            let mut view = buttons[0].superview()?;
+            for _ in 0..4 {
+                if view.class().name().ends_with("TitlebarContainerView") {
+                    break;
+                }
+                view = view.superview()?;
+            }
+            if !view.class().name().ends_with("TitlebarContainerView") {
+                return None;
+            }
+            view
+        };
+        let mut rect = container.frame();
+        let frames = buttons.each_ref().map(|b| b.frame());
+        let (height, origins) = if native {
+            state.native_titlebar.take()?
+        } else {
+            let spacing = frames[1].origin.x - frames[0].origin.x;
+            if spacing <= 0. || frames.iter().any(|b| b.size.height > 2. * center) {
+                return None;
+            }
+            if state.native_titlebar.get().is_none() {
+                state.native_titlebar.set(Some((rect.size.height, frames.map(|b| b.origin))));
+            }
+            let positions = std::array::from_fn(|i| {
+                NSPoint::new(left + spacing * i as f64, (center - frames[i].size.height / 2.).round())
+            });
+            (2. * center, positions)
+        };
+        let y = window.frame().size.height - height;
+        // SAFETY: Sizes come from this window's AppKit views or finite toolbar
+        // dimensions. These retained views belong to this window's main thread.
+        unsafe {
+            if rect.size.height != height || rect.origin.y != y {
+                rect.size.height = height;
+                rect.origin.y = y;
+                container.setFrame(rect);
+            }
+            for (button, origin) in buttons.iter().zip(origins) {
+                if button.frame().origin != origin {
+                    button.setFrameOrigin(origin);
+                }
+            }
+        }
+        (!native).then_some(origins[2].x + frames[2].size.width)
+    }
+}
+
 impl WindowExtMacOS for WindowDelegate {
+    fn position_titlebar_buttons(&self, left: f64, center: f64) -> Option<f64> {
+        if !(left >= 0. && center > 0. && left.is_finite() && center.is_finite()) {
+            return None;
+        }
+        self.ivars().titlebar_buttons.set(Some((left, center)));
+        self.layout_titlebar()
+    }
+
     fn set_panel_keyboard(&self, editing: bool) {
         if !self.window().isKindOfClass(WinitPanel::class()) {
             return;

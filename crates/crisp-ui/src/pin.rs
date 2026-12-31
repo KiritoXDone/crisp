@@ -771,10 +771,11 @@ impl PinWindowState {
                         } else {
                             1.
                         };
-                        // Hover changes the badges, not the bitmap. Keep
-                        // these bounds pending through settling layout passes.
+                        // CPUI accumulates damage across layout passes. Submit each
+                        // stroke update once, including those added after declaration.
                         let mut dirty = Vec::new();
-                        if let Some(damage) = self.edit.as_ref().and_then(|edit| edit.damage) {
+                        if let Some(damage) = self.edit.as_mut().and_then(|edit| edit.damage.take())
+                        {
                             dirty.push(damage);
                         }
                         let rect = Rect::new(
@@ -914,12 +915,11 @@ impl PinWindowState {
         self.painted_badges = self.show_badges;
         self.painted_selection.clone_from(&self.selected);
         let Some(content) = &self.content else { return };
-        if let Some(edit) = &mut self.edit {
-            edit.damage = None;
-            if let Err(err) = edit.refresh(content) {
-                self.notice = err.to_string();
-                return;
-            }
+        if let Some(edit) = &mut self.edit
+            && let Err(err) = edit.refresh(content)
+        {
+            self.notice = err.to_string();
+            return;
         }
         let Some((size, stride, bytes)) = self.display_pixels() else {
             return;

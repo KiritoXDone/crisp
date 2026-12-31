@@ -14,9 +14,13 @@ impl App for Borders {
     }
 
     fn paint(&mut self, _: u32, frame: &mut Frame<'_>, rect: Rect) {
-        let (x, y, w, h) = frame.damage_rect();
-        self.drawn
-            .push(Rect::new(x as f32, y as f32, w as f32, h as f32));
+        let dirty = frame.damage_rect();
+        self.drawn.push(Rect::new(
+            dirty.x as f32,
+            dirty.y as f32,
+            dirty.width as f32,
+            dirty.height as f32,
+        ));
         frame.rect(rect, Color::hex(0x123456));
     }
 }
@@ -33,13 +37,18 @@ fn overlapping_strips_do_not_trigger_the_sixty_percent_fallback() {
     assert_eq!(app.drawn.len(), 2);
     assert_eq!(app.drawn.iter().map(|r| r.w * r.h).sum::<f32>(), 1278.);
 
-    // A full region must remain disjoint even when coalescing extra rectangles.
+    // Nearby changes can share a pass without repainting outside their bounding strip.
     app.drawn.clear();
     app.damage = (0..18)
         .map(|i| Rect::new((i * 20) as f32, 40., 3., 2.))
         .collect();
     ctx.frame(&mut target, &mut app);
-    assert_eq!(app.drawn.len(), 16);
+    assert!(app.drawn.len() <= 3);
+    assert!(app.drawn.iter().map(|r| r.w * r.h).sum::<f32>() <= 343. * 2.);
+    assert_disjoint_coverage(&app);
+}
+
+fn assert_disjoint_coverage(app: &Borders) {
     for (i, a) in app.drawn.iter().enumerate() {
         assert!(app.drawn[..i].iter().all(|b| {
             let r = a.intersect(*b);
@@ -70,6 +79,16 @@ fn five_k_crossing_borders_only_paint_the_union() {
         app.drawn.iter().map(|r| r.w * r.h).sum::<f32>(),
         4096. * 2. + 2. * 2304. - 4.
     );
+
+    // Even the cheapest pair of these strips spans more than 32 Ki extra pixels.
+    // Fill all 16 damage slots, then force compaction without losing any strip.
+    app.drawn.clear();
+    app.damage = (0..18)
+        .map(|i| Rect::new((i * 275) as f32, 40., 3., 200.))
+        .collect();
+    assert!(target.frame(&mut ctx, &mut app).drawn);
+    assert_eq!(app.drawn.len(), 16);
+    assert_disjoint_coverage(&app);
 }
 
 #[test]
@@ -91,7 +110,7 @@ fn opaque_bgra_respects_padding_clip_origin_and_invalid_layouts() {
         fn paint(&mut self, _: u32, frame: &mut Frame<'_>, rect: Rect) {
             frame.rect(rect, Color::hex(0));
             let pixels = [
-                1, 2, 3, 255, 4, 5, 6, 255, 99, 99, 7, 8, 9, 255, 10, 11, 12, 255,
+                1, 2, 3, 255, 4, 5, 6, 0, 99, 99, 7, 8, 9, 64, 10, 11, 12, 255,
             ];
             frame.bgra_opaque((-1., 0.), 2, 2, 10, &pixels, rect);
             frame.bgra_opaque((1., 0.), 2, 2, 10, &pixels, Rect::new(1., 1., 1., 1.));
@@ -106,6 +125,36 @@ fn opaque_bgra_respects_padding_clip_origin_and_invalid_layouts() {
     assert_eq!(
         target.snapshot().pixels,
         [0xff060504, 0xff000000, 0xff0c0b0a, 0xff090807]
+    );
+}
+
+#[test]
+fn premultiplied_bgra_applies_pin_opacity_once_over_existing_pixels() {
+    struct Pin;
+    impl App for Pin {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            ui.custom_area(0, Sizing::FILL, Sizing::FILL);
+        }
+        fn paint(&mut self, _: u32, frame: &mut Frame<'_>, rect: Rect) {
+            frame.rect(rect, Color::hex(0x00ff00));
+            // Half-transparent red and fully transparent black, then padding and opaque blue.
+            let pixels = [
+                0, 0, 128, 128, 0, 0, 0, 0, 99, 99, 255, 0, 0, 255, 255, 0, 0, 255,
+            ];
+            frame.with_opacity(0.5, |frame| {
+                frame.bgra_premultiplied((0., 0.), 2, 2, 10, &pixels, rect);
+            });
+            for stride in [7, 11, usize::MAX] {
+                frame.bgra_premultiplied((0., 0.), 2, 2, stride, &pixels, rect);
+            }
+        }
+    }
+    let mut ctx = Context::new(Theme::dark());
+    let mut target = Offscreen::new(2., 2., 1.).unwrap();
+    ctx.frame(&mut target, &mut Pin);
+    assert_eq!(
+        target.snapshot().pixels,
+        [0xff40bf00, 0xff00ff00, 0xff007f80, 0xff007f80]
     );
 }
 

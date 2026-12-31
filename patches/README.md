@@ -1,35 +1,42 @@
 # Pinned renderer sources
 
-The base import contains the normalized crates.io manifests, source trees,
-build script, readmes and license notices from the versions locked in
-b0380ed. Examples, standalone tests, package caches and nested lockfiles are
-omitted. Build through the workspace.
+The base imports contain the normalized crates.io manifests, sources, build
+scripts, readmes and license notices. Examples, standalone tests, package
+caches and nested lockfiles are omitted. Build through the workspace.
 
 | Crate | Version | Upstream commit | crates.io SHA-256 |
 | --- | --- | --- | --- |
-| cpui | 0.4.3 | 1ae45c625a4f63c00e7c4814a406711393dda7bc | 0b3466031864764c2d591821e232f716909dae43a9414613b539726e42946acc |
-| cpui-render | 0.4.3 | 1ae45c625a4f63c00e7c4814a406711393dda7bc | 522fc3fc1aad4958923f488980df9aeb12c99b725cd1add91ab55faf0629104d |
+| cpui | 0.5.0 | 9da2ac3e45f42eed85f79c1810d9879eb6d89a01 | b0a645f17282ff28dcaed9b23f9ed1ae43d1d9c2de7aae25468d0b28a1b1ca2c |
+| cpui-render | 0.5.0 | 9da2ac3e45f42eed85f79c1810d9879eb6d89a01 | 5891e64ef429becf48aef97e26aa7ba28f3aff24f43b7123f6e5f7e08a13b0bd |
 | winit | 0.30.13 | e9809ef54b18499bb4f2cac945719ecc2a61061b | a6755fa58a9f8350bd1e472d4c3fcc25f824ec358933bba33306d0b63df5978d |
 
-## P1 · Custom damage
+[CPUI 0.5.0](https://github.com/DEEIX-AI/cpui/releases/tag/v0.5.0) supplies
+custom damage, native destruction handling, Apple layer teardown and opaque
+BGRA drawing. The workspace still overrides `cpui` for native policies and control hooks,
+`cpui-render` for translucent pins and mapped test buffers, and `winit` for
+native window policies. `cpui-icons` comes directly from crates.io.
 
-`CustomArea::damage` (on its element builder) takes local logical rectangles each
-pass. Use a stable revision for the immutable source. The normal layout/hash
-path still covers moves and replacements. A failed presentation invalidates
-the next frame. The renderer subtracts intersections, joins full edges and
-compacts only at 16 slots. Buffer ages still combine prior changes through
-the same region. `Frame::damage_rect` exposes the actual physical repaint.
-Workspace regression tests exercise the real CPUI paint callbacks.
+## P1 · Custom damage (upstream)
+
+Submit each local logical change once to `CustomArea::damage`. CPUI accumulates
+changes by widget ID across layout passes and resolves them against the final
+layout. Keep the source revision stable until the content is replaced.
+The upstream region algorithm targets three passes for nearby changes and
+allows up to 16 disjoint rectangles for sparse changes. Buffer-age repair
+uses the same region. `Frame::damage_rect()` returns a physical `PixelRect`
+for the current paint clip. [Renderer tests](../crates/crisp-ui/tests/render.rs)
+cover both compaction cases and compare rotating 5K buffers pixel for pixel.
 
 ## P2 · Surface lifetime
 
-CPUI's Surface owns the occlusion transition, including failed opens, suspend,
-native Destroyed, programmatic close and loop exit. Dropping the Apple presenter
-clears CALayer contents, detaches it with animations disabled and releases the
-IOSurface pool. Nonactivating panels also disable the AppKit window animation.
+CPUI handles native `Destroyed` events and occludes hidden surfaces. Dropping
+the upstream Apple presenter clears CALayer contents, detaches the layer with
+animations disabled and releases the IOSurface pool. This retires the local
+`Surface::drop`, destruction handler and presenter cleanup. The winit patch
+still disables the AppKit window animation for nonactivating panels.
 With a sleeping monitor, closing animations otherwise kept WindowServer backing
 stores and display link threads alive across rapid open/close cycles. The other native presenters already drop their owned mappings.
-Use the signed bundle cycle probe below to check both live and post-close memory.
+Use the [signed bundle cycle probe](../docs/SPIKES.md) to check both live and post-close memory.
 
 ## P3 · Host policies
 
@@ -60,6 +67,25 @@ Display windows can supply a native physical origin, avoiding the ambiguity
 of re-scaling a mixed-DPI desktop coordinate.
 The CPUI app error type accepts I/O failures so a host can propagate platform
 or transport errors through the existing run entry point.
+
+On Windows, an opaque resizable window with an integrated title bar asks
+DWM for rounded corners and extends the top frame by one physical pixel for
+the native shadow. The sizing subclass keeps its original client coordinates.
+See the [frame hook](cpui/src/platform/windows/frame.rs).
+
+[`Ui::window_corner_radii`](cpui/src/window.rs) exposes native corner radii
+in layout units. On Windows the DWM result, maximization and the dynamically
+resolved `IsWindowArranged` determine the value. On macOS the frame view's
+`effectiveCornerRadii` supplies each radius. Older systems use the optional
+read-only private `_cornerRadius` selector when available. Unknown or
+fullscreen geometry falls back to zero. Linux uses square opaque windows.
+
+For integrated macOS windows, [the winit delegate](winit/src/platform_impl/macos/window_delegate.rs)
+places the actual traffic lights at the optional toolbar coordinates, preserves
+AppKit's button spacing and restores the original geometry before fullscreen.
+The application reads the trailing edge of the controls from CPUI. On maximized
+Windows and Linux windows, `Ui::extend_caption_hit` lets a caption button
+reach the screen edge while preserving its painted size.
 
 An explicit position requested on the first frame overrides initial centering.
 This keeps the recording controls outside the source when the window is shown.
@@ -92,12 +118,18 @@ runtime) opt-in via the `linux-a11y` feature so the stripped Linux core binary
 stays within the ≤ 8 MiB release budget while preserving macOS and Windows
 native accessibility adapters.
 
+Both manifests disable the extra title-bar renderer. `cpui-render` now uses
+upstream's `miniz_oxide` 0.9, already present through `flate2`. The former
+downgrade to 0.8 no longer removes a dependency. Mapped pixels use `bytemuck`.
+The [Linux release build](../release/linux/build_tarball.sh) probes the
+x86_64 LTO linker for machine outlining to share repeated instructions.
+
 ## P4 · BGRA row copies
 
-`Frame::bgra_opaque` takes physical dimensions, byte stride and already opaque
-BGRA8. Clipping, pending glyphs and partial repaint apply before copying rows.
-For translucent pins, `Frame::bgra_premultiplied` uses source-over with
-inherited opacity applied once to color and alpha.
+Upstream `Frame::bgra_opaque` takes physical dimensions and a byte stride,
+ignoring the source alpha byte. The local `Frame::bgra_premultiplied` shares
+the same layout checks, clipping and row traversal. It composites translucent
+pins with source-over, applying inherited opacity once to color and alpha.
 
 ScreenCaptureKit supplies sRGB pixels on all displays. CPUI's stock Apple
 presenter already tags each IOSurface as sRGB. Capture overlays, pins, the
@@ -114,13 +146,29 @@ primary drag samples in arrival order, cleared when input is consumed.
 See the [reproduction commands and host measurements](../docs/SPIKES.md)
 for the 5K rendering oracle, signed native teardown checks and release gates.
 
-## Additional upstreamable CPUI refinements
+## Control customization
 
-- The [Winc source map](../docs/design/winc.md) documents the optional control styles in `patches/cpui/src/theme.rs`. `actions` separates solid fills from text accents. An explicit `with_accent` overrides the primary fill for document swatches. `menu_active` unifies keyboard and pointer highlighting. `tooltip_delay` allows a fixed pointer delay even when moving between nearby controls.
-- In `src/ui/`, `sidebar.rs` accepts a colored marker and a separate hover background, and `text_input.rs` supports filled fields and an optional trailing action slot. `container.rs` exposes hover while building children so a shortcut row can show inline actions without an extra frame and keep hover as the pointer enters those actions. `switch.rs`, `segmented.rs` and `tabs.rs` share time-based indicator motion when requested. Stock controls keep their default feedback. Exercise the opt-in paths with `cargo test --locked -p crisp-ui --all-features --test winc_workbench`.
+The [Winc source map](../docs/design/winc.md) links each rule to Crisp code.
+The [theme](../crates/crisp-ui/src/theme.rs) supplies the palettes, navigation
+layout and focus rings. CPUI retains input, hit testing and accessibility.
+The stock theme needs no customization.
+
+| Crisp implementation | Remaining CPUI extension and reason |
+| --- | --- |
+| [Buttons and menus](../crates/crisp-ui/src/theme/controls.rs) and [title bar](../crates/crisp-ui/src/theme/caption.rs) | `Theme::controls` accepts button colors and an active menu layer. CPUI uses the same active item for pointer, keyboard and activation. Swatches use stock `with_accent` and small icon buttons use upstream `icon_size`. |
+| [Search and shortcuts](../crates/crisp-ui/src/settings/hotkeys.rs) | `unframed_padded` keeps the editor's full hit area and reserves space for a separate trailing button. Plain `unframed` shrinks the target to the text line. Crisp paints the frame via `focus_within`. |
+| [Navigation](../crates/crisp-ui/src/history_view/sidebar.rs) and [shortcut rows](../crates/crisp-ui/src/settings/hotkeys/rows.rs) | `row_style` and `marker` keep each sidebar entry a single accessible link. `children_with_hover` exposes child hits while building a row so inline actions appear immediately and stay visible when entered. |
+| [Switch](../crates/crisp-ui/src/theme/switch.rs) and [segments](../crates/crisp-ui/src/theme/controls.rs) | `track_with` and `indicator_with` let Crisp supply geometry, paint and timing. CPUI still owns the switch label and keyboard behavior, segment measurements, minimum widths and roving focus. |
+| [Icons](../crates/crisp-ui/src/theme/icons.rs) | `IconSource::Stroked` and `IconShapes` share one grid, placement cache and stroke generator with custom frames. The cache and damage hash include the stroke width. |
+| [Pointer hints](../crates/crisp-ui/src/theme.rs) | `Theme::tooltip_delay` also applies when moving between adjacent elements. The ordinary window delay is skipped after the first hint. Element tooltips retain disabled anchors and icon-only accessibility checks. |
+
+Run `cargo test --locked -p crisp-ui --all-features` to exercise these hooks.
+For future upgrades, compare the contents of each pinned `src/` with its
+published crate using `git diff --no-index --stat`. Comparing vendored releases
+directly also counts changes made by upstream.
+
+## Additional host refinements
+
 - `patches/cpui/src/{app/view,context,window,ui/container}.rs` exposes native full-screen state separately from maximization. Integrated headers hide their buttons in full screen and ignore title-bar drags and double-clicks until the window returns.
-- `patches/cpui/src/ui/button.rs` allows a hover foreground for icon buttons. The Winc close button uses it to keep the glyph legible over its red hover background.
-
-- `patches/cpui/src/lib.rs`: re-exports `cpui_icons::{GRID as ICON_GRID, Shape as IconShape}` and the same `draw_stroked_icon` function used by CPUI. `IconSource::Stroked` decouples the optical center, grid size and pen width from the layout slot. Include the width in both placement caching and damage tracking.
-- `patches/cpui/src/input.rs`, `app/view.rs`: maps F13–F20 for the extended function keys already supported by the native agent and propagates held `Alt/Option` modifier state onto `Input` for native pin opacity wheel gestures.
-- `patches/cpui/src/ui/container.rs`: routes `Container::place<R>` through a zero-allocation non-generic `place_dyn` trampoline, eliminating repeated container/scroll/overlay monomorphization across hundreds of `.children(...)` call sites (−308 KiB on macOS ARM64 release).
+- `input.rs` and `app/view.rs` map F13–F20 for the extended function keys supported by the native agent. They preserve Alt/Option at wheel-event time for native pin opacity gestures.
+- `ui/container.rs` routes `Container::place<R>` through a zero-allocation non-generic `place_dyn` trampoline. Desktop entry points box the app once to share one `Runner<Box<dyn App>>` across hosts.

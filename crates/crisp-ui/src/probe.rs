@@ -12,7 +12,7 @@ use std::{
 struct Probe {
     input: Option<Receiver<String>>,
     scene: Option<Overlay>,
-    frame_size: (usize, usize),
+    frame_size: (u32, u32),
     waiting: bool,
 }
 
@@ -103,9 +103,9 @@ impl App for Probe {
         }
     }
     fn paint(&mut self, _: u32, frame: &mut Frame<'_>, rect: Rect) {
-        let (_, _, w, h) = frame.damage_rect();
         if self.frame_size == (0, 0) {
-            self.frame_size = (w, h);
+            let damage = frame.damage_rect();
+            self.frame_size = (damage.width, damage.height);
         }
         if let Some(scene) = &mut self.scene {
             scene.draw(frame, rect);

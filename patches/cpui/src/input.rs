@@ -1,5 +1,7 @@
 //! Pointer, wheel, key, text and input method input of one frame.
 
+use std::ops::Range;
+
 /// A named key or editing action.
 ///
 /// # Examples
@@ -745,6 +747,11 @@ pub struct Pinch {
 }
 
 impl Input {
+    /// A release followed by another press before the frame must keep the new pointer.
+    pub(crate) fn touch_lifted(&self) -> bool {
+        self.touch && self.released && !self.down
+    }
+
     /// Adds a pinch by `factor` about `center` to this frame's.
     pub(crate) fn pinch_by(&mut self, factor: f32, center: (f32, f32)) {
         if !(factor.is_finite() && factor > 0.0) {
@@ -795,6 +802,10 @@ pub struct Input {
     pub forward: bool,
     /// The press was cancelled (a touch became a drag). Its release is not a click.
     pub cancel: bool,
+    /// Focus left the window, even if it returned before the next frame.
+    pub(crate) lost_window_focus: bool,
+    /// The window lost the keyboard with popups reaching past it, which close them.
+    pub(crate) blurred: bool,
     /// Vertical scroll in logical pixels, positive downwards.
     pub scroll: f32,
     // Keep the total for native scroll routing and separate deltas for
@@ -853,6 +864,9 @@ pub struct Input {
     /// How a drag out of the window to another program ended, from
     /// [`FrameOutput::drag_out`](crate::FrameOutput::drag_out).
     pub drag_ended: Option<crate::DragEnd>,
+    /// The [`FrameOutput::copy_id`](crate::FrameOutput::copy_id) and result of the text write
+    /// from the previous frame. Read once by [`Ui::take_copy_result`](crate::Ui::take_copy_result).
+    pub copy_result: Option<(crate::Id, crate::CopyOutcome)>,
     /// The [`FrameOutput::file_dialog`](crate::FrameOutput::file_dialog) id and chosen paths of a
     /// closed file dialog. The paths are empty if it was cancelled.
     pub file_dialog: Option<(crate::Id, Vec<std::path::PathBuf>)>,
@@ -865,6 +879,9 @@ pub struct Input {
     pub(crate) wheel_control: bool,
     /// The keys added with [`push_key`](Input::push_key), each with the length `text` had then.
     key_text: Vec<(Key, usize)>,
+    /// Byte ranges of individual pastes among typed characters.
+    pastes: Vec<Range<usize>>,
+    held_pastes: Vec<Range<usize>>,
     /// Text and keys held back for a later pass, as in `text` and `key_text`.
     held_text: String,
     held_keys: Vec<(Key, usize)>,
@@ -876,7 +893,7 @@ pub struct Input {
 struct HeldFocusInput {
     text: String,
     keys: Vec<Key>,
-    paste: bool,
+    pastes: Vec<Range<usize>>,
     phase: FocusInputPhase,
 }
 
@@ -896,6 +913,16 @@ impl FocusInputPhase {
 }
 
 impl Input {
+    pub(crate) fn clear_preedit(&mut self) {
+        self.preedit.clear();
+        self.preedit_cursor = None;
+    }
+
+    pub(crate) fn commit_text(&mut self, text: &str) {
+        self.clear_preedit();
+        self.text.push_str(text);
+    }
+
     /// Adds an editing key pressed after the text typed so far.
     ///
     /// Keys and text apply in the order they arrived: Backspace and then `x` replace the
@@ -950,9 +977,35 @@ impl Input {
         }
     }
 
+    /// Appends the clipboard text of a paste shortcut, keeping it apart from adjacent typing.
+    /// A host that fills [`text`](Self::text) directly with a paste shortcut treats the whole
+    /// text as one paste.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # let mut input = cpui::Input::default();
+    /// input.push_shortcut(cpui::Shortcut::command('v'));
+    /// input.push_paste("line 1\nline 2");
+    /// ```
+    pub fn push_paste(&mut self, text: &str) {
+        let start = self.text.len();
+        self.text.push_str(text);
+        self.pastes.push(start..self.text.len());
+    }
+
     /// Holds back what arrived after the first key that later input has to follow: a key with
     /// text after it, or Tab with anything after it. Space is not one, as its text comes with it.
     pub(crate) fn hold_later(&mut self) {
+        // A host may have edited the public text buffer between pastes.
+        let mut end = 0;
+        self.pastes.retain(|r| {
+            let valid = r.start >= end && self.text.get(r.clone()).is_some();
+            if valid {
+                end = r.end;
+            }
+            valid
+        });
         let (text, recorded) = (&self.text, &self.key_text);
         let split = recorded.iter().enumerate().position(|(n, &(key, at))| {
             if key == Key::Space {
@@ -962,6 +1015,12 @@ impl Input {
             let next = (later.iter().find(|&&(k, _)| k != Key::Space)).map_or(text.len(), |k| k.1);
             next > at || (key == Key::Tab && (!later.is_empty() || at < text.len()))
         });
+        // Older hosts pass a paste shortcut and its text without explicit ranges. Even a
+        // clipboard image with no text is a paste.
+        if self.pastes.is_empty() && self.shortcuts.iter().any(|s| s.pastes()) {
+            let start = split.map_or(0, |n| self.key_text[n].1);
+            self.pastes.push(start..self.text.len());
+        }
         let Some(n) = split else {
             return;
         };
@@ -977,6 +1036,14 @@ impl Input {
         }
         self.held_keys.extend(later.iter().map(|&(key, from)| (key, from - at)));
         self.key_text.truncate(n + 1);
+        // A paste following Tab or a selection key belongs to the same pass as its text.
+        let split = self.pastes.partition_point(|range| range.start < at);
+        for range in self.pastes.drain(split..) {
+            self.held_pastes.push(range.start - at..range.end - at);
+        }
+        if self.pastes.is_empty() && !self.held_pastes.is_empty() {
+            self.shortcuts.retain(|s| !s.pastes());
+        }
         self.held_text.push_str(&self.text[at..]);
         self.text.truncate(at);
     }
@@ -987,8 +1054,7 @@ impl Input {
         if self.held_focus.phase != FocusInputPhase::Ready {
             return false;
         }
-        let paste = self.shortcuts.iter().any(|shortcut| shortcut.pastes());
-        let has_text = !self.text.is_empty() || paste;
+        let has_text = !self.text.is_empty() || !self.pastes.is_empty();
         // Do not replay input that an earlier widget in this build already took.
         if (!has_text && self.keys.is_empty())
             || (has_text && claimed.claims_text())
@@ -1000,7 +1066,7 @@ impl Input {
         std::mem::swap(&mut self.keys, &mut self.held_focus.keys);
         self.key_text.clear();
         self.shortcuts.retain(|shortcut| !shortcut.pastes());
-        self.held_focus.paste = paste;
+        std::mem::swap(&mut self.pastes, &mut self.held_focus.pastes);
         self.held_focus.phase = FocusInputPhase::Held;
         true
     }
@@ -1030,19 +1096,20 @@ impl Input {
         self.held_focus.phase.for_widget(&mut self.text, &mut self.held_focus.text)
     }
 
+    pub(crate) fn widget_pastes(&self) -> &[Range<usize>] {
+        self.held_focus.phase.for_widget(&self.pastes, &self.held_focus.pastes)
+    }
+
     pub(crate) fn widget_pasted(&self) -> bool {
-        if self.held_focus.phase == FocusInputPhase::Replaying {
-            self.held_focus.paste
-        } else {
-            self.shortcuts.iter().any(|shortcut| shortcut.pastes())
-        }
+        !self.widget_pastes().is_empty()
     }
 
     pub(crate) fn keyboard_origin(&self) -> bool {
         !self.shortcuts.is_empty()
             || !self.keys.is_empty()
             || !self.held_focus.keys.is_empty()
-            || self.held_focus.paste
+            || !self.held_focus.pastes.is_empty()
+            || !self.pastes.is_empty()
     }
 
     /// Restores the input held back by [`hold_later`](Self::hold_later), after
@@ -1057,6 +1124,7 @@ impl Input {
         }
         std::mem::swap(&mut self.text, &mut self.held_text);
         std::mem::swap(&mut self.key_text, &mut self.held_keys);
+        std::mem::swap(&mut self.pastes, &mut self.held_pastes);
         self.keys.extend(self.key_text.iter().map(|&(key, _)| key));
         true
     }
@@ -1074,7 +1142,11 @@ impl Input {
 
     /// Vertical wheel totals (ordinary, Alt/Option), sampled at event time.
     pub fn wheel_y(&self) -> (f32, f32) {
-        self.wheel_y.unwrap_or(if self.alt { (0., self.scroll) } else { (self.scroll, 0.) })
+        self.wheel_y.unwrap_or(if self.alt {
+            (0., self.scroll)
+        } else {
+            (self.scroll, 0.)
+        })
     }
 
     /// Clears per-frame events. Keeps the pointer position, held state and preedit.
@@ -1083,9 +1155,11 @@ impl Input {
             self.held_focus.phase = FocusInputPhase::Spent;
             self.held_focus.text.clear();
             self.held_focus.keys.clear();
-            self.held_focus.paste = false;
+            self.held_focus.pastes.clear();
         }
         (self.pressed, self.released, self.cancel) = (false, false, false);
+        self.lost_window_focus = false;
+        self.blurred = false;
         self.drag_samples.clear();
         self.secondary = false;
         (self.middle_pressed, self.middle_released) = (false, false);
@@ -1103,9 +1177,11 @@ impl Input {
         self.key_text.clear();
         self.dropped.clear();
         self.dropped_text = None;
+        self.copy_result = None;
         (self.file_dialog, self.file_dialog_unavailable) = (None, None);
         self.drag_ended = None;
         self.shortcuts.clear();
+        self.pastes.clear();
         self.text.clear();
     }
 

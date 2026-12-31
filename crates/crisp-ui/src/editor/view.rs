@@ -210,10 +210,7 @@ impl EditorOverlay {
         }
     }
 
-    fn damage(&self, scale: f32) -> Vec<Rect> {
-        // CPUI may rebuild layout several times before one paint. Keep all
-        // edits pending until paint, including changes from an earlier pass.
-        let mut dirty = self.dirty.clone();
+    fn prepare_damage(&mut self, scale: f32) {
         let now = self.hud(scale);
         if let Some(old) = self.painted
             && (old.selection, old.hovering) != (now.selection, now.hovering)
@@ -228,7 +225,7 @@ impl EditorOverlay {
                 }
             };
             for r in selection_damage(revealed(old), revealed(now)) {
-                dirty.push(self.rect(r));
+                self.dirty.push(self.rect(r));
             }
             // A changed crop can move mosaic cells or change blur samples even
             // in the overlap, which selection_damage deliberately skips.
@@ -239,19 +236,19 @@ impl EditorOverlay {
                         Primitive::Mosaic { .. } | Primitive::GaussianBlur { .. }
                     ) && let Some(affected) = common.intersection(layer.bounds)
                     {
-                        dirty.push(self.rect(affected));
+                        self.dirty.push(self.rect(affected));
                     }
                 }
             }
             for r in [old.selection, now.selection] {
                 if !r.size.is_empty() {
                     let r = self.rect(r);
-                    subtract(r.inset(-7., -7.), r.inset(7., 7.), |s| dirty.push(s));
+                    subtract(r.inset(-7., -7.), r.inset(7., 7.), |s| self.dirty.push(s));
                 }
             }
         }
         let bounds = self.source.bounds();
-        for rect in &mut dirty {
+        for rect in &mut self.dirty {
             *rect = scaled(rect.intersect(bounds), scale);
         }
         if let Some(old) = self.painted {
@@ -259,9 +256,9 @@ impl EditorOverlay {
             // independently, leaving strip intersections to CPUI's disjoint region.
             let mut update = |before: Option<Rect>, after: Option<Rect>, changed: bool| {
                 if before != after || changed || old.chrome != now.chrome {
-                    dirty.extend(before);
+                    self.dirty.extend(before);
                     if before != after {
-                        dirty.extend(after);
+                        self.dirty.extend(after);
                     }
                 }
             };
@@ -300,7 +297,6 @@ impl EditorOverlay {
             );
             update(old.hot, now.hot, false);
         }
-        dirty
     }
 
     pub(super) fn segment_damage(&mut self, start: PointI32, end: PointI32, pad: f32) {
@@ -646,12 +642,14 @@ impl EditorOverlay {
             self.poll_translation(ui);
         }
         // Floating controls must not change the stable canvas node index.
-        let damage = self.damage(s);
+        self.prepare_damage(s);
         ui.custom_area(tag, Sizing::FILL, Sizing::FILL)
             .opaque()
             .revision(self.descriptor().generation.0)
-            .damage(&damage)
+            .damage(&self.dirty)
             .track_pointer();
+        // CPUI collects bounds across layout passes. Reuse the buffer for new edits.
+        self.dirty.clear();
         if !self.style_options
             && self.mask_input.is_none()
             && !self.exporting
@@ -804,8 +802,7 @@ impl EditorOverlay {
         if self.document.layers().is_empty() && self.filter_preview.is_none() {
             return Ok(());
         }
-        let (x, y, w, h) = frame.damage_rect();
-        let (x, y) = (x.max(0) as u32, y.max(0) as u32);
+        let damage = frame.damage_rect();
         let d = self.descriptor();
         let scale = frame.scale();
         let effect_clip = self
@@ -817,8 +814,10 @@ impl EditorOverlay {
         self.tiles
             .set_filter_crop(self.selection().filter(|_| self.candidate().is_none()));
         let src = snapshot(&self.source, canvas)?;
-        for ty in y / TILE_SIZE..(y + h as u32).min(d.height).div_ceil(TILE_SIZE) {
-            for tx in x / TILE_SIZE..(x + w as u32).min(d.width).div_ceil(TILE_SIZE) {
+        let bottom = (damage.y + damage.height).min(d.height);
+        let right = (damage.x + damage.width).min(d.width);
+        for ty in damage.y / TILE_SIZE..bottom.div_ceil(TILE_SIZE) {
+            for tx in damage.x / TILE_SIZE..right.div_ceil(TILE_SIZE) {
                 let (dx, dy) = (tx * TILE_SIZE, ty * TILE_SIZE);
                 let tile = RectI32 {
                     origin: canvas.origin.checked_offset(dx as i32, dy as i32).unwrap(),
@@ -959,7 +958,6 @@ impl EditorOverlay {
                 f.text(font, (x, r.y + 15.), text, self.chrome.ink, r);
             });
         }
-        self.dirty.clear();
         self.painted = Some(hud);
     }
 }

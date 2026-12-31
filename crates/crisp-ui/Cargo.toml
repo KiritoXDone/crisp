@@ -17,7 +17,7 @@ linux-ffmpeg = ["media"]
 crisp-core.workspace = true
 crisp-document = { path = "../crisp-document" }
 crisp-capture = { path = "../crisp-capture" }
-cpui = "=0.4.3"
+cpui = "=0.5.0"
 crisp-ipc.workspace = true
 crisp-platform.workspace = true
 memmap2.workspace = true

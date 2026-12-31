@@ -4,8 +4,9 @@ Measured 2026-12-28 on Mac17,9, Apple M5 Pro arm64, 15 CPUs, 24 GiB RAM,
 macOS 27.3 (26C62), rustc 1.101.0 (4fe83d837 2026-12-22). The primary
 display was online but asleep, 5120×2880 at 2×, 144 Hz, sRGB. All benchmark
 binaries used the default release profile with thin LTO, opt-level z, one
-codegen unit, panic abort and stripping. The pinned forks and upstream
-commit IDs are in [the patch guide](../patches/README.md).
+codegen unit, panic abort and stripping. These measurements used CPUI 0.4.3
+and winit 0.30.13. See the [original source pins](https://github.com/KiritoXDone/crisp/blob/27db03c5bf0efce1e9c2c63921c78207e245a1ad/patches/README.md)
+and the [current patch guide](../patches/README.md).
 
 ## Reproduction
 

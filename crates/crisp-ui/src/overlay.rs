@@ -498,8 +498,8 @@ impl Overlay {
 
     pub(crate) fn background(&mut self, frame: &mut Frame<'_>, rect: Rect) {
         let d = self.desc;
-        let (_, _, w, h) = frame.damage_rect();
-        if (w, h) == (d.width as usize, d.height as usize) {
+        let damage = frame.damage_rect();
+        if (damage.width, damage.height) == (d.width, d.height) {
             self.full_draws += 1;
         }
         frame.bgra_opaque(

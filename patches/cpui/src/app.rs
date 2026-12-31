@@ -1,10 +1,12 @@
 //! Application entry point, window options and [`run`].
 
+mod popup;
 mod runner;
 mod touch;
 mod view;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use cpui_render::{FontSet, FontSpec, Frame, Rect};
 use winit::event_loop::EventLoop;
@@ -60,7 +62,9 @@ pub trait App: 'static {
     ///
     /// It runs only while some of the area is redrawn, which a change elsewhere in the window need
     /// not cause, and may run more than once in a frame. So only draw here, the same each time, and
-    /// leave changes of state to [`ui`](Self::ui).
+    /// leave changes of state to [`ui`](Self::ui). An
+    /// [animated](crate::Element::animated) area is painted on every refresh without `ui`, and
+    /// reads what moves it here.
     fn paint(&mut self, tag: u32, frame: &mut Frame<'_>, rect: Rect) {
         let _ = (tag, frame, rect);
     }
@@ -133,6 +137,7 @@ pub trait App: 'static {
     }
 }
 
+// All native hosts share one Runner implementation and one event loop.
 impl App for Box<dyn App> {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         (**self).ui(ui);
@@ -654,10 +659,16 @@ pub struct Options {
     pub decorations: bool,
     /// Show what is behind the window where nothing is drawn. See [`Options::transparent`].
     pub transparent: bool,
+    /// Spare buffer idle time. See [`Options::spare_surface_idle_timeout`].
+    pub spare_surface_idle_timeout: Option<Duration>,
     /// Let the pointer through to what is behind. See [`Options::click_through`].
     pub click_through: bool,
+    /// Popups may reach past the window. See [`Options::popups_outside`].
+    pub popups_outside: bool,
     /// Take the keyboard focus when opening. See [`Options::focused`].
     pub focused: bool,
+    /// Pause loading animations in the background. See [`Options::pause_loading_when_unfocused`].
+    pub pause_loading_when_unfocused: bool,
     /// Persistent native non-activating overlay policy.
     pub nonactivating: bool,
     /// Sample the pointer once after placement, before the first mouse move.
@@ -676,6 +687,8 @@ pub struct Options {
     pub parent: Option<Window>,
     /// Extend the content into the title bar. See [`Options::integrated_title_bar`].
     pub integrated_title_bar: bool,
+    /// Left edge and vertical center of the native macOS title bar buttons.
+    pub title_bar_buttons: Option<(f32, f32)>,
     /// Title bar and taskbar icon (Windows, Linux). macOS uses the app bundle's.
     pub icon: Option<Bitmap>,
     /// The application's identity to the desktop, shared by all windows. See [`Options::app_id`].
@@ -715,8 +728,11 @@ impl Default for Options {
             always_on_top: false,
             decorations: true,
             transparent: false,
+            spare_surface_idle_timeout: None,
             click_through: false,
+            popups_outside: false,
             focused: true,
+            pause_loading_when_unfocused: false,
             nonactivating: false,
             #[cfg(target_os = "macos")]
             initial_hover: false,
@@ -727,6 +743,7 @@ impl Default for Options {
             skip_taskbar: false,
             parent: None,
             integrated_title_bar: false,
+            title_bar_buttons: None,
             icon: None,
             app_id: None,
             appearance: Appearance::System,
@@ -1046,6 +1063,30 @@ impl Options {
         self
     }
 
+    /// Sets how long this window keeps its spare presentation buffer after presenting a frame.
+    ///
+    /// On macOS and iOS, the default is two seconds so a blinking caret can reuse the spare
+    /// `IOSurface` without an extra wake-up. The minimum is 100 ms. Detached popups inherit
+    /// this setting. Other platforms ignore it.
+    ///
+    /// A delay shorter than the update interval can lower the memory footprint between frames.
+    /// Marking the spare reclaimable may wake the app, and losing its contents requires a full
+    /// redraw on reuse. The displayed image and the two-second drawing cache timeout are unchanged.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use cpui::Options;
+    /// use std::time::Duration;
+    ///
+    /// let editor = Options::new("Editor").spare_surface_idle_timeout(Duration::from_millis(200));
+    /// ```
+    #[must_use]
+    pub fn spare_surface_idle_timeout(mut self, timeout: Duration) -> Options {
+        self.spare_surface_idle_timeout = Some(timeout);
+        self
+    }
+
     /// Sets whether the pointer goes through the window to what is behind it, as for an overlay
     /// that only shows something. Change it later with
     /// [`Ui::set_click_through`](crate::Ui::set_click_through).
@@ -1066,6 +1107,29 @@ impl Options {
         self
     }
 
+    /// Lets menus, context menus, popovers, selects, comboboxes, pickers, tooltips and overlays
+    /// beside an anchor or at the pointer reach past the window, as in a window too small to hold
+    /// them: they are kept on the screen instead, and one that does not fit in the window is
+    /// shown in a popup window of its own, which never takes the keyboard. Dialogs, sheets,
+    /// toasts and other overlays stay in the window. A popup past the window closes when the
+    /// window loses the keyboard.
+    ///
+    /// Ignored on Wayland, the web and mobile, and by [offscreen frames](crate::Context::frame).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use cpui::Options;
+    ///
+    /// let options = Options::new("Pin").size(80, 60).popups_outside(true);
+    /// assert!(options.popups_outside);
+    /// ```
+    #[must_use]
+    pub fn popups_outside(mut self, popups_outside: bool) -> Options {
+        self.popups_outside = popups_outside;
+        self
+    }
+
     /// Sets whether the window takes the keyboard focus when it opens. One that does not, such
     /// as a notification, leaves the focus where the user is working, also when it is opened
     /// again while open.
@@ -1083,6 +1147,25 @@ impl Options {
     #[must_use]
     pub fn focused(mut self, focused: bool) -> Options {
         self.focused = focused;
+        self
+    }
+
+    /// Pauses loading animations while the window lacks keyboard focus. Off by default.
+    ///
+    /// Spinners, including those in buttons, progress bars and rings, and skeletons stay
+    /// visible without requesting frames or timers. Progress updates appear immediately.
+    /// On focus, the animations allowed by the theme resume.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use cpui::Options;
+    ///
+    /// let options = Options::new("Downloads").pause_loading_when_unfocused(true);
+    /// ```
+    #[must_use]
+    pub fn pause_loading_when_unfocused(mut self, pause: bool) -> Options {
+        self.pause_loading_when_unfocused = pause;
         self
     }
 
@@ -1148,11 +1231,13 @@ impl Options {
         self
     }
 
-    /// Extends the content into the title bar (macOS): the title bar turns transparent and shows
-    /// only the window buttons, over the top of the content. Keep controls clear of the buttons
+    /// Extends the content into the title bar, on macOS, Windows and Linux: only the window's
+    /// buttons stay, over the top of the content. They are the system's on macOS; on Windows and
+    /// Linux, where the system has none to show alone, CPUI draws them, in the order a Linux
+    /// desktop asks for, and resizes the window by its edges. Keep controls clear of the buttons
     /// with [`Ui::title_bar_insets`](crate::Ui::title_bar_insets), and let a bar of your own move
-    /// the window with [`Container::drag_window`](crate::Container::drag_window). Other platforms
-    /// keep the system title bar, with zero insets.
+    /// the window with [`Container::drag_window`](crate::Container::drag_window). The web and
+    /// mobile ignore it, with zero insets.
     ///
     /// # Examples
     ///
@@ -1445,15 +1530,8 @@ impl From<std::io::Error> for Error {
 /// ```
 #[cfg(not(target_os = "android"))]
 pub fn run(options: Options, app: impl App) -> Result<(), Error> {
-    run_boxed(options, Box::new(app))
-}
-
-#[cfg(not(target_os = "android"))]
-#[inline(never)]
-fn run_boxed(options: Options, app: Box<dyn App>) -> Result<(), Error> {
-    let mut builder = EventLoop::<runner::Event>::with_user_event();
-    crate::platform::prepare_event_loop(&mut builder, options.nonactivating);
-    let event_loop = builder.build().map_err(|e| Error(e.to_string()))?;
+    let app: Box<dyn App> = Box::new(app);
+    let event_loop = crate::platform::build_event_loop(options.nonactivating)?;
     drive(event_loop, options, app)
 }
 
@@ -1499,15 +1577,8 @@ fn run_boxed(options: Options, app: Box<dyn App>) -> Result<(), Error> {
 /// ```
 #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 pub fn run_in_background(options: Options, app: impl App) -> Result<(), Error> {
-    run_in_background_boxed(options, Box::new(app))
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
-#[inline(never)]
-fn run_in_background_boxed(options: Options, app: Box<dyn App>) -> Result<(), Error> {
-    let mut builder = EventLoop::<runner::Event>::with_user_event();
-    crate::platform::prepare_event_loop(&mut builder, options.nonactivating);
-    let event_loop = builder.build().map_err(|e| Error(e.to_string()))?;
+    let app: Box<dyn App> = Box::new(app);
+    let event_loop = crate::platform::build_event_loop(options.nonactivating)?;
     let runner = Runner::new(options, app, event_loop.create_proxy(), false);
     run_loop(event_loop, runner)
 }
@@ -1519,6 +1590,8 @@ pub use winit::platform::android::activity::AndroidApp;
 /// Runs `app` on Android until the activity ends.
 ///
 /// `android` comes from `android_main`. Suspending releases the window but keeps interface state.
+/// Call once per process. Use `CpuiActivity` with `configChanges="allKnown"` to keep the event
+/// loop through configuration changes. See the Android distribution guide.
 ///
 /// # Errors
 ///
@@ -1545,28 +1618,30 @@ pub use winit::platform::android::activity::AndroidApp;
 #[cfg(target_os = "android")]
 pub fn run(android: AndroidApp, options: Options, app: impl App) -> Result<(), Error> {
     use winit::platform::android::EventLoopBuilderExtAndroid;
-    crate::platform::android::set_app(&android);
     let event_loop = EventLoop::<runner::Event>::with_user_event()
-        .with_android_app(android)
+        .with_android_app(android.clone())
         .build()
         .map_err(|e| Error(e.to_string()))?;
-    drive(event_loop, options, Box::new(app))
+    crate::platform::android::set_app(android);
+    let result = drive(event_loop, options, app);
+    crate::platform::android::clear_app();
+    result
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn drive(
     event_loop: EventLoop<runner::Event>,
     options: Options,
-    app: Box<dyn App>,
+    app: impl App,
 ) -> Result<(), Error> {
     let runner = Runner::new(options, app, event_loop.create_proxy(), true);
     run_loop(event_loop, runner)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn run_loop(
+fn run_loop<A: App>(
     event_loop: EventLoop<runner::Event>,
-    mut runner: Runner<Box<dyn App>>,
+    mut runner: Runner<A>,
 ) -> Result<(), Error> {
     event_loop.run_app(&mut runner).map_err(|e| Error(e.to_string()))?;
     runner.error.take().map_or(Ok(()), Err)
@@ -1577,7 +1652,7 @@ fn run_loop(
 fn drive(
     event_loop: EventLoop<runner::Event>,
     options: Options,
-    app: Box<dyn App>,
+    app: impl App,
 ) -> Result<(), Error> {
     use winit::platform::web::EventLoopExtWebSys;
     crate::platform::web::log_panics();

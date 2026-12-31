@@ -269,8 +269,14 @@ fn narrow_pin_and_zoom_extremes_keep_coalesced_samples_and_cancel_on_focus_loss(
             .drag_samples
             .extend([(20., 110.), (170., 80.)]);
         pin.ctx.input.pointer = Some((50., 68.));
-        let damage = pin.frame().damaged;
-        assert!(damage < 300. * 160.);
+        let output = pin.frame();
+        assert!(output.damaged > 0. && output.damaged < 300. * 160.);
+        let pixels: u32 = output
+            .damaged_rects()
+            .iter()
+            .map(|r| r.width * r.height)
+            .sum();
+        assert!((1..300 * 160).contains(&pixels));
         pin.ctx.input.down = false;
         pin.ctx.input.released = true;
         pin.frame();

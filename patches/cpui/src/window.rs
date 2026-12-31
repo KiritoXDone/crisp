@@ -169,6 +169,28 @@ impl Ui<'_> {
         self.ctx.window
     }
 
+    /// While maximized, let a title bar button take pointer input up to the
+    /// top edge. Pass the outer margin for a close button that should also
+    /// reach its adjacent corner, or zero for only the top edge.
+    pub fn extend_caption_hit(&mut self, button: &crate::Response, outer_margin: f32) {
+        if self.window_maximized() && !self.window_fullscreen() {
+            self.ctx.caption_hits.push((button.id(), outer_margin));
+        }
+    }
+
+    /// Native window corner radii in UI units, clockwise from top left.
+    /// A square corner, fullscreen surface or unknown window reports zero.
+    pub fn window_corner_radii(&self) -> [f32; 4] {
+        #[cfg(any(target_os = "macos", windows))]
+        if !self.window_fullscreen()
+            && let Some(window) = self.ctx.native.as_ref()
+        {
+            let zoom = self.zoom();
+            return platform::window_corner_radii(window).map(|value| value / zoom);
+        }
+        [0.0; 4]
+    }
+
     /// Opens `window` after this frame, or raises it if open, showing it if
     /// [hidden](Self::hide_window).
     ///
@@ -517,8 +539,8 @@ impl Ui<'_> {
     /// Shows the window's system menu after the frame, with its top left corner at (`x`, `y`) in
     /// the window, in logical pixels: restore, move, size, minimize, maximize and close, as the
     /// title bar's menu on Windows. A right click on the empty space of a
-    /// [title bar](crate::Container::drag_window) and Alt + Space show it already; call it for an
-    /// app icon in a title bar of the app's own. Ignored elsewhere than on Windows.
+    /// [title bar](crate::Container::drag_window) already requests it on Windows and Wayland.
+    /// Windows also handles Alt + Space. Other platforms ignore the request.
     ///
     /// # Examples
     ///

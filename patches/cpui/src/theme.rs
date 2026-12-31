@@ -5,35 +5,27 @@ use cpui_render::Color;
 use crate::motion::{MotionEffect, MotionEffects};
 use crate::style::Length;
 
-/// Flat switch geometry with an inset circular thumb. The active track and
-/// thumb use the theme's accent and switch thumb colors respectively.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SwitchTrack {
-    /// Length of the track, including the rounded caps.
-    pub width: f32,
-    /// Diameter of one rounded cap.
-    pub height: f32,
-    /// Track color underneath the fading accent.
-    pub off: Color,
-    /// Slide and crossfade, subject to the user's motion preference.
-    pub motion: crate::Motion,
+type ButtonStyle =
+    fn(&Theme, crate::ButtonVariant, &crate::Response, bool, (Color, Color)) -> (Color, Color);
+
+/// Application-defined button colors and active menu rows. The same registration can
+/// be shared by all palettes: each callback receives the current (possibly blended) theme.
+#[derive(Debug)]
+pub struct ControlStyle {
+    /// Customize the immediate background and foreground given the variant, response,
+    /// disabled state and default colors. Loading buttons retain their enabled colors.
+    pub button: ButtonStyle,
+    /// Background layer and ink for the active menu row. The flag marks destructive items.
+    pub active_item: fn(&Theme, bool) -> (crate::Style, Color),
+    /// Radius of menus and submenus.
+    pub menu_radius: f32,
 }
 
-/// Optional flat action surfaces. Text accents can be lighter than solid
-/// button fills. Inactive, hovered and disabled controls need not share one
-/// fill with selected rows.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ActionColors {
-    /// Solid primary fill, independent of the accent used for text.
-    pub primary: Color,
-    /// Background for a hovered neutral button.
-    pub secondary_hover: Color,
-    /// Background for a hovered borderless button.
-    pub ghost_hover: Color,
-    /// Inactive action fill.
-    pub disabled: Color,
-    /// Inactive action text and icons.
-    pub disabled_foreground: Color,
+// Registrations have static addresses. Comparing function pointers is unreliable.
+impl PartialEq for ControlStyle {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
 }
 
 /// Design tokens.
@@ -80,16 +72,12 @@ pub struct Theme {
     pub accent_foreground: Color,
     /// The switch thumb when off (white by default). On, it uses [`Theme::accent_foreground`].
     pub switch_thumb_off: Color,
-    /// Custom flat track in place of the default spring switch.
-    pub switch_track: Option<SwitchTrack>,
     /// Neutral buttons and badges.
     pub secondary: Color,
     /// Text on [`Theme::secondary`].
     pub secondary_foreground: Color,
-    /// Explicit flat button states. By default, derive them from the theme.
-    pub actions: Option<ActionColors>,
-    /// Active menu row fill and foreground. By default use a moving indicator.
-    pub menu_active: Option<(Color, Color)>,
+    /// Override button and menu presentation. By default use animated highlights.
+    pub controls: Option<&'static ControlStyle>,
     /// Override the default pointer delay, including moves between controls.
     pub tooltip_delay: Option<std::time::Duration>,
     /// Destructive actions.
@@ -265,11 +253,9 @@ impl Theme {
             accent_active: none,
             accent_foreground: none,
             switch_thumb_off: Color::hex(0xffffff),
-            switch_track: None,
             secondary: none,
             secondary_foreground: none,
-            actions: None,
-            menu_active: None,
+            controls: None,
             tooltip_delay: None,
             danger: none,
             danger_hover: none,
@@ -478,24 +464,6 @@ impl Theme {
             accent_foreground: mix(self.accent_foreground, to.accent_foreground),
             switch_thumb_off: mix(self.switch_thumb_off, to.switch_thumb_off),
             secondary: mix(self.secondary, to.secondary),
-            switch_track: to.switch_track.map(|track| SwitchTrack {
-                off: mix(self.switch_track.unwrap_or(track).off, track.off),
-                ..track
-            }),
-            actions: to.actions.map(|b| {
-                let a = self.actions.unwrap_or(b);
-                ActionColors {
-                    primary: mix(a.primary, b.primary),
-                    secondary_hover: mix(a.secondary_hover, b.secondary_hover),
-                    ghost_hover: mix(a.ghost_hover, b.ghost_hover),
-                    disabled: mix(a.disabled, b.disabled),
-                    disabled_foreground: mix(a.disabled_foreground, b.disabled_foreground),
-                }
-            }),
-            menu_active: to.menu_active.map(|(bg, fg)| {
-                let (old_bg, old_fg) = self.menu_active.unwrap_or((bg, fg));
-                (mix(old_bg, bg), mix(old_fg, fg))
-            }),
             secondary_foreground: mix(self.secondary_foreground, to.secondary_foreground),
             danger: mix(self.danger, to.danger),
             danger_hover: mix(self.danger_hover, to.danger_hover),
@@ -545,7 +513,6 @@ impl Theme {
             accent,
             accent_hover: hover,
             accent_active: active,
-            actions: self.actions.map(|a| ActionColors { primary: accent, ..a }),
             accent_foreground,
             ring: accent.alpha(self.ring.a),
             selection: accent.alpha(self.selection.a),
