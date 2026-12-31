@@ -77,6 +77,12 @@ if [[ "$target" == *-unknown-linux-gnu ]]; then
         strip_ir=(-Clinker-plugin-lto -Clink-arg=-Wl,--lto-newpm-passes=strip)
         if probe_link "${final_flags[@]}" -Clto=fat -Cpanic=abort "${strip_ir[@]}"; then
             final_flags+=("${strip_ir[@]}")
+            # Share repeated instruction sequences across the linked UI and
+            # renderer. Probe the LTO backend because LLVM options vary by version.
+            outline=-Clink-arg=-Wl,--mllvm=-enable-machine-outliner=always
+            if probe_link "${final_flags[@]}" -Clto=fat -Cpanic=abort "$outline"; then
+                final_flags+=("$outline")
+            fi
         fi
     fi
     rm -f "$probe"
