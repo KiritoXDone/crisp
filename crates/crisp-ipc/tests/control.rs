@@ -1443,6 +1443,36 @@ fn ui_preferences_keep_v1_indices_and_accept_an_optional_language() {
 }
 
 #[test]
+fn snap_mode_extends_the_v1_preferences_without_changing_default_frames() {
+    let v1 = [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0];
+    for (mode, suffix) in [
+        (UiSnapMode::Smart, &[][..]),
+        (UiSnapMode::Window, &[1]),
+        (UiSnapMode::Off, &[2]),
+    ] {
+        let mut prefs = UiPreferencesDto::default();
+        prefs.controls.setup_complete = true;
+        prefs.controls.snap_mode = mode;
+        let body = [v1.as_slice(), suffix].concat();
+        golden(93, Message::UpdateUiPreferences(prefs.clone()), &body);
+        golden(94, Message::UiPreferencesState(prefs), &body);
+    }
+    for body in [
+        &v1[..11],
+        &[v1.as_slice(), &[0]].concat(),
+        &[v1.as_slice(), &[3]].concat(),
+        &[v1.as_slice(), &[128]].concat(),
+        &[v1.as_slice(), &[129, 0]].concat(),
+        &[v1.as_slice(), &[2, 1]].concat(),
+    ] {
+        assert_eq!(
+            Frame::read(&wire(94, body)[..]).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+    }
+}
+
+#[test]
 fn toolbar_and_window_bindings_are_bounded_and_do_not_alias_commands() {
     let mut prefs = UiPreferencesDto::default();
     prefs.controls.setup_complete = true;

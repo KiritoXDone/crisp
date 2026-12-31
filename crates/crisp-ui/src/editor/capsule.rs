@@ -147,6 +147,7 @@ pub(crate) fn layout(prefs: &UiPreferencesDto) -> Vec<(Button, &'static str, Too
 pub(super) enum Trigger {
     Action(Button),
     Cycle,
+    ToggleSnap,
     Color,
     Record,
     Audio,
@@ -160,6 +161,7 @@ pub(crate) struct Toolbar {
     shortcuts: Vec<(Chord, Trigger)>,
     pub(super) pressed: Option<Trigger>,
     pub show_hints: bool,
+    pub(super) cycle_hint: Option<String>,
 }
 
 impl Toolbar {
@@ -241,6 +243,11 @@ impl Toolbar {
                 "cycle",
                 Some(cpui::Shortcut::new(cpui::Key::Tab)),
             ),
+            (
+                Trigger::ToggleSnap,
+                "toggle-snap",
+                Some(cpui::Shortcut::new('u')),
+            ),
             (Trigger::Color, "color", Some(cpui::Shortcut::new('c'))),
         ] {
             shortcuts.extend(
@@ -248,6 +255,10 @@ impl Toolbar {
                     .map(|chord| (chord, trigger)),
             );
         }
+        let cycle_hint = shortcuts.iter().find_map(|(chord, trigger)| {
+            (*trigger == Trigger::Cycle && !prefs.controls.hide_key_hints)
+                .then(|| chord.to_string())
+        });
         Self {
             bar,
             menu,
@@ -256,6 +267,7 @@ impl Toolbar {
             shortcuts,
             pressed: None,
             show_hints: !prefs.controls.hide_key_hints,
+            cycle_hint,
         }
     }
 }

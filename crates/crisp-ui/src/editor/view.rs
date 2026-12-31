@@ -155,7 +155,14 @@ impl EditorOverlay {
         let badge = (selected || hovering).then(|| {
             let size = selection.size;
             let digits = size.width.ilog10() + size.height.ilog10() + 2;
-            let extra = layer.map_or(0., |(i, n)| 88. + 8. * (i.ilog10() + n.ilog10()) as f32);
+            let extra = layer.map_or(0., |(i, n)| {
+                let hint = self
+                    .toolbar
+                    .cycle_hint
+                    .as_ref()
+                    .map_or(0, |key| key.chars().count() + 3);
+                48. + 8. * (i.ilog10() as usize + n.ilog10() as usize + hint) as f32
+            });
             let width = (42. + 8. * digits as f32 + extra).min(screen.w);
             let x = crop.x.min(screen.w - width);
             let y = if crop.y >= 32. {
@@ -266,7 +273,9 @@ impl EditorOverlay {
             update(
                 old.badge,
                 now.badge,
-                old.selection.size != now.selection.size || old.layer != now.layer,
+                old.selection.size != now.selection.size
+                    || old.layer != now.layer
+                    || (now.layer.is_some() && old.toolbar_revision != now.toolbar_revision),
             );
             update(old.copied, now.copied, old.locale != now.locale);
             let primary = |h: Hud| h.capsules.map(|c| c.primary.rect);
@@ -528,8 +537,16 @@ impl EditorOverlay {
         if input.released {
             self.pointer_up(self.pointer)?;
         }
-        if input.preedit.is_empty() {
+        if ui.window_focused() && input.preedit.is_empty() && !self.more && !self.beautify.open {
             let plain = !input.alt && !input.command;
+            if self.toolbar.pressed == Some(Trigger::ToggleSnap)
+                || (plain
+                    && !input.shift
+                    && input.text.eq_ignore_ascii_case("u")
+                    && self.toolbar.bound(Shortcut::new('u'), Trigger::ToggleSnap))
+            {
+                self.toggle_snap();
+            }
             if self.toolbar.pressed == Some(Trigger::Cycle)
                 || (plain
                     && input.keys.contains(&Key::Tab)
@@ -571,12 +588,12 @@ impl EditorOverlay {
         } else if ui.input().pressed && !ui.input().cancel {
             ui.focus_window();
         }
-        // Tab cycles overlapping candidates. AppKit's nonactivating panel
-        // also needs keyboard delivery for Escape on a bare desktop.
-        let min_hover_candidates = if cfg!(target_os = "macos") { 1 } else { 2 };
+        // Even with snapping off the pointed-at monitor must receive U and Esc.
         let previous_pointer = self.pointer;
-        let had_hover_keys = self.candidates().len() >= min_hover_candidates;
-        if self.poll_elements() {
+        let had_hover = self.candidate().is_some();
+        // A press commits the last painted suggestion. Do not let a native
+        // reply waiting in the same frame silently change the click target.
+        if !ui.input().pressed && self.poll_elements() {
             ui.request_repaint();
         }
         if !self.exporting
@@ -607,8 +624,9 @@ impl EditorOverlay {
             && !self.save_png.pending()
             && !ui.window_focused()
             && ui.input().pointer.is_some()
-            && self.candidates().len() >= min_hover_candidates
-            && (!had_hover_keys || self.pointer != previous_pointer)
+            && !self.image_editor
+            && (self.selection().is_none() || self.candidate().is_some())
+            && ((!had_hover && self.candidate().is_some()) || self.pointer != previous_pointer)
         {
             ui.focus_window();
         }
@@ -902,7 +920,11 @@ impl EditorOverlay {
                 let size = hud.selection.size;
                 let mut text = format!("{} × {}", size.width, size.height);
                 if let Some((i, n)) = hud.layer {
-                    text.push_str(&format!(" · {i}/{n} · Tab"));
+                    text.push_str(&format!(" · {i}/{n}"));
+                    if let Some(hint) = &self.toolbar.cycle_hint {
+                        text.push_str(" · ");
+                        text.push_str(hint);
+                    }
                 }
                 let font = Font::mono(13.);
                 let x = r.x + (r.w - f.measure(font, &text)) * 0.5;

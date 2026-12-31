@@ -35,7 +35,7 @@ const USAGE: &str = "Usage: crisp [COMMAND]
   settings | shelf [add ID|remove ID|clear] | draw [close]
   hotkeys [list|set ACTION SHORTCUT|-|reset]
   prefs [--theme system|light|dark|rice-paper|distant-hills] [--lang system|zh|en]
-        [--cards|--list] [--hide-tool NAME]
+        [--snap smart|window|off] [--cards|--list] [--hide-tool NAME]
   collage [h|v|horizontal|vertical|grid|bento OUTPUT.png INPUT.png ...]
   pdf OUTPUT.pdf [--page fit|a4|letter] [--split-height N] INPUT.png ...
   batch-export OUTPUT_DIR [--scale-percent N | --max-dim N] INPUT.png ...

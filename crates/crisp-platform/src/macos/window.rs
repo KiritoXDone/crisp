@@ -124,11 +124,20 @@ unsafe extern "C" {
         x: f64,
         y: f64,
         seconds: f64,
+        window: u32,
+        matches: &Block<dyn Fn(f64, f64, f64, f64) -> i32 + '_>,
         visit: &Block<dyn Fn(f64, f64, f64, f64) + '_>,
     );
 }
 
-pub(crate) fn elements(point: PointI32, timeout: std::time::Duration) -> Vec<RectI32> {
+pub(crate) fn elements(
+    point: PointI32,
+    timeout: std::time::Duration,
+    target: Option<(u64, RectI32)>,
+) -> Vec<RectI32> {
+    let Ok(window) = u32::try_from(target.map_or(0, |t| t.0)) else {
+        return Vec::new();
+    };
     let start = std::time::Instant::now();
     let Ok(displays) = quartz_displays() else {
         return Vec::new();
@@ -136,6 +145,15 @@ pub(crate) fn elements(point: PointI32, timeout: std::time::Duration) -> Vec<Rec
     let Ok((display, origin, x, y)) = quartz_hit(&displays, point) else {
         return Vec::new();
     };
+    let Ok(origins) = pixel_origins(&displays) else {
+        return Vec::new();
+    };
+    // Compare with the same largest-overlap conversion as WindowInfo.
+    let matches = StackBlock::new(|left, top, width, height| {
+        i32::from(target.is_none_or(|(_, frozen)| {
+            physical_bounds(&displays, &origins, left, top, width, height) == Some(frozen)
+        }))
+    });
     // Use the cursor's display in both directions. A spanning ancestor
     // can have most of its area on a screen with a different scale.
     let display = std::slice::from_ref(display);
@@ -147,7 +165,7 @@ pub(crate) fn elements(point: PointI32, timeout: std::time::Duration) -> Vec<Rec
     });
     let remaining = timeout.saturating_sub(start.elapsed()).as_secs_f64();
     // SAFETY: The native walk calls the borrowed block synchronously with scalar coordinates only.
-    unsafe { crisp_ax_elements(x, y, remaining, &visit) };
+    unsafe { crisp_ax_elements(x, y, remaining, window, &matches, &visit) };
     rects.into_inner()
 }
 

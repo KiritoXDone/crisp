@@ -688,6 +688,20 @@ pub struct UiPreferencesDto {
     pub controls: UiControlsDto,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UiSnapMode {
+    #[default]
+    Smart,
+    Window,
+    Off,
+}
+
+impl UiSnapMode {
+    fn is_smart(&self) -> bool {
+        *self == Self::Smart
+    }
+}
+
 /// Empty collections retain the platform defaults, including legacy hidden_tools.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UiControlsDto {
@@ -703,6 +717,8 @@ pub struct UiControlsDto {
     #[serde(deserialize_with = "bounded_vec::<_, _, MAX_WINDOW_SHORTCUTS>")]
     // Stable window.command id and ordered shortcuts, or an explicit unbind.
     pub shortcuts: Vec<(String, Option<String>)>,
+    #[serde(default, skip_serializing_if = "UiSnapMode::is_smart")]
+    pub snap_mode: UiSnapMode,
 }
 
 impl UiControlsDto {

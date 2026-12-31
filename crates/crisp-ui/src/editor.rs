@@ -38,7 +38,7 @@ use crisp_document::{
 };
 use crisp_ipc::{
     CaptureCommitAction, OverlayCommitDto, PiiBoxDto, ReadOnlySnapshot, SnapshotDesc,
-    UiPreferencesDto, UiThemeDto, WindowCandidateDto,
+    UiPreferencesDto, UiSnapMode, UiThemeDto, WindowCandidateDto,
 };
 use std::{
     io,
@@ -129,6 +129,8 @@ pub struct EditorOverlay {
     viewport: Rect,
     session: CaptureSession,
     probe: Option<probe::Probe>,
+    snap_mode: UiSnapMode,
+    pub(crate) snap_toggled: bool,
     windows: Vec<WindowCandidateDto>,
     document: AnnotationDocument,
     tiles: VisibleTileCache,
@@ -221,6 +223,8 @@ impl EditorOverlay {
             source,
             session,
             probe: None,
+            snap_mode: UiSnapMode::Smart,
+            snap_toggled: false,
             windows,
             document: AnnotationDocument::new(bounds).map_err(io::Error::other)?,
             filter_preview: None,
@@ -468,6 +472,47 @@ impl EditorOverlay {
         Rect::new(x, y, r.size.width as f32, r.size.height as f32)
     }
 
+    fn active_snap_mode(&self) -> UiSnapMode {
+        match (self.snap_mode, self.snap_toggled) {
+            (mode, false) => mode,
+            (UiSnapMode::Off, true) => UiSnapMode::Smart,
+            (_, true) => UiSnapMode::Off,
+        }
+    }
+
+    fn clear_hover(&mut self) {
+        self.session.clear_hover();
+        if let Some(probe) = &self.probe {
+            probe.cancel();
+        }
+    }
+
+    pub(crate) fn set_snap_toggled(&mut self, toggled: bool) {
+        if self.snap_toggled != toggled {
+            self.snap_toggled = toggled;
+            self.clear_hover();
+        }
+    }
+
+    fn toggle_snap(&mut self) {
+        if !self.image_editor
+            && self.tool == Tool::Select
+            && self.gesture.is_none()
+            && (self.candidate().is_some() || self.selection().is_none())
+        {
+            self.set_snap_toggled(!self.snap_toggled);
+            self.hover(self.pointer);
+        }
+    }
+
+    fn frozen_frame(&self) -> Option<BgraFrame<'_>> {
+        BgraFrame::new(
+            self.document.canvas().size,
+            self.descriptor().stride as usize,
+            self.source.bytes(),
+        )
+    }
+
     pub fn hover(&mut self, p: PointI32) -> Option<Candidate> {
         if self.gesture.is_some() {
             return None;
@@ -476,29 +521,33 @@ impl EditorOverlay {
             return self.candidate();
         }
         self.pointer = self.clamp(p);
-        let now = Instant::now();
-        let id = self.session.begin_detection(p, now)?;
-        for window in &self.windows {
-            self.session.offer(
-                id,
-                Candidate {
-                    source: Detection::Window,
-                    bounds: window.bounds,
-                },
-                now,
-            );
+        let mode = self.active_snap_mode();
+        if mode == UiSnapMode::Off || (self.selection().is_some() && self.candidate().is_none()) {
+            return None;
         }
-        let canvas = self.document.canvas();
-        let frame = BgraFrame::new(
-            canvas.size,
-            self.descriptor().stride as usize,
-            self.source.bytes(),
-        )?;
-        for edge in detect_edge_boxes(frame, canvas.origin, p) {
-            self.session.offer(id, edge, now);
+        let now = Instant::now();
+        // Frozen desktop enumeration is front to back. Never offer an
+        // occluded window, or clip the native target at a display seam.
+        let target = self
+            .windows
+            .iter()
+            .find(|w| w.bounds.contains(p))
+            .map(|w| (w.id, w.bounds));
+        if mode == UiSnapMode::Window {
+            if let Some((_, bounds)) = target {
+                return self.session.hover_window(p, now, bounds);
+            }
+            self.session.clear_hover();
+            return None;
+        }
+        let id = self.session.begin_snap(p, now, target)?;
+        if let Some(frame) = self.frozen_frame() {
+            for edge in detect_edge_boxes(frame, self.document.canvas().origin, p) {
+                self.session.offer(id, edge, now);
+            }
         }
         if let Some(probe) = &self.probe {
-            probe.submit(id, p, now);
+            probe.submit(id, p, now, target);
         }
         self.candidate()
     }
@@ -529,6 +578,11 @@ impl EditorOverlay {
     }
 
     pub fn apply_preferences(&mut self, prefs: &UiPreferencesDto) {
+        if self.snap_mode != prefs.controls.snap_mode {
+            self.snap_mode = prefs.controls.snap_mode;
+            self.snap_toggled = false;
+            self.clear_hover();
+        }
         self.theme = prefs.theme;
         self.language = Some(prefs.language);
         self.locale = i18n::resolve_locale(prefs.language);
@@ -610,13 +664,18 @@ impl EditorOverlay {
         self.notice.clear();
         let last_click = self.last_click.take();
         if self.tool == Tool::Select {
-            let click = self
-                .hover(p)
-                // A stray click should not send the entire display to OCR.
-                .filter(|c| {
-                    self.intent != CaptureIntent::QuickTranslate || c.source != Detection::Display
-                })
-                .is_some();
+            let click = match self.hover(p) {
+                // A stray click must neither send the display to OCR nor lock
+                // a one-pixel crop that prevents the next hover from snapping.
+                Some(c)
+                    if self.intent == CaptureIntent::QuickTranslate
+                        && c.source == Detection::Display =>
+                {
+                    self.clear_hover();
+                    false
+                }
+                candidate => candidate.is_some(),
+            };
             let previous = self.selection().filter(|_| self.candidate().is_none());
             let r = previous
                 .map(|r| self.rect(r))
@@ -636,7 +695,7 @@ impl EditorOverlay {
                 }
                 // Leave the locked crop intact until this press becomes a drag.
                 self.last_click = Some((now, p));
-            } else if !click {
+            } else if !click && self.selection().is_some() {
                 self.session.begin_drag(self.physical(drag.fixed), None);
                 self.session
                     .drag_to(self.physical(drag.endpoint(self.local(p))));
@@ -675,7 +734,11 @@ impl EditorOverlay {
             Gesture::Select {
                 drag, click, start, ..
             } => {
-                if p != *start && (std::mem::take(click) || self.last_click.take().is_some()) {
+                if p != *start
+                    && (std::mem::take(click)
+                        || self.last_click.take().is_some()
+                        || self.selection().is_none())
+                {
                     self.session.begin_drag(*start, None);
                 }
                 let end = self.physical(drag.endpoint(self.local(p)));

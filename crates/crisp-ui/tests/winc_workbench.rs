@@ -765,6 +765,38 @@ fn settings_nav_keeps_selection_and_does_not_repeat_visible_labels() {
 }
 
 #[test]
+fn auto_snap_edits_the_same_preference_in_capture_and_search() {
+    use crisp_ipc::UiSnapMode;
+    let mut s = settings(560.);
+    s.click("Capture & markup");
+    assert!(s.has("Auto snap"));
+    assert_eq!(s.app.view.preferences.controls.snap_mode, UiSnapMode::Smart);
+    s.click("Windows only");
+    assert!(
+        matches!(s.app.messages.pop(), Some(Message::UpdateUiPreferences(p))
+        if p.controls.snap_mode == UiSnapMode::Window)
+    );
+    s.click("Search settings");
+    s.ctx.input.text = "仅窗口".into();
+    s.frame();
+    s.frame();
+    assert!(s.has("Auto snap"));
+    s.click("Windows only");
+    assert!(s.app.messages.is_empty());
+    s.click("Off");
+    assert!(
+        matches!(s.app.messages.pop(), Some(Message::UpdateUiPreferences(p))
+        if p.controls.snap_mode == UiSnapMode::Off)
+    );
+    s.click("Capture & markup");
+    s.click("Smart");
+    assert!(
+        matches!(s.app.messages.pop(), Some(Message::UpdateUiPreferences(p))
+        if p.controls.snap_mode == UiSnapMode::Smart)
+    );
+}
+
+#[test]
 fn settings_search_keeps_the_rail_and_edits_the_real_startup_preference() {
     let mut s = settings(560.);
     let rail = ["General", "Clipboard", "About"].map(|name| s.point(name));
@@ -989,6 +1021,9 @@ fn permission_checks_and_status_messages_do_not_resize_settings_or_setup() {
     s.app.view.begin_setup();
     s.frame();
     s.frame();
+    assert!(s.has("Screen recording"));
+    assert!(!s.has("Accessibility") && !s.has("Open Settings · Accessibility"));
+    assert!(!s.has("Control snapping (optional)"));
     let actions = (s.point("Continue"), s.point("Check again"));
     s.click("Check again");
     assert!(!s.has("View status details") && !s.has("View error details"));
@@ -1640,9 +1675,10 @@ fn settings_navigate_all_sections_and_only_send_requested_changes() {
     s.click("Permissions");
     for action in [
         "Open Screen Recording Settings",
+        "Control snapping (optional)",
         "Open Accessibility Settings",
     ] {
-        assert!(s.point(action).0 > 184.);
+        assert_eq!(s.has(action), cfg!(target_os = "macos"), "{action}");
     }
     s.click("About");
     assert!(s.point("Copy version").0 > 184.);

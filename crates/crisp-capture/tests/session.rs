@@ -320,3 +320,132 @@ fn local_edge_detection_maps_to_signed_desktop_and_requires_four_supported_sides
     }
     assert_eq!(detect(&pixels), None);
 }
+
+#[test]
+fn frozen_layers_stay_nested_until_the_cursor_exits_or_crosses_a_window() {
+    let mut s = session();
+    let now = Instant::now();
+    let point_a = point(110, 90);
+    let w = rect(20, 10, 600, 400);
+    let panel = candidate(Detection::ImageEdge, rect(60, 40, 240, 200));
+    let button = candidate(Detection::Accessibility, rect(100, 70, 75, 34));
+    let id = s.begin_snap(point_a, now, Some((7, w))).unwrap();
+    assert!(s.offer(id, panel, now));
+    // The native hit is more specific, even though the card is raster-detected.
+    assert!(s.offer(id, button, now));
+    let id2 = s.begin_snap(point(118, 88), now, Some((7, w))).unwrap();
+    assert_eq!(s.candidate(), Some(button));
+    for bounds in [
+        rect(98, 69, 77, 35),   // negligible outline difference
+        rect(22, 12, 596, 396), // two-pixel inset on all four window edges
+        rect(84, 65, 54, 36),   // crosses the button
+        rect(10, 35, 340, 240), // extends outside this window
+    ] {
+        assert!(!s.offer(id2, candidate(Detection::ImageEdge, bounds), now));
+    }
+    assert_eq!(s.candidates().len(), 4);
+    assert_eq!(s.cycle_candidate(true), Some(panel));
+    let id3 = s.begin_snap(point(120, 87), now, Some((7, w))).unwrap();
+    assert_eq!(s.candidate(), Some(panel));
+    let icon = candidate(Detection::Accessibility, rect(112, 80, 18, 16));
+    assert!(!s.offer(id3, icon, now));
+    assert_eq!(s.candidate(), Some(panel));
+    assert_eq!(s.candidates()[0], icon);
+    // Moving away from the Tab anchor restores automatic selection.
+    s.begin_snap(point(159, 90), now, Some((7, w))).unwrap();
+    assert_eq!(s.candidate(), Some(button));
+    s.begin_snap(point(200, 120), now, Some((7, w))).unwrap();
+    assert_eq!(s.candidate(), Some(panel));
+    s.begin_snap(point_a, now, Some((8, w))).unwrap();
+    assert_eq!(s.candidate(), Some(candidate(Detection::Window, w)));
+    assert!(!s.offer(id, button, now));
+    assert_eq!(s.candidates().len(), 2);
+}
+
+#[test]
+fn suspension_discards_pending_results_but_never_edits_a_manual_crop() {
+    let mut s = session();
+    let now = Instant::now();
+    let at = point(-35, 80);
+    let id = s.begin_snap(at, now, None).unwrap();
+    let control = candidate(Detection::Accessibility, rect(-50, 70, 40, 42));
+    s.clear_hover();
+    assert!(s.selection().is_none());
+    s.begin_snap(at, now, None).unwrap();
+    assert!(!s.offer(id, control, now));
+    s.begin_drag(at, None);
+    s.clear_hover();
+    let manual = s.drag_to(point(-130, 20));
+    s.end_drag();
+    s.clear_hover();
+    assert_eq!(s.selection(), manual);
+    assert!(s.begin_snap(at, now, None).is_none());
+    assert!(s.hover_window(at, now, control.bounds).is_none());
+}
+
+#[test]
+fn a_centered_focus_ring_is_one_layer_and_yields_to_the_native_button() {
+    let mut s = session();
+    let now = Instant::now();
+    // Observed on a 1x AppKit window with full keyboard access. Both
+    // transitions of the focus ring surround the label, not the hit area.
+    let at = point(-402, 355);
+    let window = Some((7, rect(-670, 118, 780, 582)));
+    let card = candidate(Detection::ImageEdge, rect(-540, 250, 460, 300));
+    let control = candidate(Detection::Accessibility, rect(-485, 323, 168, 66));
+    let inside = candidate(Detection::ImageEdge, rect(-483, 346, 164, 19));
+    let outside = candidate(Detection::ImageEdge, rect(-487, 342, 168, 27));
+    let id = s.begin_snap(at, now, window).unwrap();
+    s.offer(id, inside, now);
+    s.offer(id, outside, now);
+    s.offer(id, card, now);
+    assert_eq!(s.candidates().len(), 4);
+    assert_eq!(s.cycle_candidate(true), Some(card));
+    assert!(!s.offer(id, control, now));
+    assert_eq!(s.candidate(), Some(card));
+    assert_eq!(s.cycle_candidate(false), Some(control));
+    let id = s.begin_snap(point(-415, 355), now, window).unwrap();
+    assert!(!s.offer(id, inside, now));
+    assert!(!s.offer(id, outside, now));
+    assert_eq!(s.candidate(), Some(control));
+    assert_eq!(s.candidates().len(), 4);
+    // A genuinely smaller symbol inside this control remains selectable.
+    let icon = candidate(Detection::ImageEdge, rect(-429, 339, 32, 32));
+    assert!(s.offer(id, icon, now));
+    assert_eq!(s.cycle_candidate(true), Some(control));
+
+    s.clear_hover();
+    let id = s.begin_snap(at, now, window).unwrap();
+    s.offer(id, outside, now);
+    assert!(s.offer(id, control, now));
+    assert_eq!(s.candidate(), Some(control));
+}
+
+#[test]
+fn spanning_window_layers_follow_the_active_display_clip_and_scale() {
+    let mut s = session();
+    let now = Instant::now();
+    let spanning = rect(-80, 10, 400, 200);
+    let id = s
+        .begin_snap(point(20, 90), now, Some((7, spanning)))
+        .unwrap();
+    assert_eq!(s.selection(), Some(rect(0, 10, 320, 200)));
+    // The physical 4px inset is just a 2pt title frame at 2x.
+    let inner = candidate(Detection::ImageEdge, rect(-76, 14, 392, 192));
+    assert!(!s.offer(id, inner, now));
+    assert_eq!(s.candidates().len(), 2);
+    let id2 = s
+        .begin_snap(point(-30, 90), now, Some((7, spanning)))
+        .unwrap();
+    assert_eq!(s.selection(), Some(rect(-80, 10, 80, 200)));
+    assert_eq!(
+        s.candidates().last().unwrap().bounds,
+        s.monitors()[0].bounds
+    );
+    assert!(!s.offer(id, inner, now));
+    // Four physical pixels on the 1x display are a distinct inset.
+    assert!(s.offer(id2, inner, now));
+    assert_eq!(s.selection(), Some(rect(-76, 14, 76, 192)));
+    s.hover_window(point(20, 90), now, spanning);
+    assert_eq!(s.selection(), Some(rect(0, 10, 320, 200)));
+}

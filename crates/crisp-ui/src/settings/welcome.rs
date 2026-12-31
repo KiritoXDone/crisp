@@ -60,7 +60,7 @@ impl SettingsView {
     pub(super) fn welcome(&mut self, ui: &mut Ui<'_>, l: Locale) -> Option<Message> {
         let setup = self.setup.as_mut()?;
         if setup.step == 0 {
-            self.permission.update(ui, &mut self.capabilities);
+            self.permission.update(ui, &mut self.capabilities, false);
         }
         let p = crate::palette(ui);
         let c = ui.theme();
@@ -106,32 +106,29 @@ impl SettingsView {
                     }).font_semibold().text_size(21);
                     match setup.step {
                         0 => {
-                            description(ui,t(l,"只需开启你要用的权限。返回这里后，Crisp 会重新检查授权状态。","Grant only the access you need. Crisp checks again when you return."));
-                            for (icon,pane,access,label,detail) in [
-                                (IconName::Monitor,PermissionPane::ScreenRecording,self.capabilities.screen_capture,
-                                t(l,"屏幕录制","Screen recording"),
-                                t(l,"用于截图、长截图和录屏。没有权限仍能使用剪贴板。","Needed for screenshots, scrolling capture and recording. Clipboard still works without it.")),
-                                (IconName::Mouse,PermissionPane::Accessibility,self.permission.accessibility,
-                                t(l,"辅助功能","Accessibility"),
-                                t(l,"用于长截图自动滚动和截图控件识别。手动滚动和剪贴板无需此权限。","Enables automatic scrolling and control detection. Manual scrolling and clipboard history work without this permission.")),
-                            ] {
-                                card(ui,|ui| {
-                                    ui.row().w_fill().h(28).gap(8).items_center().children(|ui| {
-                                        ui.icon(icon).size(16);
-                                        ui.text(label).font_semibold().w_fill();
-                                        if cfg!(target_os="macos") && access==Availability::NeedsPermission {
-                                            let grant=t(l,"前往授权","Open Settings");
-                                            if ui.button(grant).small().icon(IconName::ExternalLink).aria_label(format!("{grant} · {label}")).clicked() {
-                                                self.permission.request(ui, pane);
-                                            }
-                                        } else {
-                                            Permissions::status(ui, l, access);
+                            description(ui, if cfg!(target_os = "macos") {
+                                t(l, "授权后返回这里，Crisp 会自动检查屏幕录制权限。", "Crisp checks screen recording access when you return.")
+                            } else {
+                                t(l, "你可以在下一步选择要启用的功能。", "Choose which features to enable in the next step.")
+                            });
+                            let access = self.capabilities.screen_capture;
+                            let label = t(l, "屏幕录制", "Screen recording");
+                            card(ui, |ui| {
+                                ui.row().w_fill().h(28).gap(8).items_center().children(|ui| {
+                                    ui.icon(IconName::Monitor).size(16);
+                                    ui.text(label).font_semibold().w_fill();
+                                    if cfg!(target_os = "macos") && access == Availability::NeedsPermission {
+                                        let grant = t(l, "前往授权", "Open Settings");
+                                        if ui.button(grant).small().icon(IconName::ExternalLink).aria_label(format!("{grant} · {label}")).clicked() {
+                                            self.permission.request(ui, PermissionPane::ScreenRecording);
                                         }
-                                    });
-                                    description(ui,detail);
+                                    } else {
+                                        Permissions::status(ui, l, access);
+                                    }
                                 });
-                            }
-                            self.permission.check_again(ui, l, &mut self.capabilities);
+                                description(ui, t(l, "用于截图、长截图和录屏。只用剪贴板可以跳过。", "Needed for screenshots, scrolling capture and recording. Skip this step if you only use the clipboard."));
+                            });
+                            self.permission.check_again(ui, l);
                         }
                         1 => {
                             card(ui,|ui| {

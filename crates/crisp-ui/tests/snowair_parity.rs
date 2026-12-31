@@ -373,6 +373,8 @@ fn quick_translate_ignores_an_unselected_display_and_can_return_to_editing() {
     view.pointer_down(at);
     view.pointer_up(at).unwrap();
     assert!(!view.has_outcome());
+    assert!(view.selection().is_none());
+    assert!(view.hover(at).is_some());
     view.pointer_down(at);
     view.pointer_up(PointI32 { x: 400, y: 400 }).unwrap();
     assert_eq!(view.take_outcome(), Some(EditorOutcome::QuickTranslate));

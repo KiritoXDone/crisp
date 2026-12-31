@@ -295,8 +295,18 @@ pub(crate) fn list(scope: &str, l: Locale) -> Vec<Item> {
                 Item {
                     id: "cycle",
                     icon: I::Refresh,
-                    label: t(l, "切换窗口或颜色格式", "Cycle window or color format"),
+                    label: t(
+                        l,
+                        "切换吸附层级或颜色格式",
+                        "Cycle snap layers or color format",
+                    ),
                     default: Some(Shortcut::new(cpui::Key::Tab)),
+                },
+                Item {
+                    id: "toggle-snap",
+                    icon: I::Mouse,
+                    label: t(l, "临时切换自动吸附", "Toggle auto snap for this capture"),
+                    default: Some(Shortcut::new('u')),
                 },
                 Item {
                     id: "color",

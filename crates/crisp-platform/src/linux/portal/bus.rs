@@ -40,28 +40,33 @@ fn field(buf: &mut Vec<u8>, code: u8, value: &str) {
     }
 }
 
-struct Reader<'a> {
+pub(in crate::linux) struct Reader<'a> {
     data: &'a [u8],
     pos: usize,
 }
 
 impl<'a> Reader<'a> {
-    fn new(data: &'a [u8]) -> Self {
+    pub(in crate::linux) fn new(data: &'a [u8]) -> Self {
         Self { data, pos: 0 }
     }
+    #[cfg(target_os = "linux")]
+    pub(in crate::linux) fn remaining(&self) -> usize {
+        self.data.len() - self.pos
+    }
+
     fn take(&mut self, n: usize) -> io::Result<&'a [u8]> {
         let end = self.pos.checked_add(n).ok_or(INVALID)?;
         let data = self.data.get(self.pos..end).ok_or(INVALID)?;
         self.pos = end;
         Ok(data)
     }
-    fn u32(&mut self) -> io::Result<u32> {
+    pub(in crate::linux) fn u32(&mut self) -> io::Result<u32> {
         self.pos = self.pos.next_multiple_of(4);
         Ok(u32::from_le_bytes(
             self.take(4)?.try_into().map_err(|_| INVALID)?,
         ))
     }
-    fn string(&mut self, sig: bool) -> io::Result<&'a str> {
+    pub(in crate::linux) fn string(&mut self, sig: bool) -> io::Result<&'a str> {
         let len = if sig {
             self.take(1)?[0].into()
         } else {
@@ -141,26 +146,83 @@ fn call(
     body: &[u8],
 ) -> io::Result<()> {
     let bus = interface == BUS;
-    let mut data = vec![b'l', 1, 0, 1];
-    data.extend((body.len() as u32).to_le_bytes());
-    data.extend(serial.to_le_bytes());
-    data.extend([0; 4]);
-    field(
-        &mut data,
-        1,
-        if bus { "/org/freedesktop/DBus" } else { ROOT },
-    );
-    field(&mut data, 2, interface);
-    field(&mut data, 3, member);
-    field(&mut data, 6, if bus { BUS } else { DESKTOP });
-    if !sig.is_empty() {
-        field(&mut data, 8, sig);
+    Method {
+        destination: if bus { BUS } else { DESKTOP },
+        path: if bus { "/org/freedesktop/DBus" } else { ROOT },
+        interface,
+        member,
     }
-    let n = (data.len() - 16) as u32;
-    data[12..16].copy_from_slice(&n.to_le_bytes());
-    align(&mut data, 8);
-    data.extend(body);
-    socket.write_all(&data)
+    .send(socket, serial, 0, sig, body)
+}
+
+pub(in crate::linux) struct Method<'a> {
+    pub destination: &'a str,
+    pub path: &'a str,
+    pub interface: &'a str,
+    pub member: &'a str,
+}
+
+impl Method<'_> {
+    fn send(
+        &self,
+        socket: &mut Socket,
+        serial: u32,
+        flags: u8,
+        sig: &str,
+        body: &[u8],
+    ) -> io::Result<()> {
+        let mut data = vec![b'l', 1, flags, 1];
+        data.extend((body.len() as u32).to_le_bytes());
+        data.extend(serial.to_le_bytes());
+        data.extend([0; 4]);
+        field(&mut data, 1, self.path);
+        field(&mut data, 2, self.interface);
+        field(&mut data, 3, self.member);
+        field(&mut data, 6, self.destination);
+        if !sig.is_empty() {
+            field(&mut data, 8, sig);
+        }
+        let n = (data.len() - 16) as u32;
+        data[12..16].copy_from_slice(&n.to_le_bytes());
+        align(&mut data, 8);
+        data.extend(body);
+        socket.write_all(&data)
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(in crate::linux) struct PassiveBus {
+    socket: Socket,
+    serial: u32,
+}
+
+#[cfg(target_os = "linux")]
+impl PassiveBus {
+    pub fn open(mut socket: Socket, deadline: std::time::Instant) -> io::Result<Self> {
+        socket.deadline = deadline;
+        Portal::hello(&mut socket)?;
+        Ok(Self { socket, serial: 1 })
+    }
+
+    pub fn query(
+        &mut self,
+        method: Method<'_>,
+        sig: &str,
+        body: &[u8],
+        expected: &str,
+    ) -> io::Result<Vec<u8>> {
+        if self.serial >= 128 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        self.serial += 1;
+        // NO_AUTO_START: a passive hover must never launch a desktop service.
+        method.send(&mut self.socket, self.serial, 2, sig, body)?;
+        let message = reply(&mut self.socket, self.serial, expected)?;
+        if method.destination.starts_with(':') && message.sender != method.destination {
+            return Err(INVALID.into());
+        }
+        Ok(message.body)
+    }
 }
 
 fn reply(socket: &mut Socket, serial: u32, sig: &str) -> io::Result<Message> {

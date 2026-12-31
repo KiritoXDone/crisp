@@ -805,11 +805,14 @@ impl Host {
                 EditorOverlay::from_overlay(lease.source.clone(), batch.windows.clone())?;
             scene.apply_preferences(&self.preferences);
             scene.set_capture_intent(intent);
-            if !lease.source.synthetic() && !matches!(intent, CaptureIntent::Recall { .. }) {
-                scene.set_element_probe(
-                    Box::new(crisp_platform::ui_elements_at_point),
-                    app.waker(),
-                )?;
+            // A native control probe can only refine hover candidates. Keep
+            // selection usable even if its optional worker cannot start.
+            if !lease.source.synthetic()
+                && !matches!(intent, CaptureIntent::Recall { .. })
+                && let Err(error) = scene
+                    .set_window_probe(Box::new(crisp_platform::ui_elements_in_window), app.waker())
+            {
+                eprintln!("control detection unavailable: {error}");
             }
             if intent == CaptureIntent::Standard
                 && matches!(
@@ -1218,8 +1221,16 @@ impl Host {
         let window = ui.window();
         let mut outgoing = None;
         if let Some(p) = self.editors.iter_mut().find(|p| p.window() == window) {
+            let before = p.view.snap_toggled;
             p.view.declare(ui, p.tag);
             if p.view.has_outcome() {
+                ui.waker().wake();
+            }
+            let toggled = p.view.snap_toggled;
+            if toggled != before {
+                for other in &mut self.editors {
+                    other.view.set_snap_toggled(toggled);
+                }
                 ui.waker().wake();
             }
         } else if let Some(pin) = self.pins.iter_mut().find(|p| p.window() == window) {

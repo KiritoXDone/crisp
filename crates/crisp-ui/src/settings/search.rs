@@ -16,6 +16,7 @@ pub(super) enum Item {
     Density,
     Hints,
     Capture,
+    Snap,
     Startup,
     Panel,
     Commands,
@@ -28,7 +29,7 @@ fn entries(page: SettingsSection) -> &'static [Item] {
         SettingsSection::General => &[Language, Global, Pause],
         SettingsSection::Appearance => &[Mode, Density, Hints],
         SettingsSection::Shortcuts => &[Panel, Commands],
-        SettingsSection::Capture => &[Capture, Panel],
+        SettingsSection::Capture => &[Capture, Snap, Panel],
         SettingsSection::Clipboard => &[Panel, Startup, Density, Hints],
         _ => &[Panel],
     }
@@ -70,6 +71,14 @@ impl Item {
                     l,
                     "下次启动 Crisp 时生效。",
                     "Applies the next time Crisp starts.",
+                ),
+            ),
+            Snap => (
+                t(l, "自动吸附", "Auto snap"),
+                t(
+                    l,
+                    "智能模式无需辅助功能即可识别可见边界。系统提供控件边界时也会使用。",
+                    "Smart detects visible edges without Accessibility and uses system control bounds when available.",
                 ),
             ),
             Capture => (
@@ -114,6 +123,7 @@ impl Item {
             Density => "剪贴板 列表与提示 标准 紧凑 compact standard lists and hints",
             Hints => "列表与提示 lists and hints",
             Capture => "截屏 screenshot",
+            Snap => "自动吸附 智能 仅窗口 关闭 控件 边界 auto snap smart windows only off",
             Commands => "",
             Panel => match page {
                 SettingsSection::Shortcuts => "热键 录制 keyboard hotkey shortcuts",
@@ -129,7 +139,11 @@ impl Item {
                 SettingsSection::Rules => "触发条件 匹配模式 trigger pattern",
                 SettingsSection::Sync => "设备 局域网 连接 lan tailscale peer device",
                 SettingsSection::Permissions => {
-                    "屏幕录制 辅助功能 自动滚动 screen recording accessibility scroll"
+                    if cfg!(target_os = "macos") {
+                        "屏幕录制 辅助功能 控件吸附 screen recording accessibility control snapping"
+                    } else {
+                        "屏幕录制 screen recording"
+                    }
                 }
                 SettingsSection::About => {
                     "crisp 平台 架构 功能组件 项目 反馈 releases feedback platform architecture"
@@ -141,6 +155,27 @@ impl Item {
 }
 
 impl SettingsView {
+    pub(super) fn snap_row(&mut self, ui: &mut Ui<'_>, l: Locale, message: &mut Option<Message>) {
+        use crisp_ipc::UiSnapMode;
+        let (label, detail) = Snap.text(SettingsSection::Capture, l);
+        let mode = &mut self.preferences.controls.snap_mode;
+        let previous = *mode;
+        option_row(ui, label, detail, |ui| {
+            super::segments(ui, label, mode, |group| {
+                group
+                    .item(UiSnapMode::Smart, t(l, "智能", "Smart"))
+                    .min_w(44.);
+                group
+                    .item(UiSnapMode::Window, t(l, "仅窗口", "Windows only"))
+                    .min_w(56.);
+                group.item(UiSnapMode::Off, t(l, "关闭", "Off")).min_w(44.);
+            });
+        });
+        if *mode != previous {
+            *message = Some(Message::UpdateUiPreferences(self.preferences.clone()));
+        }
+    }
+
     pub(super) fn toggle_row(
         &mut self,
         ui: &mut Ui<'_>,
@@ -238,6 +273,7 @@ impl SettingsView {
                                                 self.theme_grid(ui, l, message);
                                             });
                                         }
+                                        Snap => self.snap_row(ui, l, message),
                                         Density => self.density_row(ui, l, message),
                                         _ => self.toggle_row(ui, l, entry, message),
                                     }

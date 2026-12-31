@@ -153,6 +153,15 @@ fn apply_preferences(prefs: &mut ipc::UiPreferencesDto, mut args: &[&str]) -> io
                 };
                 rest
             }
+            ["--snap", mode, rest @ ..] => {
+                prefs.controls.snap_mode = match *mode {
+                    "smart" => ipc::UiSnapMode::Smart,
+                    "window" => ipc::UiSnapMode::Window,
+                    "off" => ipc::UiSnapMode::Off,
+                    _ => return Err(io::Error::other("expected --snap smart|window|off")),
+                };
+                rest
+            }
             [layout @ ("--list" | "--cards"), rest @ ..] => {
                 prefs.history_card_layout = *layout == "--cards";
                 rest
@@ -235,6 +244,8 @@ fn preferences_reject_missing_or_unknown_values() {
         &["--theme", "neon"],
         &["--lang"],
         &["--lang", "fr"],
+        &["--snap"],
+        &["--snap", "auto"],
         &["--hide-tool", "Select"],
         &["--unknown"],
     ] {

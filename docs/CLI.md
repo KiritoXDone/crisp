@@ -39,10 +39,12 @@ crisp settings
 crisp prefs
 crisp prefs --theme dark --hide-tool pen --hide-tool blur
 crisp prefs --theme system
+crisp prefs --snap smart         # smart (default), window or off
 ```
 
 - `capture --file` runs an existing PNG through the export protocol (`copy`, `path`, `save`, `pin`, `ocr`) without reading the screen. Plain `crisp capture` runs the synthetic `5120 × 2880` BGRA8 transport probe against headless `ui --managed`.
 - `recall [OFFSET]` reopens stored PNG captures (`0..255`), skipping expired events, clipboard images, and standalone pins without modifying history.
+- `prefs --snap smart` enables visible-edge detection and optional desktop control bounds. Use `window` for the frontmost window alone or `off` for manual selection. The default Smart mode omits `controls.snap_mode` in JSON so existing profiles keep working. In a region capture, `U` switches snapping for that capture only. `Tab` and `Shift+Tab` cycle through available layers. Dragging always selects a custom region.
 - Open pins keep the UI process alive; file cards (`pin --file`) stay out of history and saved workspaces and never modify the source file on close.
 - UI preferences persist in `ui_prefs.json` without starting the UI or opening SQLite. Use `crisp settings` to switch themes (**Night Flight**, **Daylight**, **Rice Paper**, **Distant Hills**), language (**English** / **简体中文**), and visible toolbar tools/actions.
 

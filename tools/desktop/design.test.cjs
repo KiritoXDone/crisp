@@ -377,6 +377,89 @@ function exercise(html) {
     }
   }
 
+  function checkSnap() {
+    const pointer = (type, x = 90, y = 215) => {
+      const frame = find('.selecting');
+      const b = frame.getBoundingClientRect();
+      frame.dispatchEvent(new w.PointerEvent(type, {
+        bubbles: true, clientX: b.left + x * b.width / 900, clientY: b.top + y * b.height / 580,
+      }));
+    };
+    open('cap');
+    const sample = find('.crop .ink').innerHTML;
+    const badge = () => find('.selecting .crop:not([hidden]) .badge')?.textContent;
+    const preview = () => badge()?.split(' · ')[0];
+    const hover = () => pointer('pointermove');
+    open('prefs/capture');
+    check(action('snapMode:smart').classList.contains('chosen'), 'Smart by default');
+    input('#stQuery', 'auto snap');
+    click('snapMode:window');
+    click('clear:stQuery');
+    check(action('snapMode:window').classList.contains('chosen'), 'search updates capture preferences');
+    open('home');
+    click('page:cap');
+    hover();
+    press('Tab');
+    check(badge() === '1800 × 1160' && !find('.toolbar'), 'window only');
+    press('u');
+    check(!preview(), 'temporarily disable snapping');
+    press('u');
+    check(preview() === '1800 × 1160', 'restore Windows only');
+    open('prefs/capture');
+    click('snapMode:off');
+    open('cap/snap');
+    hover();
+    pointer('pointerdown');
+    pointer('pointerup');
+    check(!preview() && find('.selecting'), 'Off ignores clicks');
+    press('u');
+    check(preview() === '374 × 998', 'visible panel without Accessibility');
+    open('cap/snap');
+    hover();
+    check(!preview(), 'temporary override escaped capture');
+    open('prefs/capture');
+    click('snapMode:smart');
+    open('prefs/permissions');
+    click('permit:access');
+    click('allow:access');
+    for (const platform of ['macos', 'windows', 'linux']) {
+      click('platform:' + platform);
+      open('cap/snap');
+      hover();
+      check(badge() === '344 × 54 · 1/3 · Tab', 'system file row ' + platform);
+      press('Tab');
+      hover();
+      check(badge() === '374 × 998 · 2/3 · Tab', 'pixel panel ' + platform);
+      press('Tab');
+      check(preview() === '1800 × 1160', 'parent window');
+      press('Tab', { shiftKey: true });
+      check(preview() === '374 × 998', 'previous layer');
+      pointer('pointerdown');
+      pointer('pointerup');
+      check(find('.crop .badge').textContent.includes('374 × 998') && find('.toolbar'), 'click commits layer');
+      open('cap/snap');
+      pointer('pointerdown', 600, 380);
+      pointer('pointermove', 300, 120);
+      pointer('pointerup', 300, 120);
+      check(find('.crop .badge').textContent.includes('600 × 520') && find('.ink'), 'manual drag overrides snap');
+    }
+    click('platform:macos');
+    open('cap');
+    check(find('.crop .ink').innerHTML === sample, 'fresh captures replaced editor sample');
+    open('prefs/hotkeys');
+    check(binding('capture.toggle-snap').querySelector('kbd').textContent === 'U', 'toggle binding');
+    binding('capture.toggle-snap').click();
+    click('keyRemove:0');
+    press('F16');
+    click('keySave');
+    open('cap/snap');
+    hover();
+    press('u');
+    check(preview(), 'old toggle key still active');
+    press('F16');
+    check(!preview(), 'reassigned toggle key ignored');
+  }
+
   function checkRedaction() {
     click('tool:shield');
     const masks = () => all('.crop .ink [data-mask="solid"]');
@@ -427,17 +510,25 @@ function exercise(html) {
   click('permit:screen');
   click('dismiss');
   click('refresh');
-  check(action('permit:screen') && action('permit:access') && !notice() && !action('popup:feedback'), 'cancel or recheck granted access');
+  check(action('permit:screen') && !action('permit:access') && !notice() && !action('popup:feedback'), 'cancel or recheck granted access');
   click('permit:screen');
   click('allow:screen');
-  check(!action('permit:screen') && action('permit:access'), 'screen grant changed accessibility');
+  check(!action('permit:screen') && !action('permit:access'), 'screen grant changed accessibility');
   check(recheck === bounds(action('refresh')) && !notice(), 'grant moved the setup controls');
   open('prefs/permissions');
   const diagnostics = bounds(find('.service'));
   click('refresh');
   check(!notice() && !action('popup:feedback') && diagnostics === bounds(find('.service')) &&
     find('.service').textContent.includes('屏幕截取可用') &&
-    find('.service').textContent.includes('辅助功能未允许'), 'diagnostics disagrees with setup');
+    find('.service').textContent.includes('控件吸附（可选）未开启') && action('permit:access'), 'diagnostics disagrees with setup');
+  for (const platform of ['windows', 'linux']) {
+    click('platform:' + platform);
+    open('welcome');
+    check(!action('permit:access') && !find('#stage').textContent.includes('辅助功能'), 'unneeded permission in setup ' + platform);
+    open('prefs/permissions');
+    check(!action('permit:screen') && !action('permit:access'), 'unsupported permission buttons ' + platform);
+  }
+  click('platform:macos');
   open('prefs/hotkeys');
   check(!binding('capture.record-audio'), 'no system audio shortcut without hardware support');
   open('record/mp4');
@@ -866,6 +957,7 @@ function exercise(html) {
   press('F4');
   check(!find('.dialog,.pin-annotation'), 'file pin has no workspace or image tools');
 
+  checkSnap();
   for (const width of [320, 390, 621, 760, 920]) {
     frame.width = width;
     frame.getBoundingClientRect();
@@ -875,6 +967,8 @@ function exercise(html) {
     check(tabs.bottom <= platforms.top || tabs.right <= platforms.left, 'review controls overlap');
     for (const platform of ['macos', 'windows', 'linux']) {
       click('platform:' + platform);
+      open('prefs/capture');
+      inside('[data-act^="snapMode:"]');
       open('history/ocr');
       check(!find('.history .foot,.split-tools .segment,.clip-top .notice'), 'history chrome');
       inside('.split-tools button,.ocr button,.inspect-actions button');

@@ -108,6 +108,10 @@ cargo build --release
 
 Default features include `vision` and `media`. Add `--features sync` for encrypted clipboard sync or use `--no-default-features` for the minimal core.
 
+In **Settings → Capture & markup**, choose **Smart** (default), **Windows only**, or **Off** for auto snap. Smart detects visible cards and panels in the captured image, even without accessibility access. When available, Crisp also uses window and control bounds from the desktop. Press `Tab` to step outward, `Shift+Tab` to step inward, and click to select. Press `U` to toggle snapping for this capture. Dragging always selects a custom region.
+
+On macOS, screen capture needs Screen Recording access. Accessibility is optional for detecting controls in other apps. On Wayland, a compositor may withhold window positions. Drag to select a region when no window is available. For scrolling capture, scroll the page yourself and Crisp stitches the newly visible rows.
+
 Recording starts muted. To include system output, choose a supported MP4 format and turn on the speaker button. Crisp never requests microphone access. The macOS package includes `hardware-mp4`, which Windows users can also enable when building from source. On Linux, `linux-ffmpeg` enables external H.264 software encoding. The standard Windows and Linux packages keep GIF, WebP and APNG. See [recording requirements](docs/CLI.md#scrolling-capture-live-recording--animation--video-exports) and [desktop regression tests](tools/desktop/README.md).
 
 ## Development

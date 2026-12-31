@@ -532,6 +532,8 @@ kbd{font:11px/1.5 -apple-system,BlinkMacSystemFont,sans-serif;letter-spacing:.2p
 .surface{background:#080d1878}
 .crop{position:absolute;box-shadow:0 0 0 1.5px #69adff,0 0 0 1400px #05091080;touch-action:none;cursor:crosshair}
 .crop.move{cursor:move}
+.capture-frame.selecting{cursor:crosshair;touch-action:none}
+.selecting .crop{pointer-events:none}
 .handle{display:block;position:absolute;width:8px;height:8px;transform:translate(-50%,-50%);background:white;border:1px solid #529bfc;border-radius:50%;z-index:2}
 .badge{border-radius:5px;background:#121823ea;color:white;padding:4px 7px;display:flex;gap:7px;align-items:center;font-size:10.5px;letter-spacing:.2px;white-space:nowrap;position:absolute;pointer-events:none}
 .badge span{color:#91c1ff}.badge i{height:10px;background:#414754;margin:0}
@@ -1096,7 +1098,7 @@ const sections={
  hotkeys:['keys','快捷键','全局 按键 截图 粘贴 录屏'],capture:['cap','截图与标注','工具栏 保存 文件 标记 马赛克 导出'],
  history:['clip','剪贴板','历史 记录 暂停 监听 搜索 终端 粘贴 隐私'],language:['globe','识别与翻译','OCR 离线 语言 翻译 服务 模型 密钥 地址 协议 接口 Apple Bergamot Ollama OpenAI DeepL API key Base URL baseUrl messages responses chat completions'],
  rules:['rules','动作规则','格式 处理 文本 复制'],sync:['sync','设备同步','局域网 配对 设备 加密'],
- permissions:['shield','权限与诊断','屏幕录制 辅助功能 访问 授权'],
+ permissions:['shield','权限与诊断','屏幕录制 访问 授权'],
  about:['info','关于','Crisp 版本 平台 架构 功能组件 项目 开源许可 反馈']
 };
 const toolNames={pointer:'选择',rect:'矩形',ellipse:'椭圆',line:'直线',arrow:'箭头',curve:'弧形箭头',pen:'画笔',mark:'荧光笔',text:'文字',num:'步骤编号',mosaic:'马赛克',blur:'高斯模糊',spot:'聚光灯',shield:'安全遮盖'};
@@ -1145,7 +1147,7 @@ const inkActions=inkTools.map(id=>[nativeTool(id),toolNames[id]||'点击波纹',
 const windowCommands={
  cap:[
    ['more','更多','popup:actions'],['customize','自定义工具栏','section:capture'],['options','美化设置','styleOptions'],['watermark','切换水印'],
-   ['cycle','切换窗口或颜色格式','sampleFormat','Tab'],['color','复制指针处颜色','copy:色值','C'],
+   ['cycle','切换吸附层级或颜色格式','sampleFormat','Tab'],['toggle-snap','临时切换自动吸附','toggleSnap','U'],['color','复制指针处颜色','copy:色值','C'],
    ['record-start','开始录制','startRec'],
    ['record-audio','录制系统音频','recordAudio']
  ],
@@ -1216,7 +1218,7 @@ function shortcutBound(scope,act){
 const shortcut=(scope,act)=>opt.hints?shortcutBound(scope,act):'';
 let page='history', section='appearance', stQuery='', keyQuery='', editing=-1;
 const opt={skin:'day',mode:'auto',locale:'zh',syncChecked:false,showPeers:false,light:'day',dark:'night',hints:true,autoStart:false,sound:false,
-  listen:true,startListen:true,capture:true,global:true,local:true,sync:false,paired:false,access:false,screen:true,
+  listen:true,startListen:true,capture:true,snapMode:'smart',global:true,local:true,sync:false,paired:false,access:false,screen:true,
   saveTo:'桌面',recordFormat:'GIF',monitor:'正常',ocrStatus:'可用',fps:'30 FPS',delay:'3s',retention:'30 天',translate:'简体中文',ocr:'自动检测',density:'regular',
   keys:[...keymap]};
 const matches = (a,b)=>a.toLowerCase().includes(b.toLowerCase().trim());
@@ -1281,7 +1283,9 @@ function capturePrefs(){
     ib('pickTool:'+id,actionIcon(id),toolbarNames[id]+' · '+positions[place],id===toolbarItem?'on':place==='hidden'?'dim':'',16,pressed(id===toolbarItem))).join('')+'</div>';
   const current=toolbar.find(b=>b.id===toolbarItem);
   const preview=ids=>ids.map(id=>ib(id==='more'?'popup:preview':'pickTool:'+id,actionIcon(id),toolbarNames[id]||'更多',id==='check'?'blue':'',15)).join('');
-  return group('',pref('启用截图','capture','控制区域截图、全屏截图和长截图，保留已有截图和快捷键配置。'))+
+  return group('',pref('启用截图','capture','控制区域截图、全屏截图和长截图，保留已有截图和快捷键配置。')+
+    row('自动吸附',tabset('snapMode',{smart:'智能',window:'仅窗口',off:'关闭'},opt.snapMode),
+      '智能模式无需辅助功能即可识别可见边界。系统提供控件边界时也会使用。'))+
     group('截图工具栏',`<div class="custom-tools col g8">
       <div class="between">选择一个工具或操作${ib('resetTools','reset','重置工具栏')}</div>
       ${controls(true)}${controls(false)}${rule}
@@ -1516,7 +1520,7 @@ function prefContent(tab=section){
   const choices=(id,items)=>'<div class="segment">'+list(items,(value,label)=>
     btn(id+':'+value,label,opt[id]===value?'chosen':'','',pressed(opt[id]===value)))+'</div>';
   const languages={system:'跟随系统',zh:'简体中文',en:'English'};
-  const permission=(label,status='可用')=>'<div class="between"><span>'+label+'</span><span class="cap-status '+(status==='可用'||status==='已允许'?'good':'warn')+'">'+status+'</span></div>';
+  const permission=(label,status='可用')=>'<div class="between"><span>'+label+'</span><span class="cap-status '+(status==='可用'||status==='已允许'?'good':status==='未开启'?'dim':'warn')+'">'+status+'</span></div>';
   switch(tab){
   case 'appearance':
     return group('主题',row('显示模式',choices('mode',{auto:'跟随系统',light:'浅色',dark:'深色'}))+
@@ -1554,8 +1558,10 @@ function prefContent(tab=section){
   case 'permissions':
     return '<div class="group service col g10">'+permission('屏幕截取',!opt.capture?'已停用':opt.screen?'可用':'需要授权')+permission('全屏覆盖层')+
       permission('剪贴板监听',monitorLabel())+permission('全局快捷键',opt.global?'可用':'已停用')+permission('智能终端粘贴',opt.monitor==='正常'?'可用':'已停用')+permission('离线文字识别',opt.ocrStatus)+
-      (platform==='macos'?permission('辅助功能',opt.access?'已允许':'未允许'):'')+rule+
-      btn('permit:screen',i('open',14)+'打开录屏设置','btn fit')+btn('permit:access',i('open',14)+'打开辅助功能设置','btn fit')+
+      rule+(platform==='macos'?btn('permit:screen',i('open',14)+'打开录屏设置','btn fit')+rule+
+        permission('控件吸附（可选）',opt.access?'已允许':'未开启')+
+        '<span class="small sub">允许辅助功能后，智能模式还可读取其他应用的按钮和输入框边界。识别可见边界、手动框选和长截图无需此权限。</span>'+
+        btn('permit:access',i('open',14)+'打开辅助功能设置','btn fit'):'')+
       btn('refresh',i('reset',14)+'重新检测','link fit')+'</div>'+
       '<div class="group service">最后一个窗口关闭后保持热待机 · 25 s</div>'+
       group('模拟',row('屏幕录制权限缺失',toggle('screen','模拟屏幕录制权限缺失',!opt.screen))+
@@ -1574,7 +1580,7 @@ function searchPreferences(){
   const hits=list(sections,(id,[,name,keywords])=>{
     const whole=matches(name,q);
     const rows=[];
-    if(links[id]&&(whole||matches(links[id]+' '+keywords,q)))rows.push(link('section:'+id,links[id]));
+    if(links[id]&&(whole||matches(links[id]+' '+keywords+(id==='permissions'&&platform==='macos'?' 辅助功能 控件吸附':''),q)))rows.push(link('section:'+id,links[id]));
     if(id==='hotkeys'&&commands.some(c=>availableCommand(c)&&matches(groupNames[c.scope]+' '+c.title,q)))
       rows.push(link('matchingCommands','查看匹配的命令'));
     // Render local settings with their normal controls, leaving service
@@ -1584,9 +1590,9 @@ function searchPreferences(){
       template.innerHTML=prefContent(id);
       for(const row of template.content.querySelectorAll('.group-row')){
         const act=row.querySelector('[data-act]')?.dataset.act||'';
-        if(!/^(mode:|locale:|density:|popup:(language|density)$|toggle:(capture|global|startListen|hints)$)/.test(act))continue;
+        if(!/^(mode:|snapMode:|locale:|density:|popup:(language|density)$|toggle:(capture|global|startListen|hints)$)/.test(act))continue;
         const groupName=row.closest('.section')?.querySelector('h3')?.textContent||'';
-        const meta=act.startsWith('mode:')?'日光 宣纸 夜航 远山 theme dark light rice paper distant hills night flight daylight':'';
+        const meta=act.startsWith('snapMode:')?'auto snap smart windows only off':act.startsWith('mode:')?'日光 宣纸 夜航 远山 theme dark light rice paper distant hills night flight daylight':'';
         if(whole||matches([groupName,row.textContent,meta].join(' '),q)){
           rows.push(row.outerHTML);
           if(act.startsWith('mode:'))rows.push(row.nextElementSibling.outerHTML);
@@ -1617,13 +1623,14 @@ function welcome(){
   const steps=[['shield','检查权限'],['gear','选择功能'],['check','开始使用']];
   const titles=['欢迎使用 Crisp','选择要启用的功能','从这里开始'];
   const step=setup.step;
-  const permit=(name,icon,label,desc)=>group('',row(named(icon,label),opt[name]?'<span class="cap-status good">已允许</span>':btn('permit:'+name,i('open',13)+'前往授权','btn'),desc));
+  const screenStatus=platform==='macos'?
+    (opt.screen?'<span class="cap-status good">已允许</span>':btn('permit:screen',i('open',13)+'前往授权','btn')):
+    (opt.screen?'<span class="cap-status good">可用</span>':'<span class="cap-status">不可用</span>');
   const choice=(id,title,desc)=>row(title,btn('feature:'+id,'','plain toggle',title,'role="switch" aria-checked="'+setup[id]+'"'),desc);
   let content='';
   if(step===0){
-    content='<p>只需开启你要用的权限。返回这里后，Crisp 会重新检查授权状态。</p>'+
-      permit('screen','monitor','屏幕录制','用于截图、长截图和录屏。没有权限仍能使用剪贴板。')+
-      permit('access','pointer','辅助功能','用于长截图自动滚动和截图控件识别。手动滚动和剪贴板无需此权限。')+
+    content='<p>'+(platform==='macos'?'授权后返回这里，Crisp 会自动检查屏幕录制权限。':'你可以在下一步选择要启用的功能。')+'</p>'+
+      group('',row(named('monitor','屏幕录制'),screenStatus,'用于截图、长截图和录屏。只用剪贴板可以跳过。'))+
       btn('refresh',i('reset',14)+'重新检测','link');
   }else if(step===1){
     content=group('',choice('capture','截图','开启区域截图、全屏截图和长截图。关闭后仍可查看以前的截图。')+
@@ -2164,10 +2171,51 @@ function dimensions(){
 function handles(){
   return ['nw','n','ne','w','e','sw','s','se'].map(pos=>`<i class="handle" data-grip="${pos}" style="top:${pos.includes('n')?0:pos.includes('s')?100:50}%;left:${pos.includes('w')?0:pos.includes('e')?100:50}%;cursor:${pos}-resize"></i>`).join('');
 }
-function cropStyle(){
-  return `left:${box.x/9}%;top:${box.y/5.8}%;width:${box.w/9}%;height:${box.h/5.8}%`;
+function cropStyle(rect=box){
+  return `left:${rect.x/9}%;top:${rect.y/5.8}%;width:${rect.w/9}%;height:${rect.h/5.8}%`;
+}
+// The frozen editor fixture has two visible panels and a selected file row.
+// Native control bounds are optional. Pixel edges remain available without AX.
+const snapWindow={x:0,y:0,w:900,h:580};
+const snapPanels=[{x:7,y:46,w:187,h:499},{x:201,y:46,w:692,h:499}];
+const snapControls=[{x:14,y:202,w:172,h:27},{x:201,y:46,w:152,h:42}];
+let picking=null,editorSample=null;
+function previewSelection(rect){
+  const crop=$('.selecting .crop');
+  crop.hidden=!rect;
+  if(!rect)return;
+  crop.style.cssText=cropStyle(rect);
+  const badge=crop.querySelector('.badge');
+  badge.style.top=rect.y<42?'8px':'-30px';
+  badge.textContent=`${rect.w*2} × ${rect.h*2}`;
+  if(!drag?.manual&&picking.hits.length>1){
+    const hint=shortcut('cap','sampleFormat');
+    badge.textContent+=` · ${picking.index+1}/${picking.hits.length}${hint?' · '+hint:''}`;
+  }
+}
+function hoverSelection(x,y){
+  const contains=r=>x>=r.x&&x<r.x+r.w&&y>=r.y&&y<r.y+r.h;
+  const controls=platform==='windows'||platform==='macos'&&opt.access||
+    platform==='linux'&&new URLSearchParams(location.search).get('atspi')!=='off';
+  const hits=picking.mode==='off'?[]:picking.mode==='window'?[snapWindow]:
+    [...(controls?snapControls:[]),...snapPanels,snapWindow].filter(contains);
+  const anchor=picking.anchor;
+  const keep=anchor&&hits.includes(anchor.hit)&&Math.max(Math.abs(anchor.x-x),Math.abs(anchor.y-y))<=10;
+  Object.assign(picking,{x,y,hits,index:keep?hits.indexOf(anchor.hit):0,anchor:keep?anchor:null});
+  previewSelection(hits[picking.index]);
+}
+function dragSelection(e){
+  const [x,y]=point(e,$('.selecting .pic')).map((v,n)=>clamp(v,0,n?580:900));
+  const w=Math.abs(x-drag.x),h=Math.abs(y-drag.y);
+  if(!drag.manual&&Math.max(w,h)<4)return;
+  drag.manual=true;
+  drag.region=w&&h?{x:Math.min(x,drag.x),y:Math.min(y,drag.y),w,h}:null;
+  previewSelection(drag.region);
 }
 function capture(){
+  if(picking)return `<div class="desktop"><div class="capture-frame selecting">
+    <svg class="pic" viewBox="0 0 900 580" preserveAspectRatio="none">${captureArt()}</svg>
+    <div class="crop" hidden><div class="badge mono"></div></div></div></div>`;
   return `<div class="desktop"><div class="capture-frame"><svg class="pic" viewBox="0 0 900 580" preserveAspectRatio="none">${captureArt()}</svg>
     <div class="crop ${tool==='pointer'?'move':''}" style="${cropStyle()}">${ink(layers.cap,box)}${handles()}<div class="badge mono" style="top:${box.y<42?8:-30}px;left:${box.x>690?-112:-1}px">${dimensions()}</div></div>
     ${!stitched&&box.x>184?loupe():''}</div>${capTools()}${inspector?capInspector():''}</div>`;
@@ -2564,7 +2612,7 @@ function render(keep=true){
   stage.innerHTML=pixelPattern+(!stitched?.recent&&!opt.capture&&['cap','scroll'].includes(page)?
     empty('截图已关闭。可在「截图与标注」中重新开启。','cap',btn('section:capture','截图与标注','btn primary')):!stitched?.recent&&gated.includes(page)&&!opt.screen?
     `<div class="col pane" style="height:100%"><div class="top">${lights}</div>${empty('屏幕录制权限未开启，无法获取画面。','shield',
-      btn('permit:screen','查看权限','btn primary')+navButton('history','返回剪贴板','','link'))}</div>`:views[page]())+'<div class="toast" role="status" aria-live="polite"></div>';
+      (platform==='macos'?btn('permit:screen','查看权限','btn primary'):btn('section:permissions','权限与诊断','btn primary'))+navButton('history','返回剪贴板','','link'))}</div>`:views[page]())+'<div class="toast" role="status" aria-live="polite"></div>';
   const secret=stage.querySelector('[data-provider-field="key"]');
   if(secret)secret.value=demoKey;
   drawControls(previous,switches);
@@ -2583,12 +2631,17 @@ function render(keep=true){
     updateKeycaps();
   }
   if(page==='scroll')restoreScroll();
+  if(picking&&picking.x!==undefined&&$('.selecting'))hoverSelection(picking.x,picking.y);
 }
-function go(id,fromSettings=false){
+function go(id,fromSettings=false,selectRegion=false){
+  picking=selectRegion?{mode:opt.snapMode,hits:[],index:0}:null;
   maskEntry=false;
   const old=page;
   if(old==='cap'&&stitched){
     box=stitched.box;layers.cap=stitched.layer;beauty=stitched.beauty;stitched=null;
+  }
+  if(id==='cap'&&!selectRegion&&!stitched&&editorSample&&old!=='record'){
+    box=editorSample.box;layers.cap=editorSample.layer;beauty=editorSample.beauty;editorSample=null;
   }
   if(!['history','home'].includes(id)&&page==='history'){drawer='';applied=''}
   page=id;
@@ -2602,7 +2655,7 @@ function go(id,fromSettings=false){
     gridState.selected=null;
     if(old==='shelf')gridItems=shelfImages();
   }
-  if(id==='cap'&&old!=='cap')tool=toolbarList('bar').find(k=>Object.hasOwn(toolNames,k))||'pointer';
+  if(id==='cap'&&(selectRegion||old!=='cap'))tool=toolbarList('bar').find(k=>Object.hasOwn(toolNames,k))||'pointer';
   if(id==='board'&&old!=='board')tool='pen';
   if(id==='pin'&&!pinKey)setPin('skyline');
   if(id==='record'&&old!=='record'&&rec.choosing)resetLaunch();
@@ -2865,7 +2918,7 @@ function command(actionId,el){
     if(editing!==-1||recordSearch){editing=-1;recordSearch=false;render()}
   }
   switch(name){
-  case 'page':return go(k);
+  case 'page':return go(k,false,k==='cap'&&page!=='record');
   case 'gallery':recentGallery=k==='open';return render(false);
   case 'closeCapture':return go(captureReturn());
   case 'section':return settings(k);
@@ -2877,6 +2930,7 @@ function command(actionId,el){
     if(!audioOption())rec.captureAudio=false;
     break;
   case 'skin':setSkin(k);break;
+  case 'snapMode':opt.snapMode=k;break;
   case 'mode':changeMode(k);break;
   case 'density':opt.density=k;break;
   case 'locale':opt.locale=k;render();return toast('设计稿使用简体中文，原生窗口支持中英文切换。');
@@ -3446,7 +3500,11 @@ stage.addEventListener('pointerdown',e=>{
   if(e.button!==0||e.target.closest('button:not(.pin-region),.strip,.menu,.scrim,.sheet-view,input,.top'))return;
   if($('.menu')){$('.menu').remove();return}
   const target=e.target, inkSvg=$('.ink');
-  if(target.closest('.timeline')){
+  if(picking&&target.closest('.selecting')){
+    const [x,y]=point(e,$('.selecting .pic'));
+    hoverSelection(x,y);
+    drag={type:'selectRegion',x,y};
+  }else if(target.closest('.timeline')){
     rec.playing=false;seek(e);
     drag={type:'seek'};
   }else if(target.closest('.pin-region')){
@@ -3509,7 +3567,9 @@ function selectPinText(e){
   });
 }
 stage.addEventListener('pointermove',e=>{
+  if(picking&&e.target.closest('.selecting')&&!drag)return hoverSelection(...point(e,$('.selecting .pic')));
   if(!drag)return;
+  if(drag.type==='selectRegion')return dragSelection(e);
   if(drag.type==='seek')return seek(e);
   if(drag.type==='selectText')return selectPinText(e);
   if(drag.type==='pin'){
@@ -3527,6 +3587,18 @@ stage.addEventListener('pointermove',e=>{
 });
 function finishDrag(e){
   if(!drag)return;
+  if(drag.type==='selectRegion'){
+    if(e.type==='pointerup')dragSelection(e);
+    const rect=drag.manual?drag.region:picking.hits[picking.index];
+    drag=null;
+    if(e.type==='pointercancel'||!rect)return hoverSelection(picking.x,picking.y);
+    editorSample??={box,layer:layers.cap,beauty};
+    box=rect;
+    layers.cap=drawing();
+    beauty='none';
+    picking=null;
+    return render();
+  }
   if(drag.type==='selectText'&&e.type==='pointercancel')pinEdit.selected=[];
   if(activeStroke&&e.type!=='pointercancel'&&(activeStroke.points.length||['num','ripple'].includes(activeStroke.type))){
     const mark=activeStroke.type==='shield'?clipMask(activeStroke):activeStroke;
@@ -3663,6 +3735,8 @@ function localCommand(c){
   const {act}=c;
   if(page==='record'&&rec.choosing)return opt.screen&&['startRec','recordAudio'].includes(act);
   if(page==='scroll')return opt.screen&&opt.capture&&act==='stopRec';
+  if(picking)return opt.screen&&opt.capture&&['sampleFormat','toggleSnap','copy:色值','closeCapture'].includes(act);
+  if(act==='toggleSnap')return false;
   if(page==='cap')return (stitched?.recent||opt.screen&&opt.capture)&&!['startRec','recordAudio'].includes(act);
   if(page==='pin'){
     if(!pinKey)return false;
@@ -3757,6 +3831,23 @@ document.addEventListener('keydown',e=>{
     // function keys and modified shortcuts without stealing native navigation.
     if(!e.target.matches('.launch select')||!(mod||e.altKey||/^F\d+$/.test(e.key)))return;
   }
+  if(picking&&opt.screen&&opt.capture){
+    const reverse=k==='tab'&&e.shiftKey&&!mod&&!e.altKey&&shortcutBound('cap','sampleFormat')==='Tab';
+    if(found?.act==='toggleSnap'||found?.act==='sampleFormat'||reverse){
+      e.preventDefault();
+      if(found?.act==='toggleSnap'){
+        if(e.repeat)return;
+        picking.mode=picking.mode==='off'?(opt.snapMode==='off'?'smart':opt.snapMode):'off';
+        if(picking.x!==undefined)hoverSelection(picking.x,picking.y);
+      }else if(picking.hits.length){
+        const count=picking.hits.length;
+        picking.index=(picking.index+(reverse?-1:1)+count)%count;
+        picking.anchor={x:picking.x,y:picking.y,hit:picking.hits[picking.index]};
+        previewSelection(picking.anchor.hit);
+      }
+      return;
+    }
+  }
   if(page==='home'){
     if(chord&&shortcutBound('history','page:home')===chord){e.preventDefault();return go('history')}
     if(recentGallery&&chord&&shortcutBound('history','refresh')===chord){e.preventDefault();return command('refresh')}
@@ -3844,7 +3935,7 @@ function openReview(){
     narrowDetail=false;
     drawer='';
   }
-  go(id);
+  go(id,false,id==='cap'&&state==='snap');
   if(id==='home'&&state==='recent')command('gallery:open');
   if(id==='history'&&state==='split')command('detailToggle');
   if(id==='pin'&&state==='workspace')command('workspace-list');

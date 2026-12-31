@@ -252,6 +252,27 @@ fn preferences_survive_restart_without_starting_ui_or_history() {
     a.fails(&["prefs", "--theme", "rice-paper", "--lang", "fr"]);
     a.fails(&["prefs", "--hide-tool", "Select"]);
     assert_eq!(a.json(&["prefs"]), changed);
+    let manual = a.json(&["prefs", "--snap", "off"]);
+    assert_eq!(manual["controls"]["snap_mode"], "Off");
+    a.restart(&options);
+    assert_eq!(a.json(&["prefs"]), manual);
+    // A legacy settings file with other controls but no snap mode stays
+    // readable. Editing one setting must preserve the existing keymap.
+    let mut legacy = manual;
+    legacy["controls"]
+        .as_object_mut()
+        .unwrap()
+        .remove("snap_mode");
+    legacy["controls"]["shortcuts"] = serde_json::json!([["capture.copy", "f7"]]);
+    fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    assert_eq!(a.json(&["prefs"]), legacy);
+    let window = a.json(&["prefs", "--snap", "window"]);
+    assert_eq!(window["controls"]["snap_mode"], "Window");
+    assert_eq!(
+        window["controls"]["shortcuts"],
+        legacy["controls"]["shortcuts"]
+    );
+    assert_eq!(a.json(&["prefs", "--snap", "smart"]), legacy);
     fs::write(&path, b"invalid JSON at boot").unwrap();
     a.restart(&options);
     assert!(a.run(&["status"]).contains("ui_pid=0"));

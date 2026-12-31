@@ -269,6 +269,47 @@ mod preferences {
         }
     }
 
+    // v1 ends after shortcuts. Read exactly that prefix so a missing mode
+    // means Smart without accepting a truncated toolbar or key binding.
+    fn controls(bytes: &[u8]) -> io::Result<(UiLanguageDto, UiControlsDto)> {
+        #[derive(Deserialize)]
+        struct V1 {
+            language: UiLanguageDto,
+            setup_complete: bool,
+            disable_capture: bool,
+            pause_on_start: bool,
+            disable_global_shortcuts: bool,
+            compact_history: bool,
+            hide_key_hints: bool,
+            #[serde(deserialize_with = "bounded_vec::<_, _, MAX_HIDDEN_TOOLS>")]
+            toolbar: Vec<(String, ToolbarPosition)>,
+            #[serde(deserialize_with = "bounded_vec::<_, _, MAX_WINDOW_SHORTCUTS>")]
+            shortcuts: Vec<(String, Option<String>)>,
+        }
+        let (v, extra) =
+            postcard::take_from_bytes::<V1>(bytes).map_err(|_| invalid("invalid UI controls"))?;
+        let snap_mode = match extra {
+            [] => UiSnapMode::Smart,
+            // Only the two non-default one-byte variants extend the v1 frame.
+            [1] | [2] => decode_payload(extra)?,
+            _ => return Err(invalid("unexpected snap mode suffix")),
+        };
+        Ok((
+            v.language,
+            UiControlsDto {
+                setup_complete: v.setup_complete,
+                disable_capture: v.disable_capture,
+                pause_on_start: v.pause_on_start,
+                disable_global_shortcuts: v.disable_global_shortcuts,
+                compact_history: v.compact_history,
+                hide_key_hints: v.hide_key_hints,
+                toolbar: v.toolbar,
+                shortcuts: v.shortcuts,
+                snap_mode,
+            },
+        ))
+    }
+
     pub(super) fn decode(payload: &[u8]) -> io::Result<UiPreferencesDto> {
         #[derive(Deserialize)]
         struct Prefix {
@@ -282,7 +323,7 @@ mod preferences {
         let (language, controls) = match rest.len() {
             0 => (UiLanguageDto::System, UiControlsDto::default()),
             1 => (decode_payload(rest)?, UiControlsDto::default()),
-            _ => decode_payload::<(UiLanguageDto, UiControlsDto)>(rest)?,
+            _ => controls(rest)?,
         };
         Ok(UiPreferencesDto {
             theme: prefix.theme,

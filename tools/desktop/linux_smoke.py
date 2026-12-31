@@ -28,6 +28,8 @@ WAYLAND = os.environ.get("XDG_SESSION_TYPE") == "wayland"
 BACKEND = sys.argv[3] if len(sys.argv) > 3 else ""
 COMPOSITED_X11 = BACKEND == "x11-composited"
 SCALE = 2 if BACKEND == "wayland-2x" else 1
+SNAP = sys.argv[4:5] == ["snap"]
+WINC = sys.argv[5] if SNAP and len(sys.argv) > 5 else ""
 ROOT_SETTER = "hsetroot" if COMPOSITED_X11 else "xsetroot"
 INPUT_ENV = os.environ.copy()
 
@@ -642,7 +644,137 @@ def recording():
     print(f"PASS Recording placement, pause, resume, cancel discard and decoded {width}x{height} GIF frames")
 
 
+def snapping():
+    from io import BytesIO
+
+    def capture(mode, cursor, label=None):
+        cli("prefs", "--snap", mode)
+        assert json.loads(cli("prefs")).get("controls", {}).get("snap_mode", "Smart").lower() == mode
+        xd("mousemove", 55, 70)
+        # A toolkit can change its focus ring after the last capture. The
+        # reference is the live desktop immediately before this acquisition.
+        source = shot(f"snap-source-{label or mode}")
+        cli("capture", "--live")
+        wait("capture lease", lambda: status()["leases"] == "1")
+        time.sleep(.45)
+        xd("mousemove", *cursor)
+        time.sleep(.3)
+        return source
+
+    def outline(name, box):
+        image = shot(name)
+        rgb = (39, 140, 255)
+        if box is None:
+            assert rgb not in image.getdata(), name
+            return
+        x, y, w, h = box
+        for point in [(x, y + 10), (x + 10, y), (x + w - 1, y + 10), (x + 10, y + h - 1)]:
+            assert image.getpixel(point) == rgb, (name, point, image.getpixel(point), box)
+
+    def export(name, box, source):
+        key("Return")
+        wait("committed capture", lambda: status()["leases"] == "0")
+        command = (["wl-paste", "--type", "image/png"] if WAYLAND else
+                   ["xclip", "-selection", "clipboard", "-o", "-t", "image/png"])
+        data = sp.check_output(command, timeout=5)
+        (OUT / f"{name}.png").write_bytes(data)
+        image = Image.open(BytesIO(data)).convert("RGB")
+        x, y, w, h = box
+        assert image.size == (w, h), (name, image.size, box)
+        assert ImageChops.difference(image, source.crop((x, y, x + w, y + h))).getbbox() is None, name
+        print("PASS", name, box, "exact clipboard PNG pixels")
+
+    def physical(x, y, w, h):
+        return ((wx + x) * SCALE, (wy + y) * SCALE, w * SCALE, h * SCALE)
+
+    no_bus = "unix:path=" + str(HOME / "absent-bus")
+    if WINC:
+        # Pixel-only test against the real Winc 0.4.0 settings window.
+        # Coordinates below are expectations, never sent to the detector.
+        os.environ["AT_SPI_BUS_ADDRESS"] = no_bus
+        with process("winc", WINC):
+            opened("Winc")
+            time.sleep(2)  # first launch animation
+            _, _, width, height = geometry("Winc")
+            click("Winc", width - 27, height - 13)  # Settings gear
+            opened("Settings")
+            wx, wy, ww, wh = geometry("Settings")
+            assert (ww, wh) == (800, 560), (ww, wh)
+            cases = [
+                ("search", (10, 12, 182, 28), (80, 25)),
+                ("sidebar", (8, 48, 184, 28), (92, 62)),
+                ("card", (220, 160, 560, 108), (450, 180)),
+                ("track", (734, 178, 32, 18), (750, 187)),
+                ("thumb", (734, 178, 32, 18), (757, 187)),
+            ]
+            with agent("agent"):
+                for name, box, (x, y) in cases:
+                    cursor = ((wx + x) * SCALE, (wy + y) * SCALE)
+                    source = capture("smart", cursor, name)
+                    shot("hover-" + name)
+                    xd("click", 1)
+                    time.sleep(.2)
+                    export("winc-" + name, physical(*box), source)
+        return
+
+    # The GTK card has visible edges. Its borderless button needs AT-SPI.
+    title = "Crisp snap fixture"
+    os.environ.pop("GTK_A11Y", None)
+    os.environ["GTK_MODULES"] = "gail:atk-bridge"
+    with process("gtk", sys.executable, Path(__file__).with_name("linux_snap_fixture.py").resolve()):
+        opened(title)
+        wx, wy, ww, wh = geometry(title)
+
+        button = physical(186, 174, 166, 64)
+        card = physical(130, 100, 460, 300)
+        cursor = (button[0] + 24 * SCALE, button[1] + 22 * SCALE)
+        xd("mousemove", 55, 70)
+        time.sleep(.55)
+        with agent("agent"):
+            source = capture("smart", cursor)
+            outline("snap-button", button)
+            key("Tab")
+            outline("snap-card", card)
+            key("shift+Tab")
+            outline("snap-back", button)
+            key("u")
+            outline("snap-suspended", None)
+            key("u")
+            outline("snap-resumed", button)
+            xd("click", 1)
+            time.sleep(.2)
+            export("snap-commit", button, source)
+            source = capture("off", cursor)
+            outline("snap-off", None)
+            xd("click", 1)
+            outline("snap-no-click", None)
+            key("u")
+            outline("snap-once", button)
+            x, y = cursor
+            drag(x, y, x + 259, y + 169)
+            export("snap-drag", (x, y, 260, 170), source)
+            assert prefs()["snap_mode"] == "Off"
+            capture("window", cursor)
+            outline("snap-window", None if WAYLAND else physical(0, 0, ww, wh))
+            key("Escape")
+            wait("cancel", lambda: status()["leases"] == "0")
+            print("PASS Window-only mode and cancel")
+
+        # Same real GTK application, but this agent cannot reach its AT-SPI
+        # bus. No pixels, rectangles or probe results are injected.
+        os.environ["AT_SPI_BUS_ADDRESS"] = no_bus
+        with agent("agent"):
+            assert prefs()["snap_mode"] == "Window"
+            source = capture("smart", cursor, "edges")
+            outline("snap-edges", card)
+            xd("click", 1)
+            time.sleep(.2)
+            export("snap-visual-fallback", card, source)
+
+
 def desktop():
+    if SNAP:
+        return snapping()
     with agent():
         first_run()
         history()
@@ -682,6 +814,7 @@ default_border none
 bindsym Mod1+F4 kill
 for_window [title="^Clipboard history$"] floating enable, resize set 920 600, move position center
 for_window [title="^Crisp settings$"] floating enable, resize set 800 560, move position center
+for_window [title="^Settings$"] floating enable, resize set 800 560, move position center
 for_window [title="^(Crisp recording|Collage and split)$"] floating enable, move position center
 """)
     os.environ.update(WLR_BACKENDS="x11", WLR_RENDERER="pixman", WLR_X11_OUTPUTS="1")
@@ -699,6 +832,7 @@ for_window [title="^(Crisp recording|Collage and split)$"] floating enable, move
         del os.environ["DISPLAY"], os.environ["XAUTHORITY"]
         if SCALE == 2:
             assert json.loads(run("swaymsg", "-r", "-t", "get_outputs"))[0]["scale"] == 2
+        if SCALE == 2 and not SNAP:
             with agent("agent"):
                 recording()
         else:

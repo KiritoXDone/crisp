@@ -54,12 +54,21 @@ impl Permissions {
         })
     }
 
-    pub(super) fn update(&mut self, ui: &mut Ui<'_>, caps: &mut PlatformCapabilities) {
+    pub(super) fn update(
+        &mut self,
+        ui: &mut Ui<'_>,
+        caps: &mut PlatformCapabilities,
+        diagnostics: bool,
+    ) {
         let now = ui.elapsed();
         if let Some(delay) = self.tick(now, caps, || {
             (
                 crisp_platform::screen_capture_availability(),
-                crisp_platform::accessibility_availability(),
+                if diagnostics && cfg!(target_os = "macos") {
+                    crisp_platform::accessibility_availability()
+                } else {
+                    Availability::Unsupported
+                },
             )
         }) {
             ui.request_repaint_after(delay);
@@ -117,12 +126,7 @@ impl Permissions {
         }
     }
 
-    pub(super) fn check_again(
-        &mut self,
-        ui: &mut Ui<'_>,
-        l: Locale,
-        caps: &mut PlatformCapabilities,
-    ) {
+    pub(super) fn check_again(&mut self, ui: &mut Ui<'_>, l: Locale) {
         if ui
             .button(t(l, "重新检测", "Check again"))
             .small()
@@ -131,8 +135,7 @@ impl Permissions {
             .clicked()
         {
             self.enter();
-            self.update(ui, caps);
-            // The two rows were already laid out before the button was hit.
+            // Refresh in the next frame before drawing the status rows.
             ui.request_repaint();
         }
     }
@@ -148,9 +151,9 @@ impl Permissions {
             if refocused {
                 self.enter();
             }
-            self.update(ui, caps);
+            self.update(ui, caps, false);
         }
-        if caps.screen_capture != Availability::NeedsPermission {
+        if !cfg!(target_os = "macos") || caps.screen_capture != Availability::NeedsPermission {
             return;
         }
         if ui

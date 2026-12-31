@@ -1,3 +1,4 @@
+pub(super) mod atspi;
 #[cfg(crisp_has_pulse)]
 pub(super) mod audio;
 mod capture;

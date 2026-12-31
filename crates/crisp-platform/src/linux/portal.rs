@@ -1,7 +1,7 @@
 //! Desktop settings and the explicit, interactive Screenshot fallback use
 //! independent connections. Reading settings never probes or opens Screenshot.
 #![forbid(unsafe_code)]
-mod bus;
+pub(super) mod bus;
 
 use super::socket::Socket;
 #[cfg(target_os = "linux")]
@@ -63,11 +63,24 @@ fn session_bus(address: Option<&str>, runtime: Option<&Path>) -> io::Result<(boo
 }
 
 #[cfg(target_os = "linux")]
-fn connect(timeout: Duration) -> io::Result<Socket> {
-    use rustix::net::SocketAddrUnix;
+pub(super) fn connect(timeout: Duration) -> io::Result<Socket> {
     let address = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok();
     let runtime = std::env::var_os("XDG_RUNTIME_DIR");
-    let (abstract_name, path) = session_bus(address.as_deref(), runtime.as_deref().map(Path::new))?;
+    connect_address(
+        address.as_deref(),
+        runtime.as_deref().map(Path::new),
+        timeout,
+    )
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn connect_address(
+    address: Option<&str>,
+    runtime: Option<&Path>,
+    timeout: Duration,
+) -> io::Result<Socket> {
+    let (abstract_name, path) = session_bus(address, runtime)?;
+    use rustix::net::SocketAddrUnix;
     let address = if abstract_name {
         SocketAddrUnix::new_abstract_name(path.as_bytes())?
     } else {

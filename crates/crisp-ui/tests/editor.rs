@@ -21,6 +21,14 @@ fn rect(x: i32, y: i32, width: u32, height: u32) -> RectI32 {
 }
 
 fn editor() -> EditorOverlay {
+    editor_with_windows(vec![WindowCandidateDto {
+        id: 1,
+        title: "Window".into(),
+        bounds: rect(-90, -30, 200, 180),
+    }])
+}
+
+fn editor_with_windows(windows: Vec<WindowCandidateDto>) -> EditorOverlay {
     let mut d = crisp_ipc::probe::descriptor(Generation(1));
     d.physical_origin = p(-100, -40);
     d.width = 320;
@@ -38,15 +46,7 @@ fn editor() -> EditorOverlay {
         }
     }
     let overlay = Overlay::from_mapping(d, bytes.make_read_only().unwrap()).unwrap();
-    EditorOverlay::from_overlay(
-        overlay,
-        vec![WindowCandidateDto {
-            id: 1,
-            title: "Window".into(),
-            bounds: rect(-90, -30, 200, 180),
-        }],
-    )
-    .unwrap()
+    EditorOverlay::from_overlay(overlay, windows).unwrap()
 }
 
 fn gesture(e: &mut EditorOverlay, tool: Tool, a: PointI32, b: PointI32) {
@@ -905,4 +905,101 @@ fn losing_mp4_support_before_start_preserves_the_selection_and_requires_a_new_fo
     assert!(
         matches!(e.take_outcome(), Some(EditorOutcome::StartRecord(opts)) if opts.format == RecordFormat::Webp && !opts.capture_audio)
     );
+}
+
+#[test]
+fn snap_shortcut_only_changes_this_capture_and_off_needs_a_drag() {
+    use crisp_ipc::{UiPreferencesDto, UiSnapMode};
+    let mut prefs = UiPreferencesDto::default();
+    prefs.controls.snap_mode = UiSnapMode::Window;
+    let mut e = editor();
+    e.apply_preferences(&prefs);
+    let mut ctx = Context::new(Theme::dark());
+    let mut screen = cpui::Offscreen::new(320., 240., 1.).unwrap();
+    ctx.input.pointer = Some((110., 50.));
+    ctx.frame(&mut screen, &mut e);
+    assert_eq!(e.candidates().len(), 1);
+    assert_eq!(e.candidate().unwrap().source, Detection::Window);
+    ctx.input.push_shortcut(Shortcut::new('u'));
+    ctx.frame(&mut screen, &mut e);
+    assert!(e.selection().is_none());
+    // Re-applying an unrelated setting must not undo a temporary override.
+    prefs.controls.hide_key_hints = true;
+    e.apply_preferences(&prefs);
+    e.pointer_down(p(10, 10));
+    e.pointer_up(p(10, 10)).unwrap();
+    assert_eq!(e.selection(), None);
+    ctx.input.push_shortcut(Shortcut::new('u'));
+    ctx.frame(&mut screen, &mut e);
+    assert_eq!(e.candidate().unwrap().source, Detection::Window);
+    assert_eq!(e.hover(p(200, 160)), None);
+    prefs.controls.snap_mode = UiSnapMode::Off;
+    prefs
+        .controls
+        .shortcuts
+        .push(("capture.toggle-snap".into(), Some("f8".into())));
+    e.apply_preferences(&prefs);
+    ctx.input.push_shortcut(Shortcut::new('u'));
+    ctx.input.text.push('u');
+    ctx.frame(&mut screen, &mut e);
+    assert!(e.selection().is_none());
+    ctx.input.push_shortcut(Shortcut::parse("f8").unwrap());
+    ctx.frame(&mut screen, &mut e);
+    assert_eq!(e.candidate().unwrap().source, Detection::ImageEdge);
+    assert_eq!(prefs.controls.snap_mode, UiSnapMode::Off);
+    let mut fresh = editor();
+    fresh.apply_preferences(&prefs);
+    assert_eq!(fresh.hover(p(10, 10)), None);
+    fresh.pointer_down(p(10, 10));
+    fresh.pointer_up(p(-40, -20)).unwrap();
+    assert_eq!(fresh.selection(), Some(rect(-40, -20, 51, 31)));
+}
+
+#[test]
+fn native_probe_is_scoped_to_the_frontmost_unclipped_window_and_loses_to_drag() {
+    use std::{sync::mpsc, time::Duration};
+    let mut e = editor_with_windows(vec![
+        WindowCandidateDto {
+            id: 42,
+            title: "Front".into(),
+            bounds: rect(-170, -100, 330, 260),
+        },
+        WindowCandidateDto {
+            id: 43,
+            title: "Covered".into(),
+            bounds: rect(-70, -2, 50, 48),
+        },
+    ]);
+    let (sent, received) = mpsc::channel();
+    let (release, gate) = mpsc::channel();
+    let gate = std::sync::Mutex::new(gate);
+    let (woke, wake) = mpsc::channel();
+    e.set_window_probe(
+        Box::new(move |at, _, target| {
+            sent.send((at, target)).unwrap();
+            gate.lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(1))
+                .unwrap();
+            vec![rect(-65, 0, 30, 20)]
+        }),
+        cpui::Waker::new(move || {
+            let _ = woke.send(());
+        }),
+    )
+    .unwrap();
+    let at = p(-50, 10);
+    assert_eq!(e.hover(at).unwrap().bounds, rect(-100, -40, 260, 200));
+    assert_eq!(e.candidates().len(), 2);
+    assert_eq!(
+        received.recv_timeout(Duration::from_secs(1)).unwrap(),
+        (at, Some((42, rect(-170, -100, 330, 260))))
+    );
+    e.pointer_down(at);
+    e.pointer_move(p(50, 70));
+    release.send(()).unwrap();
+    wake.recv_timeout(Duration::from_secs(1)).unwrap();
+    e.pointer_up(p(50, 70)).unwrap();
+    assert!(!e.poll_elements());
+    assert_eq!(e.selection(), Some(rect(-50, 10, 101, 61)));
 }

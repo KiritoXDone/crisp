@@ -108,6 +108,10 @@ cargo build --release
 
 默认启用 `vision` 与 `media`。添加 `--features sync` 启用加密同步，使用 `--no-default-features` 构建最小核心。
 
+在「设置 → 截图与标注 → 自动吸附」中选择「智能」（默认）、「仅窗口」或「关闭」。智能模式直接从截图识别卡片和面板边界，系统提供窗口和控件位置时也会使用。按 `Tab` 向外切换层级，`Shift+Tab` 向内切换，单击确认。`U` 只切换本次截图的吸附状态。随时可以直接拖动框选。
+
+macOS 截图需要屏幕录制权限。辅助功能只用于增强其他应用的控件识别，可在「设置 → 权限与诊断」中按需授权。部分 Wayland 桌面不提供窗口位置，此时「仅窗口」模式仍可手动框选。长截图由你滚动页面，Crisp 按实际移动的距离拼接。
+
 录屏默认静音。选中可用的 MP4 格式后，可点扬声器图标录制系统声音。Crisp 不申请麦克风权限。macOS 安装包已启用 `hardware-mp4`，Windows 可在编译时开启同一选项。Linux 可通过 `linux-ffmpeg` 启用外部 H.264 软件编码。Windows 和 Linux 标准安装包提供 GIF、WebP 和 APNG。详见[录屏环境要求](docs/CLI.md#scrolling-capture-live-recording--animation--video-exports)与[桌面回归测试](tools/desktop/README.md)。
 
 ## 开发

@@ -7,6 +7,7 @@ Use an isolated desktop for native input tests. Each driver creates a new profil
 | [Linux desktop](linux_smoke.sh) | Finish setup, copy the selected record twice through a reorder, retain the edit on cancellation and write failure, save the exact crop, reopen a moved export from history, and restart paused | Screenshots, decoded crop, worker and driver logs |
 | [Windows desktop](windows-smoke.ps1) | Capture with the registered hotkey, draw black and custom masks, undo and redo, cancel, reject an invalid extension, then save a 512 × 288 PNG through the native chooser. Record and export a separate 320 × 180 GIF | Win32 log, Windows Imaging Component and System.Drawing pixel comparisons |
 | [macOS editor](macos_smoke.py) | Reopen the same edit after cancellation. Run the keyboard check on an unlocked test desktop to exercise first-picker focus, Escape, a chosen directory and Return | ImageIO pixel comparison, editor lease and picker logs |
+| [macOS auto snap](macos_snap.m) | Select an AppKit card without Accessibility and a focused button with Accessibility. Cancel and reopen the save sheet over the foreground app. | Independent ScreenCaptureKit sample compared with the clipboard or file PNG |
 | [Linux recording](linux_audio_smoke.py) | Decode video and audio across a pause, trim, retry, and loss of the source. A white frame or a silent track fails the test | Per-frame timing and RGB, stereo samples, active monitor and output checks |
 | [Prototype](design.test.cjs) | Exercise shortcut scopes, clipboard actions, layout and capability changes in the offline HTML | Node test output |
 | [Paired agents](../sync/verify_peer.py) | Pair, transfer a PNG, reject unwanted transfers, unpair, and close listeners | Reported byte count and endpoint checks |
@@ -37,7 +38,7 @@ Use a non-root Ubuntu 22.04 or 24.04 session with no running Crisp agent. The de
 ```sh
 sudo apt-get install --no-install-recommends dbus-x11 python3-pil python3-dbus python3-gi zenity fonts-dejavu-core \
     fonts-noto-cjk xvfb xauth xdotool x11-utils x11-xserver-utils libxkbcommon-x11-0 \
-    openbox xclip xcompmgr hsetroot sway swaybg wl-clipboard grim
+    openbox xclip xcompmgr hsetroot sway swaybg wl-clipboard grim gir1.2-gtk-3.0 at-spi2-core libatk-adaptor
 archive=$(release/linux/build_tarball.sh)
 pkg=$(mktemp -d)
 tar -xzf "$archive" -C "$pkg"
@@ -45,6 +46,20 @@ bash tools/desktop/linux_smoke.sh x11 "$pkg/bin/crisp"
 bash tools/desktop/linux_smoke.sh x11-composited "$pkg/bin/crisp"
 bash tools/desktop/linux_smoke.sh wayland "$pkg/bin/crisp"
 bash tools/desktop/linux_smoke.sh wayland-2x "$pkg/bin/crisp"
+```
+
+For auto snap, run the targeted suite in the same isolated desktop. It opens an actual GTK application with an unbordered button inside a rounded card. It checks the hover outlines, layer cycling, temporary toggle, drag override, persistence across restart and cancellation. It then disables AT-SPI for the test process and verifies the visual fallback. The decoded clipboard PNG must match every pixel of the live region captured immediately before each test.
+
+```sh
+for backend in x11 wayland wayland-2x; do
+    bash tools/desktop/linux_smoke.sh "$backend" "$pkg/bin/crisp" "target/desktop-qa/snap/$backend" snap
+done
+```
+
+To test the visible-edge detector against [Winc 0.4.0](https://github.com/DEEIX-AI/Winc/releases/tag/v0.4.0), optionally append the path to its Linux executable after `snap`. This selects Winc as the test application and disables the AT-SPI connection in the disposable session. With a clean Winc profile, verify the search field, highlighted sidebar row, settings card and both the track and thumb of the same switch. Both clicks must yield the entire switch at 32 × 18 or 64 × 36 physical pixels.
+
+```sh
+bash tools/desktop/linux_smoke.sh wayland-2x "$pkg/bin/crisp" target/desktop-qa/winc-2x snap /path/to/winc
 ```
 
 The scripts retain evidence in `target/desktop-qa/linux/{x11,x11-composited,wayland}`. A third argument selects another evidence directory. All three sessions must allow title dragging, corner resizing and closing the active panel. Openbox also verifies the absence of an external frame, minimize, maximize, restore and double-click. Sway verifies that full screen hides the controls. A fixture on a separate session bus supplies GNOME's button layout and changes it while the real window is open. The close button must move and remain clickable without restarting the UI.
@@ -71,6 +86,27 @@ python3 -B tools/desktop/linux_audio_smoke.py target/debug/crisp
 ```
 
 ## macOS
+
+### Auto snap on an isolated desktop
+
+Use an unlocked macOS guest with clipboard sharing off, one 1440 × 900 display at 1× and a fresh profile. Start the release app, allow screen recording and leave Accessibility off. Keep **Capture & markup → Auto snap** on **Smart**. Build the separate AppKit window with the same SDK as Crisp.
+
+```sh
+test_dir=$(mktemp -d)
+clang -fobjc-arc -Wall -Wextra -Werror -framework Cocoa -framework ScreenCaptureKit \
+  -framework CoreVideo -framework CoreMedia tools/desktop/macos_snap.m -o "$test_dir/macos-snap"
+"$test_dir/macos-snap" --isolated-desktop card
+```
+
+Click the white card outside **Run** to activate the window. Wait for `READY` and keep the window unobstructed. Hover over **Run**, trigger region capture, and use Tab to reach the 460 × 300 card. Click and press Return. The helper checks all 138,000 pixels of the new clipboard PNG against a ScreenCaptureKit sample of its own window. It does not send any geometry to Crisp.
+
+For the optional native control check, grant the guest copy of Crisp Accessibility and confirm **Permissions → Control snapping** shows **Allowed**. Choose a new path that does not already exist.
+
+```sh
+"$test_dir/macos-snap" --isolated-desktop button "$test_dir/button.png"
+```
+
+After activation and `READY`, start capture over the **Run** text. The first choice must match the printed button bounds. Tab steps to the enclosing card, a small pointer movement keeps the card selected, and Shift+Tab returns to the full button. The focus ring around the label must not add a layer. Click the button, press ⌘S and check that the sheet appears **above** the AppKit window. Press Esc and confirm the crop remains. Reopen the sheet, use ⌘⇧G to choose the folder, name the file `button.png` and press Return. The helper reads only the chosen PNG in file mode. A timeout, changed geometry, wrong dimensions or any mismatched pixel fails the check. Use `crisp status` to confirm the capture lease was released.
 
 ### Settings and editor on the built-in display
 
@@ -133,6 +169,16 @@ Use an unlocked, disposable Windows VM with one display, 100% scaling, at least 
 Each invocation prints its own temporary directory with the log and exported file. The driver uses the Windows input APIs and a job object for cleanup. The PNG test covers a white area with black and a black area with `#1A7BCE`. Both masks must survive the failed save, and both decoders must match every pixel and its alpha after retry.
 
 The GIF run changes the background only during pause, resumes, stops, cancels discard and exports. Both decoders must see white followed by black with no controls inside the frame. A Wine run checks compatibility with that environment. Record native MSVC, DPI, compositor, keyboard registration, clipboard and WASAPI results separately.
+
+### Windows auto snap
+
+Use an MSVC developer shell on a disposable desktop at 100% scaling with one 1440 × 900 display and no other Crisp process. The output directory must be new. The driver injects Win32 input, changes the clipboard, sets each snap mode and saves through the native picker. It samples the desktop before each hotkey and compares every pixel with the PNG decoded by Windows Imaging Component. The four crops cover a button selected over its label, a manual override, the whole window and a drag with snapping off. The ignored platform test checks a covered target HWND. Wine verifies the child-window fallback when UI Automation is incomplete. Report native UI Automation coverage separately.
+
+```bat
+cl /nologo /std:c++17 /utf-8 /EHsc /W4 /MT /Fe:snap.exe tools\desktop\windows-snap.cpp user32.lib gdi32.lib ole32.lib windowscodecs.lib
+snap.exe --isolated-desktop C:\qa\crisp.exe C:\qa\new-output
+cargo test --locked -p crisp-platform --test windows_snap -- --ignored --nocapture
+```
 
 ## Offline prototype and sync
 

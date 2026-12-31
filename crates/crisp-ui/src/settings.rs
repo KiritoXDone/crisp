@@ -1051,7 +1051,9 @@ impl SettingsView {
         use ToolbarPosition::*;
         let mut items = capsule::layout(&self.preferences);
         rows(ui, |ui| {
-            self.toggle_row(ui, l, search::Item::Capture, message)
+            self.toggle_row(ui, l, search::Item::Capture, message);
+            ui.separator();
+            self.snap_row(ui, l, message);
         });
         caption(ui, t(l, "截图工具栏", "Capture toolbar"));
         let mut changed = false;
@@ -1234,7 +1236,7 @@ impl SettingsView {
     }
 
     fn permissions(&mut self, ui: &mut Ui<'_>, l: Locale) {
-        self.permission.update(ui, &mut self.capabilities);
+        self.permission.update(ui, &mut self.capabilities, true);
         card(ui, |ui| {
             let paused = self.clipboard_status.as_ref().is_some_and(|s| s.paused);
             let disabled = t(l, "已停用", "Disabled");
@@ -1285,33 +1287,44 @@ impl SettingsView {
                         );
                 });
             }
-            if cfg!(target_os = "macos") {
-                ui.row().w_fill().items_center().children(|ui| {
-                    ui.text(t(l, "辅助功能", "Accessibility")).w_fill();
-                    Permissions::status(ui, l, self.permission.accessibility);
-                });
-            }
             ui.separator();
-            for (pane, label) in [
-                (
-                    PermissionPane::ScreenRecording,
-                    t(l, "打开录屏设置", "Open Screen Recording Settings"),
-                ),
-                (
-                    PermissionPane::Accessibility,
-                    t(l, "打开辅助功能设置", "Open Accessibility Settings"),
-                ),
-            ] {
+            if cfg!(target_os = "macos") {
                 if ui
-                    .button(label)
+                    .button(t(l, "打开录屏设置", "Open Screen Recording Settings"))
                     .icon(IconName::ExternalLink)
                     .small()
                     .clicked()
                 {
-                    self.permission.request(ui, pane);
+                    self.permission.request(ui, PermissionPane::ScreenRecording);
+                }
+                ui.separator();
+                ui.row().w_fill().items_center().children(|ui| {
+                    ui.text(t(l, "控件吸附（可选）", "Control snapping (optional)"))
+                        .w_fill();
+                    if self.permission.accessibility == Availability::NeedsPermission {
+                        ui.text(t(l, "未开启", "Off")).muted().text_sm();
+                    } else {
+                        Permissions::status(ui, l, self.permission.accessibility);
+                    }
+                });
+                description(
+                    ui,
+                    t(
+                        l,
+                        "允许辅助功能后，智能模式还可读取其他应用的按钮和输入框边界。识别可见边界、手动框选和长截图无需此权限。",
+                        "Accessibility lets Smart read button and field bounds in other apps. Visible edge detection, manual selection and scrolling capture work without it.",
+                    ),
+                );
+                if ui
+                    .button(t(l, "打开辅助功能设置", "Open Accessibility Settings"))
+                    .icon(IconName::ExternalLink)
+                    .small()
+                    .clicked()
+                {
+                    self.permission.request(ui, PermissionPane::Accessibility);
                 }
             }
-            self.permission.check_again(ui, l, &mut self.capabilities);
+            self.permission.check_again(ui, l);
         });
         card(ui, |ui| {
             ui.text(format_args!(
@@ -1388,7 +1401,10 @@ mod tests {
                 .nodes
                 .iter()
                 .any(|(_, n)| n.label() == Some("Open Privacy Settings"));
-            assert_eq!(button, screen_capture == NeedsPermission);
+            assert_eq!(
+                button,
+                cfg!(target_os = "macos") && screen_capture == NeedsPermission
+            );
             assert_eq!(panel.0.capabilities, caps);
             assert!(panel.0.permission.problem(Locale::En).is_none());
         }

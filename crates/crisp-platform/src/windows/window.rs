@@ -75,10 +75,10 @@ pub(super) fn frontmost() -> Option<FrontmostApp> {
     still_current.then_some(current)
 }
 
-unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> i32 {
+pub(super) fn frame(hwnd: HWND) -> Option<RectI32> {
     let mut rect = RECT::default();
     let mut cloaked = 0u32;
-    // SAFETY: EnumWindows supplies a top-level HWND. Each DWM attribute is
+    // SAFETY: Win32 validates the HWND. Each DWM attribute is
     // paired with its specified output type and byte count.
     unsafe {
         if IsWindowVisible(hwnd) == 0
@@ -86,7 +86,7 @@ unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> i32 {
             || hwnd == GetShellWindow()
             || GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE != 0
         {
-            return 1;
+            return None;
         }
         if DwmGetWindowAttribute(
             hwnd,
@@ -96,7 +96,7 @@ unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> i32 {
         ) >= 0
             && cloaked != 0
         {
-            return 1;
+            return None;
         }
         if DwmGetWindowAttribute(
             hwnd,
@@ -106,16 +106,32 @@ unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> i32 {
         ) < 0
             && GetWindowRect(hwnd, &mut rect) == 0
         {
-            return 1;
+            return None;
         }
     }
     if rect.left >= rect.right || rect.top >= rect.bottom {
-        return 1;
+        return None;
     }
     // SAFETY: The normalized RECT is in physical desktop coordinates.
     if unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONULL) }.is_null() {
-        return 1;
+        return None;
     }
+    Some(RectI32 {
+        origin: PointI32 {
+            x: rect.left,
+            y: rect.top,
+        },
+        size: SizeU32 {
+            width: rect.right.abs_diff(rect.left),
+            height: rect.bottom.abs_diff(rect.top),
+        },
+    })
+}
+
+unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> i32 {
+    let Some(bounds) = frame(hwnd) else {
+        return 1;
+    };
     if let Some(app) = app(hwnd) {
         // SAFETY: Synchronous EnumWindows passes the exclusive vector below.
         let windows = unsafe { &mut *(data as *mut Vec<WindowInfo>) };
@@ -124,16 +140,7 @@ unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> i32 {
             pid: app.pid,
             owner_name: app.bundle_id_or_exe,
             title: app.title,
-            bounds: RectI32 {
-                origin: PointI32 {
-                    x: rect.left,
-                    y: rect.top,
-                },
-                size: SizeU32 {
-                    width: rect.right.abs_diff(rect.left),
-                    height: rect.bottom.abs_diff(rect.top),
-                },
-            },
+            bounds,
             layer: 0,
             is_on_screen: true,
         });
