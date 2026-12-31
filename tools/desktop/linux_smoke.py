@@ -313,8 +313,18 @@ def startup():
     shot("09-settings")
     click(SETTINGS, 85, 61)
     time.sleep(0.15)
-    click(SETTINGS, 740, 238)
+    # The disposable XDG profile owns the login item. Changing it must leave
+    # the adjacent global shortcuts and clipboard preferences alone.
+    assert Path(os.environ["XDG_CONFIG_HOME"]) == HOME / "config"
+    before = prefs()
+    assert cli("autostart", "status") == "disabled"
+    for expected in ("enabled", "disabled"):
+        click(SETTINGS, 750, 189)  # Launch at login
+        wait(f"login item {expected}", lambda: cli("autostart", "status") == expected)
+    assert prefs() == before
+    click(SETTINGS, 750, 299)  # Pause history on startup
     wait("pause-on-start preference", lambda: prefs()["pause_on_start"])
+    assert prefs() == {**before, "pause_on_start": True}
     assert not board()["paused"]
     shot("10-startup")
     window_controls()
