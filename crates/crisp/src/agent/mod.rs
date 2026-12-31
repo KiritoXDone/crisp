@@ -471,7 +471,7 @@ impl Agent {
             | Message::ExportMedia { .. }
             | Message::RecordStart { .. }
             | Message::RecordStartOptions(_)
-            | Message::ScrollCaptureStart { .. }
+            | Message::ScrollCaptureStart(_)
             | Message::RecordStop { .. }
             | Message::ScrollCaptureStop
             | Message::RecordPause

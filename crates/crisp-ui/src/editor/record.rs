@@ -55,16 +55,10 @@ fn system_audio_supported() -> bool {
     AUDIO_PROBE.get().is_some_and(|probe| probe())
 }
 
-pub(super) enum Launch {
-    Scroll {
-        region: RectI32,
-        automatic: bool,
-    },
-    Record {
-        options: RecordStartOptionsDto,
-        formats: Formats,
-        audio_available: bool,
-    },
+pub(super) struct Launch {
+    options: RecordStartOptionsDto,
+    formats: Formats,
+    audio_available: bool,
 }
 
 impl EditorOverlay {
@@ -83,38 +77,32 @@ impl EditorOverlay {
         }
         self.set_tool(Tool::Select);
         self.notice.clear();
-        self.live = Some(if intent == CaptureIntent::ScrollSelect {
-            Launch::Scroll {
+        if intent == CaptureIntent::ScrollSelect {
+            self.outcome = Some(EditorOutcome::StartScroll { region });
+            return;
+        }
+        if !cfg!(feature = "media") {
+            self.notice = t(
+                self.locale,
+                "当前版本不支持录屏",
+                "Recording unavailable in this build",
+            )
+            .into();
+            return;
+        }
+        let formats = record_formats(region.size);
+        self.live = Some(Launch {
+            audio_available: formats.iter().any(|(f, _)| f.is_mp4()) && system_audio_supported(),
+            formats,
+            options: RecordStartOptionsDto {
                 region,
-                // A zero delta only checks access, without requesting it or
-                // injecting input. The worker handles revocation after launch.
-                automatic: crisp_platform::scroll_wheel(region.origin, 0).is_ok(),
-            }
-        } else {
-            if !cfg!(feature = "media") {
-                self.notice = t(
-                    self.locale,
-                    "当前版本不支持录屏",
-                    "Recording unavailable in this build",
-                )
-                .into();
-                return;
-            }
-            let formats = record_formats(region.size);
-            Launch::Record {
-                audio_available: formats.iter().any(|(f, _)| f.is_mp4())
-                    && system_audio_supported(),
-                formats,
-                options: RecordStartOptionsDto {
-                    region,
-                    fps: 30,
-                    format: RecordFormat::Gif,
-                    output_path: None,
-                    countdown_secs: 3,
-                    preview_before_save: true,
-                    capture_audio: false,
-                },
-            }
+                fps: 30,
+                format: RecordFormat::Gif,
+                output_path: None,
+                countdown_secs: 3,
+                preview_before_save: true,
+                capture_audio: false,
+            },
         });
     }
 
@@ -122,15 +110,8 @@ impl EditorOverlay {
         let Some(mut launch) = self.live.take() else {
             return;
         };
-        let (region, width) = match &launch {
-            Launch::Scroll { region, .. } => (*region, 318.),
-            Launch::Record {
-                options,
-                audio_available,
-                ..
-            } => (options.region, if *audio_available { 504. } else { 466. }),
-        };
-        let crop = self.rect(region);
+        let width = if launch.audio_available { 504. } else { 466. };
+        let crop = self.rect(launch.options.region);
         let l = self.locale;
         let screen = self.viewport;
         let w = screen.w.min(width);
@@ -146,8 +127,6 @@ impl EditorOverlay {
         };
         let palette = crate::palette(ui);
         use super::capsule::Trigger;
-        let manual = self.toolbar.pressed == Some(Trigger::Manual);
-        let automatic_request = self.toolbar.pressed == Some(Trigger::Auto);
         let start = self.toolbar.pressed == Some(Trigger::Record);
         let toggle_audio = self.toolbar.pressed == Some(Trigger::Audio);
         let mut cancel = false;
@@ -160,29 +139,15 @@ impl EditorOverlay {
             .rounded(palette.capsule_radius)
             .children(|ui| {
                 ui.flow().w_fill().gap(6).items_center().children(|ui| {
-                    outcome = match &mut launch {
-                        Launch::Scroll { automatic, .. } => {
-                            scroll_controls(ui, l, *automatic, manual, automatic_request).map(
-                                |auto_scroll| EditorOutcome::StartScroll {
-                                    region,
-                                    auto_scroll,
-                                },
-                            )
-                        }
-                        Launch::Record {
-                            options,
-                            formats,
-                            audio_available,
-                        } => record_controls(
-                            ui,
-                            l,
-                            options,
-                            formats,
-                            &mut self.notice,
-                            start,
-                            audio_available.then_some(toggle_audio),
-                        ),
-                    };
+                    outcome = record_controls(
+                        ui,
+                        l,
+                        &mut launch.options,
+                        &mut launch.formats,
+                        &mut self.notice,
+                        start,
+                        launch.audio_available.then_some(toggle_audio),
+                    );
                     cancel = crate::icon_button(
                         ui,
                         IconName::Close,
@@ -201,30 +166,6 @@ impl EditorOverlay {
             self.live = Some(launch);
         }
     }
-}
-
-fn scroll_controls(
-    ui: &mut Ui<'_>,
-    l: Locale,
-    automatic: bool,
-    manual_request: bool,
-    automatic_request: bool,
-) -> Option<bool> {
-    let manual = ui
-        .button(t(l, "手动滚动", "Scroll manually"))
-        .small()
-        .primary()
-        .clicked();
-    if automatic {
-        if ui.button(t(l, "自动滚动", "Auto-scroll")).small().clicked() || automatic_request {
-            return Some(true);
-        }
-    } else {
-        ui.text(t(l, "自动滚动不可用", "Auto-scroll unavailable"))
-            .text_sm()
-            .muted();
-    }
-    (manual || manual_request).then_some(false)
 }
 
 fn record_controls(

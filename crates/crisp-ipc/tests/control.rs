@@ -789,17 +789,14 @@ fn workspace_shelf_draw_and_studio_tags() {
 fn scroll_and_recording_tags() {
     use RecordFormat::*;
     let region = window().bounds;
-    golden(
-        66,
-        Message::ScrollCaptureStart {
-            region,
-            auto_scroll: true,
-        },
-        &[1, 4, 3, 4, 1],
+    golden(66, Message::ScrollCaptureStart(region), &[1, 4, 3, 4, 0]);
+    assert_eq!(
+        Frame::read(&wire(66, &[1, 4, 3, 4, 1])[..])
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidData
     );
     golden(67, Message::ScrollCaptureStop, &[]);
-    golden(117, Message::ScrollMode { auto_scroll: false }, &[0]);
-    golden(117, Message::ScrollMode { auto_scroll: true }, &[1]);
     golden(
         68,
         Message::ScrollCaptureStatus {
@@ -1147,11 +1144,8 @@ fn reject_invalid_scroll_and_recording_parameters() {
     let mut overflow = window().bounds;
     overflow.origin.y = i32::MAX;
     for rect in [RectI32::default(), overflow] {
-        reject(66, (rect, false), |(region, auto_scroll)| {
-            Message::ScrollCaptureStart {
-                region,
-                auto_scroll,
-            }
+        reject(66, (rect, false), |(region, _)| {
+            Message::ScrollCaptureStart(region)
         });
         reject(69, (rect, 60, RecordFormat::Gif, "o".into()), start);
     }

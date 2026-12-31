@@ -294,6 +294,23 @@ mod preferences {
     }
 }
 
+// Keep the v1 region payload readable by existing agents. The final bit must
+// be clear. Reject older requests for input injection instead of changing them.
+mod scroll_start {
+    use super::*;
+
+    pub(super) fn encode(region: &RectI32) -> io::Result<Vec<u8>> {
+        encode_payload(&(region, false))
+    }
+
+    pub(super) fn decode(payload: &[u8]) -> io::Result<RectI32> {
+        let (region, false) = decode_payload::<(RectI32, bool)>(payload)? else {
+            return Err(invalid("unsupported scroll capture mode"));
+        };
+        Ok(region)
+    }
+}
+
 messages! {
     1 => Hello(u32),
     2 => Negotiated(u32),
@@ -397,7 +414,7 @@ messages! {
     },
     65 => SplitImageRequest { input: String, slices: u16, vertical: bool, output_dir: String },
 
-    66 => ScrollCaptureStart { region: RectI32, auto_scroll: bool },
+    66 => ScrollCaptureStart(RectI32 => scroll_start),
     67 => ScrollCaptureStop,
     68 => ScrollCaptureStatus {
         frames: u32,
@@ -514,8 +531,7 @@ messages! {
     115 => HotkeysState(HotkeysStateDto),
     /// Internal desktop launch. Explicit background agents stay quiet.
     116 => WelcomeOpen,
-    /// Private worker-to-HUD notification. Preserve the v1 scroll status payload.
-    117 => ScrollMode { auto_scroll: bool },
+    // Tag 117 was a private scroll mode notification. Do not reuse it.
     /// Private UI reply when no clipboard service is running. Keep the public
     /// v1 status payload intact, including history counts for offline use.
     118 => ClipboardMonitorOffline { status: ClipboardStatusDto, disabled: bool },

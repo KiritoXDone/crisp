@@ -191,13 +191,10 @@ fn scroll_stop_includes_the_last_fractional_viewport() -> io::Result<()> {
     let start = Frame {
         request_id: 1,
         session_id: ipc::new_session()?,
-        message: Message::ScrollCaptureStart {
-            region: RectI32 {
-                origin: Default::default(),
-                size,
-            },
-            auto_scroll: false,
-        },
+        message: Message::ScrollCaptureStart(RectI32 {
+            origin: Default::default(),
+            size,
+        }),
     };
     let mut worker = Stream::start(dir, cmd, start)?;
     worker.send(Message::ScrollCaptureStop)?;
@@ -210,7 +207,6 @@ fn scroll_stop_includes_the_last_fractional_viewport() -> io::Result<()> {
             output_path: None
         }
     );
-    assert_eq!(worker.next()?, Message::ScrollMode { auto_scroll: false });
     let Message::ScrollCaptureStatus {
         active: false,
         height,
@@ -565,13 +561,7 @@ fn interactive_live_roundtrip() -> io::Result<()> {
     if let Ok(scenario) = std::env::var(HOST) {
         return host(&scenario);
     }
-    for scenario in [
-        "record",
-        "disconnect",
-        "scroll",
-        "paused-scroll",
-        "denied-scroll",
-    ] {
+    for scenario in ["record", "disconnect", "scroll", "paused-scroll"] {
         let dir = tempfile::tempdir()?;
         let (tx, rx) = mpsc::sync_channel(32);
         let mut agent = Agent::new(Default::default(), tx, dir.path().join("data"));
@@ -698,16 +688,12 @@ fn host(scenario: &str) -> io::Result<()> {
     };
     if scenario.ends_with("scroll") {
         use ipc::LiveRegionKind::Scroll;
-        send(Message::ScrollCaptureStart {
-            region,
-            auto_scroll: scenario == "denied-scroll",
-        })?;
+        send(Message::ScrollCaptureStart(region))?;
         assert_eq!(next()?.message, live(Scroll, true, false));
         assert!(matches!(
             next()?.message,
             Message::ScrollCaptureStatus { active: true, .. }
         ));
-        assert_eq!(next()?.message, Message::ScrollMode { auto_scroll: false });
         send(Message::ScrollCaptureStop)?;
         assert_eq!(next()?.message, live(Scroll, false, false));
         assert!(matches!(

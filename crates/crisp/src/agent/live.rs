@@ -140,12 +140,12 @@ impl Agent {
     pub(super) fn media_request(&mut self, id: u64, message: Message, client: Option<Client>) {
         let gui = client.is_none();
         let result = match message {
-            Message::ScrollCaptureStart { .. } if self.capture_disabled => {
+            Message::ScrollCaptureStart(_) if self.capture_disabled => {
                 Err(io::ErrorKind::Unsupported.into())
             }
             Message::ExportApng { .. }
             | Message::ExportMedia { .. }
-            | Message::ScrollCaptureStart { .. }
+            | Message::ScrollCaptureStart(_)
             | Message::RecordStart { .. }
             | Message::RecordStartOptions(_) => self.start_media(id, message, gui),
             _ => match self.media.as_mut() {
@@ -183,24 +183,7 @@ impl Agent {
             })
         };
         let region = match &mut message {
-            Message::ScrollCaptureStart {
-                region,
-                auto_scroll,
-            } => {
-                // The CLI's explicit --auto request must fail its preflight. GUI
-                // sessions can keep stitching manually even if access changes.
-                if !gui && *auto_scroll {
-                    crisp_platform::scroll_wheel(region.origin, 0).map_err(|e| match e {
-                        crisp_platform::CaptureError::Acquisition(err) => err,
-                        crisp_platform::CaptureError::Unavailable(
-                            crisp_core::Availability::NeedsPermission
-                            | crisp_core::Availability::NeedsUserGesture,
-                        ) => io::ErrorKind::PermissionDenied.into(),
-                        _ => io::ErrorKind::Unsupported.into(),
-                    })?;
-                }
-                frame(*region, Kind::Scroll, 0)
-            }
+            Message::ScrollCaptureStart(region) => frame(*region, Kind::Scroll, 0),
             _ if !cfg!(feature = "media") => return Err(io::ErrorKind::Unsupported.into()),
             Message::RecordStart { region, .. } => frame(*region, Kind::Recording, 0),
             Message::RecordStartOptions(opts) => {
@@ -488,7 +471,6 @@ impl Agent {
                 job.tell(self, &message);
                 job.answer(&message);
             }
-            (Some(Kind::Scroll), Message::ScrollMode { .. }) => job.tell(self, &message),
             (Some(Kind::Recording), Message::RecordStatus { active: true, .. })
             | (Some(Kind::Scroll), Message::ScrollCaptureStatus { active: true, .. })
                 if job.preview.is_none() =>

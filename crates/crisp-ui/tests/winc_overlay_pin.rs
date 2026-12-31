@@ -813,9 +813,17 @@ fn live_actions_are_available_from_more_and_as_pinned_buttons() {
                 click(&mut ctx, 640., if record { 413. } else { 383. });
             }
             ctx.frame(&mut screen, &mut view);
+            if !record {
+                let region = view.document().canvas();
+                assert_eq!(
+                    view.take_outcome(),
+                    Some(EditorOutcome::StartScroll { region })
+                );
+                continue;
+            }
             assert!(!view.has_outcome());
             let nodes = &ctx.accessibility().nodes;
-            if record && !cfg!(feature = "media") {
+            if !cfg!(feature = "media") {
                 assert!(
                     nodes
                         .iter()
@@ -823,11 +831,7 @@ fn live_actions_are_available_from_more_and_as_pinned_buttons() {
                 );
                 continue;
             }
-            let label = if record {
-                "开始录制"
-            } else {
-                "手动滚动"
-            };
+            let label = "开始录制";
             assert!(nodes.iter().any(|(_, n)| n.label() == Some(label)));
             ctx.input.push_key(cpui::Key::Escape);
             ctx.frame(&mut screen, &mut view);

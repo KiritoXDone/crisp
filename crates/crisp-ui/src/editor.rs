@@ -69,7 +69,7 @@ pub enum EditorOutcome {
     Customize,
     Commit(CaptureCommitAction),
     AutoRedactPii,
-    StartScroll { region: RectI32, auto_scroll: bool },
+    StartScroll { region: RectI32 },
     StartRecord(crisp_ipc::RecordStartOptionsDto),
     QuickTranslate,
     Cancel,

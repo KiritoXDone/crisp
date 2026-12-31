@@ -788,7 +788,7 @@ fn click_launch_control(
 }
 
 #[test]
-fn scroll_and_record_use_the_signed_region_on_release_and_wait_for_start() {
+fn drag_starts_scroll_without_a_control_probe_but_record_waits_for_start() {
     use crisp_ui::editor::{CaptureIntent, EditorOutcome};
     let region = rect(-90, -30, 200, 100);
     for intent in [CaptureIntent::ScrollSelect, CaptureIntent::RecordSelect] {
@@ -798,53 +798,32 @@ fn scroll_and_record_use_the_signed_region_on_release_and_wait_for_start() {
         e.pointer_move(p(109, 69));
         assert!(!e.has_outcome());
         e.pointer_up(p(109, 69)).unwrap();
+        if intent == CaptureIntent::ScrollSelect {
+            assert_eq!(
+                e.take_outcome(),
+                Some(EditorOutcome::StartScroll { region })
+            );
+            continue;
+        }
         assert!(!e.has_outcome());
         let mut ctx = Context::new(Theme::light());
         let mut screen = cpui::Offscreen::new(320., 240., 1.).unwrap();
         ctx.frame(&mut screen, &mut e);
-        let label = if intent == CaptureIntent::ScrollSelect {
-            let can_scroll = crisp_platform::scroll_wheel(region.origin, 0).is_ok();
-            let nodes = &ctx.accessibility().nodes;
-            assert_eq!(
-                nodes.iter().any(|(_, n)| n.label() == Some("Auto-scroll")),
-                can_scroll
-            );
-            if !can_scroll {
-                assert!(
-                    nodes
-                        .iter()
-                        .any(|(_, n)| n.value() == Some("Auto-scroll unavailable"))
-                );
-            }
-            "Scroll manually"
-        } else {
-            let nodes = &ctx.accessibility().nodes;
+        let nodes = &ctx.accessibility().nodes;
+        assert!(
+            !nodes
+                .iter()
+                .any(|(_, n)| n.label().is_some_and(|label| label.contains("Audio")))
+        );
+        if !cfg!(feature = "media") {
             assert!(
-                !nodes
+                nodes
                     .iter()
-                    .any(|(_, n)| n.label().is_some_and(|label| label.contains("Audio")))
-            );
-            if !cfg!(feature = "media") {
-                assert!(
-                    nodes
-                        .iter()
-                        .any(|(_, n)| n.value() == Some("Recording unavailable in this build"))
-                );
-                continue;
-            }
-            "Start"
-        };
-        click_launch_control(label, &mut e, &mut ctx, &mut screen);
-        if intent == CaptureIntent::ScrollSelect {
-            assert_eq!(
-                e.take_outcome(),
-                Some(EditorOutcome::StartScroll {
-                    region,
-                    auto_scroll: false
-                })
+                    .any(|(_, n)| n.value() == Some("Recording unavailable in this build"))
             );
             continue;
         }
+        click_launch_control("Start", &mut e, &mut ctx, &mut screen);
         let Some(EditorOutcome::StartRecord(options)) = e.take_outcome() else {
             panic!()
         };

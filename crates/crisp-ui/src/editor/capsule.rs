@@ -148,8 +148,6 @@ pub(super) enum Trigger {
     Action(Button),
     Cycle,
     Color,
-    Manual,
-    Auto,
     Record,
     Audio,
 }
@@ -236,8 +234,6 @@ impl Toolbar {
             );
         }
         for (trigger, id, default) in [
-            (Trigger::Manual, "scroll-manual", None),
-            (Trigger::Auto, "scroll-auto", None),
             (Trigger::Record, "record-start", None),
             (Trigger::Audio, "record-audio", None),
             (
@@ -844,12 +840,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn live_shortcuts_only_start_the_chosen_mode_and_keep_the_selection_on_denial() {
+    fn scroll_shortcut_starts_the_selection_without_a_mode_picker() {
         let mut editor = EditorOverlay::from_overlay(Overlay::fixture().unwrap(), vec![]).unwrap();
         let mut prefs = UiPreferencesDto::default();
         prefs.controls.shortcuts = vec![
-            ("capture.scroll-manual".into(), Some("f6".into())),
-            ("capture.scroll-auto".into(), Some("f7".into())),
+            ("capture.action:scroll".into(), Some("f6".into())),
             ("capture.record-start".into(), Some("f8".into())),
         ];
         editor.apply_preferences(&prefs);
@@ -862,24 +857,11 @@ mod tests {
             ctx.frame(&mut screen, view);
             view.take_outcome()
         };
-        assert_eq!(press(&mut editor, cpui::Key::F7), None);
-        for automatic in [false, true] {
-            editor.live = Some(record::Launch::Scroll { region, automatic });
-            assert_eq!(press(&mut editor, cpui::Key::F8), None);
-            let mut result = press(&mut editor, cpui::Key::F7);
-            if !automatic {
-                assert_eq!(result, None);
-                assert_eq!(editor.selection(), Some(region));
-                result = press(&mut editor, cpui::Key::F6);
-            }
-            assert_eq!(
-                result,
-                Some(EditorOutcome::StartScroll {
-                    region,
-                    auto_scroll: automatic
-                })
-            );
-        }
+        assert_eq!(press(&mut editor, cpui::Key::F8), None);
+        assert_eq!(
+            press(&mut editor, cpui::Key::F6),
+            Some(EditorOutcome::StartScroll { region })
+        );
         #[cfg(feature = "media")]
         {
             editor.start_live(CaptureIntent::RecordSelect);

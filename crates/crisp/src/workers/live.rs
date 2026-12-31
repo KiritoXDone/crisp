@@ -101,15 +101,6 @@ impl Source {
         crisp_capture::BgraFrame::new(self.region.size, self.stride as usize, &self.pixels)
             .ok_or(io::ErrorKind::InvalidInput.into())
     }
-
-    fn scroll(&self, point: crisp_core::PointI32, delta: i32) -> Result<(), CaptureError> {
-        #[cfg(test)]
-        if self.display.id == 0 {
-            // A synthetic capture must never inject input into the real desktop.
-            return Err(CaptureError::Unavailable(Availability::NeedsPermission));
-        }
-        crisp_platform::scroll_wheel(point, delta)
-    }
 }
 
 pub fn run() -> io::Result<()> {
@@ -186,10 +177,7 @@ fn stream(request: &Frame, channel: &ipc::Channel) -> io::Result<Message> {
         ),
         #[cfg(feature = "media")]
         Message::RecordStartOptions(opts) => record(&control, opts),
-        Message::ScrollCaptureStart {
-            region,
-            auto_scroll,
-        } => scroll(&control, *region, *auto_scroll),
+        Message::ScrollCaptureStart(region) => scroll(&control, *region),
         _ => Err(io::ErrorKind::Unsupported.into()),
     }
 }
@@ -227,19 +215,12 @@ impl Control<'_> {
     }
 }
 
-fn scroll(control: &Control<'_>, region: RectI32, auto_scroll: bool) -> io::Result<Message> {
+fn scroll(control: &Control<'_>, region: RectI32) -> io::Result<Message> {
     let mut source = Source::new(region)?;
     source.grab()?;
     let mut stitch =
         crisp_capture::ScrollStitcher::new(source.frame()?).map_err(io::Error::other)?;
-    let point = crisp_core::PointI32 {
-        x: region.origin.x + (region.size.width / 2) as i32,
-        y: region.origin.y + (region.size.height / 2) as i32,
-    };
-    let mut automatic = auto_scroll;
-    let mut reported_mode = None;
     let mut frames = 1u32;
-    let mut misses = 0;
     loop {
         control.send(Message::ScrollCaptureStatus {
             active: true,
@@ -247,23 +228,6 @@ fn scroll(control: &Control<'_>, region: RectI32, auto_scroll: bool) -> io::Resu
             height: stitch.size().height,
             output_path: None,
         })?;
-        if automatic {
-            let delta = if cfg!(windows) {
-                -120
-            } else {
-                -((region.size.height / 3).clamp(1, 1024) as i32)
-            };
-            if let Err(e) = source.scroll(point, delta) {
-                eprintln!("wheel unavailable, scroll manually: {e:?}");
-                automatic = false;
-            }
-        }
-        if reported_mode != Some(automatic) {
-            control.send(Message::ScrollMode {
-                auto_scroll: automatic,
-            })?;
-            reported_mode = Some(automatic);
-        }
         let finishing = match control.wait(Instant::now() + Duration::from_millis(250))? {
             Some(Message::ScrollCaptureStop) => true,
             Some(Message::Cancel | Message::Shutdown | Message::MemoryPressure) => {
@@ -278,25 +242,18 @@ fn scroll(control: &Control<'_>, region: RectI32, auto_scroll: bool) -> io::Resu
             None => false,
         };
         // Stop may arrive between the user's final movement and the next
-        // sampling tick. Take one last view without sending another wheel
-        // event. Only newly exposed rows can increase the stitched height.
+        // sampling tick. Only newly exposed rows increase the stitched height.
         source.grab()?;
         match stitch.push(source.frame()?) {
             Ok(crisp_capture::StitchUpdate::Moved { .. }) => {
                 frames = frames.saturating_add(1);
-                misses = 0;
             }
-            Ok(crisp_capture::StitchUpdate::Duplicate) => misses += 1,
-            Err(crisp_capture::StitchError::Alignment(_)) => {
-                automatic = false;
-            }
+            Ok(crisp_capture::StitchUpdate::Duplicate)
+            | Err(crisp_capture::StitchError::Alignment(_)) => {}
             Err(e) => return Err(io::Error::other(e)),
         }
         if finishing {
             break;
-        }
-        if misses >= 3 {
-            automatic = false;
         }
     }
     let root = std::path::PathBuf::from(

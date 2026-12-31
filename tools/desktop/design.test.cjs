@@ -602,14 +602,12 @@ function exercise(html) {
     check(!find('#pngName') && stage() === 'cap', 'Escape retains the editor');
   }
 
-  assign('capture', 'scroll-auto scroll-manual record-start record-audio');
+  assign('capture', 'action:scroll action:record record-start record-audio');
   assign('record', 'pause stop');
-  open('scroll');
+  open('cap');
   press('F1');
-  press('F3');
-  check(action('beginScroll:manual') && !find('.stitch'), 'unavailable auto must not start manual scroll');
-  press('F2');
-  check(find('.stitch') && !action('nextPart') && !action('prevPart'), 'continuous manual scroll');
+  check(find('.stitch') && find('.launch').textContent.includes('手动滚动') &&
+    !action('nextPart') && !action('prevPart'), 'selection goes directly to continuous manual scroll');
   const zone = find('.scroll-zone');
   const movedRows = () => Math.round(zone.scrollTop * 1200 / (zone.scrollHeight - zone.clientHeight));
   const previewHeight = () => find('.stitch .float .pic').viewBox.baseVal.height;
@@ -625,10 +623,10 @@ function exercise(html) {
   press('F2');
   check(stage() === 'cap' && !find('.stitch') && !notice(), 'finish opens only the editor');
   check(find('#stage').textContent.includes('640 × ' + finalHeight), 'finish between ticks samples the last movement');
-  open('scroll/auto');
-  press('F1');
-  check(find('.stitch') && find('.launch').textContent.includes('自动滚动'), 'automatic scroll');
-  open('record');
+  open('record'); // Reset the preview's simulated MP4 capability.
+  open('cap');
+  press('F2');
+  check(stage() === 'record', 'record still opens options');
   check(!find('.launch').textContent.includes('MP4') && !action('recordAudio'), 'ordinary build is silent');
   for (const platform of ['macos', 'windows']) {
     click('platform:' + platform);

@@ -342,19 +342,12 @@ pub fn run(message: Message) -> io::Result<()> {
     let recall = matches!(message, Message::CaptureRecall { .. });
     let live = matches!(
         message,
-        Message::ScrollCaptureStart { .. }
+        Message::ScrollCaptureStart(_)
             | Message::RecordStart { .. }
             | Message::RecordStartOptions(_)
             | Message::CaptureSelectScroll
             | Message::CaptureSelectRecord
             | Message::QuickTranslateCapture
-    );
-    let auto = matches!(
-        message,
-        Message::ScrollCaptureStart {
-            auto_scroll: true,
-            ..
-        }
     );
     let response = call_frame(message)?;
     match response.message {
@@ -475,20 +468,9 @@ pub fn run(message: Message) -> io::Result<()> {
             s.last_release_ns,
         ),
         Message::Error(ipc::ErrorCode::PermissionDenied) if live => {
-            let hint = if auto {
-                "Check Screen Recording and input permissions, or retry without --auto to scroll manually."
-            } else {
-                "Check Screen Recording permission for Crisp."
-            };
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!("NeedsPermission (PermissionDenied). {hint}"),
-            ));
-        }
-        Message::Error(ipc::ErrorCode::Unsupported) if auto => {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "Unsupported capture or wheel input. Retry without --auto to scroll manually.",
+                "NeedsPermission (PermissionDenied). Check Screen Recording permission for Crisp.",
             ));
         }
         Message::Error(ipc::ErrorCode::InvalidRequest) if recall => {

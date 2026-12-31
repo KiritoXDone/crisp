@@ -497,7 +497,6 @@ impl Host {
             | Message::RecordPreviewWithAudio(_)
             | Message::RecordPausedState { .. }
             | Message::RecordStatus { .. }
-            | Message::ScrollMode { .. }
             | Message::ScrollCaptureStatus { .. }
             | Message::FullScreenDrawClose
             | Message::CollageOpen(_)
@@ -1016,18 +1015,8 @@ impl Host {
                     }
                 }
                 EditorOutcome::Cancel => return self.close_overlay(app, true),
-                EditorOutcome::StartScroll {
-                    region,
-                    auto_scroll,
-                } => {
-                    return self.launch_live(
-                        app,
-                        request,
-                        Message::ScrollCaptureStart {
-                            region,
-                            auto_scroll,
-                        },
-                    );
+                EditorOutcome::StartScroll { region } => {
+                    return self.launch_live(app, request, Message::ScrollCaptureStart(region));
                 }
                 EditorOutcome::StartRecord(options) => {
                     return self.launch_live(app, request, Message::RecordStartOptions(options));
@@ -1678,6 +1667,20 @@ mod tests {
     }
 
     #[test]
+    fn old_scroll_picker_bindings_do_not_block_capture_shortcuts() {
+        let (mut host, _peer) = host();
+        let mut prefs = ipc::UiPreferencesDto::default();
+        let scroll = ("capture.action:scroll".into(), Some("f6".into()));
+        prefs.controls.shortcuts = vec![
+            ("capture.scroll-manual".into(), Some("f7".into())),
+            ("capture.scroll-auto".into(), Some("f8".into())),
+            scroll.clone(),
+        ];
+        host.apply_preferences(prefs);
+        assert_eq!(host.preferences.controls.shortcuts, [scroll]);
+    }
+
+    #[test]
     fn first_launch_opens_one_history_window_only_after_setup_is_saved() {
         for skip in [true, false] {
             let (mut host, mut peer) = host();
@@ -1775,10 +1778,7 @@ mod tests {
         cpui::doctest::update(|app| {
             host.receive(app, open(9, 1)).unwrap();
             snapshot(&mut host, app, &peer, 9, 1);
-            let start = Message::ScrollCaptureStart {
-                region: host.editors[0].view.document().canvas(),
-                auto_scroll: true,
-            };
+            let start = Message::ScrollCaptureStart(host.editors[0].view.document().canvas());
             host.launch_live(app, 9, start.clone()).unwrap();
             assert!(host.editors.is_empty() && host.leases.is_empty());
             assert!(host.activity().hud, "waiting for the worker's first status");

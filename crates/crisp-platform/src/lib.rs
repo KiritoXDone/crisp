@@ -60,8 +60,6 @@ pub use hotkey::{
 };
 mod pressure;
 pub use pressure::watch_pressure;
-mod scroll;
-pub use scroll::scroll_wheel;
 mod tray;
 pub use tray::{
     TrayAction, TrayController, TrayEvent, TrayHandle, TrayMenuState, TraySpec, start_tray_loop,

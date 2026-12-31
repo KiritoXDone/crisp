@@ -98,7 +98,14 @@ fn closed<T>(panel: &mut Option<Panel<T>>, app: &AppControl<'_>) -> Option<u64> 
 }
 
 impl Host {
-    pub(super) fn apply_preferences(&mut self, prefs: ipc::UiPreferencesDto) {
+    pub(super) fn apply_preferences(&mut self, mut prefs: ipc::UiPreferencesDto) {
+        // Retired picker bindings must not shadow current capture shortcuts.
+        prefs.controls.shortcuts.retain(|(name, _)| {
+            !matches!(
+                name.as_str(),
+                "capture.scroll-manual" | "capture.scroll-auto"
+            )
+        });
         if let Some(settings) = &mut self.views.settings {
             settings.view.session_only = !self.preferences_supported;
             settings
@@ -149,7 +156,7 @@ impl Host {
     ) -> io::Result<()> {
         let job = match command {
             Message::RecordStartOptions(_) => Job::Recording { duration_ms: 0 },
-            Message::ScrollCaptureStart { .. } => Job::Scroll { height: 0 },
+            Message::ScrollCaptureStart(_) => Job::Scroll { height: 0 },
             _ => return Err(io::ErrorKind::InvalidInput.into()),
         };
         self.close_overlay(app, false)?;
@@ -346,7 +353,6 @@ impl Host {
             }
             Message::RecordPausedState { .. }
             | Message::RecordStatus { .. }
-            | Message::ScrollMode { .. }
             | Message::ScrollCaptureStatus { .. } => {
                 self.views.starting.take_if(|(id, _)| *id == request);
                 let finished = matches!(

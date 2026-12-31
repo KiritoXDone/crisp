@@ -53,7 +53,7 @@ const USAGE: &str = "Usage: crisp [COMMAND]
     --audio captures system output only (supported MP4 encoders, off by default)
   record status|pause|resume|stop [--trim START_MS END_MS]
   record export FORMAT OUTPUT|- START_MS END_MS | record discard
-  scroll select | scroll start X Y W H [--auto] | scroll status|stop
+  scroll select | scroll start X Y W H | scroll status|stop
   worker vision [--idle-ms N] | worker media [FORMAT OUTPUT FRAME_MS INPUT.png ...]
   worker sync
   Vault uses CRISP_VAULT_PASSPHRASE or CRISP_VAULT_PASSPHRASE_FILE

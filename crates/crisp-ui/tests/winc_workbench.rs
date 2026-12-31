@@ -2370,17 +2370,10 @@ fn recording_and_scroll_capsules_send_one_stop_and_ink_remains_local() {
     })
     .unwrap();
     let mut s = Screen::new(380., 54., panel(hud, Hud::show));
-    for (auto_scroll, label) in [
-        (true, "Auto-scroll · 900 px"),
-        (false, "Scroll manually · 900 px"),
-    ] {
-        assert!(s.app.view.update(&Message::ScrollMode { auto_scroll }));
-        s.frame();
-        assert!(!s.has("6 frames"));
-        let (x, _) = s.point(label);
-        assert!(x < s.point("Stop").0);
-        assert!(s.app.messages.is_empty());
-    }
+    s.frame();
+    assert!(!s.has("6 frames"));
+    assert!(s.point("Scroll manually · 900 px").0 < s.point("Stop").0);
+    assert!(s.app.messages.is_empty());
     s.click("Stop");
     assert_eq!(s.app.messages, [Message::ScrollCaptureStop]);
 }

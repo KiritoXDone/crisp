@@ -150,14 +150,3 @@ int crisp_send_paste(pid_t pid) {
         return ready ? 1 : 0;
     }
 }
-
-int crisp_scroll_wheel(double x, double y, int32_t delta) {
-    CGEventRef wheel = CGEventCreateScrollWheelEvent2(NULL, kCGScrollEventUnitPixel, 1, delta, 0, 0);
-    if (!wheel) return -1;
-    CGEventSetLocation(wheel, CGPointMake(x, y));
-    CGEventSetFlags(wheel, 0);
-    bool trusted = AXIsProcessTrusted();
-    if (trusted) CGEventPost(kCGHIDEventTap, wheel);
-    CFRelease(wheel);
-    return trusted ? 1 : 0;
-}

@@ -305,18 +305,6 @@ pub(crate) fn list(scope: &str, l: Locale) -> Vec<Item> {
                     default: Some(Shortcut::new('c')),
                 },
                 Item {
-                    id: "scroll-manual",
-                    icon: I::ArrowDown,
-                    label: t(l, "开始手动滚动", "Start manual scroll"),
-                    default: None,
-                },
-                Item {
-                    id: "scroll-auto",
-                    icon: I::ArrowDown,
-                    label: t(l, "开始自动滚动", "Start auto-scroll"),
-                    default: None,
-                },
-                Item {
                     id: "record-start",
                     icon: I::Video,
                     label: t(l, "开始录制", "Start recording"),

@@ -660,7 +660,7 @@ impl Message {
                 *slices > 0 && path(input) && path(output_dir),
                 "invalid image split",
             )?,
-            Self::ScrollCaptureStart { region, .. } => {
+            Self::ScrollCaptureStart(region) => {
                 require(valid_rect(*region), "invalid scroll capture region")?;
             }
             Self::ScrollCaptureStatus { output_path, .. }
@@ -900,7 +900,6 @@ impl Message {
             | Self::FullScreenDrawClose
             | Self::ScrollCaptureStop
             | Self::ShortcutRecorder { .. }
-            | Self::ScrollMode { .. }
             | Self::RecordPause
             | Self::RecordResume
             | Self::RecordPreviewDiscard

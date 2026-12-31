@@ -26,7 +26,6 @@ pub struct Hud {
     pub ink: Option<InkTool>,
     pub fade: bool,
     pub notice: String,
-    auto_scroll: Option<bool>,
     trimming: bool,
     last_tool: InkTool,
     start: String,
@@ -54,7 +53,6 @@ impl Hud {
             ink: None,
             fade: true,
             notice: String::new(),
-            auto_scroll: None,
             trimming: false,
             last_tool: InkTool::Pen,
             start: String::new(),
@@ -75,12 +73,6 @@ impl Hud {
     }
     pub fn update(&mut self, message: &Message) -> bool {
         let (job, active, frames, path) = match message {
-            Message::ScrollMode { auto_scroll }
-                if self.active && matches!(self.job, Job::Scroll { .. }) =>
-            {
-                self.auto_scroll = Some(*auto_scroll);
-                return true;
-            }
             Message::RecordPausedState {
                 paused,
                 countdown_secs,
@@ -231,14 +223,10 @@ impl Hud {
                             };
                             let value = match self.job {
                                 Job::Scroll { height } => {
-                                    let mode = match self.auto_scroll {
-                                        Some(true) if self.active => {
-                                            t(l, "自动滚动", "Auto-scroll")
-                                        }
-                                        Some(false) if self.active => {
-                                            t(l, "手动滚动", "Scroll manually")
-                                        }
-                                        _ => t(l, "滚动截屏", "Scroll capture"),
+                                    let mode = if self.active {
+                                        t(l, "手动滚动", "Scroll manually")
+                                    } else {
+                                        t(l, "滚动截屏", "Scroll capture")
                                     };
                                     format!("{mode} · {height} px")
                                 }

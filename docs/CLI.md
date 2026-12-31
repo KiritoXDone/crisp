@@ -179,7 +179,7 @@ Optional `binary_blake3` pins a 64-hex-digit digest; Crisp hashes and stages the
 ```sh
 # Live desktop jobs (physical coordinates X Y WIDTH HEIGHT within one display)
 crisp scroll start 100 100 960 720
-crisp scroll start 100 100 960 720 --auto
+# Scroll the page yourself. The last partial movement is captured on stop.
 crisp scroll status
 crisp scroll stop
 

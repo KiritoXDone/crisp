@@ -1146,7 +1146,7 @@ const windowCommands={
  cap:[
    ['more','更多','popup:actions'],['customize','自定义工具栏','section:capture'],['options','美化设置','styleOptions'],['watermark','切换水印'],
    ['cycle','切换窗口或颜色格式','sampleFormat','Tab'],['color','复制指针处颜色','copy:色值','C'],
-   ['scroll-manual','开始手动滚动','beginScroll:manual'],['scroll-auto','开始自动滚动','beginScroll:auto'],['record-start','开始录制','startRec'],
+   ['record-start','开始录制','startRec'],
    ['record-audio','录制系统音频','recordAudio']
  ],
  history:[
@@ -2448,7 +2448,7 @@ function trim(){
 }
 const stitchKeys=['note','chart','code','skyline'];
 const viewHeight=400,documentHeight=stitchKeys.length*viewHeight;
-let capturedHeight=viewHeight,scrollMode='',lastStep=0,scrollOffset=0;
+let capturedHeight=viewHeight,scrollOffset=0;
 function longArt(height=capturedHeight){
   const content=stitchKeys.slice(0,Math.ceil(height/viewHeight)).map((key,j)=>
     art(key).replace('<svg class="pic"',`<svg y="${viewHeight*j}" width="640" height="${viewHeight}"`)).join('');
@@ -2489,19 +2489,12 @@ function finishScroll(){
   go('cap');
 }
 function scrollCapture(){
-  if(!scrollMode)return `<div class="desktop">${editorBackground()}
-    <div class="capture-frame"><div class="crop" style="${cropStyle()}"><div class="badge mono">640 × 400</div></div></div>
-    <div class="toolbar"><div class="strip launch">
-      ${btn('beginScroll:manual','手动滚动','btn primary','开始手动滚动')}
-      ${opt.access?btn('beginScroll:auto','自动滚动','btn','开始自动滚动'):'<span class="small sub">自动滚动不可用</span>'}
-      ${ib('page:cap','close','取消')}
-    </div></div></div>`;
   return `<div class="desktop">${editorBackground()}<div class="surface"></div>
     <div class="stitch"><div class="scroll-zone" tabindex="0" aria-label="滚动截取文档">${longArt(documentHeight)}</div>
       <div class="float col"><div class="between top">拼接预览</div>
         <div class="scroll grow">${longArt()}</div></div><div class="badge mono">${sizeLabel()}</div>
     </div>
-    <div class="toolbar"><div class="strip launch"><span class="small">${scrollMode==='auto'?'自动滚动':'手动滚动'}</span>
+    <div class="toolbar"><div class="strip launch"><span class="small">手动滚动</span>
       ${bar}${ib('page:history','close','取消')}${ib('finishScroll','check','完成并编辑','primary',17)}</div></div></div>`;
 }
 
@@ -2589,7 +2582,7 @@ function render(keep=true){
     }
     updateKeycaps();
   }
-  if(page==='scroll'&&scrollMode)restoreScroll();
+  if(page==='scroll')restoreScroll();
 }
 function go(id,fromSettings=false){
   maskEntry=false;
@@ -2604,7 +2597,7 @@ function go(id,fromSettings=false){
   rec.playing=false;
   if(id==='home'&&old!=='cap')recentGallery=false;
   if(id==='welcome')beginSetup(0,fromSettings);
-  if(id==='scroll'){scrollMode='';capturedHeight=viewHeight;scrollOffset=0}
+  if(id==='scroll'){capturedHeight=viewHeight;scrollOffset=0}
   if(id==='grid'&&old!=='grid'){
     gridState.selected=null;
     if(old==='shelf')gridItems=shelfImages();
@@ -3237,9 +3230,6 @@ function command(actionId,el){
   }
   case 'resetGrid':Object.assign(gridState,{count:2,verticalCuts:false,gap:12,radius:10,padding:20,bg:'transparent',layout:'bento'});break;
   case 'finishScroll':return finishScroll();
-  case 'beginScroll':
-    if(page!=='scroll'||scrollMode||!opt.screen||!opt.capture||k==='auto'&&!opt.access)return;
-    scrollMode=k;lastStep=Date.now();break;
   case 'recordAudio':
     if(page!=='record'||!rec.choosing||!audioOption())return;
     rec.captureAudio=!rec.captureAudio;break;
@@ -3578,7 +3568,7 @@ stage.addEventListener('drop',e=>{
 stage.addEventListener('dragend',()=>{dragKey=''});
 stage.addEventListener('scroll',e=>{
   if(e.target.matches('.feed'))return updateKeycaps();
-  if(page==='scroll'&&scrollMode&&e.target.matches('.scroll-zone'))trackScroll(e.target);
+  if(page==='scroll'&&e.target.matches('.scroll-zone'))trackScroll(e.target);
 },true);
 function chordFor(e){
   const name=({Enter:'↵',ArrowLeft:'←',ArrowRight:'→',ArrowUp:'↑',ArrowDown:'↓',' ':'Space'})[e.key]||
@@ -3665,15 +3655,15 @@ function matchShortcut(e,scope,chord){
 // The selection launch bars are part of the editor. Only a running session
 // accepts recording controls, and only the preview accepts trim commands.
 function commandScope(){
-  if(page==='scroll')return scrollMode?'record':'cap';
+  if(page==='scroll')return 'record';
   if(page==='record')return rec.choosing?'cap':rec.trim?'trim':rec.countdown?'':'record';
   return page;
 }
 function localCommand(c){
   const {act}=c;
   if(page==='record'&&rec.choosing)return opt.screen&&['startRec','recordAudio'].includes(act);
-  if(page==='scroll')return opt.screen&&opt.capture&&(scrollMode?act==='stopRec':act.startsWith('beginScroll:'));
-  if(page==='cap')return (stitched?.recent||opt.screen&&opt.capture)&&!['startRec','recordAudio'].includes(act)&&!act.startsWith('beginScroll:');
+  if(page==='scroll')return opt.screen&&opt.capture&&act==='stopRec';
+  if(page==='cap')return (stitched?.recent||opt.screen&&opt.capture)&&!['startRec','recordAudio'].includes(act);
   if(page==='pin'){
     if(!pinKey)return false;
     if(act.startsWith('workspace-'))return pinKind!=='file';
@@ -3733,7 +3723,7 @@ document.addEventListener('keydown',e=>{
     if(page==='history'&&narrowDetail)return command('detailToggle');
     if(e.target.closest('.search')&&e.target.value)return updateSearch(e.target.id,'');
     if(page==='record'&&!rec.choosing)return command('discard');
-    if(page==='record'||page==='scroll'&&!scrollMode)return go('cap');
+    if(page==='record')return go('cap');
     if(page==='welcome'&&setup.fromSettings)return settings('general');
     if(page==='home'&&recentGallery)return command('gallery:close');
     if(page==='history')return closeHistory();
@@ -3784,7 +3774,7 @@ document.addEventListener('keydown',e=>{
     if(!found.global&&!localCommand(found))return;
     e.preventDefault();
     const act=found.act;
-    if(e.repeat&&['gridRemove','snippet-remove','recordAudio','startRec','beginScroll:auto','beginScroll:manual'].includes(act))return;
+    if(e.repeat&&['gridRemove','snippet-remove','recordAudio','startRec'].includes(act))return;
     if(page==='scroll'&&act==='stopRec')return finishScroll();
     if(page==='grid'&&act==='gridMode:split'&&gridState.mode==='split')return command('gridMode:collage');
     if(page==='record'&&act.startsWith('tool:'))rec.ink=true;
@@ -3809,12 +3799,6 @@ function updateVideo(){
 }
 setInterval(()=>{
   if(!opt.screen||document.hidden||$('.scrim'))return;
-  if(page==='scroll'&&scrollMode==='auto'&&capturedHeight<documentHeight&&Date.now()-lastStep>400){
-    if(!opt.access){scrollMode='manual';render();return}
-    lastStep=Date.now();
-    const zone=$('.scroll-zone');
-    if(zone){zone.scrollTop+=zone.clientHeight/3;trackScroll(zone)}
-  }
   if(page!=='record')return;
   if(rec.countdown>0){
     if(--rec.countdown%10===0)render();
@@ -3846,7 +3830,6 @@ function openReview(){
   if(id==='record'&&state==='trim'){
     Object.assign(rec,{choosing:false,running:false,countdown:0,trim:true,seconds:12.4,start:1,end:10.8,pos:4});
   }
-  if(id==='scroll')opt.access=state==='auto';
   if(id==='pin'){
     setPin('skyline');
     if(['note','image','file'].includes(state))pinKind=state;

@@ -5,7 +5,6 @@ pub(super) mod events;
 pub(super) mod hotkey;
 pub(crate) mod portal;
 pub(super) mod preview;
-pub(super) mod scroll;
 mod socket;
 mod wayland_capture;
 pub(super) mod window;
