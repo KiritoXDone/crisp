@@ -81,14 +81,19 @@ jobs:
         run: |
           set -euo pipefail
           ver="${GITHUB_REF_NAME#v}"
-          deb_ver="${ver/-/\~}"
+          flags=(--verify-tag --generate-notes)
+          core="${ver%%-*}"
+          deb_ver="${ver/-/.}"
+          rpm_rel="1"
           if [[ "$ver" == *-* ]]; then
-            rpm_ver="${ver%%-*}"
-            rpm_pre="${ver#*-}"
-            rpm_rel="0.1.$(printf '%s' "$rpm_pre" | sed 's/[^0-9A-Za-z._]/./g')"
-          else
-            rpm_ver="$ver"
-            rpm_rel="1"
+            flags+=(--prerelease)
+            pre="${ver#*-}"
+            # GitHub replaces ~ with . in asset names. Rename before hashing
+            # so downloaded files match SHA256SUMS. The package keeps its ~.
+            for arch in amd64 arm64; do
+              mv "crisp_${core}~${pre}_${arch}.deb" "crisp_${deb_ver}_${arch}.deb"
+            done
+            rpm_rel="0.1.$(printf '%s' "$pre" | sed 's/[^0-9A-Za-z._]/./g')"
           fi
           assets=(
             crisp-vision-pack-aarch64-apple-darwin
@@ -104,8 +109,8 @@ jobs:
             crisp-windows-arm64.zip
             "crisp_${deb_ver}_amd64.deb"
             "crisp_${deb_ver}_arm64.deb"
-            "crisp-${rpm_ver}-${rpm_rel}.x86_64.rpm"
-            "crisp-${rpm_ver}-${rpm_rel}.aarch64.rpm"
+            "crisp-${core}-${rpm_rel}.x86_64.rpm"
+            "crisp-${core}-${rpm_rel}.aarch64.rpm"
             Crisp-x86_64.AppImage
             Crisp-aarch64.AppImage
             crisp-linux-x86_64.tar.gz
@@ -119,9 +124,5 @@ jobs:
             fi
           done
           sha256sum "${assets[@]}" > SHA256SUMS.txt
-          flags=()
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
-            flags+=(--prerelease)
-          fi
-          gh release create "$GITHUB_REF_NAME" "${flags[@]}" --verify-tag --generate-notes \
+          gh release create "$GITHUB_REF_NAME" "${flags[@]}" \
             --title "Crisp $GITHUB_REF_NAME" "${assets[@]}" SHA256SUMS.txt
