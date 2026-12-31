@@ -73,6 +73,7 @@ Summary:        Native screenshot and clipboard manager with annotation and sear
 License:        GPL-3.0-or-later
 URL:            https://github.com/KiritoXDone/crisp
 AutoReqProv:    no
+Recommends:     /usr/bin/curl
 %if !${private_sqlite}
 Requires:       libsqlite3.so.0()(64bit)
 %endif

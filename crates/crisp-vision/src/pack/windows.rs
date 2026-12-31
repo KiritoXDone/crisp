@@ -4,30 +4,32 @@ use std::{
     path::{Path, PathBuf},
     ptr::null_mut,
 };
-use windows_sys::{
-    Win32::{
-        Foundation::LocalFree,
-        Security::{
-            Authorization::{
-                ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-            },
-            SECURITY_ATTRIBUTES,
-        },
-        Storage::FileSystem::CreateDirectoryW,
+use windows_sys::Win32::{
+    Foundation::LocalFree,
+    Security::{
+        Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1},
+        SECURITY_ATTRIBUTES,
     },
-    core::w,
+    Storage::FileSystem::CreateDirectoryW,
 };
 
 // A temporary root can be shared. Create the actual staging directory with
-// a protected owner-only DACL inherited by both the helper and the image.
+// a protected user-only DACL inherited by both the helper and the image.
 pub(crate) fn private_directory(root: &Path) -> io::Result<PathBuf> {
     let path = root.join("private");
     let name: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    // Grant only the token user. An owner-relative ACE can resolve to a
+    // different principal or leave the installer unable to write its helper.
+    let sid = crisp_ipc::current_user_sid()?;
+    let sddl: Vec<u16> = format!("D:P(A;OICI;FA;;;{sid})")
+        .encode_utf16()
+        .chain([0])
+        .collect();
     let mut descriptor = null_mut();
     // SAFETY: NUL-terminated SDDL and writable output for the LocalAlloc result.
     if unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            w!("D:P(A;OICI;FA;;;OW)"),
+            sddl.as_ptr(),
             SDDL_REVISION_1,
             &mut descriptor,
             null_mut(),

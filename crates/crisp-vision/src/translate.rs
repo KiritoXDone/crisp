@@ -1,5 +1,5 @@
-//! Layout-aware translation. Providers see one paragraph at a time, with
-//! identifiers replaced by numbered tokens. No provider is selected implicitly.
+//! Layout-aware translation. Each paragraph has independent numbered tokens.
+//! The local Bergamot engine can process several paragraphs in one request.
 #![forbid(unsafe_code)]
 
 use crate::{
@@ -79,6 +79,10 @@ impl SideBySideTranslation {
 /// Providers must retain each placeholder (`\u{E000}0\u{E001}`, etc.)
 /// or its ASCII equivalent exactly once. Tokens may move with the translation.
 pub trait TranslationProvider {
+    /// Only the bundled offline engine accepts multiple masked paragraphs.
+    fn local_batch(&self, _target: &str) -> Option<&crate::BergamotPackProvider> {
+        None
+    }
     fn name(&self) -> &str;
     /// Machine translation engines can discard private-use codepoints.
     fn ascii_placeholders(&self) -> bool {
@@ -305,6 +309,14 @@ pub fn segment_paragraphs(spans: &[OcrSpan]) -> Vec<TextBlock> {
                 && (-0.25 * height..=0.85 * height).contains(&gap)
                 && (b.x - block.x).abs() <= indent * height
         });
+        // Adjacent rows in a bilingual screenshot can require opposite
+        // translation directions. Keep their boxes separate so the target
+        // language stays visible instead of being painted over by a model.
+        let previous = previous.filter(|(block, _)| {
+            kind != BlockKind::Prose
+                || guess_language(block.text.rsplit('\n').next().unwrap_or_default())
+                    == guess_language(&line.text)
+        });
         if let Some((block, last)) = previous {
             let bounds = Bounds {
                 x: block.x,
@@ -408,6 +420,8 @@ fn restore(
     Ok(output)
 }
 
+const ASCII_MARKERS: (&str, &str) = ("[[CRISP_", "]]");
+
 impl TextBlock {
     /// Translate a single block so callers can enforce limits before the next request.
     pub fn translate(
@@ -421,7 +435,7 @@ impl TextBlock {
             self.text.clone()
         } else {
             let markers = if provider.ascii_placeholders() {
-                ("[[CRISP_", "]]")
+                ASCII_MARKERS
             } else {
                 ("\u{e000}", "\u{e001}")
             };
@@ -432,16 +446,62 @@ impl TextBlock {
                 markers,
             )?
         };
-        Ok(TranslatedBlock {
+        Ok(self.with_translation(translated))
+    }
+
+    fn with_translation(&self, translated: String) -> TranslatedBlock {
+        TranslatedBlock {
             original: self.text.clone(),
             translated,
-            preserved_code,
+            preserved_code: self.kind == BlockKind::Code,
             x: self.x,
             y: self.y,
             w: self.w,
             h: self.h,
-        })
+        }
     }
+}
+
+/// Apply the caller's input/output limits at the same boundaries irrespective
+/// of which local engine is active. Network providers still see one paragraph
+/// at a time, so a failed limit check stops subsequent requests.
+pub fn translate_into(
+    blocks: &[TextBlock],
+    provider: &dyn TranslationProvider,
+    source: Option<&str>,
+    target: &str,
+    mut push: impl FnMut(TranslatedBlock) -> io::Result<()>,
+) -> io::Result<()> {
+    if source.is_none()
+        && blocks.len() > 1
+        && let Some(engine) = provider.local_batch(target)
+    {
+        let markers = ASCII_MARKERS;
+        let (mut texts, tokens): (Vec<_>, Vec<_>) = blocks
+            .iter()
+            .map(|block| {
+                if block.kind == BlockKind::Code {
+                    (String::new(), vec![])
+                } else {
+                    mask(&block.text, markers)
+                }
+            })
+            .unzip();
+        engine.translate_many(&mut texts, target)?;
+        for ((block, text), tokens) in blocks.iter().zip(texts).zip(tokens) {
+            let translated = if block.kind == BlockKind::Code {
+                block.text.clone()
+            } else {
+                restore(&text, tokens, markers)?
+            };
+            push(block.with_translation(translated))?;
+        }
+    } else {
+        for block in blocks {
+            push(block.translate(provider, source, target)?)?;
+        }
+    }
+    Ok(())
 }
 
 /// Produce overlay replacements with the exact input boxes. Code never goes
@@ -452,10 +512,12 @@ pub fn translate_blocks(
     source_lang: Option<&str>,
     target_lang: &str,
 ) -> io::Result<Vec<TranslatedBlock>> {
-    blocks
-        .iter()
-        .map(|block| block.translate(provider, source_lang, target_lang))
-        .collect()
+    let mut rows = Vec::with_capacity(blocks.len());
+    translate_into(blocks, provider, source_lang, target_lang, |row| {
+        rows.push(row);
+        Ok(())
+    })?;
+    Ok(rows)
 }
 
 /// Segment and translate once for both pin overlays and side-by-side export.

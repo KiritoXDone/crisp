@@ -47,7 +47,8 @@ const USAGE: &str = "Usage: crisp [COMMAND]
   translate --live | translate [--provider NAME] TARGET TEXT [--side-by-side]
   translate status | translate config [--reset] [--provider NAME] [--endpoint URL]
     [--model NAME] [--api-key-file PATH | --api-key-env VAR] [--pack-dir PATH]
-    Providers: auto, apple, bergamot, ollama, openai, responses, messages, deepl, glossary
+    Providers: auto, apple, bergamot, firefox, ollama, openai, responses, messages, deepl, glossary
+  models [status|install ocr|en-zh|zh-en|translate|all [--from CACHE_DIR]]
   math TEXT [--svg]
   qr INPUT.png                    Scan QR codes locally without OCR
   ocr INPUT.png
@@ -175,6 +176,42 @@ fn launch(open_ui: bool) -> io::Result<()> {
     }
 }
 
+#[cfg(feature = "vision")]
+fn models(args: &[&str]) -> io::Result<()> {
+    use crisp_vision::{BergamotPackProvider, OcrPackProvider, models};
+    let dir = agent::data_dir()?;
+    let cache = match args {
+        ["install", _, "--from", path] => Some(std::path::absolute(path)?),
+        ["install", _] => None,
+        [] | ["status"] => {
+            let managed = BergamotPackProvider::managed(&dir);
+            let forward = managed.availability("en", "zh");
+            let reverse = managed.availability("zh", "en");
+            println!(
+                "{}",
+                serde_json::json!({
+                    "can_install":models::CAN_INSTALL,
+                    "ocr": OcrPackProvider::from_dir(dir.join("packs/ppocr")).availability(),
+                    "en-zh":forward,
+                    "zh-en":reverse,
+                    "translate":if forward == reverse { forward } else { crisp_core::Availability::NeedsUserGesture }
+                })
+            );
+            return Ok(());
+        }
+        _ => return Err(io::Error::other(USAGE)),
+    };
+    let kinds = match args[1] {
+        "all" => &["ocr", "translate"][..],
+        "ocr" | "en-zh" | "zh-en" | "translate" => &args[1..2],
+        _ => return Err(io::Error::other(USAGE)),
+    };
+    for kind in kinds {
+        models::install(&dir, kind, cache.as_deref())?;
+    }
+    models(&[])
+}
+
 fn dispatch(args: &[&str]) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     let args = finder_args(args);
@@ -238,6 +275,8 @@ fn dispatch(args: &[&str]) -> io::Result<()> {
         ["media", args @ ..] => cli::run(cli::media::export(args)?),
         ["record" | "scroll", ..] => cli::run(cli::media::live(args)?),
         ["translate", args @ ..] => cli::run(cli::translation(args)?),
+        #[cfg(feature = "vision")]
+        ["models", args @ ..] => models(args),
         ["math", text] => cli::run(Message::MathRequest {
             spans: cli::lines(text)?,
         }),

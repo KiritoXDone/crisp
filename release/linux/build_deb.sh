@@ -83,7 +83,7 @@ Installed-Size: ${installed_kb}
 Maintainer: KiritoXDone <KiritoXDone@users.noreply.github.com>
 Homepage: https://github.com/KiritoXDone/crisp
 Depends: ${depends}
-Recommends: libfontconfig1, libx11-6, libxcb1, libxkbcommon0, libwayland-client0
+Recommends: libfontconfig1, libx11-6, libxcb1, libxkbcommon0, libwayland-client0, curl
 Description: Native screenshot and clipboard manager with annotation and search
  Crisp is a pure CPU-rendered screenshot capture, annotation, floating pin,
  and searchable clipboard history manager with optional encrypted LAN and

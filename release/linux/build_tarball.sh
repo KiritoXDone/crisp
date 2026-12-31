@@ -10,6 +10,8 @@ case "$target" in
     *-linux-*) arch=${target%%-*} ;;
     *) echo "Expected a Linux Rust target, got $target" >&2; exit 1 ;;
 esac
+CRISP_VISION_ENGINE=$(python3 release/common/build_vision_pack.py "$target")
+export CRISP_VISION_ENGINE
 
 # Jammy's SQLite 3.37 lacks sqlite3_error_offset and unixepoch('subsec').
 # On older hosts build a private shared library from Cargo's locked amalgamation.

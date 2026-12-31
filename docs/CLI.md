@@ -156,6 +156,25 @@ crisp autostart disable
 
 The switch in General settings controls the same per-user entry. Login starts Crisp in the background, leaves an existing instance alone and keeps History closed. Registration uses a macOS LaunchAgent, Windows HKCU Run or a Linux XDG desktop file. Desktop policies can separately block a registered entry. The setting is independent of clipboard recording. For a portable install, enable it from the intended permanent location.
 
+## QR scanning and local models
+
+```sh
+crisp qr image.png
+crisp ocr image.png
+crisp capture --file image.png --action ocr
+crisp models status
+crisp models install ocr
+crisp models install en-zh  # English → Simplified Chinese
+crisp models install zh-en  # Simplified Chinese → English
+crisp models install translate  # Both directions
+crisp models install all --from /path/to/offline-cache
+crisp translate --provider bergamot zh 'The train will arrive tomorrow.'
+```
+
+- Standard QR decoding is built into every vision build and needs no OCR model. Use the More menu on an explicit capture selection or image pin, or run `qr` on a PNG. Results contain payloads and locations. Scanning does not follow links or copy without an explicit action. Other barcode formats depend on Apple Vision or a compatible adapter.
+- Install the OCR model or either Bergamot direction via `models install`. Use `translate` for both directions or `all` for both plus OCR. The `en-zh` and `zh-en` entries report each direction. With one installed, `translate` shows `NeedsUserGesture` until both are ready. Selecting a provider never installs a pack. Installing a pack preserves the saved provider. `models status` reports managed packs independently of available OS services.
+- Online setup gets the pinned native engine from GitHub, OCR files from Hugging Face and Firefox translation files from Mozilla. The `--from` option requires a local cache and never falls back to the network. Inference runs locally. See the [pack guide](../tools/vision-pack/README.md) for data paths, sources, developer builds and offline transfer.
+
 ## Translation, Math & Optional Bergamot Offline Packs
 
 ```sh

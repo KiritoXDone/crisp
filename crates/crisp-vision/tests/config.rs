@@ -176,3 +176,47 @@ fn desktop_keys_survive_reload_rotate_and_are_removed_without_touching_external_
     assert!(!second.exists());
     assert_eq!(fs::read_to_string(external).unwrap(), "user-managed");
 }
+
+#[test]
+fn managed_translation_preserves_older_preferences_and_bypasses_custom_adapters() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let path = dir.join("translate.json");
+    let original =
+        serde_json::json!({"provider":"marian","pack_dir":dir.join("custom")}).to_string();
+    fs::write(&path, &original).unwrap();
+    let config = TranslationConfig::read(dir).unwrap();
+    assert_eq!(config.provider, ProviderKind::Firefox);
+    assert_eq!(
+        "marian".parse::<ProviderKind>().unwrap(),
+        ProviderKind::Firefox
+    );
+    assert_eq!(
+        "firefox".parse::<ProviderKind>().unwrap(),
+        ProviderKind::Firefox
+    );
+    let mut custom = config.clone();
+    custom.select(ProviderKind::Bergamot);
+    let translate = |c: &TranslationConfig| {
+        c.resolve(dir)
+            .unwrap()
+            .translate("Read the manual.", None, "zh")
+            .unwrap_err()
+    };
+    assert!(
+        translate(&config)
+            .get_ref()
+            .unwrap()
+            .is::<crisp_vision::MissingTranslationPack>()
+    );
+    assert_eq!(translate(&custom).kind(), std::io::ErrorKind::Unsupported);
+    custom.pack_dir = None;
+    assert!(
+        translate(&custom)
+            .get_ref()
+            .unwrap()
+            .is::<crisp_vision::MissingTranslationPack>()
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    assert!(!dir.join("packs").exists());
+}

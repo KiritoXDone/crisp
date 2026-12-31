@@ -349,8 +349,7 @@ fn main() {
             assert_eq!(crisp_vision::capabilities().barcode, Available);
             assert_eq!(crisp_vision::detect_barcodes(image()).unwrap().len(), 2);
         }
-        #[cfg(not(windows))]
-        if !cfg!(target_os = "macos") || env::var_os("CRISP_OCR_PACK_DIR").is_some() {
+        if cfg!(target_os = "linux") || env::var_os("CRISP_OCR_PACK_DIR").is_some() {
             assert_eq!(
                 crisp_vision::recognize_text(image(), &["zh-Hans", "en"])
                     .unwrap()

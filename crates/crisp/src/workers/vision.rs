@@ -154,11 +154,14 @@ fn translate_document(
     let mut remaining = ipc::MAX_TEXT_BYTES;
     let mut blocks = Vec::new();
     let oversized = || io::Error::other("translation exceeds the IPC text limit");
-    for block in vision::segment_paragraphs(spans) {
-        if block.text.len() > ipc::MAX_PREVIEW_BYTES {
-            return Err(oversized());
-        }
-        let result = block.translate(provider, None, target)?;
+    let input = vision::segment_paragraphs(spans);
+    if input
+        .iter()
+        .any(|block| block.text.len() > ipc::MAX_PREVIEW_BYTES)
+    {
+        return Err(oversized());
+    }
+    vision::translate::translate_into(&input, provider, None, target, |result| {
         if result.translated.len() > ipc::MAX_PREVIEW_BYTES {
             return Err(oversized());
         }
@@ -166,7 +169,8 @@ fn translate_document(
             .checked_sub(result.translated.len())
             .ok_or_else(oversized)?;
         blocks.push(result);
-    }
+        Ok(())
+    })?;
     Ok(vision::SideBySideTranslation { blocks })
 }
 

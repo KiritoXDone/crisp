@@ -39,10 +39,13 @@ switch ($target) {
 }
 
 Push-Location -LiteralPath "$PSScriptRoot/../.."
+$previousEngine = $env:CRISP_VISION_ENGINE
 $previousLink = $env:_LINK_
 $previousRustFlags = $env:RUSTFLAGS
 try {
     $env:_LINK_ = "$previousLink /Brepro"
+    $env:CRISP_VISION_ENGINE = & python release/common/build_vision_pack.py $target
+    if ($LASTEXITCODE -ne 0) { throw "Vision pack build failed" }
     if ($target -eq 'x86_64-pc-windows-msvc') {
         $x64CryptoFlags = '--cfg curve25519_dalek_backend="serial" --cfg chacha20_force_sse2 --cfg poly1305_force_soft'
         $env:RUSTFLAGS = if ($previousRustFlags) { "$previousRustFlags $x64CryptoFlags" } else { $x64CryptoFlags }
@@ -90,6 +93,7 @@ try {
         Remove-Item -LiteralPath $stage -Recurse -Force
     }
 } finally {
+    $env:CRISP_VISION_ENGINE = $previousEngine
     $env:_LINK_ = $previousLink
     $env:RUSTFLAGS = $previousRustFlags
     Pop-Location

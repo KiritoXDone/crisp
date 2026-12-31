@@ -789,7 +789,7 @@ fn private_dir(path: &std::path::Path) -> io::Result<()> {
     Ok(())
 }
 
-fn data_dir() -> io::Result<PathBuf> {
+pub(crate) fn data_dir() -> io::Result<PathBuf> {
     if let Some(dir) = env::var_os("CRISP_DATA_DIR") {
         return std::path::absolute(dir);
     }

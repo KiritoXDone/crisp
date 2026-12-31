@@ -183,14 +183,19 @@ jobs:
         include:
           - os: macos-15
             package: Crisp-macos-arm64.tar.gz
+            engine: crisp-vision-pack-aarch64-apple-darwin
           - os: ubuntu-22.04
             package: crisp-linux-x86_64.tar.gz
+            engine: crisp-vision-pack-x86_64-unknown-linux-gnu
           - os: ubuntu-22.04-arm
             package: crisp-linux-aarch64.tar.gz
+            engine: crisp-vision-pack-aarch64-unknown-linux-gnu
           - os: windows-latest
             package: crisp-windows-x86_64.zip
+            engine: crisp-vision-pack-x86_64-pc-windows-msvc.exe
           - os: windows-11-arm
             package: crisp-windows-arm64.zip
+            engine: crisp-vision-pack-aarch64-pc-windows-msvc.exe
     runs-on: ${{ matrix.os }}
     steps:
       - *checkout
@@ -403,6 +408,8 @@ jobs:
 
           $dist = [IO.Directory]::CreateDirectory("$PWD/target/release/dist").FullName
           Copy-Item -LiteralPath @($zip, $installer) -Destination $dist -Force
+      - name: Include the pinned engine as a separate download
+        run: cp "target/release/${{ matrix.engine }}" target/release/dist/
       - name: Retain Linux desktop evidence on failure
         if: failure() && runner.os == 'Linux'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

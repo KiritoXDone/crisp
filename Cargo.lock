@@ -750,6 +750,7 @@ dependencies = [
  "blake3",
  "cc",
  "crisp-core",
+ "crisp-ipc",
  "memmap2",
  "postcard",
  "quircs",

@@ -86,7 +86,8 @@ fn user_sid(process: HANDLE) -> io::Result<String> {
     }
 }
 
-fn current_sid() -> io::Result<String> {
+/// SID of the process token's user, for resources private to this account.
+pub fn current_user_sid() -> io::Result<String> {
     // SAFETY: Pseudo-handle refers to this process and is never closed.
     user_sid(unsafe { GetCurrentProcess() })
 }
@@ -96,7 +97,7 @@ fn endpoint() -> io::Result<String> {
     env::var_os("CRISP_RUNTIME_DIR").hash(&mut namespace);
     Ok(format!(
         r"\\.\pipe\crisp-{}-{:016x}",
-        current_sid()?,
+        current_user_sid()?,
         namespace.finish()
     ))
 }
@@ -136,7 +137,7 @@ impl Channel {
 
     fn server(name: &str, first: bool) -> io::Result<Self> {
         let name = wide(name);
-        let sddl = wide(&format!("D:P(A;;GA;;;{})", current_sid()?));
+        let sddl = wide(&format!("D:P(A;;GA;;;{})", current_user_sid()?));
         let mut attrs = SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
             ..Default::default()
@@ -220,7 +221,7 @@ impl Channel {
             }
             OwnedHandle::from_raw_handle(h)
         };
-        if user_sid(server.as_raw_handle())? != current_sid()? {
+        if user_sid(server.as_raw_handle())? != current_user_sid()? {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         // Pin the authenticated process object, even across PID reuse.

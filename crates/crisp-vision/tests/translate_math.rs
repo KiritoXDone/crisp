@@ -27,6 +27,24 @@ fn near(value: f64, expected: f64) {
 }
 
 #[test]
+fn mixed_ocr_lines_keep_target_language_text_out_of_the_translated_box() {
+    let spans = [
+        line("The train will arrive tomorrow.", 0.1),
+        line("截图识别与离线翻译", 0.15),
+        line("更多设置", 0.2),
+        line("Crisp OCR 2026", 0.25),
+    ];
+    let blocks = segment_paragraphs(&spans);
+    assert_eq!(blocks.len(), 3);
+    assert_eq!(blocks[0].text, spans[0].text);
+    assert_eq!(blocks[1].text, "截图识别与离线翻译\n更多设置");
+    assert_eq!(blocks[1].line_indices, [1, 2]);
+    near(blocks[1].y, 0.15);
+    near(blocks[1].h, 0.09);
+    assert_eq!(blocks[2].text, spans[3].text);
+}
+
+#[test]
 fn reading_order_boxes_indent_and_gutters_are_preserved() {
     let spans = [
         span("wraps here.", 0.09, 0.21, 0.29, 0.04),

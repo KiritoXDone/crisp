@@ -50,14 +50,25 @@ impl StagedHelper {
         Ok(file)
     }
 
-    pub fn new(prefix: &str, mut source: File, expected: Option<blake3::Hash>) -> io::Result<Self> {
+    pub fn new(prefix: &str, source: File, expected: Option<blake3::Hash>) -> io::Result<Self> {
+        #[cfg(unix)]
+        if source.metadata()?.mode() & 0o111 == 0 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Self::stage(prefix, source, expected)
+    }
+
+    // HTTP and offline caches may not preserve Unix mode bits. Only the
+    // release artifact bound to the executable's own pin may bypass this check.
+    pub fn release(source: File, pin: blake3::Hash) -> io::Result<Self> {
+        Self::stage("crisp-models-", source, Some(pin))
+    }
+
+    fn stage(prefix: &str, mut source: File, expected: Option<blake3::Hash>) -> io::Result<Self> {
         let mut builder = tempfile::Builder::new();
         builder.prefix(prefix).rand_bytes(24);
         #[cfg(unix)]
         {
-            if source.metadata()?.mode() & 0o111 == 0 {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
             builder.permissions(std::fs::Permissions::from_mode(0o700));
         }
         let temp = builder.tempdir()?;

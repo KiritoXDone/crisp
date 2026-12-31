@@ -27,6 +27,8 @@ pub enum ProviderKind {
     Auto,
     Apple,
     Bergamot,
+    #[serde(alias = "marian")]
+    Firefox,
     Ollama,
     OpenAi,
     Responses,
@@ -42,6 +44,7 @@ impl FromStr for ProviderKind {
             "auto" => Ok(Self::Auto),
             "apple" => Ok(Self::Apple),
             "bergamot" => Ok(Self::Bergamot),
+            "firefox" | "marian" => Ok(Self::Firefox),
             "ollama" => Ok(Self::Ollama),
             "openai" => Ok(Self::OpenAi),
             "responses" => Ok(Self::Responses),
@@ -304,20 +307,28 @@ impl TranslationConfig {
         http
     }
 
-    fn pack(&self, dir: &Path) -> BergamotPackProvider {
-        BergamotPackProvider::new(
-            self.pack_dir
-                .clone()
-                .unwrap_or_else(|| dir.join("packs/translate")),
-        )
+    fn custom_pack(&self, dir: &Path) -> Option<BergamotPackProvider> {
+        let path = dir.join("packs/translate");
+        self.pack_dir
+            .clone()
+            .or_else(|| path.symlink_metadata().ok().map(|_| path))
+            .map(BergamotPackProvider::new)
     }
 
     pub fn resolve(&self, dir: &Path) -> io::Result<Box<dyn TranslationProvider>> {
         self.validate()?;
         Ok(match self.provider {
-            ProviderKind::Auto => Box::new(Automatic(self.pack(dir))),
+            ProviderKind::Auto | ProviderKind::Firefox => Box::new(Offline {
+                automatic: self.provider == ProviderKind::Auto,
+                custom: self.custom_pack(dir),
+                managed: BergamotPackProvider::managed(dir),
+                legacy: BergamotPackProvider::legacy(dir),
+            }),
             ProviderKind::Apple => Box::new(AppleTranslationProvider),
-            ProviderKind::Bergamot => Box::new(self.pack(dir)),
+            ProviderKind::Bergamot => Box::new(
+                self.custom_pack(dir)
+                    .unwrap_or_else(|| BergamotPackProvider::managed(dir)),
+            ),
             ProviderKind::Glossary => Box::new(OfflineGlossaryProvider),
             ProviderKind::Ollama => Box::new(OllamaProvider {
                 http: self.http(OLLAMA),
@@ -373,13 +384,24 @@ impl TranslationConfig {
             }
             Availability::Available
         };
+        let managed = BergamotPackProvider::managed(dir);
+        let forward = managed.availability("en", "zh");
+        let reverse = managed.availability("zh", "en");
+        let legacy = BergamotPackProvider::legacy(dir);
+        let custom = self.custom_pack(dir);
+        let custom_ready = custom.as_ref().map(|pack| pack.availability("en", "zh"));
         json!({
             "config":self,
             "http_probe":false,
+            "bergamot_directions":{"en-zh":forward, "zh-en":reverse},
+            "custom_pack":custom_ready,
+            "legacy_directions":{"en-zh":legacy.availability("en","zh"), "zh-en":legacy.availability("zh","en")},
             "pair":["en","zh"],
             "providers":{
                 "apple":apple_translation_availability(Some("en"),"zh-Hans"),
-                "bergamot":self.pack(dir).availability("en","zh"),
+                "bergamot":custom_ready.unwrap_or(forward),
+                "firefox":forward,
+                "ppocr":crate::OcrPackProvider::from_dir(dir.join("packs/ppocr")).availability(),
                 "ollama":ready(ProviderKind::Ollama),
                 "openai":ready(ProviderKind::OpenAi),
                 "responses":ready(ProviderKind::Responses),
@@ -391,27 +413,58 @@ impl TranslationConfig {
     }
 }
 
-struct Automatic(BergamotPackProvider);
+struct Offline {
+    automatic: bool,
+    custom: Option<BergamotPackProvider>,
+    managed: BergamotPackProvider,
+    legacy: BergamotPackProvider,
+}
 
-impl TranslationProvider for Automatic {
+impl TranslationProvider for Offline {
     fn name(&self) -> &str {
-        "auto"
+        if self.automatic { "auto" } else { "firefox" }
     }
     fn ascii_placeholders(&self) -> bool {
         true
     }
-    fn translate(&self, text: &str, source: Option<&str>, target: &str) -> io::Result<String> {
-        match AppleTranslationProvider.translate(text, source, target) {
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::Unsupported
-                ) => {}
-            result => return result,
+    fn local_batch(&self, target: &str) -> Option<&BergamotPackProvider> {
+        let engine = self.managed.local_batch(target)?;
+        // Keep provider choice per paragraph when a system or custom engine
+        // could handle it. Only the managed helper supports paragraph arrays.
+        if self.automatic && (self.custom.is_some() || cfg!(target_os = "macos")) {
+            return None;
         }
-        match self.0.translate(text, source, target) {
-            Err(e) if e.kind() == io::ErrorKind::Unsupported => {
-                OfflineGlossaryProvider.translate(text, source, target)
+        Some(engine)
+    }
+    fn translate(&self, text: &str, source: Option<&str>, target: &str) -> io::Result<String> {
+        if self.automatic {
+            match AppleTranslationProvider.translate(text, source, target) {
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::Unsupported
+                    ) => {}
+                result => return result,
+            }
+            if let Some(pack) = &self.custom {
+                match pack.translate(text, source, target) {
+                    Err(e) if e.kind() == io::ErrorKind::Unsupported => {}
+                    result => return result,
+                }
+            }
+        }
+        match self.managed.translate(text, source, target) {
+            // Never mask a damaged or failed Bergamot installation. Only a
+            // genuinely absent direction may reuse a pre-upgrade engine.
+            Err(missing)
+                if missing
+                    .get_ref()
+                    .is_some_and(|e| e.is::<crate::MissingTranslationPack>()) =>
+            {
+                match self.legacy.translate(text, source, target) {
+                    Err(e) if e.kind() == io::ErrorKind::Unsupported => Err(missing),
+                    result => result,
+                }
             }
             result => result,
         }

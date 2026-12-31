@@ -118,7 +118,15 @@ impl OcrPackProvider {
         let dir = data_dir()
             .filter(|p| !p.as_os_str().is_empty())
             .ok_or(io::ErrorKind::Unsupported)?;
-        Ok(Self::from_dir(dir.join("packs/ocr")))
+        let custom = dir.join("packs/ocr");
+        let bundled = dir.join("packs/ppocr");
+        Ok(Self::from_dir(
+            if !custom.try_exists()? && bundled.try_exists()? {
+                bundled
+            } else {
+                custom
+            },
+        ))
     }
 
     fn load(&self) -> io::Result<Pack> {
@@ -165,6 +173,9 @@ impl OcrPackProvider {
             .transpose()
             .map_err(|_| invalid())?;
         files.open(&manifest.models_dir, true)?;
+        if manifest.name == "ppocr" && self.pack_dir.ends_with("packs/ppocr") {
+            crate::models::check_files(&self.pack_dir.join(&manifest.models_dir), "paddle")?;
+        }
         let source = files.open(&manifest.binary, false)?;
         let metadata = source.metadata()?;
         if metadata.len() == 0 {
@@ -314,6 +325,44 @@ impl Pack {
 
 pub fn ocr_pack_availability() -> Availability {
     OcrPackProvider::discover().map_or(Availability::Unsupported, |pack| pack.availability())
+}
+
+/// First-use guidance is only appropriate for an empty installation. An
+/// existing, unreadable or explicitly selected pack needs its own diagnosis.
+/// Avoid hashing the engine or opening models on the interactive capture path.
+pub fn needs_ocr_install() -> bool {
+    !cfg!(target_os = "macos")
+        && env::var_os("CRISP_OCR_PACK_DIR").is_none()
+        && data_dir().is_some_and(|root| missing_packs(&root))
+        && crate::windows_ocr_availability() != Availability::Available
+}
+
+fn missing_packs(root: &Path) -> bool {
+    ["packs/ocr", "packs/ppocr"].iter().all(|path| {
+        root.join(path)
+            .symlink_metadata()
+            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+    })
+}
+
+#[test]
+fn first_use_only_offers_to_install_into_an_empty_profile() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    assert!(missing_packs(root));
+    std::fs::create_dir_all(root.join("packs/bergamot")).unwrap();
+    assert!(missing_packs(root));
+    for path in ["packs/ocr", "packs/ppocr"] {
+        let path = root.join(path);
+        std::fs::create_dir(&path).unwrap();
+        assert!(!missing_packs(root));
+        std::fs::remove_dir(path).unwrap();
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root.join("missing"), root.join("packs/ocr")).unwrap();
+        assert!(!missing_packs(root));
+    }
 }
 
 // The byte limit alone still allows tens of thousands of small detections.

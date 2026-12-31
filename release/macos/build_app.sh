@@ -3,6 +3,8 @@ set -euo pipefail
 export PATH="$HOME/.cargo/bin:$PATH"
 cd "$(dirname "$0")/../.."
 out="$PWD/target/release"
+CRISP_VISION_ENGINE=$(python3 release/common/build_vision_pack.py)
+export CRISP_VISION_ENGINE
 # Official bundles include opt-in sync and hardware MP4. An explicitly
 # empty override keeps only Cargo's default features.
 features=${CRISP_RELEASE_FEATURES-sync,hardware-mp4}

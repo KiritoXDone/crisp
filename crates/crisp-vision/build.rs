@@ -2,7 +2,44 @@
 
 use std::{env, path::PathBuf, process::Command};
 
+// Keep the list of files and lengths in sync with the independent installer.
+// Inference verifies the entire SHA-256 digest, including on subsequent runs.
+fn model_sizes() {
+    let catalog = "../../tools/vision-pack/models.json";
+    println!("cargo:rerun-if-changed={catalog}");
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_slice(&std::fs::read(catalog).unwrap()).unwrap();
+    let sizes: Vec<_> = rows
+        .iter()
+        .map(|r| (r["file"].as_str().unwrap(), r["size"].as_u64().unwrap()))
+        .collect();
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("model_sizes.rs");
+    std::fs::write(out, format!("&{sizes:?}")).unwrap();
+}
+
 fn main() {
+    model_sizes();
+    // Pin the precise, platform-specific release artifact. Never trust an
+    // executable or a checksum fetched solely from a download URL.
+    println!("cargo:rerun-if-env-changed=CRISP_VISION_ENGINE");
+    if let Some(path) = env::var_os("CRISP_VISION_ENGINE") {
+        let path = PathBuf::from(path);
+        let target = env::var("TARGET").unwrap();
+        let suffix = if target.contains("windows") {
+            ".exe"
+        } else {
+            ""
+        };
+        let name = format!("crisp-vision-pack-{target}{suffix}");
+        assert!(
+            path.ends_with(&name),
+            "unexpected vision engine for {target}"
+        );
+        println!("cargo:rerun-if-changed={}", path.display());
+        let digest = blake3::hash(&std::fs::read(path).expect("missing vision engine"));
+        println!("cargo:rustc-env=CRISP_ENGINE_ASSET={name}");
+        println!("cargo:rustc-env=CRISP_ENGINE_PIN={digest}");
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return;
     }

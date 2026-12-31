@@ -8,6 +8,7 @@ mod apple;
 mod bergamot;
 mod child;
 mod config;
+mod download;
 pub mod http_translate;
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -18,6 +19,7 @@ mod layout;
 mod macos;
 pub mod math;
 mod model;
+pub mod models;
 mod ocr_pack;
 mod pack;
 mod pii;
@@ -39,13 +41,13 @@ pub fn windows_ocr_availability() -> Availability {
 }
 
 pub use apple::{AppleTranslationProvider, apple_translation_availability};
-pub use bergamot::BergamotPackProvider;
+pub use bergamot::{BergamotPackProvider, MissingTranslationPack};
 pub use config::{ProviderKind, TranslationConfig};
 pub use crisp_core::Availability;
 pub use http_translate::{DeepLProvider, HttpTransport, OllamaProvider, OpenAiCompatProvider};
 pub use math::{MathExpression, extract_math, render_latex_svg};
 pub use model::{BgraImageRef, OcrSpan, VisionCapabilities, capabilities};
-pub use ocr_pack::{OcrPackManifest, OcrPackProvider, ocr_pack_availability};
+pub use ocr_pack::{OcrPackManifest, OcrPackProvider, needs_ocr_install, ocr_pack_availability};
 pub use pii::{PiiDetection, PiiKind, detect_pii};
 pub use qr::{BarcodeKind, QrContent, QrPayload};
 pub use scan::detect_qr;
@@ -58,23 +60,29 @@ pub use translate::{
 
 pub const NAME: &str = "vision";
 
-/// Recognize text locally in reading order. On macOS, only an explicit
-/// pack override takes priority over Apple Vision. Windows tries the hinted
+/// Recognize text locally in reading order. Only an explicit pack override
+/// takes priority over system recognition. Windows tries the hinted
 /// languages, a matching pack, then the user profile. Windows words have
 /// confidence 0.0 because the native API does not expose a score.
 pub fn recognize_text(
     image: BgraImageRef<'_>,
     languages: &[&str],
 ) -> std::io::Result<Vec<OcrSpan>> {
+    #[cfg(any(target_os = "macos", windows))]
+    if let Some(path) = std::env::var_os("CRISP_OCR_PACK_DIR") {
+        match OcrPackProvider::from_dir(path).recognize_text(image, languages) {
+            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {}
+            result => return result,
+        }
+    }
     #[cfg(target_os = "macos")]
     {
-        if let Some(path) = std::env::var_os("CRISP_OCR_PACK_DIR") {
-            match OcrPackProvider::from_dir(path).recognize_text(image, languages) {
-                Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {}
-                result => return result,
+        match macos::recognize_text(image, languages) {
+            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
+                OcrPackProvider::discover()?.recognize_text(image, languages)
             }
+            result => result,
         }
-        macos::recognize_text(image, languages)
     }
     #[cfg(windows)]
     {

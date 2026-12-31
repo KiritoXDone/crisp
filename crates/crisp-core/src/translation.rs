@@ -1,5 +1,15 @@
-//! Shared bounds for the model picker and its ephemeral worker response.
+//! Translation settings and supported local model directions.
 pub const MAX_MODELS: usize = 2048;
+
+/// Each supported target has exactly one downloadable source language.
+/// Only return compiled-in installer arguments, never user-provided paths.
+pub fn offline_pack(target: &str) -> Option<&'static str> {
+    match target {
+        "zh" | "zh-CN" | "zh-Hans" => Some("en-zh"),
+        "en" | "en-US" | "en-GB" => Some("zh-en"),
+        _ => None,
+    }
+}
 
 pub fn valid_model(name: &str) -> bool {
     name.len() <= 256
