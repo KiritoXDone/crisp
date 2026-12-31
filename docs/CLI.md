@@ -94,6 +94,7 @@ crisp clip path --json
 ```
 
 - `paste` restores native formats (or plain text with `--plain`) without ever replaying global keystrokes. Temporary PNGs live in a private `tmp-pngs` directory with a 24-hour expiry policy.
+- `clip queue pop` (alias `clip queue next`) copies the first live item and removes one occurrence only after the clipboard write succeeds. A failed write leaves it queued for retry. Ordinary copies, including `clip paste 42`, leave the queue unchanged.
 - `transform` returns a preview up to 16 KiB while preserving the source (`trim`, `plain-text`, `json-pretty`, `json-minify`, `url-encode`, `url-decode`, `base64-encode`, `base64-decode`, `uppercase`, `lowercase`, `title-case`).
 - Rules execute after privacy checks. Triggers include `copy` / `copy-text`, `ocr`, `copy-image`, `capture`, and `paste`; append `off` to store disabled.
 - The [VS Code / Cursor extension](../tools/vscode) calls `crisp clip path --json` on a terminal-focused gesture (**Cmd+Option+Shift+V** on macOS, **Ctrl+Alt+Shift+V** elsewhere), returning `{"path":"/absolute/file.png"}` only while Crisp owns the active image generation without touching the global clipboard.
@@ -249,7 +250,9 @@ MP4 requires even frame dimensions and a usable encoder. Build and run the agent
 
 For Linux audio, install the PulseAudio development headers before building, for example `libpulse-dev` on Ubuntu. Runtime support requires libpulse, an output monitor and AAC encoding. The external encoder uses a fixed system path. Standard Linux and Windows packages ship the animation formats.
 
-Audio is off by default. `--audio` records system output only and is rejected for GIF, APNG and WebP. Pausing excludes both tracks. A recording with audio can only be exported to MP4. The preview shows video frames without playing audio. If export fails, retry with another filename or run `crisp record discard` to release the session.
+Audio is off by default. `--audio` records system output only and is rejected for GIF, APNG and WebP. Pausing excludes both tracks. A recording with audio can only be exported to MP4. The preview shows video frames without playing audio.
+
+An idle preview keeps the unsaved recording on private temporary storage while the session remains connected. After two idle seconds, the worker releases its full-size frame buffers and rebuilds them on the next seek or export. If export fails, retry with another filename or run `crisp record discard` to release the session.
 
 ## Optional LAN-First & Tailscale Clipboard Sync (`--features sync`)
 

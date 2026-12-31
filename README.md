@@ -30,15 +30,15 @@ One stripped executable (`≤ 8 MiB`) runs the resident agent, disposable intera
 
 | Measure | Result |
 | --- | ---: |
-| Stripped release binary (macOS / Windows / Linux, with `sync`) | 5.85 / 7.05 / 7.82 MiB |
-| Cold idle memory (`agent`, whole process tree) | 2.25 MiB |
-| Warm idle memory (`agent + ui`, 25 s TTL) | 4.58 MiB |
-| After 100 captures + 60 s cooldown | 2.36 MiB (+0.11 MiB) |
-| Full-display (`5120 × 2880`) shared-memory handoff (P95) | 3.16 ms |
-| Interactive 120 Hz selection drag (CPU frame P95) | 0.75 ms (0 misses) |
-| 100,000-event hybrid CJK + OCR search (P95) | 7.67 ms |
+| Stripped macOS executable (default features) | 6.22 MiB |
+| Cold idle, agent only (footprint / RSS) | 2.25 / 9.67 MiB |
+| Warm idle, agent + UI (footprint / RSS) | 4.53 / 19.09 MiB |
+| After 100 captures + 60 s cooldown (footprint / RSS) | 2.33 / 8.13 MiB (+0.08 MiB footprint) |
+| 5120 × 2880 shared-memory handoff (P95) | 3.70 ms |
+| 120 Hz selection drag (CPU frame P95) | 0.87 ms (0 misses) |
+| 100,000 events, worst search P95 (warm / reopened database) | 14.16 / 10.66 ms |
 
-Measured on macOS (Apple M5 Pro); see [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for Linux ARM64 VM results and full methodology, and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for invariants.
+Measured on Apple M5 Pro (15 cores, 24 GiB, macOS 27.3 arm64) with the default release build and synthetic 5K input. Memory covers the whole process tree without the tray. Search includes the first 50 previews, OCR matches and the total count. See [benchmarks and Linux ARM64 VM results](docs/BENCHMARKS.md) and [architecture](docs/ARCHITECTURE.md).
 
 ## Features
 
@@ -59,9 +59,13 @@ The [platform feature matrix in Chinese](docs/FEATURES.zh-CN.md) lists entry poi
 | Interface | Winc-inspired Clipboard History and Settings, a customizable capture toolbar, grouped shortcuts, four built-in themes (**Night Flight**, **Daylight**, **Rice Paper**, **Distant Hills**), and English / Simplified Chinese UI |
 | MCP & Sync | Permission-scoped stdio MCP server (`capture`, `history`, and `ocr` granted per session) and opt-in encrypted LAN-first clipboard sync with automatic Tailscale failover |
 
-**Clipboard History** opens with one row per item, grouped by date. The sidebar keeps fixed categories above your tags. Click a row to open a split preview, then use ↑ and ↓ to move through the list. Click the preview icon in the title bar to collapse the preview without losing your selection or scroll position. Esc dismisses details or tags before closing the preview. **Copy** keeps the panel open. **Copy & close** waits for a successful clipboard write. You choose where to paste. Text transformations preserve the original and copy the complete result even if the preview is shortened.
+**Clipboard History** opens as a compact, searchable list that updates automatically. Click to select, double-click to copy the complete original and keep browsing, or press **Enter** to copy and close after the write succeeds. Paste in the destination app yourself.
 
-Click the four-square **Launcher** icon next to search. The clock below the four shortcuts opens **Recent captures**, with up to six screenshots from local history. Click a thumbnail to edit it. Esc returns to the launcher, then to the clipboard.
+Right-click a row for more actions. Press **Space** with the list focused to preview the selected record, then **Esc** to return. A wide window can show the list and preview side by side. Text transformations preserve the original and copy the complete result even when the preview is shortened.
+
+The six icons along the left filter all entries, images, text, favorites, snippets and the paste queue. Use the sidebar button to the left of search to see labels, counts, folders and tags. Press `Cmd+,` or `Ctrl+,` to open Settings, then choose **Clipboard → Record clipboard history**.
+
+Press `Cmd+L` or `Ctrl+L` in Clipboard History to open the launcher. The clock below the four shortcuts shows up to six recent screenshots from local history. Click a thumbnail to edit it. Esc returns to the launcher, then to the clipboard.
 
 The **capture toolbar** starts with 8 annotation tools and 6 actions. In Settings, reorder buttons, move individual actions to **⋯**, or hide them. Hidden actions still support keyboard shortcuts. Press **Cmd+S** on macOS or **Ctrl+S** on Windows and Linux to open the **Save PNG** system dialog. Canceling or choosing an existing filename keeps your selection and annotations intact.
 
@@ -77,7 +81,7 @@ Download and open the [interactive desktop prototype](docs/design/crisp.html) to
 
 Download releases and checksums from [GitHub Releases](https://github.com/KiritoXDone/crisp/releases), or see the [website](https://kiritoxdone.github.io/crisp/) and [CHANGELOG.md](CHANGELOG.md). Platform packaging guides live in [`release/macos`](release/macos/README.md), [`release/linux`](release/linux/README.md), and [`release/windows`](release/windows/README.md).
 
-On macOS, open `Crisp.app` to review permissions and choose whether to enable capture, clipboard monitoring, and global shortcuts. After setup, Crisp opens Clipboard History. Choose **Launcher → Recent captures** to edit a recent screenshot. The default shortcuts are **Cmd+Option+A** for region capture, **Cmd+Option+S** for display capture, and **Cmd+Option+V** for Clipboard History.
+On macOS, open `Crisp.app` to review permissions and choose whether to enable capture, clipboard monitoring, and global shortcuts. After setup, Crisp opens Clipboard History. Press **Cmd+L** and select the clock to edit a recent screenshot. The default shortcuts are **Cmd+Option+A** for region capture, **Cmd+Option+S** for display capture, and **Cmd+Option+V** for Clipboard History.
 
 On Linux, the AppImage includes SQLite and the X11 keyboard libraries and opens the Crisp window when launched from the desktop. Use the `agent` argument for background-only startup.
 

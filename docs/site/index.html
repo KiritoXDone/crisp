@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Crisp — 更轻、更快、更利落的原生截屏与剪贴板管理器</title>
-<meta name="description" content="Crisp (CPUI · Rust · Instant · Snip &amp; Paste) — 以 Rust 与纯 CPU 渲染引擎 CPUI 构建的跨平台原生截屏与剪贴板管理器。冷闲置 2.25 MiB，零拷贝画面交接 3.16 ms，120 Hz 局部重绘 0.75 ms，支持 macOS、Linux 与 Windows。" />
+<meta name="description" content="Crisp (CPUI · Rust · Instant · Snip &amp; Paste) — 以 Rust 与纯 CPU 渲染引擎 CPUI 构建的跨平台原生截屏与剪贴板管理器。冷闲置 2.25 MiB，零拷贝画面交接 3.70 ms，120 Hz 局部重绘 0.87 ms，支持 macOS、Linux 与 Windows。" />
 <meta name="theme-color" content="#f7f6f1" />
 <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -880,70 +880,135 @@ h2 {
   min-height: 14px;
 }
 
-/* Stage Panel 2: Crisp x Winc Clipboard and split preview History */
+/* Stage Panel 2: compact clipboard popup with an optional preview. */
+#heroStage:has(> [data-panel="history"].is-active) {
+  max-width: 448px;
+  container-type: inline-size;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+#heroStage:has(> [data-panel="history"].is-active) > .win-chrome { display: none; }
+.wb-winc [hidden] { display: none; }
+.wb-winc button { color: inherit; font-family: var(--ui); cursor: pointer; }
+.wb-winc :is(button, .wb-pv-canvas):focus-visible { outline: 2px solid var(--wb-accent); outline-offset: -2px; }
 .wb-winc {
   position: relative;
+  isolation: isolate;
+  --wb-rail: min(164px, 100cqw - 112px);
   --wb-frame: #e9ebef;
   --wb-card: #fbfbfc;
   --wb-elev: #ffffff;
-  --wb-muted: #f1f3f6;
-  --wb-fg: #1d2026;
+  --wb-muted: #f3f3f4;
+  --wb-fg: #24272e;
   --wb-soft: #5c6370;
-  --wb-dim: #8b93a2;
-  --wb-border: rgba(16, 24, 40, 0.09);
-  --wb-border-strong: rgba(16, 24, 40, 0.15);
-  --wb-accent: #2563eb;
-  --wb-sel: rgba(37, 99, 235, 0.10);
-  --wb-sel-border: rgba(37, 99, 235, 0.36);
-  --wb-hover: rgba(16, 24, 40, 0.04);
-  --wb-ok: #15803d;
-  --wb-danger: #dc2626;
+  --wb-dim: #9aa0ab;
+  --wb-edge: rgb(0 0 0 / 5%);
+  --wb-border: rgb(0 0 0 / 7%);
+  --wb-border-strong: rgb(0 0 0 / 8%);
+  --wb-accent: #2b66d2;
+  --wb-fill: var(--wb-accent);
+  --wb-sel: rgb(43 102 210 / 16%);
+  --wb-sel-border: rgb(43 102 210 / 36%);
+  --wb-hover: rgb(0 0 0 / 4.5%);
+  --wb-danger: #c2373a;
   background: var(--wb-frame);
+  border: 1px solid var(--wb-edge);
+  box-shadow: inset 0 0 0 1px var(--wb-edge);
+  padding: 5px;
+  height: clamp(312px, 58svh, 410px);
   color: var(--wb-fg);
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template: 40px minmax(0, 1fr) / 44px minmax(0, 1fr);
   font-size: 12px;
 }
 :root[data-theme="night"] .wb-winc {
-  --wb-frame: #111318;
-  --wb-card: #181c23;
-  --wb-elev: #1e232c;
-  --wb-muted: #202530;
-  --wb-fg: #e8ecf4;
-  --wb-soft: #8e97a8;
-  --wb-dim: #667082;
-  --wb-border: rgba(255, 255, 255, 0.08);
-  --wb-border-strong: rgba(255, 255, 255, 0.14);
-  --wb-accent: #5b9cf6;
-  --wb-sel: rgba(91, 156, 246, 0.16);
-  --wb-sel-border: rgba(91, 156, 246, 0.44);
-  --wb-hover: rgba(255, 255, 255, 0.05);
-  --wb-ok: #4ade80;
-  --wb-danger: #f87171;
+  --wb-frame: #15171c;
+  --wb-card: #1b1e24;
+  --wb-elev: #23272e;
+  --wb-muted: #23262c;
+  --wb-fg: #d4d8df;
+  --wb-soft: #959ca8;
+  --wb-dim: #656c78;
+  --wb-edge: rgb(255 255 255 / 6%);
+  --wb-border: var(--wb-edge);
+  --wb-border-strong: rgb(255 255 255 / 9%);
+  --wb-accent: #78aef2;
+  --wb-fill: #3d6fc4;
+  --wb-sel: rgb(61 111 196 / 32%);
+  --wb-sel-border: rgb(120 174 242 / 44%);
+  --wb-hover: rgb(255 255 255 / 5%);
+  --wb-danger: #f07f7f;
 }
-
-.wb-cmdbar {
+@container (min-width: 680px) {
+  .wb-winc { --wb-rail: clamp(172px, 25cqw, 210px); }
+}
+/* One continuous card at rest. Expanded groups get their own card. */
+.wb-winc::before, .wb-winc:has(.wb-rail.is-open)::after {
+  content: "";
+  grid-area: 1 / 1 / 3 / 3;
+  background: var(--wb-card);
+  border-radius: 10px;
+  z-index: -1;
+}
+.wb-winc:has(.wb-rail.is-open) { grid-template-columns: var(--wb-rail) minmax(0, 1fr); column-gap: 6px; }
+.wb-winc:has(.wb-rail.is-open)::before { grid-column: 2; }
+.wb-winc:has(.wb-rail.is-open)::after { grid-column: 1; }
+.wb-cmdbar, .wb-body {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: inherit;
+  column-gap: inherit;
+  min-height: 0;
+}
+.wb-cmdbar { grid-row: 1; align-items: center; }
+.wb-body { grid-row: 2; }
+.wb-pv-head {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 8px 6px;
+  padding-inline: 8px;
+  gap: 4px;
 }
+.wb-cmdbar > button, .wb-pv-head > button:not(.wb-btn-copy-close) {
+  display: inline-flex;
+  align-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  padding: 5px;
+  white-space: nowrap;
+}
+#wbSidebar { margin-left: 8px; width: 28px; height: 28px; justify-content: center; }
+.wb-cmdbar > button svg { width: 19px; height: 19px; flex: none; fill: none; stroke: var(--wb-soft); stroke-width: 1.55; stroke-linecap: round; }
+#wbSidebar[aria-expanded=false] .wb-open, #wbSidebar[aria-expanded=true] .wb-folded { display: none; }
+.wb-rail {
+  overflow-y: auto;
+  padding: 0 8px 8px;
+}
+.wb-rail svg { flex: none; width: 16px; height: 16px; stroke: currentColor; stroke-width: 1.8; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.wb-rail button span { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.wb-rail:not(.is-open) :is(span, small, button:not(:has(svg))) { display: none; }
+.wb-rail button[aria-pressed=true] { color: var(--wb-accent); }
+.wb-rail.is-open button small { margin-left: auto; color: var(--wb-soft); font-size: 11px; }
+#wbSidebar[aria-expanded=true] + .wb-search-shell { margin-left: 8px; }
+.wb-pv-head > button { font-size: 12px; }
+#wbMore { margin-left: auto; font-size: 17px; }
+.wb-winc button:not(.wb-btn-copy-close):enabled:hover { background: var(--wb-hover); }
+.wb-winc button:disabled { opacity: .5; cursor: default; }
 .wb-search-shell {
-  flex: 1;
   min-width: 0;
-  height: 32px;
-  background: var(--wb-elev);
-  border: 1px solid var(--wb-border-strong);
-  border-radius: 8px;
+  height: 28px;
+  margin-right: 8px;
+  background: var(--wb-hover);
+  border-radius: 6px;
   display: flex;
   align-items: center;
-  padding: 0 10px;
-  gap: 7px;
-  transition: border-color 0.15s, box-shadow 0.15s;
+  padding: 0 7px;
+  gap: 5px;
 }
 .wb-search-shell:focus-within {
-  border-color: var(--wb-accent);
-  box-shadow: 0 0 0 2px var(--wb-sel);
+  background: var(--wb-card);
+  box-shadow: 0 0 0 1px var(--wb-accent);
 }
 .wb-search-shell svg { width: 14px; height: 14px; stroke: var(--wb-dim); fill: none; stroke-width: 1.8; flex: none; }
 .wb-search-input {
@@ -952,195 +1017,49 @@ h2 {
   border: 0;
   background: transparent;
   color: var(--wb-fg);
-  font: 400 12.5px/1.2 var(--ui);
+  font: 400 13px/1.2 var(--ui);
   outline: none;
 }
 .wb-search-input::placeholder { color: var(--wb-dim); }
-.wb-kbd-hint {
-  font: 500 10px/1 var(--mono);
-  color: var(--wb-dim);
-  background: var(--wb-muted);
-  border: 1px solid var(--wb-border);
-  border-radius: 4px;
-  padding: 3px 5px;
-  flex: none;
-}
-.wb-ico-btn {
-  width: 28px;
-  height: 28px;
-  border-radius: 7px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--wb-soft);
-  display: grid;
-  place-items: center;
-  cursor: pointer;
-  flex: none;
-  padding: 0;
-  transition: all 0.12s;
-}
-.wb-ico-btn:hover { background: var(--wb-hover); color: var(--wb-fg); }
-.wb-ico-btn.is-on { background: var(--wb-sel); color: var(--wb-accent); border-color: var(--wb-sel-border); }
-.wb-ico-btn[hidden] { display: none; }
-.wb-ico-btn svg { width: 14.5px; height: 14.5px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-
-.wb-panes {
-  display: grid;
-  grid-template-columns: minmax(0, 1.02fr) minmax(0, 1.18fr);
-  gap: 6px;
-  padding: 0 8px 6px;
-  height: 418px;
-}
-.wb-card {
-  min-width: 0;
-  min-height: 0;
-  background: var(--wb-card);
-  border: 1px solid var(--wb-border);
-  border-radius: 10px;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  position: relative;
-}
-
-.wb-scope-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--wb-border);
-  position: relative;
-}
-.wb-scope-pills { display: flex; align-items: center; gap: 2px; min-width: 0; }
-.wb-scope-btn {
-  border: 0;
-  background: transparent;
-  color: var(--wb-soft);
-  border-radius: 6px;
-  padding: 4px 8px;
-  font: 500 11.5px/1.2 var(--ui);
-  cursor: pointer;
-  white-space: nowrap;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-.wb-scope-btn:hover { background: var(--wb-hover); color: var(--wb-fg); }
-.wb-scope-btn.is-on { background: var(--wb-sel); color: var(--wb-accent); }
-.wb-scope-btn em { display: none; font: 400 10px/1 var(--mono); opacity: 0.78; font-style: normal; }
-.wb-scope-btn.is-on em { display: inline; }
-
-.wb-group-trigger {
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--wb-soft);
-  border-radius: 6px;
-  padding: 4px 7px;
-  font: 500 11px/1.2 var(--ui);
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  white-space: nowrap;
-  flex: none;
-}
-.wb-group-trigger:hover { background: var(--wb-hover); color: var(--wb-fg); }
-.wb-group-trigger.is-on { background: var(--wb-sel); color: var(--wb-accent); border-color: var(--wb-sel-border); }
-.wb-group-trigger svg { width: 12px; height: 12px; stroke: currentColor; fill: none; stroke-width: 1.9; }
-
-.wb-group-pop {
+.wb-pop {
   position: absolute;
-  top: 38px;
-  right: 8px;
-  width: 204px;
+  top: 82px;
+  right: 10px;
+  width: min(208px, calc(100% - 20px));
+  max-height: calc(100% - 90px);
+  overflow: auto;
+  overscroll-behavior: contain;
   background: var(--wb-elev);
-  border: 1px solid var(--wb-border-strong);
-  border-radius: 10px;
-  box-shadow: 0 14px 32px -10px rgba(0, 0, 0, 0.28);
-  padding: 6px;
-  z-index: 20;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.wb-group-pop[hidden] { display: none; }
-.wb-gp-sec {
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--wb-dim);
-  padding: 6px 8px 3px;
-  letter-spacing: 0.03em;
-}
-.wb-gp-sec:first-child { padding-top: 2px; }
-.wb-gp-item {
-  border: 0;
-  background: transparent;
-  color: var(--wb-soft);
-  border-radius: 6px;
-  padding: 5px 8px;
-  font: 400 11.5px/1.25 var(--ui);
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  text-align: left;
-}
-.wb-gp-item:hover { background: var(--wb-hover); color: var(--wb-fg); }
-.wb-gp-item.is-on { background: var(--wb-sel); color: var(--wb-accent); font-weight: 500; }
-.wb-gp-item span.cnt { font: 400 10px/1 var(--mono); opacity: 0.72; }
-
-.wb-items {
-  flex: 1;
-  padding: 6px;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  overflow-y: auto;
-}
-.wb-day-sep {
-  font: 500 10.5px/1.2 var(--ui);
-  color: var(--wb-dim);
-  padding: 5px 6px 2px;
-}
-.wb-day-sep:first-child { padding-top: 2px; }
-.wb-item {
-  border: 1px solid transparent;
-  background: transparent;
-  border-radius: 8px;
-  padding: 6px 8px;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  cursor: pointer;
-  text-align: left;
-  color: inherit;
-  transition: background-color 0.1s, border-color 0.1s;
-}
-.wb-item:hover { background: var(--wb-hover); }
-.wb-item.is-on {
-  background: var(--wb-elev);
-  border-color: var(--wb-sel-border);
-  box-shadow: 0 2px 8px -5px rgba(0, 0, 0, 0.18);
-}
-.wb-vis {
-  width: 46px;
-  height: 34px;
-  border-radius: 6px;
-  flex: none;
-  overflow: hidden;
   border: 1px solid var(--wb-border);
-  background: var(--wb-muted);
-  display: grid;
-  place-items: center;
+  box-shadow: 0 8px 24px #0002;
+  border-radius: 10px;
+  padding: 5px;
+  z-index: 2;
 }
-.wb-vis svg { width: 100%; height: 100%; display: block; }
-.wb-vis.is-text { font: 500 10px/1 var(--mono); color: var(--wb-soft); }
-.wb-vis-swatch { width: 100%; height: 100%; display: block; }
-.wb-item-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.wb-item-title { font: 500 12px/1.3 var(--ui); color: var(--wb-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.wb-item-sub { display: flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--wb-dim); overflow: hidden; white-space: nowrap; }
-.wb-app-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+.wb-pop button, .wb-rail button, .wb-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  height: 32px;
+  padding-inline: 9px;
+  gap: 8px;
+  font-size: 13px;
+}
+.wb-rail button { height: 28px; padding-inline: 6px; margin-bottom: 2px; }
+.wb-rail > small { display: block; color: var(--wb-soft); padding: 5px 8px 2px; }
+.wb-rail button[aria-pressed=true], #wbInfoBtn[aria-pressed=true], .wb-item.is-on { background: var(--wb-sel); }
+#wbActDel { color: var(--wb-danger); }
+.wb-items { min-width: 0; min-height: 0; overflow-y: auto; padding: 0 8px 8px; }
+.wb-rail:not(.is-open) + .wb-items { padding-left: 0; }
+.wb-item { height: 34px; touch-action: manipulation; }
+.wb-vis { display: grid; place-items: center; flex: none; width: 20px; height: 20px; overflow: hidden; border-radius: 4px; }
+.wb-vis svg { height: 100%; min-width: 100%; }
+.wb-item-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wb-item .wb-star { color: #be8418; }
 .wb-keycap {
   font: 500 10px/1 var(--mono);
   color: var(--wb-dim);
@@ -1150,53 +1069,12 @@ h2 {
   padding: 3px 5px;
   flex: none;
 }
-.wb-item.is-on .wb-keycap { color: var(--wb-accent); border-color: var(--wb-sel-border); background: var(--wb-sel); }
-
-/* Right Card: Content-First Inspector */
-.wb-pv-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 7px 11px;
-  border-bottom: 1px solid var(--wb-border);
-}
-.wb-pv-origin { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 11.5px; color: var(--wb-soft); }
-.wb-pv-origin strong { color: var(--wb-fg); font-weight: 600; white-space: nowrap; }
-.wb-pv-origin span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--wb-dim); }
-.wb-pv-tools { display: inline-flex; align-items: center; gap: 3px; flex: none; }
-.wb-pill-btn {
-  border: 1px solid var(--wb-border-strong);
-  background: var(--wb-elev);
-  color: var(--wb-soft);
-  border-radius: 6px;
-  height: 24px;
-  padding: 0 8px;
-  font: 500 11px/1 var(--ui);
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  white-space: nowrap;
-}
-.wb-pill-btn:hover { background: var(--wb-hover); color: var(--wb-fg); }
-.wb-pill-btn.is-on { background: var(--wb-sel); color: var(--wb-accent); border-color: var(--wb-sel-border); }
-.wb-pill-btn[hidden] { display: none; }
-.wb-ico-sm {
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
-  border: 0;
-  background: transparent;
-  color: var(--wb-soft);
-  display: grid;
-  place-items: center;
-  cursor: pointer;
-  padding: 0;
-}
-.wb-ico-sm:hover { background: var(--wb-hover); color: var(--wb-fg); }
-.wb-ico-sm.is-on { background: var(--wb-sel); color: var(--wb-accent); }
-.wb-ico-sm svg { width: 13.5px; height: 13.5px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-
+.wb-item .wb-keycap { color: var(--wb-soft); background: none; border: none; padding: 0; }
+.wb-item.is-on .wb-keycap { color: var(--wb-accent); }
+.wb-preview { flex: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.wb-pv-canvas > * { flex: none; }
+.wb-info-row, .wb-ocr-bar { overflow-wrap: anywhere; }
+.wb-info-row { gap: 10px; }
 .wb-pv-canvas {
   flex: 1;
   padding: 13px;
@@ -1294,59 +1172,28 @@ h2 {
   word-break: break-word;
 }
 .wb-color-hero {
-  height: 114px;
+  height: clamp(52px, 100% - 148px, 114px);
   border-radius: 9px;
   border: 1px solid var(--wb-border);
-  display: flex;
-  align-items: flex-end;
-  padding: 10px 12px;
-  color: #fff;
-  font: 500 13px/1.2 var(--mono);
 }
-.wb-kv-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.wb-kv-grid { display: grid; }
 .wb-kv {
-  background: var(--wb-elev);
-  border: 1px solid var(--wb-border);
-  border-radius: 7px;
-  padding: 7px 9px;
-  font: 400 11px/1.3 var(--mono);
   display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.wb-kv small { font-size: 9.5px; color: var(--wb-dim); }
-
-.wb-pv-actions {
-  border-bottom: 1px solid var(--wb-border);
-  background: var(--wb-elev);
-  padding: 8px 10px;
-  display: flex;
-  align-items: center;
   justify-content: space-between;
-  gap: 8px;
-}
-.wb-sec-acts { display: flex; align-items: center; gap: 2px; }
-.wb-pri-acts { display: flex; align-items: center; gap: 6px; }
-.wb-btn-plain {
-  border: 1px solid var(--wb-border-strong);
-  background: transparent;
-  color: var(--wb-fg);
-  border-radius: 7px;
-  padding: 5px 10px;
-  font: 500 11.5px/1.2 var(--ui);
-  cursor: pointer;
-  display: inline-flex;
   align-items: center;
-  gap: 5px;
-}
-.wb-btn-plain:hover { background: var(--wb-hover); }
-.wb-btn-plain[hidden] { display: none; }
-.wb-btn-copy-close {
+  background: transparent;
   border: 0;
-  background: var(--wb-accent);
+  border-bottom: 1px solid var(--wb-border);
+  padding: 9px 6px;
+  font: 400 11px/1.3 var(--mono);
+}
+.wb-kv small { font: 11px/1 var(--ui); color: var(--wb-soft); }
+.wb-winc .wb-btn-copy-close {
+  border: 0;
+  background: var(--wb-fill);
   color: #ffffff;
   border-radius: 7px;
-  padding: 5px 12px;
+  padding: 7px 9px;
   font: 500 11.5px/1.2 var(--ui);
   cursor: pointer;
   display: inline-flex;
@@ -1354,7 +1201,15 @@ h2 {
   gap: 6px;
 }
 .wb-btn-copy-close:hover { opacity: 0.9; }
-.wb-btn-copy-close kbd, .wb-btn-plain kbd { font: 500 10px/1 var(--mono); opacity: 0.78; }
+@media (max-width: 420px) {
+  .wb-pv-head { padding-inline: 4px; gap: 2px; }
+  .wb-search-shell { padding-inline: 6px; gap: 4px; }
+  .wb-search-input { padding-inline: 0; font-size: 12px; }
+  .wb-rail button { font-size: 12px; gap: 5px; }
+  .wb-rail.is-open + .wb-items, .wb-rail.is-open + .wb-items .wb-item { padding-inline: 4px; gap: 4px; }
+  .wb-pv-canvas { padding: 8px; }
+  .wb-winc .wb-btn-copy-close { padding-inline: 6px; }
+}
 
 .wb-toast {
   position: absolute;
@@ -2308,7 +2163,6 @@ h2 {
   .work.tall .ill { min-height: 14rem; }
   .theme-show { grid-template-columns: 1fr; }
   .theme-list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; }
-  .wb-panes { grid-template-columns: 1fr; height: auto; }
   .cap-doc, .pins-grid, .dl-slots { grid-template-columns: 1fr; }
 }
 
@@ -2563,7 +2417,7 @@ h2 {
         </div>
 
         <p class="lede" data-i18n="hero.lede" data-type>
-          以 Rust 与纯 CPU 即时渲染框架 CPUI 打造的跨平台截屏与剪贴板管理器：零 WebView、零 GPU 常驻，冷空闲仅占 2.25 MiB；高分屏 3.16 ms 零拷贝交接，用完即退出界面进程，把内存真实归还系统。
+          用 Rust 和 CPUI 打造的跨平台截屏与剪贴板管理器。界面由 CPU 绘制，无需 WebView。合成 5K 画面的共享内存交接 P95 为 3.70 ms，空闲后界面进程自动退出。
         </p>
 
         <div class="actions">
@@ -2595,7 +2449,7 @@ h2 {
             <div class="win-title" id="stageTitle">Crisp — Display Overlay (sRGB · 120 Hz)</div>
             <div class="win-meta">
               <span class="win-pill">CPUI · 0 GPU</span>
-              <span>phys_footprint 4.58 MiB</span>
+              <span>phys_footprint 4.53 MiB</span>
             </div>
           </div>
 
@@ -2611,7 +2465,7 @@ h2 {
 
                 <div class="cap-size-badge">
                   <span>1280 × 720</span>
-                  <b>120 Hz · 0.75 ms/frame</b>
+                  <b>120 Hz · 0.87 ms/frame</b>
                 </div>
 
                 <button type="button" class="cap-color-hud" id="colorCycleBtn" title="Click to cycle HEX / RGB / HSL / OKLCH">
@@ -2626,7 +2480,7 @@ h2 {
                       <span class="tok-ok">● OCR 3 spans</span>
                     </div>
                     <div><span class="tok-dim">$</span> crisp status</div>
-                    <div><span class="tok-blue">agent_pid</span>=4182 <span class="tok-blue">leases</span>=1 <span class="tok-blue">handoff</span>=<span class="tok-ok">3.16ms</span></div>
+                    <div><span class="tok-blue">agent_pid</span>=4182 <span class="tok-blue">leases</span>=1 <span class="tok-blue">handoff</span>=<span class="tok-ok">3.70ms</span></div>
                     <div><span class="tok-dim"># Detected secret (1-click PII redaction):</span></div>
                     <div>OPENAI_API_KEY=<span class="pii-span">sk-proj-9a8f2c71e4b0x99</span></div>
                     <div>DATABASE_URL=<span class="pii-span">postgres://ops:s3cr3t@10.0.1.8</span></div>
@@ -2770,95 +2624,55 @@ h2 {
             </div>
           </div>
 
-          <!-- Panel 2: Crisp x Winc Clipboard and split preview History -->
+          <!-- Panel 2: compact clipboard history -->
           <div class="stage-panel" data-panel="history">
-            <div class="wb-winc">
+            <div class="wb-winc" role="region" aria-label="剪贴板">
               <div class="wb-cmdbar">
-                <div class="wb-search-shell">
-                  <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
-                  <input type="text" class="wb-search-input" id="wbSearch" placeholder="搜索剪贴板、OCR 文字或代码…" aria-label="Search clipboard history" />
-                  <span class="wb-kbd-hint">⌘F</span>
+                <button type="button" id="wbSidebar" aria-expanded="false" aria-controls="wbRail" aria-label="展开分组">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="4"/><path class="wb-open" d="M9 4.5v15"/><path class="wb-folded" d="M8 9v6"/></svg>
+                </button>
+                <label class="wb-search-shell">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+                  <input type="search" class="wb-search-input" id="wbSearch" placeholder="搜索剪贴板" aria-label="搜索剪贴板" autocomplete="off" />
+                </label>
+              </div>
+              <div class="wb-body">
+                <aside class="wb-rail" id="wbRail">
+                  <button type="button" data-wb-filter="all"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.2M3 12h.2M3 18h.2"/></svg><span data-i18n="wb.all">全部</span><small></small></button>
+                  <button type="button" data-wb-filter="image"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM3 17l5-5 4 4 4-5 5 5M15 7h.2"/></svg><span data-i18n="wb.images">图片</span><small></small></button>
+                  <button type="button" data-wb-filter="code"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7V4h16v3M12 4v16M8 20h8"/></svg><span data-i18n="wb.text">文本</span><small></small></button>
+                  <button type="button" data-wb-filter="fav"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 3 6 6.5 1-4.8 4.7 1.2 6.3-5.9-3-5.9 3 1.2-6.3L2.5 10 9 9Z"/></svg><span data-i18n="wb.favs">收藏</span><small></small></button>
+                  <button type="button" data-wb-group="special:snippet"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v4M7 7h7M7 11h2M16 11l-4 6h4l-1 4 6-7h-5Z"/></svg><span data-i18n="wb.snippets">快捷片段</span><small></small></button>
+                  <button type="button" data-wb-group="special:queue"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14M5 10h14M5 15h6M5 20h6M16 14l5 3-5 3Z"/></svg><span data-i18n="wb.queue">粘贴队列</span><small></small></button>
+                  <small data-i18n="wb.folders">文件夹</small>
+                  <button type="button" data-wb-group="folder:design"><span data-i18n="wb.fDesign">产品设计</span><small></small></button>
+                  <button type="button" data-wb-group="folder:logs"><span data-i18n="wb.fLogs">报错与日志</span><small></small></button>
+                  <small data-i18n="wb.tags">标签</small>
+                  <button type="button" data-wb-group="tag:#ocr"><span>#ocr</span><small></small></button>
+                  <button type="button" data-wb-group="tag:#invoice"><span>#invoice</span><small></small></button>
+                </aside>
+                <div class="wb-items" id="wbItems"></div>
+                <div class="wb-preview" id="wbPreview" hidden>
+                  <div class="wb-pv-head">
+                    <button type="button" id="wbBack" data-i18n="wb.back">‹ 列表</button>
+                    <button type="button" id="wbInfoBtn" data-i18n="wb.info">详情</button>
+                    <button type="button" id="wbMore" aria-expanded="false" aria-controls="wbActions" aria-label="更多操作">⋯</button>
+                    <button type="button" class="wb-btn-copy-close" id="wbCopyClose" data-i18n="wb.close">复制并关闭</button>
+                  </div>
+                  <div class="wb-pv-canvas" id="wbPvCanvas" tabindex="0"></div>
                 </div>
               </div>
-
-              <div class="wb-panes">
-                <!-- Left Card: Visual-First Feed + Unified Group Popover -->
-                <section class="wb-card">
-                  <div class="wb-scope-bar">
-                    <div class="wb-scope-pills">
-                      <button type="button" class="wb-scope-btn is-on" data-wb-filter="all"><span data-i18n="wb.all">全部</span><em>1248</em></button>
-                      <button type="button" class="wb-scope-btn" data-wb-filter="image"><span data-i18n="wb.images">图片</span><em>194</em></button>
-                      <button type="button" class="wb-scope-btn" data-wb-filter="code"><span data-i18n="wb.text">文本</span><em>890</em></button>
-                      <button type="button" class="wb-scope-btn" data-wb-filter="fav"><span data-i18n="wb.favs">收藏</span><em>32</em></button>
-                    </div>
-
-                    <button type="button" class="wb-group-trigger" id="wbGroupTrigger">
-                      <svg viewBox="0 0 24 24"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9l-.8-1.2A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
-                      <span id="wbGroupLabel" data-i18n="wb.groups">分组</span>
-                      <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
-                    </button>
-
-                    <div class="wb-group-pop" id="wbGroupPop" hidden>
-                      <div class="wb-gp-sec" data-i18n="wb.folders">文件夹</div>
-                      <button type="button" class="wb-gp-item" data-wb-group="folder:design"><span data-i18n="wb.fDesign">📁 产品设计</span><span class="cnt">48</span></button>
-                      <button type="button" class="wb-gp-item" data-wb-group="folder:logs"><span data-i18n="wb.fLogs">📁 报错与日志</span><span class="cnt">112</span></button>
-                      <div class="wb-gp-sec" data-i18n="wb.tags">标签</div>
-                      <button type="button" class="wb-gp-item" data-wb-group="tag:#ocr"><span>#ocr</span><span class="cnt">86</span></button>
-                      <button type="button" class="wb-gp-item" data-wb-group="tag:#invoice"><span>#invoice</span><span class="cnt">14</span></button>
-                      <div class="wb-gp-sec" data-i18n="wb.tools">工具</div>
-                      <button type="button" class="wb-gp-item" data-wb-group="special:snippet"><span data-i18n="wb.snippets">⚡ 快捷片段</span><span class="cnt">16</span></button>
-                      <button type="button" class="wb-gp-item" data-wb-group="special:queue"><span data-i18n="wb.queue">⏭ 粘贴队列</span><span class="cnt">2</span></button>
-                    </div>
-                  </div>
-                  <div class="wb-items" id="wbItems"></div>
-                </section>
-
-                <!-- Right Card: Content-First Inspector (Zero Top Tabs) -->
-                <section class="wb-card">
-                  <div class="wb-pv-head">
-                    <div class="wb-pv-origin">
-                      <i class="wb-app-dot" id="wbPvDot" style="background:#3ba6ff"></i>
-                      <strong id="wbPvApp">Ghostty</strong>
-                      <span id="wbPvMeta">1280×720 · sRGB · 1.4 MiB</span>
-                    </div>
-                    <div class="wb-pv-tools">
-                      <button type="button" class="wb-pill-btn" id="wbProcessBtn" hidden data-i18n="wb.textOps">文本处理</button>
-                      <button type="button" class="wb-ico-sm" id="wbTagBtn" title="归档与标签">
-                        <svg viewBox="0 0 24 24"><path d="M12 2H2v10l9.3 9.3a2.4 2.4 0 0 0 3.4 0l6.6-6.6a2.4 2.4 0 0 0 0-3.4L12 2Z"/><circle cx="7.5" cy="7.5" r="1.5"/></svg>
-                      </button>
-                      <button type="button" class="wb-ico-sm" id="wbInfoBtn" title="属性与原始格式">
-                        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg>
-                      </button>
-                    </div>
-                  </div>
-
-                  <div class="wb-pv-actions">
-                    <div class="wb-sec-acts">
-                      <button type="button" class="wb-ico-btn" id="wbActPath" title="复制临时 PNG 路径">
-                        <svg viewBox="0 0 24 24"><path d="m4 17 6-6-6-6M12 19h8"/></svg>
-                      </button>
-                      <button type="button" class="wb-ico-btn" id="wbActPin" title="置顶贴图 (⌘P)">
-                        <svg viewBox="0 0 24 24"><path d="M12 17v5M9 4h6l1 7 3 2v2H5v-2l3-2 1-7z"/></svg>
-                      </button>
-                      <button type="button" class="wb-ico-btn" id="wbActStage" title="加入顶部暂存架">
-                        <svg viewBox="0 0 24 24"><path d="m12 2 9 5-9 5-9-5 9-5zM3 12l9 5 9-5M3 17l9 5 9-5"/></svg>
-                      </button>
-                      <button type="button" class="wb-ico-btn" id="wbActFav" title="收藏 (⌘D)">
-                        <svg viewBox="0 0 24 24"><path d="m12 2 3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21 7 14.2l-5-4.9 6.9-1z"/></svg>
-                      </button>
-                      <button type="button" class="wb-ico-btn" id="wbActDel" title="删除 (⌫)" style="color:var(--wb-danger)">
-                        <svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>
-                      </button>
-                    </div>
-                    <div class="wb-pri-acts">
-                      <button type="button" class="wb-btn-plain" id="wbActPlain">复制文字 <kbd>⇧↵</kbd></button>
-                      <button type="button" class="wb-btn-copy-close" id="wbCopyClose">复制并关闭 <kbd>↵</kbd></button>
-                    </div>
-                  </div>
-                  <div class="wb-pv-canvas" id="wbPvCanvas"></div>
-                </section>
+              <div class="wb-pop" id="wbActions" hidden>
+                <button type="button" id="wbActCopy" data-i18n="wb.copy">复制</button>
+                <button type="button" id="wbActPlain"></button>
+                <button type="button" id="wbActPath" data-i18n="wb.path">复制路径</button>
+                <button type="button" id="wbProcessBtn" data-i18n="wb.textOps">文本处理</button>
+                <button type="button" id="wbTagBtn" data-i18n="wb.tag">归档与标签</button>
+                <button type="button" id="wbActPin" data-i18n="wb.pin">贴到屏幕</button>
+                <button type="button" id="wbActStage" data-i18n="wb.stage">加入暂存架</button>
+                <button type="button" id="wbActFav"></button>
+                <button type="button" id="wbActDel" data-i18n="wb.delete">删除记录</button>
               </div>
-
               <div class="wb-toast" id="wbStToast" role="status"></div>
             </div>
           </div>
@@ -3016,7 +2830,7 @@ h2 {
         <p class="kicker" data-i18n="perf.kicker" data-type>性能</p>
         <h2 data-i18n="perf.h2" data-type>实测，而非宣称。</h2>
         <p class="aside" data-i18n="perf.aside" data-type>
-          所有内存数字统计的是整个存活进程树（agent + ui + worker）的真实物理足迹，而非藏起子进程的单一数字。测量环境为 Apple M5 Pro（macOS），高分屏压力基准按 5120 × 2880 满负载测得，可一键复现。
+          Apple M5 Pro（15 核，24 GiB，macOS 27.3），默认功能的 release 构建，合成 5K 画面。内存为关闭托盘时整棵进程树的物理足迹。冷空闲、温空闲和冷却后的 RSS 分别为 9.67、19.09 和 8.13 MiB。
         </p>
       </div>
 
@@ -3028,10 +2842,10 @@ h2 {
             <span class="figure-value"><span class="figure-n" data-count="2.25">2.25</span><span class="figure-unit">MiB</span></span>
           </dt>
           <dd>
-            <p class="figure-label" data-i18n="m1.label">常驻 agent 物理足迹；连续 100 次截屏并冷却 60 秒后仅 2.36 MiB（+0.11 MiB）</p>
+            <p class="figure-label" data-i18n="m1.label">连续截屏 100 次并冷却 60 秒后，物理足迹为 2.33 MiB，增加 0.08 MiB</p>
             <div class="viz">
               <div class="plot">
-                <span class="chip">100 captures → 2.36 MiB</span>
+                <span class="chip">100 captures → 2.33 MiB</span>
                 <svg class="mem-chart" viewBox="0 0 260 92" preserveAspectRatio="none" aria-hidden="true">
                   <line class="mem-grid" x1="0" y1="22" x2="260" y2="22"/>
                   <line class="mem-grid" x1="0" y1="56" x2="260" y2="56"/>
@@ -3042,8 +2856,8 @@ h2 {
               </div>
               <div class="axis">
                 <span data-i18n="m1.a1">冷 2.25</span>
-                <span data-i18n="m1.a2">温 4.58</span>
-                <span data-i18n="m1.a3">回收 2.36 MiB</span>
+                <span data-i18n="m1.a2">温 4.53</span>
+                <span data-i18n="m1.a3">回收 2.33 MiB</span>
               </div>
             </div>
           </dd>
@@ -3053,19 +2867,19 @@ h2 {
         <div class="figure" data-frame>
           <dt>
             <span class="figure-tag" data-i18n="m2.tag">02 · 画面交接</span>
-            <span class="figure-value"><span class="figure-n" data-count="3.16">3.16</span><span class="figure-unit">ms</span></span>
+            <span class="figure-value"><span class="figure-n" data-count="3.70">3.70</span><span class="figure-unit">ms</span></span>
           </dt>
           <dd>
             <p class="figure-label" data-i18n="m2.label">高分屏全帧只读共享内存交接 P95，零拷贝直抵界面</p>
             <div class="viz">
               <div class="plot">
-                <span class="chip">P95 · 3.16 / 8 ms</span>
+                <span class="chip">P95 · 3.70 / 8 ms</span>
                 <div class="mini-pop" style="--at: 18%">
                   Zero-Copy SHM
                   <span>0 leaked FDs · (7,4)→(7,4)</span>
                 </div>
                 <div class="ruler-wrap">
-                  <div class="track"><span class="track-fill" style="--to: 39.5%"></span></div>
+                  <div class="track"><span class="track-fill" style="--to: 46.25%"></span></div>
                   <div class="ruler-ticks" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
                 </div>
               </div>
@@ -3080,7 +2894,7 @@ h2 {
         <div class="figure" data-frame>
           <dt>
             <span class="figure-tag" data-i18n="m3.tag">03 · 120 Hz 帧耗时</span>
-            <span class="figure-value"><span class="figure-n" data-count="0.75">0.75</span><span class="figure-unit">ms</span></span>
+            <span class="figure-value"><span class="figure-n" data-count="0.87">0.87</span><span class="figure-unit">ms</span></span>
           </dt>
           <dd>
             <p class="figure-label" data-i18n="m3.label">选区拖拽与局部脏区重绘 P95，0 次全屏重绘、0 丢帧</p>
@@ -3088,11 +2902,11 @@ h2 {
               <div class="plot">
                 <span class="chip">123/123 exact · 0 misses</span>
                 <div class="mini-pop" style="--at: 8%">
-                  0.75 ms CPU
+                  0.87 ms CPU
                   <span>120 Hz budget: 6.0 ms</span>
                 </div>
                 <div class="ruler-wrap">
-                  <div class="track"><span class="track-fill" style="--to: 12.5%"></span></div>
+                  <div class="track"><span class="track-fill" style="--to: 14.5%"></span></div>
                   <div class="ruler-ticks" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
                 </div>
               </div>
@@ -3107,21 +2921,21 @@ h2 {
         <div class="figure" data-frame>
           <dt>
             <span class="figure-tag" data-i18n="m4.tag">04 · 核心体积</span>
-            <span class="figure-value"><span class="figure-n" data-count="5.81">5.81</span><span class="figure-unit">MiB</span></span>
+            <span class="figure-value"><span class="figure-n" data-count="6.22">6.22</span><span class="figure-unit">MiB</span></span>
           </dt>
           <dd>
-            <p class="figure-label" data-i18n="m4.label">单文件集齐代理、UI、CLI、MCP 与视觉/媒体引擎，三端均 ≤ 8 MiB</p>
+            <p class="figure-label" data-i18n="m4.label">macOS 单个可执行文件包含代理、界面、CLI、MCP 和视觉与媒体引擎</p>
             <div class="viz">
               <div class="plot">
-                <span class="chip">5.81 / 8 MiB</span>
+                <span class="chip">6.22 / 8 MiB</span>
                 <div class="blocks" aria-hidden="true">
                   <span class="block"><i style="--k:0;--full:1"></i></span>
                   <span class="block"><i style="--k:1;--full:1"></i></span>
                   <span class="block"><i style="--k:2;--full:1"></i></span>
                   <span class="block"><i style="--k:3;--full:1"></i></span>
                   <span class="block"><i style="--k:4;--full:1"></i></span>
-                  <span class="block"><i style="--k:5;--full:0.81"></i></span>
-                  <span class="block"><i style="--k:6;--full:0"></i></span>
+                  <span class="block"><i style="--k:5;--full:1"></i></span>
+                  <span class="block"><i style="--k:6;--full:0.22"></i></span>
                   <span class="block"><i style="--k:7;--full:0"></i></span>
                 </div>
               </div>
@@ -3136,7 +2950,7 @@ h2 {
       </dl>
 
       <div class="bench-strip" data-type>
-        <span data-i18n="perf.extra">同时达成：10 万条中英 + OCR 检索 7.67 ms P95 · 28,000 px 超长图拼接峰值 58.17 MiB（0 像素误差）· 内存压力 ≤ 2.4 ms 回收。</span>
+        <span data-i18n="perf.extra">10 万条记录中最慢一组热检索 P95 为 14.16 ms，包含预览和 OCR 命中。拼接 28,000 px 长图的物理足迹峰值为 58.39 MiB，RSS 峰值为 58.89 MiB，像素误差为零。</span>
         <a href="https://github.com/KiritoXDone/crisp/blob/main/docs/BENCHMARKS.md" target="_blank" rel="noopener" data-i18n="perf.link">查看完整基准报告 →</a>
       </div>
     </div>
@@ -3296,7 +3110,7 @@ h2 {
             <div class="ill-card">
               <div style="display:flex;justify-content:space-between;align-items:center">
                 <span class="mini-tag accent">Long Scrolling Stitch</span>
-                <span style="font:500 10.5px/1 var(--mono);color:var(--u-ok)">58.17 MiB peak</span>
+                <span style="font:500 10.5px/1 var(--mono);color:var(--u-ok)">58.39 MiB peak</span>
               </div>
               <div class="stitch-strips">
                 <div class="strip-col">
@@ -3416,8 +3230,8 @@ h2 {
                   <code id="tpAccentHex">accent: #2563eb · selection: 11%</code>
                 </div>
                 <div class="tp-card">
-                  <strong data-i18n="tp.card2t">剪贴板与分栏预览</strong>
-                  <span data-i18n="tp.card2d">按日期浏览记录，展开分栏预览。常用操作集中在上方工具栏。</span>
+                  <strong data-i18n="tp.card2t">剪贴板历史</strong>
+                  <span data-i18n="tp.card2d">单击选中，双击复制。按空格预览，按 Esc 返回列表。</span>
                   <code id="tpSurfaceHex">bg: #f8f9fb · surface: #ffffff</code>
                 </div>
               </div>
@@ -3425,7 +3239,7 @@ h2 {
           </div>
           <div class="wb-statusbar">
             <div><span id="tpStatusTheme">Theme: Daylight</span><span>Locale: 简体中文</span></div>
-            <div><span>CPUI 0.4.3</span><span>≤ 8 MiB</span></div>
+            <div><span>CPUI 0.5.0</span><span>≤ 8 MiB</span></div>
           </div>
         </div>
       </div>
@@ -3533,7 +3347,7 @@ open target/release/Crisp.app</pre>
       title: "Crisp — 更轻、更快、更利落的原生截屏与剪贴板管理器",
       "nav.perf": "性能", "nav.feat": "能力", "nav.themes": "主题", "nav.download": "下载",
       "hero.h1": "更轻，更快，更利落。",
-      "hero.lede": "以 Rust 与纯 CPU 即时渲染框架 CPUI 打造的跨平台截屏与剪贴板管理器：零 WebView、零 GPU 常驻，冷空闲仅占 2.25 MiB；高分屏 3.16 ms 零拷贝交接，用完即退出界面进程，把内存真实归还系统。",
+      "hero.lede": "用 Rust 和 CPUI 打造的跨平台截屏与剪贴板管理器。界面由 CPU 绘制，无需 WebView。合成 5K 画面的共享内存交接 P95 为 3.70 ms，空闲后界面进程自动退出。",
       "hero.cta1": "开始使用 Crisp", "hero.cta2": "查看 GitHub 源码",
       "stage.tab1": "截屏与安全脱敏", "stage.tab2": "剪贴板历史", "stage.tab3": "置顶贴图与暂存架",
       "stage.capHint": "点击下方「安全脱敏」体验不可逆压平",
@@ -3541,21 +3355,23 @@ open target/release/Crisp.app</pre>
       "stage.capLayer3": "PII 自动检测与脱敏", "stage.capLayer4": "导出策略",
       "menu.save": "保存 PNG", "menu.path": "复制路径", "menu.ocr": "识别文字 (OCR)",
       "menu.translate": "划屏翻译", "menu.beautify": "美化与水印", "menu.pii": "检测并遮盖 PII",
-      "wb.all": "全部", "wb.images": "图片", "wb.text": "文本", "wb.favs": "收藏", "wb.groups": "分组",
-      "wb.folders": "文件夹", "wb.fDesign": "📁 产品设计", "wb.fLogs": "📁 报错与日志",
-      "wb.tags": "标签", "wb.tools": "工具", "wb.snippets": "⚡ 快捷片段", "wb.queue": "⏭ 粘贴队列", "wb.textOps": "文本处理",
+      "wb.title": "剪贴板", "wb.all": "全部", "wb.images": "图片", "wb.text": "文本", "wb.favs": "收藏",
+      "wb.folders": "文件夹", "wb.fDesign": "产品设计", "wb.fLogs": "报错与日志", "wb.tags": "标签",
+      "wb.snippets": "快捷片段", "wb.queue": "粘贴队列", "wb.textOps": "文本处理",
+      "wb.back": "‹ 列表", "wb.info": "详情", "wb.copy": "复制", "wb.close": "复制并关闭", "wb.path": "复制路径",
+      "wb.tag": "归档与标签", "wb.pin": "贴到屏幕", "wb.stage": "加入暂存架", "wb.delete": "删除记录",
       "pins.shelf": "暂存架 · 4 项", "pins.shelfHint": "点击缩略图置顶预览，或直接拖拽至任意应用 / 一键拼图", "pins.collage": "拼图 Collage", "pins.drag": "DragOut",
       "pins.eyedrop": "Alt 像素吸管（点击色块采样）：",
       "pins.wsTitle": "静息零顶栏 · 悬停浮现胶囊",
       "pins.wsDesc": "平时仅留纯净画面与 1px 发丝边框；支持滚轮缩放、鼠标穿透、文件卡片直拖以及命名贴图工作区一键恢复。",
       "perf.kicker": "性能", "perf.h2": "实测，而非宣称。",
-      "perf.aside": "所有内存数字统计的是整个存活进程树（agent + ui + worker）的真实物理足迹，而非藏起子进程的单一数字。测量环境为 Apple M5 Pro（macOS），高分屏压力基准按 5120 × 2880 满负载测得，可一键复现。",
-      "m1.tag": "01 · 冷闲置内存", "m1.label": "常驻 agent 物理足迹；连续 100 次截屏并冷却 60 秒后仅 2.36 MiB（+0.11 MiB）",
-      "m1.a1": "冷 2.25", "m1.a2": "温 4.58", "m1.a3": "回收 2.36 MiB",
+      "perf.aside": "Apple M5 Pro（15 核，24 GiB，macOS 27.3），默认功能的 release 构建，合成 5K 画面。内存为关闭托盘时整棵进程树的物理足迹。冷空闲、温空闲和冷却后的 RSS 分别为 9.67、19.09 和 8.13 MiB。",
+      "m1.tag": "01 · 冷闲置内存", "m1.label": "连续截屏 100 次并冷却 60 秒后，物理足迹为 2.33 MiB，增加 0.08 MiB",
+      "m1.a1": "冷 2.25", "m1.a2": "温 4.53", "m1.a3": "回收 2.33 MiB",
       "m2.tag": "02 · 画面交接", "m2.label": "高分屏全帧只读共享内存交接 P95，零拷贝直抵界面",
       "m3.tag": "03 · 120 Hz 帧耗时", "m3.label": "选区拖拽与局部脏区重绘 P95，0 次全屏重绘、0 丢帧",
-      "m4.tag": "04 · 核心体积", "m4.label": "单文件集齐代理、UI、CLI、MCP 与视觉/媒体引擎，三端均 ≤ 8 MiB",
-      "perf.extra": "同时达成：10 万条中英 + OCR 检索 7.67 ms P95 · 28,000 px 超长图拼接峰值 58.17 MiB（0 像素误差）· 内存压力 ≤ 2.4 ms 回收。",
+      "m4.tag": "04 · 核心体积", "m4.label": "macOS 单个可执行文件包含代理、界面、CLI、MCP 和视觉与媒体引擎",
+      "perf.extra": "10 万条记录中最慢一组热检索 P95 为 14.16 ms，包含预览和 OCR 命中。拼接 28,000 px 长图的物理足迹峰值为 58.39 MiB，RSS 峰值为 58.89 MiB，像素误差为零。",
       "perf.link": "查看完整基准报告 →",
       "feat.kicker": "能力", "feat.h2": "好用，藏在细节里。",
       "feat.aside": "从零抢焦选区到不可逆隐私脱敏，从十万级混合中英检索到终端智能路径粘贴，每天高频用到的每一处细节都围绕「快、准、稳、省」打磨。",
@@ -3587,7 +3403,7 @@ open target/release/Crisp.app</pre>
       "tp.r1": "常规与外观", "tp.r2": "全局快捷键", "tp.r3": "翻译源配置", "tp.r4": "多路由同步", "tp.r5": "隐私与权限",
       "tp.c1": "单排图标胶囊", "tp.c2": "矢量 cpui-icons", "tp.c3": "0 外部位图",
       "tp.card1t": "选区胶囊与二级属性条", "tp.card1d": "沿用局部脏区重绘路径，胶囊切换耗时 < 1 ms，120 Hz 始终丝滑。",
-      "tp.card2t": "剪贴板与分栏预览", "tp.card2d": "按日期浏览记录，展开分栏预览。常用操作集中在上方工具栏。",
+      "tp.card2t": "剪贴板历史", "tp.card2d": "单击选中，双击复制。按空格预览，按 Esc 返回列表。",
       "dl.kicker": "下载与构建 · Crisp 0.3.0-rc.1 · GPL-3.0-or-later",
       "dl.h2": "开始使用 Crisp。",
       "dl.macReq": "macOS 14 及以上 · Apple Silicon",
@@ -3602,7 +3418,7 @@ open target/release/Crisp.app</pre>
       title: "Crisp — Lighter, Faster, Native Screenshot & Clipboard Manager",
       "nav.perf": "Performance", "nav.feat": "Features", "nav.themes": "Themes", "nav.download": "Download",
       "hero.h1": "Lighter. Faster. Sharper to capture.",
-      "hero.lede": "A cross-platform native screenshot and clipboard manager built with Rust and CPUI: zero WebView, zero GPU context, 2.25 MiB cold idle, 3.16 ms zero-copy display handoff — and deterministic whole-process-tree memory reclamation.",
+      "hero.lede": "A native screenshot and clipboard manager built with Rust and CPUI. The CPU renders the interface, synthetic 5K frames reach the UI in 3.70 ms at P95, and the UI process exits when idle.",
       "hero.cta1": "Get Started", "hero.cta2": "View on GitHub",
       "stage.tab1": "Capture & Redaction", "stage.tab2": "Clipboard History", "stage.tab3": "Floating Pins & Shelf",
       "stage.capHint": "Click Secure Redact below to flatten & scrub OCR",
@@ -3610,21 +3426,23 @@ open target/release/Crisp.app</pre>
       "stage.capLayer3": "Local PII Detection", "stage.capLayer4": "Export Color Profile",
       "menu.save": "Save PNG", "menu.path": "Copy Path", "menu.ocr": "Recognize Text (OCR)",
       "menu.translate": "Translate Region", "menu.beautify": "Beautify / Watermark", "menu.pii": "Detect & Hide PII",
-      "wb.all": "All", "wb.images": "Images", "wb.text": "Text", "wb.favs": "Starred", "wb.groups": "Groups",
-      "wb.folders": "Folders", "wb.fDesign": "📁 Design", "wb.fLogs": "📁 Errors & Logs",
-      "wb.tags": "Tags", "wb.tools": "Tools", "wb.snippets": "⚡ Snippets", "wb.queue": "⏭ Paste Queue", "wb.textOps": "Text Ops",
+      "wb.title": "Clipboard", "wb.all": "All", "wb.images": "Images", "wb.text": "Text", "wb.favs": "Favorites",
+      "wb.folders": "Folders", "wb.fDesign": "Design", "wb.fLogs": "Errors & Logs", "wb.tags": "Tags",
+      "wb.snippets": "Snippets", "wb.queue": "Paste queue", "wb.textOps": "Transform text",
+      "wb.back": "‹ List", "wb.info": "Info", "wb.copy": "Copy", "wb.close": "Copy & close", "wb.path": "Copy path",
+      "wb.tag": "Folders & tags", "wb.pin": "Pin to screen", "wb.stage": "Add to shelf", "wb.delete": "Delete entry",
       "pins.shelf": "Shelf · 4 items", "pins.shelfHint": "Click any thumbnail to preview as a floating pin, drag out, or open Collage", "pins.collage": "Collage", "pins.drag": "DragOut",
       "pins.eyedrop": "Alt Eyedropper (click any swatch):",
       "pins.wsTitle": "0 px Resting Chrome · Hover Capsule",
       "pins.wsDesc": "Clean frameless media with a 1 px hairline border at rest; scroll to zoom, toggle opacity or click-through, drag file cards, and save or restore named pin workspaces.",
       "perf.kicker": "Performance", "perf.h2": "Measured, not promised.",
-      "perf.aside": "Every memory metric sums the entire live process tree (agent + ui + workers) using attributable physical footprint. Measured on Apple M5 Pro (macOS) at full 5120 × 2880 display load with reproducible open-source benchmarks.",
-      "m1.tag": "01 · Cold Idle", "m1.label": "Resident agent footprint; 2.36 MiB (+0.11 MiB) after 100 captures & 60 s cooldown",
-      "m1.a1": "Cold 2.25", "m1.a2": "Warm 4.58", "m1.a3": "Cooled 2.36 MiB",
+      "perf.aside": "Apple M5 Pro (15 cores, 24 GiB, macOS 27.3), default release build, synthetic 5K frames. Footprint covers the whole process tree with the tray off. Cold, warm and cooled RSS were 9.67, 19.09 and 8.13 MiB.",
+      "m1.tag": "01 · Cold Idle", "m1.label": "Footprint rose by 0.08 MiB to 2.33 MiB after 100 captures and 60 s of cooldown",
+      "m1.a1": "Cold 2.25", "m1.a2": "Warm 4.53", "m1.a3": "Cooled 2.33 MiB",
       "m2.tag": "02 · Frame Handoff", "m2.label": "Full-display read-only shared-memory handoff P95 to the UI host",
       "m3.tag": "03 · 120 Hz Frame", "m3.label": "Interactive selection drag & dirty-region CPU redraw P95, 0 full redraws, 0 misses",
-      "m4.tag": "04 · Core Binary", "m4.label": "Single multi-call executable for agent, UI, CLI, MCP, vision & media — ≤ 8 MiB everywhere",
-      "perf.extra": "Also measured: 7.67 ms worst-case P95 search over 100,000 CJK + OCR events · 58.17 MiB peak for 28,000 px scrolling stitch (0 pixel errors) · ≤ 2.4 ms pressure eviction.",
+      "m4.tag": "04 · Core Binary", "m4.label": "One macOS executable includes the agent, UI, CLI, MCP, vision and media",
+      "perf.extra": "Worst warm search P95 was 14.16 ms over 100,000 events including previews and OCR matches. The 28,000 px stitch peaked at 58.39 MiB footprint and 58.89 MiB RSS with zero pixel errors.",
       "perf.link": "Full Benchmark Report →",
       "feat.kicker": "Features", "feat.h2": "It’s all in the details.",
       "feat.aside": "From non-activating overlays and irreversible PII redaction to 100k hybrid CJK search and smart terminal path projection — built to feel instantaneous on every desktop.",
@@ -3656,7 +3474,7 @@ open target/release/Crisp.app</pre>
       "tp.r1": "General & Theme", "tp.r2": "Global Hotkeys", "tp.r3": "Translation", "tp.r4": "Multi-Route Sync", "tp.r5": "Privacy & Access",
       "tp.c1": "Single-Row Capsule", "tp.c2": "Vector cpui-icons", "tp.c3": "0 Bitmap Bloat",
       "tp.card1t": "Capture Capsule & Contextual Bar", "tp.card1d": "Shares the exact dirty-region paint path — sub-millisecond hover and tool switches at 120 Hz.",
-      "tp.card2t": "Clipboard and split preview", "tp.card2d": "Browse by date or open a split preview. Common actions stay in the toolbar above the list.",
+      "tp.card2t": "Clipboard history", "tp.card2d": "Click to select, double-click to copy. Press Space to preview and Esc to return to the list.",
       "dl.kicker": "Download & Build · Crisp 0.3.0-rc.1 · GPL-3.0-or-later",
       "dl.h2": "Get started with Crisp.",
       "dl.macReq": "macOS 14 or later · Apple Silicon",
@@ -3934,8 +3752,8 @@ open target/release/Crisp.app</pre>
       metaZh: "1280×720 · sRGB · 1.4 MiB", metaEn: "1280×720 · sRGB · 1.4 MiB",
       folder: "design", tags: ["#ocr"], kind: "image",
       thumb: `<svg viewBox="0 0 116 80"><rect width="116" height="80" fill="#121620"/><rect width="116" height="14" fill="#1e2433"/><circle cx="9" cy="7" r="2.3" fill="#ff5f57"/><circle cx="17" cy="7" r="2.3" fill="#febc2e"/><circle cx="25" cy="7" r="2.3" fill="#28c840"/><rect x="8" y="21" width="54" height="4" rx="2" fill="#3ba6ff"/><rect x="8" y="30" width="80" height="3.5" rx="1.7" fill="#94a3b8" opacity=".7"/><rect x="8" y="38" width="62" height="3.5" rx="1.7" fill="#4ade80"/><rect x="6" y="18" width="98" height="38" rx="3" fill="none" stroke="#3ba6ff" stroke-width="1.6" stroke-dasharray="3 2"/><rect x="66" y="61" width="38" height="10" rx="3" fill="#2563eb"/></svg>`,
-      ocrZh: "OCR 命中 3 段：agent_pid=4182 · handoff=3.16ms",
-      ocrEn: "3 OCR spans: agent_pid=4182 · handoff=3.16ms",
+      ocrZh: "OCR 命中 3 段：agent_pid=4182 · handoff=3.70ms",
+      ocrEn: "3 OCR spans: agent_pid=4182 · handoff=3.70ms",
       formats: [["public.png", "1.42 MiB · sRGB"], ["crisp.ocr.spans", "3 bounding boxes"], ["tmp-pngs TTL", "23h 58m remaining"]]
     },
     {
@@ -3979,41 +3797,70 @@ open target/release/Crisp.app</pre>
     {
       id: 5, dayZh: "昨天", dayEn: "Yesterday", cat: "image", fav: false, queue: false,
       app: "Safari", dot: "#0ea5e9", timeZh: "昨天 15:08", timeEn: "Yesterday 15:08",
-      titleZh: "内存曲线对比 · Crisp 2.36 MiB 冷却回落", titleEn: "Memory Curve · Crisp 2.36 MiB Cooldown",
+      titleZh: "内存曲线对比 · Crisp 2.33 MiB 冷却回落", titleEn: "Memory Curve · Crisp 2.33 MiB Cooldown",
       metaZh: "1440×820 · sRGB · 612 KiB", metaEn: "1440×820 · sRGB · 612 KiB",
       folder: "design", tags: ["#ocr"], kind: "image",
       thumb: `<svg viewBox="0 0 116 80"><rect width="116" height="80" fill="#f8fafc"/><path d="M10 64H106" stroke="#cbd5e1" stroke-width="1"/><path d="M10 24C34 26 52 28 74 28C90 28 98 29 106 30" fill="none" stroke="#ef4444" stroke-width="2" stroke-dasharray="3 2"/><path d="M10 60C26 42 40 34 52 34C64 34 72 58 84 60L106 60" fill="none" stroke="#2563eb" stroke-width="2.4"/><rect x="10" y="10" width="38" height="5" rx="2" fill="#1e293b"/><rect x="78" y="10" width="28" height="5" rx="2" fill="#dbeafe"/></svg>`,
-      ocrZh: "100 轮截屏冷却后常驻：2.36 MiB",
-      ocrEn: "Resident after 100 captures + cooldown: 2.36 MiB",
+      ocrZh: "100 轮截屏冷却后常驻：2.33 MiB",
+      ocrEn: "Resident after 100 captures + cooldown: 2.33 MiB",
       formats: [["public.png", "612 KiB · sRGB"], ["crisp.ocr.spans", "1 text block"]]
     }
   ];
-  let wbFilter = "all";
-  let wbGroup = null;
-  let wbSelected = 0;
-  let wbDrawer = null;
-  let wbTxMode = "orig";
-  let wbQuery = "";
-
-  const wbSearch = document.getElementById("wbSearch");
-  const wbGroupTrigger = document.getElementById("wbGroupTrigger");
-  const wbGroupLabel = document.getElementById("wbGroupLabel");
-  const wbGroupPop = document.getElementById("wbGroupPop");
-  const wbProcessBtn = document.getElementById("wbProcessBtn");
-  const wbTagBtn = document.getElementById("wbTagBtn");
-  const wbInfoBtn = document.getElementById("wbInfoBtn");
-  const wbActPath = document.getElementById("wbActPath");
-  const wbActPin = document.getElementById("wbActPin");
-  const wbActStage = document.getElementById("wbActStage");
-  const wbActPlain = document.getElementById("wbActPlain");
-  const wbCopyClose = document.getElementById("wbCopyClose");
-  const wbStToast = document.getElementById("wbStToast");
+  const wb = document.querySelector(".wb-winc");
+  const wbEl = (name) => document.getElementById("wb" + name);
+  const wbSearch = wbEl("Search"), wbList = wbEl("Items"), wbPreview = wbEl("Preview");
+  const wbRail = wbEl("Rail"), wbActions = wbEl("Actions");
+  const wbText = (zh, en) => root.dataset.lang === "zh" ? zh : en;
+  let wbFilter = "all", wbGroup = "", wbDrawer = "", wbTxMode = "orig";
+  let wbCurrent = WB_DATA[0];
 
   function wbToast(zh, en) {
-    const lang = root.dataset.lang || "zh";
-    wbStToast.textContent = lang === "zh" ? zh : en;
-    clearTimeout(wbToast._t);
-    wbToast._t = setTimeout(() => { wbStToast.textContent = ""; }, 2200);
+    const toast = wbEl("StToast");
+    toast.textContent = wbText(zh, en);
+    clearTimeout(wbToast.timer);
+    wbToast.timer = setTimeout(() => { toast.textContent = ""; }, 2000);
+  }
+
+  function wbPopup(open = false) {
+    wbActions.hidden = !open;
+    wbEl("More").setAttribute("aria-expanded", String(open));
+    wbEl("ActDel").textContent = I18N[root.dataset.lang]["wb.delete"];
+    if (open) wbEl("ActCopy").focus({ preventScroll: true });
+  }
+
+  function wbSidebar(show) {
+    wbRail.classList.toggle("is-open", show);
+    if (!show) wbRail.scrollTop = 0;
+    const button = wbEl("Sidebar");
+    button.setAttribute("aria-expanded", String(show));
+    button.title = show ? wbText("收起分组", "Hide groups") : wbText("展开分组", "Show groups");
+    button.setAttribute("aria-label", button.title);
+  }
+
+  function wbView(preview, focus = true) {
+    wbPopup();
+    wbList.hidden = preview;
+    wbPreview.hidden = !preview;
+    wbDrawer = "";
+    wbTxMode = "orig";
+    if (preview) { wbSidebar(false); renderWbPreview(); }
+    if (focus) (preview ? wbEl("PvCanvas") : wbList.querySelector(".is-on") || wbSearch).focus({ preventScroll: true });
+  }
+
+  function wbSelect(row) {
+    wbCurrent = WB_DATA.find(item => item.id === Number(row.dataset.wbId));
+    // Preserve the clicked button until the browser can dispatch dblclick.
+    for (const button of wbList.children) {
+      button.classList.toggle("is-on", button === row);
+      button.setAttribute("aria-pressed", String(button === row));
+    }
+  }
+
+  function wbCopy(plain = false) {
+    if (!wbCurrent) return;
+    if (plain) wbToast("已模拟复制所选格式", "Simulated copy of the selected format");
+    else if (wbTxMode !== "orig") wbToast("已模拟复制处理结果", "Simulated copy of the transformed text");
+    else wbToast("已模拟复制原文", "Simulated copy of the original");
   }
 
   function wbApplyTextOp(base, mode) {
@@ -4027,107 +3874,68 @@ open target/release/Crisp.app</pre>
     return base;
   }
 
+  function wbMatches(item, filter, group) {
+    if (filter === "fav" ? !item.fav : filter !== "all" && filter !== item.cat) return false;
+    const [category, value] = group.split(":");
+    if (category === "folder") return item.folder === value;
+    if (category === "tag") return item.tags.includes(value);
+    if (category === "special") return value === "snippet" ? item.isSnippet : item.queue;
+    return true;
+  }
+
   function renderWorkbench() {
-    const lang = root.dataset.lang || "zh";
-    if (wbSearch) {
-      wbSearch.placeholder = lang === "zh" ? "搜索剪贴板、OCR 文字或代码…" : "Search clipboard, OCR text, or code…";
+    wb.setAttribute("aria-label", I18N[root.dataset.lang]["wb.title"]);
+    wbSidebar(wbRail.classList.contains("is-open"));
+    wbEl("More").setAttribute("aria-label", wbText("更多操作", "More actions"));
+    const labels = [];
+    for (const button of wbRail.querySelectorAll("button")) {
+      const { wbFilter: filter, wbGroup: group } = button.dataset;
+      const title = button.querySelector("span").textContent;
+      const active = filter ? filter === wbFilter && (filter !== "all" || !wbGroup) : group === wbGroup;
+      button.title = title;
+      button.setAttribute("aria-label", title);
+      button.setAttribute("aria-pressed", String(active));
+      button.querySelector("small").textContent = WB_DATA.filter(item => wbMatches(item, filter || "all", group || "")).length;
+      if (active && filter !== "all") labels.push(title);
     }
-    if (!wbGroup) {
-      wbGroupTrigger.classList.remove("is-on");
-      wbGroupLabel.textContent = lang === "zh" ? "分组" : "Groups";
-    } else {
-      wbGroupTrigger.classList.add("is-on");
-      const [kind, val] = wbGroup.split(":");
-      const labelMap = lang === "zh"
-        ? { design: "产品设计", logs: "报错与日志", snippet: "快捷片段", queue: "粘贴队列" }
-        : { design: "Design", logs: "Errors & Logs", snippet: "Snippets", queue: "Paste Queue" };
-      wbGroupLabel.textContent = (labelMap[val] || val) + " ×";
+    wbSearch.placeholder = labels.length ? wbText("搜索", "Search ") + labels.join(" · ") : wbText("搜索剪贴板", "Search clipboard");
+    wbSearch.setAttribute("aria-label", wbSearch.placeholder);
+
+    const q = wbSearch.value.trim().toLowerCase();
+    const list = WB_DATA.filter(item => wbMatches(item, wbFilter, wbGroup) &&
+      [item.titleZh, item.titleEn, item.app, item.ocrZh, item.ocrEn, item.snippet, ...item.tags]
+        .some(text => text && text.toLowerCase().includes(q)));
+    let restoreSelection = false;
+    if (!list.includes(wbCurrent)) {
+      restoreSelection = wbPreview.contains(document.activeElement);
+      wbCurrent = list[0];
+      wbView(false, false);
     }
-    wbGroupPop.querySelectorAll("[data-wb-group]").forEach((b) => {
-      b.classList.toggle("is-on", b.dataset.wbGroup === wbGroup);
-    });
-
-    const q = wbQuery.trim().toLowerCase();
-    const list = WB_DATA.filter((it) => {
-      if (wbFilter === "fav" && !it.fav) return false;
-      if (wbFilter === "image" && it.cat !== "image") return false;
-      if (wbFilter === "code" && it.cat !== "code") return false;
-      if (wbGroup) {
-        const [kind, val] = wbGroup.split(":");
-        if (kind === "folder" && it.folder !== val) return false;
-        if (kind === "tag" && !it.tags.includes(val)) return false;
-        if (kind === "special" && val === "snippet" && !it.isSnippet) return false;
-        if (kind === "special" && val === "queue" && !it.queue) return false;
-      }
-      if (q && !(`${it.titleZh} ${it.titleEn} ${it.app} ${it.ocrZh || ""} ${it.snippet || ""}`).toLowerCase().includes(q)) return false;
-      return true;
-    });
-    if (!list.some((i) => i.id === wbSelected) && list.length) wbSelected = list[0].id;
-
-    const listEl = document.getElementById("wbItems");
-    let lastDay = "";
-    let idx = 0;
-    listEl.innerHTML = list.map((it) => {
-      const day = lang === "zh" ? it.dayZh : it.dayEn;
-      let sep = "";
-      if (day !== lastDay) { lastDay = day; sep = `<div class="wb-day-sep">${day}</div>`; }
-      idx++;
-      const vis = it.kind === "image"
-        ? `<span class="wb-vis">${it.thumb}</span>`
-        : it.kind === "color"
-          ? `<span class="wb-vis"><span class="wb-vis-swatch" style="background:${it.hex}"></span></span>`
-          : `<span class="wb-vis is-text">{ }</span>`;
-      const title = lang === "zh" ? it.titleZh : it.titleEn;
-      const time = lang === "zh" ? it.timeZh : it.timeEn;
-      return `${sep}<button type="button" class="wb-item ${it.id === wbSelected ? "is-on" : ""}" data-wb-id="${it.id}">
-        ${vis}
-        <span class="wb-item-main">
-          <span class="wb-item-title">${title}</span>
-          <span class="wb-item-sub"><i class="wb-app-dot" style="background:${it.dot}"></i>${it.app} · ${time}${it.fav ? " · ★" : ""}</span>
-        </span>
-        <span class="wb-keycap">⌘${idx}</span>
+    wbList.innerHTML = list.map((item, i) => {
+      const visual = item.thumb ? `<span class="wb-vis">${item.thumb}</span>` :
+        item.hex ? `<span class="wb-vis" style="background:${item.hex}"></span>` : "";
+      const hint = wbText("双击复制，空格预览", "Double-click to copy, Space to preview");
+      return `<button type="button" class="wb-item ${item === wbCurrent ? "is-on" : ""}" data-wb-id="${item.id}"
+        aria-pressed="${item === wbCurrent}" title="${item.app} · ${wbText(item.timeZh, item.timeEn)} · ${hint}">
+        ${visual}<span class="wb-item-title">${wbText(item.titleZh, item.titleEn)}</span>
+        ${item.fav ? '<span class="wb-star">★</span>' : ""}<span class="wb-keycap">⌘${i + 1}</span>
       </button>`;
-    }).join("") || `<div style="padding:32px;text-align:center;color:var(--wb-dim);font-size:12px">${lang === "zh" ? "没有匹配项" : "No matches"}</div>`;
+    }).join("") || `<p style="text-align:center">${wbText("没有匹配项", "No matches")}</p>`;
+    if (restoreSelection) (wbList.querySelector(".is-on") || wbSearch).focus({ preventScroll: true });
+    if (!wbPreview.hidden) renderWbPreview();
+  }
 
-    listEl.querySelectorAll("[data-wb-id]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        wbSelected = Number(btn.dataset.wbId);
-        wbDrawer = null;
-        wbTxMode = "orig";
-        renderWorkbench();
-      });
-    });
-
-    const cur = WB_DATA.find((i) => i.id === wbSelected) || WB_DATA[0];
-    document.getElementById("wbPvDot").style.background = cur.dot;
-    document.getElementById("wbPvApp").textContent = cur.app;
-    document.getElementById("wbPvMeta").textContent = lang === "zh" ? cur.metaZh : cur.metaEn;
-
+  function renderWbPreview() {
+    const cur = wbCurrent, lang = root.dataset.lang;
     const isText = cur.kind === "code";
-    wbProcessBtn.hidden = !isText;
-    if (!isText && wbDrawer === "process") wbDrawer = null;
-    wbProcessBtn.classList.toggle("is-on", wbDrawer === "process");
-    wbTagBtn.classList.toggle("is-on", wbDrawer === "tag");
-    wbInfoBtn.classList.toggle("is-on", wbDrawer === "info");
-
-    wbActPath.hidden = cur.kind !== "image";
-    wbActPin.hidden = cur.kind !== "image";
-    wbActStage.hidden = cur.kind === "color";
-    if (cur.kind === "image") {
-      wbActPlain.hidden = !cur.ocrZh;
-      wbActPlain.innerHTML = lang === "zh" ? '复制文字 <kbd>⇧↵</kbd>' : 'Copy OCR <kbd>⇧↵</kbd>';
-      wbCopyClose.innerHTML = lang === "zh" ? '复制并关闭 <kbd>↵</kbd>' : 'Copy &amp; close <kbd>↵</kbd>';
-    } else if (cur.kind === "color") {
-      wbActPlain.hidden = false;
-      wbActPlain.innerHTML = lang === "zh" ? '复制 RGB <kbd>⇧↵</kbd>' : 'Copy RGB <kbd>⇧↵</kbd>';
-      wbCopyClose.innerHTML = lang === "zh" ? '复制并关闭 <kbd>↵</kbd>' : 'Copy &amp; close <kbd>↵</kbd>';
-    } else {
-      wbActPlain.hidden = false;
-      wbActPlain.innerHTML = lang === "zh" ? '纯文本 <kbd>⇧↵</kbd>' : 'Plain Text <kbd>⇧↵</kbd>';
-      wbCopyClose.innerHTML = wbTxMode === "orig"
-        ? (lang === "zh" ? '复制并关闭 <kbd>↵</kbd>' : 'Copy &amp; close <kbd>↵</kbd>')
-        : (lang === "zh" ? '复制结果并关闭 <kbd>↵</kbd>' : 'Copy result &amp; close <kbd>↵</kbd>');
-    }
+    wbEl("ProcessBtn").hidden = !isText;
+    wbEl("InfoBtn").setAttribute("aria-pressed", String(wbDrawer === "info"));
+    wbEl("ActPath").hidden = wbEl("ActPin").hidden = cur.kind !== "image";
+    wbEl("ActStage").hidden = cur.kind === "color";
+    wbEl("ActFav").textContent = cur.fav ? wbText("取消收藏", "Remove from favorites") : wbText("收藏", "Add to favorites");
+    wbEl("ActPlain").textContent = isText ? wbText("纯文本", "Plain text") :
+      cur.hex ? wbText("复制 RGB", "Copy RGB") : wbText("复制文字", "Copy OCR text");
+    wbEl("CopyClose").textContent = wbTxMode === "orig" ? I18N[lang]["wb.close"] : wbText("复制结果并关闭", "Copy result & close");
 
     const canvas = document.getElementById("wbPvCanvas");
     let drawerHtml = "";
@@ -4151,6 +3959,8 @@ open target/release/Crisp.app</pre>
     } else if (wbDrawer === "info") {
       drawerHtml = `<div class="wb-drawer">
         <div class="wb-drawer-head"><span>${lang === "zh" ? "属性与原始格式" : "Info & Raw Formats"}</span><button type="button" class="wb-drawer-close" data-wb-close>${lang === "zh" ? "收起" : "Close"}</button></div>
+        <div class="wb-info-row"><strong>${cur.app}</strong><span>${wbText(cur.timeZh, cur.timeEn)}</span></div>
+        <div>${wbText(cur.metaZh, cur.metaEn)}</div>
         ${cur.formats.map(([k, v]) => `<div class="wb-info-row"><span>${k}</span><code>${v}</code></div>`).join("")}
       </div>`;
     }
@@ -4162,17 +3972,14 @@ open target/release/Crisp.app</pre>
         <div class="wb-ocr-bar"><span>${lang === "zh" ? cur.ocrZh : cur.ocrEn}</span><button type="button" class="wb-ocr-btn" id="wbCopyOcr">${lang === "zh" ? "复制 OCR" : "Copy OCR"}</button></div>`;
     } else if (cur.kind === "color") {
       bodyHtml = `
-        <div class="wb-color-hero" style="background:${cur.hex}">${cur.hex}</div>
-        <div class="wb-kv-grid">
-          <div class="wb-kv"><small>RGB</small><span>${cur.rgb}</span></div>
-          <div class="wb-kv"><small>OKLCH</small><span>${cur.oklch}</span></div>
-          <div class="wb-kv"><small>HSL</small><span>${cur.hsl}</span></div>
-          <div class="wb-kv"><small>HEX</small><span>${cur.hex}</span></div>
-        </div>`;
+        <div class="wb-color-hero" style="background:${cur.hex}"></div>
+        <div class="wb-kv-grid">${["hex", "rgb", "hsl", "oklch"].map(key =>
+          `<button type="button" class="wb-kv" data-wb-color="${key}"><small>${key.toUpperCase()}</small><span>${cur[key]}</span></button>`).join("")}</div>`;
     } else {
       bodyHtml = `<pre class="wb-code-box">${wbApplyTextOp(cur.snippet, wbTxMode).replace(/</g, "&lt;")}</pre>`;
     }
 
+    if (canvas.contains(document.activeElement)) canvas.focus({ preventScroll: true });
     canvas.innerHTML = drawerHtml + bodyHtml;
     canvas.querySelectorAll("[data-wb-close]").forEach((b) => b.addEventListener("click", () => { wbDrawer = null; renderWorkbench(); }));
     canvas.querySelectorAll("[data-wb-tx]").forEach((b) => b.addEventListener("click", () => { wbTxMode = b.dataset.wbTx; renderWorkbench(); }));
@@ -4185,49 +3992,134 @@ open target/release/Crisp.app</pre>
       cur.tags = cur.tags.includes(tg) ? cur.tags.filter((x) => x !== tg) : [...cur.tags, tg];
       renderWorkbench();
     }));
-    const ocrBtn = document.getElementById("wbCopyOcr");
-    if (ocrBtn) ocrBtn.addEventListener("click", () => wbToast("已复制 OCR 识别文字", "Copied OCR text"));
+    canvas.querySelectorAll("[data-wb-color]").forEach(button => {
+      const format = button.dataset.wbColor.toUpperCase();
+      button.onclick = () => wbToast("已模拟复制 " + format, "Simulated copy of " + format);
+    });
+    const ocr = wbEl("CopyOcr");
+    if (ocr) ocr.onclick = () => wbToast("已模拟复制 OCR 文字", "Simulated copy of OCR text");
   }
 
-  document.querySelectorAll("[data-wb-filter]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      wbFilter = btn.dataset.wbFilter;
-      document.querySelectorAll("[data-wb-filter]").forEach((b) => b.classList.toggle("is-on", b === btn));
-      wbDrawer = null;
-      wbTxMode = "orig";
-      renderWorkbench();
-    });
+  let wbTouchStart = 0;
+  wbList.addEventListener("pointerdown", event => { wbTouchStart = event.timeStamp; });
+  wbList.addEventListener("click", event => {
+    const row = event.target.closest(".wb-item");
+    if (!row) return;
+    wbSelect(row);
+    if (event.pointerType === "touch" && event.timeStamp - wbTouchStart >= 500) wbView(true);
+    else row.focus({ preventScroll: true });
   });
-  wbGroupTrigger.addEventListener("click", (e) => {
-    e.stopPropagation();
-    if (wbGroup && wbGroupPop.hidden) {
-      wbGroup = null;
-      renderWorkbench();
+  wbList.addEventListener("dblclick", event => {
+    if (event.target.closest(".wb-item")) wbCopy();
+  });
+  wbList.addEventListener("contextmenu", event => {
+    const row = event.target.closest(".wb-item");
+    if (!row) return;
+    event.preventDefault();
+    wbSelect(row);
+    wbView(true);
+    wbPopup(true);
+  });
+  wbSearch.addEventListener("input", () => { wbView(false, false); renderWorkbench(); });
+  wbEl("Sidebar").onclick = () => {
+    if (!wbPreview.hidden) wbView(false, false);
+    wbSidebar(!wbRail.classList.contains("is-open"));
+  };
+  wbEl("More").onclick = () => wbPopup(wbActions.hidden);
+  document.addEventListener("click", event => {
+    if (!wbActions.hidden && !event.target.closest("#wbMore, #wbActions")) wbPopup();
+  });
+  wbRail.addEventListener("click", event => {
+    const button = event.target.closest("button");
+    if (!button) return;
+    const { wbFilter: filter, wbGroup: group } = button.dataset;
+    if (filter || group.startsWith("special:")) wbFilter = filter || "all";
+    wbGroup = group && group !== wbGroup ? group : "";
+    wbView(false, false);
+    wbSidebar(false);
+    renderWorkbench();
+    (wbList.querySelector(".is-on") || wbSearch).focus({ preventScroll: true });
+  });
+
+  wbEl("Back").onclick = () => wbView(false);
+  wbEl("InfoBtn").onclick = () => {
+    wbDrawer = wbDrawer === "info" ? "" : "info";
+    renderWbPreview();
+  };
+  wbEl("CopyClose").onclick = () => { wbCopy(); wbView(false); };
+  wbActions.addEventListener("click", event => {
+    const button = event.target.closest("button");
+    if (!button) return;
+    if (button.id === "wbActDel" && button.textContent === I18N[root.dataset.lang]["wb.delete"]) {
+      button.textContent = wbText("再次点击确认删除", "Click again to delete");
       return;
     }
-    wbGroupPop.hidden = !wbGroupPop.hidden;
+    wbPopup();
+    wbEl("More").focus({ preventScroll: true });
+    switch (button.id) {
+      case "wbActCopy": return wbCopy();
+      case "wbActPlain": return wbCopy(true);
+      case "wbActPath": return wbToast("已模拟复制临时 PNG 路径", "Simulated copy of the temporary PNG path");
+      case "wbActPin": return wbToast("已模拟贴到屏幕", "Pinned to screen (demo)");
+      case "wbActStage": return wbToast("已模拟加入暂存架", "Added to shelf (demo)");
+      case "wbActFav": wbCurrent.fav = !wbCurrent.fav; break;
+      case "wbActDel": WB_DATA.splice(WB_DATA.indexOf(wbCurrent), 1); break;
+      case "wbProcessBtn": wbDrawer = "process"; break;
+      case "wbTagBtn": wbDrawer = "tag"; break;
+    }
+    renderWorkbench();
+    if (button.id === "wbActFav") wbToast("已更新收藏", "Favorites updated");
+    if (button.id === "wbActDel") wbToast("已移除示例记录", "Demo entry removed");
   });
-  wbGroupPop.querySelectorAll("[data-wb-group]").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      wbGroup = wbGroup === btn.dataset.wbGroup ? null : btn.dataset.wbGroup;
-      wbGroupPop.hidden = true;
-      renderWorkbench();
-    });
-  });
-  document.addEventListener("click", () => { wbGroupPop.hidden = true; });
-  wbSearch.addEventListener("input", (e) => { wbQuery = e.target.value; renderWorkbench(); });
-  wbProcessBtn.addEventListener("click", () => { wbDrawer = wbDrawer === "process" ? null : "process"; renderWorkbench(); });
-  wbTagBtn.addEventListener("click", () => { wbDrawer = wbDrawer === "tag" ? null : "tag"; renderWorkbench(); });
-  wbInfoBtn.addEventListener("click", () => { wbDrawer = wbDrawer === "info" ? null : "info"; renderWorkbench(); });
 
-  wbCopyClose.addEventListener("click", () => wbToast(wbTxMode === "orig" ? "已模拟复制当前条目（Enter）" : "已模拟复制完整处理结果（Enter）", wbTxMode === "orig" ? "Simulated copying the current item (Enter)" : "Simulated copying the full result (Enter)"));
-  wbActPlain.addEventListener("click", () => wbToast("已模拟复制所选格式（Shift+Enter）", "Simulated copying the selected format (Shift+Enter)"));
-  wbActPath.addEventListener("click", () => wbToast("已复制路径 /tmp/crisp-0700/shot-041.png", "Copied /tmp/crisp-0700/shot-041.png"));
-  wbActPin.addEventListener("click", () => wbToast("已置顶贴图", "Pinned to desktop"));
-  wbActStage.addEventListener("click", () => wbToast("已加入顶部暂存架", "Added to Top Staging Shelf"));
-  document.getElementById("wbActFav").addEventListener("click", () => wbToast("已切换收藏状态", "Toggled favorite"));
-  document.getElementById("wbActDel").addEventListener("click", () => wbToast("已移除选中条目", "Removed item"));
+  wb.addEventListener("keydown", event => {
+    if (event.isComposing || event.keyCode === 229 || event.altKey) return;
+    const { key, target } = event;
+    const menu = !wbActions.hidden ? wbActions : wbRail.contains(target) ? wbRail : null;
+    if (key === "Escape") {
+      event.preventDefault();
+      if (!wbActions.hidden) { wbPopup(); wbEl("More").focus({ preventScroll: true }); }
+      else if (wbRail.classList.contains("is-open")) { wbSidebar(false); wbEl("Sidebar").focus({ preventScroll: true }); }
+      else if (wbDrawer) { wbDrawer = ""; renderWbPreview(); }
+      else if (!wbPreview.hidden) wbView(false);
+      else if (wbSearch.value) { wbSearch.value = ""; renderWorkbench(); wbSearch.focus(); }
+      return;
+    }
+    if (!wbActions.hidden && key === "Tab") return wbPopup();
+    if (menu && !menu.contains(target)) return;
+    if (target === wbEl("Sidebar") && key === "ArrowDown") {
+      event.preventDefault(); wbRail.querySelector("button").focus(); return;
+    }
+    if (key === "ArrowUp" || key === "ArrowDown") {
+      if (!menu && !wbPreview.hidden) return;
+      const rows = [...(menu || wbList).querySelectorAll("button:not([hidden]):enabled")].filter(row => row.offsetWidth);
+      if (!rows.length) return;
+      event.preventDefault();
+      const index = rows.indexOf(menu ? target : wbList.querySelector(".is-on"));
+      const next = rows[Math.max(0, Math.min(rows.length - 1, index + (key === "ArrowUp" ? -1 : 1)))];
+      if (!menu) wbSelect(next);
+      next.focus({ preventScroll: true });
+      next.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    if (menu) return;
+    if (event.metaKey || event.ctrlKey) {
+      if (key.toLowerCase() === "f") { event.preventDefault(); wbSearch.select(); }
+      else if (/^[1-9]$/.test(key) && wbPreview.hidden && target !== wbSearch) {
+        const row = wbList.querySelectorAll(".wb-item")[Number(key) - 1];
+        if (row) { event.preventDefault(); wbSelect(row); row.focus({ preventScroll: true }); wbCopy(); }
+      }
+      return;
+    }
+    if (target !== wbSearch && !target.matches(".wb-item, #wbPvCanvas")) return;
+    if (key === " " && target === wbSearch) return;
+    if (!wbCurrent || (key !== "Enter" && key !== " ")) return;
+    event.preventDefault();
+    if (event.repeat) return;
+    if (target.matches(".wb-item")) wbSelect(target);
+    if (key === " ") wbView(wbPreview.hidden);
+    else wbCopy(event.shiftKey);
+  });
 
   // Hero Pins & Visual Thumbnail Shelf interactivity
   const SHELF_ITEMS = [

@@ -11,8 +11,8 @@
   </developer>
   <description>
     <p>Use Crisp to annotate screenshots, redact sensitive areas and pin references
-    above other windows. Browse local history as a list or a grid of cards and
-    organize frequently used clips with tags and favorites.</p>
+    above other windows. Search an automatically updated list of local clips.
+    Double-click to copy a complete item or press Space to preview it.</p>
     <p>Live capture depends on your desktop session. You can also open a PNG
     file for editing without granting access to your screen.</p>
   </description>
@@ -25,7 +25,7 @@
   <url type="help">https://github.com/KiritoXDone/crisp#readme</url>
   <screenshots>
     <screenshot type="default">
-      <caption>Clipboard history with color swatches and a preview of the selected note</caption>
+      <caption>Compact clipboard history with color swatches and numbered shortcuts</caption>
       <image type="source" width="1152" height="648">https://github.com/KiritoXDone/crisp/raw/main/release/linux/history.png</image>
     </screenshot>
   </screenshots>

@@ -1,6 +1,6 @@
 # Crisp — Agent Engineering Guide & Architecture Invariants
 
-> **Crisp** is a cross-platform (**macOS / Windows / Linux**) native screenshot and clipboard manager written in Rust with **CPUI 0.4.3** (pure CPU-rendered immediate-mode UI, zero GPU context, zero WebView).
+> **Crisp** is a cross-platform (**macOS / Windows / Linux**) native screenshot and clipboard manager written in Rust with **CPUI 0.5.0** (pure CPU-rendered immediate-mode UI, zero GPU context, zero WebView).
 >
 > **Mission:** Deliver the lowest resident memory footprint, fullest feature set, and fastest interaction of any desktop screenshot + clipboard tool — decisively beating **SnowShot**, **Ditto**, and **MSnip**.
 >
@@ -74,7 +74,7 @@ crisp/
 │   ├── BENCHMARKS.md              # reproducible macOS & Linux ARM64 VM release measurements
 │   ├── SPIKES.md                  # Phase 0 native capture, overlay, teardown & pressure measurements
 │   └── site/                      # static GitHub Pages website (deployed by .github/workflows/pages.yml)
-├── patches/                       # pinned upstreamable CPUI / cpui-render / winit P1–P4 patches (until merged)
+├── patches/                       # remaining CPUI / cpui-render / winit extensions
 ├── release/
 │   ├── common/                    # verify_release.py, test_verify_release.py, icons/generate.py
 │   ├── macos/                     # build_app.sh, Info.plist, AppIcon.icns, homebrew/crisp.rb
@@ -113,18 +113,18 @@ crisp/
 
 - **Overlay Architecture:** One **opaque, borderless CPUI window per participating monitor** (canvas, handles, magnifier, OKLCH/HEX/RGB/HSL color picker, toolbar, and CJK IME in the same window). Reserve transparency (`WS_EX_LAYERED` on Windows) for pins and small utility HUDs — never 5K capture overlays.
 - **Tiled Scene Pipeline:** Stable background revision + disjoint strip symmetric-difference damage on selection drag + `256×256` physical-pixel BGRA tile LRU (`256 KiB`/tile) + explicit source revision for Blur/Mosaic + raw pointer history preserved for freehand strokes.
-- **Implemented Upstreamable Patches** (`[patch.crates-io]` until merged into `DEEIX-AI/cpui` and `winit`; details in [`patches/README.md`](patches/README.md)):
-  - **P1 — Disjoint Custom Damage:** Caller-provided dirty rects on `CustomArea`; disjoint span decomposition; bounded region expanded to 16 disjoint rects with buffer-age repair (`0/120` full redraws on 5K selection drag).
-  - **P2 — Deterministic Surface Teardown:** Occlusion transition, `CALayer` detach with disabled animations, and `IOSurface` pool release across every close/destroy path.
+- **CPUI 0.5.0 and remaining patches** (see [`patches/README.md`](patches/README.md))
+  - **P1 — Disjoint Custom Damage** uses upstream `CustomArea::damage` and `Frame::damage_rect()`. Submit each edit once across layout passes. Preserve disjoint regions of up to 16 rectangles with buffer-age repair (`0/120` full redraws on 5K selection drag).
+  - **P2 — Deterministic Surface Teardown** uses upstream native destruction handling, `CALayer` detach with disabled animations and `IOSurface` pool release. Keep the winit policy that disables nonactivating panel animations.
   - **P3 — Non-Activating Host Policy:** Startup activation suppression + genuine macOS `NSPanel` (`NSNonactivatingPanelMask`, `CanJoinAllSpaces | FullScreenAuxiliary`); Win32 `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`; Wayland `wlr-layer-shell` surface path; Linux omits `wayland-csd-adwaita` and gates `accesskit_unix` behind `linux-a11y`.
-  - **P4 — Fast BGRA Blit:** Stride-aware `Frame::bgra_opaque` / `bgra_premultiplied`. Use sRGB for capture, preview, picking, pins and export. Request sRGB from ScreenCaptureKit and use CPUI's standard sRGB `IOSurface`. Keep Windows FP16 scRGB → SDR tone-mapping in `crisp-platform`.
+  - **P4 — Fast BGRA Blit** uses upstream `Frame::bgra_opaque` and local `Frame::bgra_premultiplied` for translucent pins. Use sRGB for capture, preview, picking, pins and export. Request sRGB from ScreenCaptureKit and use CPUI's standard sRGB `IOSurface`. Keep Windows FP16 scRGB → SDR tone-mapping in `crisp-platform`.
   - **Size & Ergonomics Refinements:** `Container::place_dyn` trampoline, type-erased `Runner<Box<dyn App>>` event loop, `cpui_icons` re-export, and `Alt/Option` modifier propagation for pin controls.
 - **Winc UI Surface Invariants (`crisp-ui`):**
   - Four Winc themes (`Daylight`, `RicePaper`, `NightSail`, `DistantHills`) with bilingual (`en` / `zh-CN`) UI.
   - Keep the native windows, [interactive prototype](docs/design/crisp.html), [design guide](docs/design/README.md) and [architecture](docs/ARCHITECTURE.md) in sync.
-  - **Window controls** follow Winc. Respect macOS title bar insets. Windows and Linux use one 52-point row with CPUI controls in Settings, History, onboarding, the launcher, Collage and recording preview. Put search at the top of the rail except when the desktop places controls on the left. Honor the Linux Settings portal's button order and route close through the native close handler.
+  - **Window controls** follow Winc. Center native macOS traffic lights and the 28-point Windows and Linux buttons at y = 26. History and the launcher use the Winc 40-point toolbar inside a 6-point frame. Standalone settings and setup fill the window. Keep Linux outer corners square. Keep the window buttons together. Honor a single-sided Linux Settings portal order and group a split layout on the right. Route close through the native close handler.
   - **Desktop launch** opens Clipboard History after first-run setup is acknowledged. Explicit agent mode stays in the background. Keep the launcher optional within the clipboard window. Reopen recent screenshots by their original capture event IDs.
-  - **Clipboard History** opens with a collapsible sidebar (fixed categories above tags) and single-line entries grouped by date. Selecting an entry opens a split list and preview with Content and Info tabs. Use one title-bar preview toggle and Esc to collapse, keeping the selected entry in view. Wrap long strings within the preview. Apply transforms only on request. Preserve original color values unless the user explicitly selects a conversion. Copy the full result from the agent using the event ID and transform. Preserve selection by event ID across refreshes and reordering.
+  - **Clipboard History** opens as a searchable 448 × 480 single-column list. Click to select and double-click to copy the full original without closing. Keep the window name available to the OS and assistive technology. Only show the sidebar button, search and window controls in the default header. The collapsed 44-point rail keeps all six category icons clickable. Expand it for labels, counts, tags and folders. Space on a focused list or Preview in the context menu opens Content and Info, replacing the list in narrow windows or sharing the body in wider windows. Esc returns to the same row and scroll position. Wrap long strings. Apply transforms only on request. Preserve original color values unless the user explicitly selects a conversion. Copy the full result from the agent using the event ID and transform. Refresh automatically on agent changes and preserve selection by event ID across reordering.
   - **Shortcuts** share one scoped command registry for settings, conflict detection, dispatch and hints, including all 18 numbered copy commands. While a search field has focus, Delete and Backspace edit the field even when empty.
   - **Destructive actions** require explicit confirmation for deleting a history entry, clearing the staging shelf or discarding an unexported recording. Esc cancels confirmation. A refreshed list must never redirect deletion to another item.
   - **Capture toolbar** defaults to 8 tools and 6 actions. Each item can be reordered, moved to `⋯` or hidden while remaining bindable. For GUI PNG saves, use the system picker and keep edits until the agent confirms the chosen destination.
@@ -138,7 +138,7 @@ crisp/
 
 - **Data Model:** Separate `HistoryEvent` (id, timestamp, origin, source_app, privacy_policy, provenance) from `NativeRepresentation[]` (registered format names, item order, transfer semantics, blob ref) and `DerivedRepresentation[]` (searchable text, portable HTML/plain text, thumbnail, OCR spans + bounding boxes).
 - **Platform clipboard backends** use macOS `NSPasteboard`, Windows Win32 (`CF_DIB`/`CF_DIBV5` thumbnail decoding), and pure-Rust `#![forbid(unsafe_code)]` Wayland (`ext-data-control-v1` / `zwlr-data-control-v1`) with X11 (`XFixes` + `image/bmp`) fallback.
-- **Clipboard History is copy-only.** The user pastes in the destination app. Never reactivate a previous window, inject input, or request Accessibility permission for clipboard history. This also applies to shortcuts, snippets, the queue, `HistoryActionDto::Paste` and `crisp clip paste`. Keep the native UI and design prototype consistent. Show the total only on the All row in the sidebar. Keep history free of bottom bars. Place shortcuts and settings beside search, contextual actions in the split toolbar and exceptional recording states in the title bar. Use transient overlays for action feedback. **Copy** leaves the panel open. **Copy & close** closes it only after a successful write.
+- **Clipboard History is copy-only.** The user pastes in the destination app. Never reactivate a previous window, inject input, or request Accessibility permission for clipboard history. This also applies to shortcuts, snippets, the queue, `HistoryActionDto::Paste` and `crisp clip paste`. Keep the native UI and design prototype consistent. Show the total only on the All row in the sidebar. Keep history free of bottom bars. Keep the header free of menus and the search field clear of unrelated actions. Open the launcher and settings with their scoped shortcuts. Keep item actions in the row context menu and preview toolbar. Put recording controls in Clipboard settings and show only exceptional recording states in the header. Use transient overlays for action feedback. **Copy** leaves the panel open. **Copy & close** closes it only after a successful write.
 - **Hybrid CJK Search (SQLite FTS5):** Word tokenizer **+** CJK unigram/bigram indexing (NEVER trigram-only, which breaks 1–2 char Chinese queries like `图`, `截图`, `微信`) + optional trigram + OCR span bbox index + keyset pagination + bounded SQLite page cache (`512 KiB–1 MiB` resident).
 - For **Smart Terminal Path Paste**, use **Ownership-Aware Foreground Clipboard Projection** to select clipboard formats. Never use per-reader delayed rendering, global keylogging or `Cmd/Ctrl+V` replay.
   - Re-project ONLY while Crisp still owns the exact clipboard generation token.
@@ -183,7 +183,7 @@ Remaining gates before promoting from `v0.1.0-rc.1` preview to `v0.1.0` GA:
 1. **Live Interactive Desktop Smoke Tests:** Verify TCC-authorized live ScreenCaptureKit 5K capture, sRGB color fidelity (ΔE00 ≤ 2 for in-gamut samples), multi-monitor/Spaces overlays, CJK IME editing, and smart terminal paste on real macOS, Windows, and Linux (X11 + Sway/Hyprland/KDE Wayland) graphical sessions.
 2. **Cross-Machine Sync Verification:** Validate LAN UDP discovery, LAN → Tailscale failover, and automatic LAN recovery between two distinct physical hosts.
 3. **Signed Distribution & Package Manager Backfill:** Optional Apple Developer ID signing + Notarization / Windows Authenticode signing, plus filling published release SHA-256 digests into `release/macos/homebrew/crisp.rb`, `release/windows/scoop/crisp.json`, and `release/windows/winget/KiritoXDone.Crisp.yaml`.
-4. **Upstream Patch Retirement:** Submit P1–P4 patches in `patches/` upstream to `DEEIX-AI/cpui` and `winit` so `patches/` can be retired once merged.
+4. **Upstream Patch Retirement** — Contribute remaining host, control and renderer extensions to `DEEIX-AI/cpui` and `winit`. Remove each local override once upstream covers its remaining uses.
 
 ---
 
